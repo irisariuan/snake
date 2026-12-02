@@ -1,7 +1,10 @@
 name: Release
 
-# Push a tag like v1.2.3 to build and publish a release:
-#   git tag v1.2.3 && git push origin v1.2.3
+# Every push to main is released as the next patch version (v1.2.3 ->
+# v1.2.4) unless the head commit's message contains [skip release] or
+# the commit is already tagged. For another version, push a tag like
+# v1.3.0 to build and publish it:
+#   git tag v1.3.0 && git push origin v1.3.0
 # or run this workflow by hand (Actions → Release → Run workflow) with a
 # tag: it is created on the given branch or commit (default main) if it
 # does not exist yet, otherwise that tag is rebuilt and republished.
@@ -9,6 +12,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
@@ -23,31 +27,63 @@ on:
 permissions:
   contents: write
 
+# One release at a time, so two quick pushes get two different versions.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    if: github.ref_type != 'branch' || !contains(github.event.head_commit.message, '[skip release]')
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Pick the version
+        id: pick
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          git fetch --tags --force origin
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            # Push to main: skip a commit that is already released.
+            if have=$(git tag --points-at "$GITHUB_SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1) && [ -n "$have" ]; then
+              echo "$GITHUB_SHA is already released as $have"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            last=$(git tag -l 'v*.*.*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+            last=${last:-v0.0.0}
+            IFS=. read -r major minor patch <<< "${last#v}"
+            tag="v$major.$minor.$((patch + 1))"
+            echo "last release $last, releasing $GITHUB_SHA as $tag"
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
+        if: steps.pick.outputs.skip != 'true'
         with:
           go-version-file: go.mod
       - uses: actions/setup-node@v4
+        if: steps.pick.outputs.skip != 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Check tag
+        if: steps.pick.outputs.skip != 'true'
         run: |
           echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "bad tag $TAG"; exit 1; }
       - name: Create tag if missing, check it out
+        if: steps.pick.outputs.skip != 'true'
         env:
-          REF: ${{ github.event.inputs.ref || 'main' }}
+          REF: ${{ github.event.inputs.ref || (github.ref_type == 'branch' && github.sha) || 'main' }}
         run: |
-          git fetch --tags --force origin
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
             echo "tag $TAG exists: $(git rev-parse "$TAG^{commit}")"
           else
@@ -62,17 +98,22 @@ jobs:
           fi
           git checkout -q "$TAG"
       - name: Build web UI (Astro + Tailwind → static page)
+        if: steps.pick.outputs.skip != 'true'
         run: make web
       - name: Test
+        if: steps.pick.outputs.skip != 'true'
         run: make test
       - name: Build
+        if: steps.pick.outputs.skip != 'true'
         run: make arm64 armv7 VERSION="$TAG"
       - name: Checksums
+        if: steps.pick.outputs.skip != 'true'
         working-directory: dist
         run: |
           sha256sum snake-arm64 snake-armv7 > SHA256SUMS
           cat SHA256SUMS
       - name: Publish
+        if: steps.pick.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
