@@ -3,6 +3,8 @@ package wireguard
 import (
 	"bytes"
 	"encoding/base64"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,14 +82,15 @@ func TestSync(t *testing.T) {
 		},
 		Fail: map[string]bool{"ip link show dev wgx1": true},
 	}
-	m := &Manager{R: rec, Owned: func(n string) bool { return strings.HasPrefix(n, "wgx") }}
+	dir := t.TempDir()
+	m := &Manager{R: rec, Dir: dir, Owned: func(n string) bool { return strings.HasPrefix(n, "wgx") }}
 	if err := m.Sync([]Tunnel{{Name: "wgx1", Conf: c}}); err != nil {
 		t.Fatal(err)
 	}
 	out := rec.Joined()
 	for _, s := range []string{
 		"ip link add dev wgx1 type wireguard",
-		"wg setconf wgx1 /dev/stdin <<EOF\n[Interface]\nPrivateKey = " + key(1),
+		"wg setconf wgx1 " + filepath.Join(dir, "wgx1.conf"),
 		"ip addr add 10.64.1.2/32 dev wgx1",
 		"ip addr add fc00:bbbb::2/128 dev wgx1",
 		"ip addr del 10.9.9.9/32 dev wgx1",
@@ -98,7 +101,7 @@ func TestSync(t *testing.T) {
 			t.Errorf("missing %q in\n%s", s, out)
 		}
 	}
-	for _, s := range []string{"fe80::1", "del dev wgc1", "wg syncconf"} {
+	for _, s := range []string{"fe80::1", "del dev wgc1", "wg syncconf", "/dev/stdin"} {
 		if strings.Contains(out, s) {
 			t.Errorf("unexpected %q in\n%s", s, out)
 		}
@@ -118,7 +121,7 @@ func TestSync(t *testing.T) {
 	if err := m.Sync([]Tunnel{{Name: "wgx1", Conf: c}}); err != nil {
 		t.Fatal(err)
 	}
-	if out := rec.Joined(); !strings.Contains(out, "wg syncconf wgx1 /dev/stdin") || strings.Contains(out, "wg setconf") {
+	if out := rec.Joined(); !strings.Contains(out, "wg syncconf wgx1 "+filepath.Join(dir, "wgx1.conf")) || strings.Contains(out, "wg setconf") {
 		t.Errorf("expected syncconf only:\n%s", out)
 	}
 }
@@ -126,7 +129,7 @@ func TestSync(t *testing.T) {
 func TestSyncReportsMissingWireGuard(t *testing.T) {
 	c, _ := Parse(sample())
 	rec := &system.Recorder{Fail: map[string]bool{"ip link show dev": true, "ip link add": true}}
-	m := &Manager{R: rec}
+	m := &Manager{R: rec, Dir: t.TempDir()}
 	err := m.Sync([]Tunnel{{Name: "wgx1", Conf: c}})
 	if err == nil || !strings.Contains(err.Error(), "does this firmware have WireGuard") {
 		t.Fatalf("err = %v", err)
@@ -146,3 +149,44 @@ func TestRedact(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// readingRunner records what `wg` reads from its configuration file.
+type readingRunner struct {
+	system.Recorder
+	read map[string]string
+}
+
+func (r *readingRunner) Run(name string, args ...string) (string, error) {
+	if name == "wg" && len(args) == 3 {
+		b, err := os.ReadFile(args[2])
+		if err != nil {
+			return "", err
+		}
+		if st, _ := os.Stat(args[2]); st.Mode().Perm() != 0o600 {
+			return "", os.ErrPermission
+		}
+		r.read[args[1]] = string(b)
+	}
+	return r.Recorder.Run(name, args...)
+}
+
+// wg reads its configuration from a private file, which is removed after:
+// the firmware has no /dev/stdin.
+func TestSyncConfigFile(t *testing.T) {
+	c, _ := Parse(sample())
+	r := &readingRunner{Recorder: system.Recorder{Fail: map[string]bool{"ip link show dev wgx1": true}}, read: map[string]string{}}
+	dir := filepath.Join(t.TempDir(), "wg")
+	m := &Manager{R: r, Dir: dir}
+	if err := m.Sync([]Tunnel{{Name: "wgx1", Conf: c}}); err != nil {
+		t.Fatal(err)
+	}
+	if r.read["wgx1"] != c.Setconf() {
+		t.Errorf("wg read %q, want %q", r.read["wgx1"], c.Setconf())
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("configuration left behind: %v", left)
+	}
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
+		t.Errorf("directory: %v %v", st, err)
+	}
+}

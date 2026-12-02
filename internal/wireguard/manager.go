@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,11 +27,38 @@ type Tunnel struct {
 // DNS handling are not used.
 type Manager struct {
 	R system.Runner
+	// Dir holds each configuration while `wg` reads it (DefaultDir when
+	// empty). wg is given a file, not /dev/stdin: the firmware has no
+	// /dev/stdin.
+	Dir string
 	// Owned reports whether an interface name is one of snake's (wgx1...).
 	Owned func(name string) bool
 
 	mu      sync.Mutex
 	applied map[string]string // interface -> hash of the configuration set
+}
+
+// DefaultDir is where configurations are written for `wg` to read.
+const DefaultDir = "/tmp/snake-wireguard"
+
+// wg runs `wg <cmd> <iface> <file>` with the configuration in a private
+// file that is removed afterwards.
+func (m *Manager) wg(cmd, iface, conf string) error {
+	dir := m.Dir
+	if dir == "" {
+		dir = DefaultDir
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	p := filepath.Join(dir, iface+".conf")
+	if err := os.WriteFile(p, []byte(conf), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(p)
+	_, err := m.R.Run("wg", cmd, iface, p)
+	return err
 }
 
 // Sync brings the interfaces to the wanted state and removes snake's
@@ -93,10 +122,10 @@ func (m *Manager) up(t Tunnel) error {
 		// fallback for old wg tools and for a fresh interface.
 		var err error
 		if !created {
-			_, err = m.R.RunInput(conf, "wg", "syncconf", t.Name, "/dev/stdin")
+			err = m.wg("syncconf", t.Name, conf)
 		}
 		if created || err != nil {
-			if _, err = m.R.RunInput(conf, "wg", "setconf", t.Name, "/dev/stdin"); err != nil {
+			if err = m.wg("setconf", t.Name, conf); err != nil {
 				return fmt.Errorf("configure: %v", redact(err, t.Conf))
 			}
 		}

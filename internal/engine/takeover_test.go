@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/fwvpn"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -31,8 +32,11 @@ func TestTakeOver(t *testing.T) {
 		"vpn_client1_addr=192.0.2.2", "vpn_client1_port=1194", "vpn_clientx_eas=1,2,", "vpn_client1_enable=1",
 	}, "\n")
 	rec := &system.Recorder{Responses: map[string]string{"nvram show": nv}}
-	old := takeOverReadFile
-	defer func() { takeOverReadFile = old }()
+	old, poll := takeOverReadFile, takeOverPoll
+	defer func() { takeOverReadFile, takeOverPoll = old, poll }()
+	takeOverPoll = 0
+	// ovpnc1 is not running; wgc1 never stops when asked.
+	rec.Fail = map[string]bool{"ip link show dev tun11": true}
 	takeOverReadFile = func(p string) ([]byte, error) {
 		if p == "/etc/openvpn/client1/config.ovpn" {
 			return []byte("client\ndev tun11\nremote 192.0.2.2 1194\nca ca.crt\n"), nil
@@ -77,10 +81,16 @@ func TestTakeOver(t *testing.T) {
 		t.Fatalf("ovx1: %+v", o)
 	}
 	all := rec.Joined()
-	for _, want := range []string{"nvram set wgc1_enable=0", "service stop_wgc 1", "service stop_vpnclient1", "nvram set vpn_client1_enable=0", "nvram set vpn_clientx_eas=2,", "nvram commit"} {
+	for _, want := range []string{"nvram set wgc1_enable=0", "service stop_wgc 1", "nvram set wgc_unit=1", "service stop_wgc\n", "ip link del dev wgc1", "nvram set vpn_client1_enable=0", "nvram set vpn_clientx_eas=2,", "nvram commit"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if strings.Contains(all, "service stop_vpnclient1") {
+		t.Error("stopped an OpenVPN client that was not running")
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(strings.Join(res.Warnings, "\n"), "wgc1 did not stop") {
+		t.Errorf("warnings: %v", res.Warnings)
 	}
 	// The firmware clients stop before the copies start.
 	if stop, start := strings.Index(all, "service stop_wgc 1"), strings.Index(all, "wgx2"); start >= 0 && start < stop {
@@ -92,5 +102,52 @@ func TestTakeOver(t *testing.T) {
 	}
 	if n := len(e.Config().WireGuard); n != 2 {
 		t.Errorf("a second take-over of the same client made another copy (%d tunnels)", n)
+	}
+}
+
+// stoppingRunner is a router whose firmware clients stop on request.
+type stoppingRunner struct {
+	system.Recorder
+	up map[string]bool
+}
+
+func (r *stoppingRunner) Run(name string, args ...string) (string, error) {
+	line := strings.Join(append([]string{name}, args...), " ")
+	switch {
+	case line == "service stop_wgc 2":
+		r.up["wgc2"] = false
+	case line == "service stop_vpnclient3":
+		r.up["tun13"] = false
+	case strings.HasPrefix(line, "ip link show dev "):
+		if !r.up[args[3]] {
+			_, _ = r.Recorder.Run(name, args...)
+			return "", errors.New("no such device")
+		}
+	}
+	return r.Recorder.Run(name, args...)
+}
+
+func TestStopFirmwareClients(t *testing.T) {
+	poll := takeOverPoll
+	defer func() { takeOverPoll = poll }()
+	takeOverPoll = 0
+	r := &stoppingRunner{up: map[string]bool{"wgc2": true, "tun13": true}}
+	e := New(DefaultPaths(t.TempDir()), r)
+	warns := e.stopFirmwareClients([]fwvpn.Client{{ID: "wgc2", Kind: fwvpn.WireGuard, Num: 2}, {ID: "ovpnc3", Kind: fwvpn.OpenVPN, Num: 3}}, map[string]string{})
+	if len(warns) != 0 {
+		t.Errorf("warnings: %v", warns)
+	}
+	all := r.Joined()
+	for _, want := range []string{"nvram set wgc2_enable=0", "nvram commit", "service stop_wgc 2", "service stop_vpnclient3"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "link del") || strings.Contains(all, "wgc_unit") {
+		t.Errorf("fallback used for a client that stopped:\n%s", all)
+	}
+	// Switched off and saved before stopping, so nothing starts it again.
+	if strings.Index(all, "nvram commit") > strings.Index(all, "service stop_wgc 2") {
+		t.Errorf("stopped before saving:\n%s", all)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwvpn"
@@ -37,6 +38,13 @@ type TakeOver struct {
 
 // readFile reads the firmware's files (tests replace it).
 var takeOverReadFile = os.ReadFile
+
+// How long to wait for a firmware client to stop: `service` only asks the
+// firmware's rc daemon, which stops the client a moment later.
+var (
+	takeOverPoll  = 500 * time.Millisecond
+	takeOverTries = 10
+)
 
 // firmwareClients reads the firmware's configured VPN clients and NVRAM.
 func (e *Engine) firmwareClients() ([]fwvpn.Client, map[string]string, error) {
@@ -252,7 +260,6 @@ func (e *Engine) stopFirmwareClients(clients []fwvpn.Client, kv map[string]strin
 		switch cl.Kind {
 		case fwvpn.WireGuard:
 			run("switching off "+cl.ID, "nvram", "set", fmt.Sprintf("wgc%d_enable=0", cl.Num))
-			run("stopping "+cl.ID, "service", fmt.Sprintf("stop_wgc %d", cl.Num))
 		case fwvpn.OpenVPN:
 			// Start at boot: a list of client numbers on older firmware,
 			// a setting per client on newer.
@@ -271,12 +278,73 @@ func (e *Engine) stopFirmwareClients(clients []fwvpn.Client, kv map[string]strin
 			if _, ok := kv[fmt.Sprintf("vpn_client%d_enable", cl.Num)]; ok {
 				run("switching off "+cl.ID, "nvram", "set", fmt.Sprintf("vpn_client%d_enable=0", cl.Num))
 			}
-			run("stopping "+cl.ID, "service", fmt.Sprintf("stop_vpnclient%d", cl.Num))
 		}
 	}
 	if easChanged {
 		run("switching off the OpenVPN clients' start at boot", "nvram", "set", "vpn_clientx_eas="+eas)
 	}
 	run("saving the firmware's settings", "nvram", "commit")
+	for _, cl := range clients {
+		if w := e.stopFirmwareClient(cl); w != "" {
+			logx.Warnf("take over: %s", w)
+			warns = append(warns, w)
+		}
+	}
 	return warns
+}
+
+// firmwareIface is the interface a running firmware client has.
+func firmwareIface(cl fwvpn.Client) string {
+	if cl.Kind == fwvpn.WireGuard {
+		return fmt.Sprintf("wgc%d", cl.Num)
+	}
+	return fmt.Sprintf("tun1%d", cl.Num)
+}
+
+// ifaceGone waits for the interface to disappear.
+func (e *Engine) ifaceGone(iface string) bool {
+	for i := 0; ; i++ {
+		if _, err := e.R.Run("ip", "link", "show", "dev", iface); err != nil {
+			return true
+		}
+		if i >= takeOverTries {
+			return false
+		}
+		time.Sleep(takeOverPoll)
+	}
+}
+
+// stopFirmwareClient stops a running firmware client and checks that its
+// interface went away. It returns a warning if the client still runs.
+func (e *Engine) stopFirmwareClient(cl fwvpn.Client) string {
+	iface := firmwareIface(cl)
+	if _, err := e.R.Run("ip", "link", "show", "dev", iface); err != nil {
+		return "" // not running
+	}
+	switch cl.Kind {
+	case fwvpn.WireGuard:
+		// Firmware versions differ in how the client is named: the unit
+		// in the event ("stop_wgc 1") or in wgc_unit.
+		_, _ = e.R.Run("service", fmt.Sprintf("stop_wgc %d", cl.Num))
+		if e.ifaceGone(iface) {
+			return ""
+		}
+		_, _ = e.R.Run("nvram", "set", fmt.Sprintf("wgc_unit=%d", cl.Num))
+		_, _ = e.R.Run("service", "stop_wgc")
+		if e.ifaceGone(iface) {
+			return ""
+		}
+		// Last resort: remove the interface, so the firmware's copy no
+		// longer holds the connection. Its routing rules go at the next
+		// reboot (the client is switched off).
+		if _, err := e.R.Run("ip", "link", "del", "dev", iface); err == nil {
+			return cl.ID + " did not stop when asked: its interface was removed; reboot the router to clear the firmware's rules for it"
+		}
+	case fwvpn.OpenVPN:
+		_, _ = e.R.Run("service", fmt.Sprintf("stop_vpnclient%d", cl.Num))
+		if e.ifaceGone(iface) {
+			return ""
+		}
+	}
+	return cl.ID + " is still running: turn it off in VPN → VPN Client"
 }
