@@ -429,6 +429,18 @@ func orNone(s string) string {
 	return s
 }
 
+// activeTunnel is the policy's active tunnel, "" when the policy no longer
+// lists it (its tunnels changed since the last health check).
+func (e *Engine) activeTunnel(p config.Policy) string {
+	cur := e.active[p.ID]
+	for _, t := range p.Tunnels {
+		if t == cur {
+			return cur
+		}
+	}
+	return ""
+}
+
 // states computes the runtime state for each enabled policy.
 func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 	snap := e.mon.Snapshot()
@@ -437,7 +449,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		if !p.Enabled {
 			continue
 		}
-		st := netfilter.PolicyState{Policy: p, Clients: cfg.ResolveDevices(p), Excluded: cfg.ResolveExcluded(p), ActiveTunnel: e.active[p.ID]}
+		st := netfilter.PolicyState{Policy: p, Clients: cfg.ResolveDevices(p), Excluded: cfg.ResolveExcluded(p), ActiveTunnel: e.activeTunnel(p)}
 		switch {
 		case !caps.IPv6 || p.Leak.IPv6 == config.IPv6Off:
 			st.IPv6Mode = netfilter.V6Off

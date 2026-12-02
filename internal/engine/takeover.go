@@ -232,9 +232,19 @@ func (e *Engine) TakeOverClients(ids []string) (TakeOver, error) {
 	if !e.DryRun {
 		res.Warnings = e.stopFirmwareClients(take, kv)
 	}
+	// Policies running on a firmware client run on its copy from now on,
+	// without waiting for the next health check.
+	e.mu.Lock()
+	for id, cur := range e.active {
+		if n, ok := into[cur]; ok {
+			e.active[id] = n
+		}
+	}
+	e.mu.Unlock()
 	if err := e.SetConfig(c); err != nil {
 		res.Warnings = append(res.Warnings, "saved, but applying had errors: "+err.Error())
 	}
+	e.Kick()
 	for _, t := range before {
 		t.Into = into[t.ID]
 		res.Clients = append(res.Clients, t)

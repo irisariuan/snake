@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -71,5 +72,38 @@ func TestSyncWireGuardProbe(t *testing.T) {
 		if !strings.Contains(out, s) {
 			t.Errorf("missing %q in\n%s", s, out)
 		}
+	}
+}
+
+// noDevice is a router on which some interfaces do not exist.
+type noDevice struct {
+	system.Recorder
+	missing string
+}
+
+func (r *noDevice) Run(name string, args ...string) (string, error) {
+	out, _ := r.Recorder.Run(name, args...)
+	line := strings.Join(args, " ")
+	if strings.Contains(line, "route replace default dev "+r.missing+" ") {
+		return "", errors.New("exit status 1: Cannot find device \"" + r.missing + "\"")
+	}
+	return out, nil
+}
+
+func (r *noDevice) RunInput(in, name string, args ...string) (string, error) {
+	return r.Run(name, args...)
+}
+
+// A policy whose tunnel has no interface (not up yet, or just stopped) is
+// blocked until it appears, not routed to WAN, and that is not an error.
+func TestSyncMissingDevice(t *testing.T) {
+	rec := &noDevice{missing: "ovx1"}
+	m := Manager{R: rec}
+	err := m.Sync(config.DefaultSettings(), []PolicyRoute{{ID: 2, Iface: "ovx1", Kill: false}}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := rec.Joined(); !strings.Contains(out, "ip -4 route replace unreachable default table 1002") {
+		t.Errorf("not blocked:\n%s", out)
 	}
 }

@@ -62,6 +62,9 @@ func TestTakeOver(t *testing.T) {
 		t.Fatal("wgc2 is not set up: want an error")
 	}
 
+	// "tv" runs on ovpnc1, "work" on wgc2 (not taken over).
+	tv, work := e.Config().Policies[0].ID, e.Config().Policies[1].ID
+	e.active[tv], e.active[work] = "ovpnc1", "wgc2"
 	res, err := e.TakeOverClients(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +88,12 @@ func TestTakeOver(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if e.active[tv] != "ovx1" || e.active[work] != "wgc2" {
+		t.Errorf("active tunnels: %v", e.active)
+	}
+	if strings.Contains(all, "dev tun11 table") {
+		t.Errorf("routed to the stopped firmware client:\n%s", all)
 	}
 	if strings.Contains(all, "service stop_vpnclient1") {
 		t.Error("stopped an OpenVPN client that was not running")

@@ -215,6 +215,12 @@ func (m Manager) setDefault(v6 bool, table, iface string, kill bool) error {
 	switch {
 	case iface != "":
 		_, err := m.ip(v6, "route", "replace", "default", "dev", iface, "table", table)
+		if err != nil && strings.Contains(err.Error(), "Cannot find device") {
+			// The tunnel is not up yet (just started) or went away: block
+			// the table until it appears rather than let the traffic fall
+			// through to WAN. Its appearance triggers another apply.
+			_, err = m.ip(v6, "route", "replace", "unreachable", "default", "table", table)
+		}
 		return err
 	case kill:
 		_, err := m.ip(v6, "route", "replace", "unreachable", "default", "table", table)
