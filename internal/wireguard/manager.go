@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -71,7 +72,18 @@ func (m *Manager) Sync(want []Tunnel) error {
 	}
 	var errs []string
 	keep := map[string]bool{}
+	others := m.foreignPairs()
+	claimed := map[keyPair]string{}
 	for _, t := range want {
+		if other := conflict(t.Conf, others, claimed); other != "" {
+			// Not kept: a running copy is removed below.
+			errs = append(errs, fmt.Sprintf("wireguard %s: not started: %s connects to the same server with the same key, "+
+				"and the server keeps only one of them connected (both would keep dropping)", t.Name, other))
+			continue
+		}
+		for _, p := range pairs(t.Conf) {
+			claimed[p] = t.Name
+		}
 		keep[t.Name] = true
 		if err := m.up(t); err != nil {
 			errs = append(errs, fmt.Sprintf("wireguard %s: %v", t.Name, err))
@@ -90,6 +102,87 @@ func (m *Manager) Sync(want []Tunnel) error {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// keyPair identifies a connection as the VPN server sees it: the client's
+// private key and the server's public key. The server keeps one endpoint
+// per client key, so two interfaces with the same pair take the
+// connection from each other at every packet and keepalive: both keep
+// dropping. (The same key with different servers is fine: some providers
+// hand out one key for all their servers.)
+type keyPair struct{ priv, peer string }
+
+func pairs(c *Conf) []keyPair {
+	out := make([]keyPair, 0, len(c.Peers))
+	for _, p := range c.Peers {
+		out = append(out, keyPair{c.PrivateKey, p.PublicKey})
+	}
+	return out
+}
+
+// conflict names the interface that already uses one of c's key pairs.
+func conflict(c *Conf, sets ...map[keyPair]string) string {
+	for _, p := range pairs(c) {
+		for _, set := range sets {
+			if n, ok := set[p]; ok {
+				return n
+			}
+		}
+	}
+	return ""
+}
+
+// foreignPairs reads the key pairs of the WireGuard interfaces that are
+// not snake's (the firmware's clients wgc1...), from `wg show all dump`:
+//
+//	wgc1  <private-key>  <public-key>  <listen-port>  <fwmark>
+//	wgc1  <peer-key>  <preshared-key>  <endpoint>  <allowed-ips>  <handshake>  <rx>  <tx>  <keepalive>
+func (m *Manager) foreignPairs() map[keyPair]string {
+	out := map[keyPair]string{}
+	dump, err := m.R.Run("wg", "show", "all", "dump")
+	if err != nil {
+		return out
+	}
+	priv := map[string]string{}
+	for _, l := range strings.Split(dump, "\n") {
+		f := strings.Split(strings.TrimRight(l, "\r"), "\t")
+		if len(f) < 2 || (m.Owned != nil && m.Owned(f[0])) {
+			continue
+		}
+		switch len(f) {
+		case 5:
+			priv[f[0]] = f[1]
+		case 9:
+			if k := priv[f[0]]; k != "" && k != "(none)" {
+				out[keyPair{k, f[1]}] = f[0]
+			}
+		}
+	}
+	return out
+}
+
+// Reresolve looks up the peers' endpoint host names again, as
+// wireguard-tools' reresolve-dns does: wg resolves a name once, when the
+// interface is configured, so a server whose address changed would not be
+// reached again. Setting the endpoint keeps the session.
+func (m *Manager) Reresolve(t Tunnel) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.applied[t.Name]; !ok {
+		return // not running, or not configured by this manager
+	}
+	for _, p := range t.Conf.Peers {
+		host, _, err := net.SplitHostPort(p.Endpoint)
+		if err != nil {
+			continue
+		}
+		if _, err := netip.ParseAddr(host); err == nil {
+			continue // an address: nothing to look up
+		}
+		if _, err := m.R.Run("wg", "set", t.Name, "peer", p.PublicKey, "endpoint", p.Endpoint); err != nil {
+			continue // the name does not resolve now: tried again at the next check
+		}
+	}
 }
 
 // RemoveAll deletes every interface snake created.

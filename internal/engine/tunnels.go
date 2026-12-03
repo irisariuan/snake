@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/system"
@@ -62,6 +63,18 @@ func (e *Engine) syncSnakeTunnels(c *config.Config) []string {
 	}
 	e.noteStarted(started)
 	return errs
+}
+
+// reresolveStale looks up the endpoint names of snake's WireGuard tunnels
+// that have no recent handshake again: a VPN server whose address changed
+// is otherwise never reached until the tunnel is reconfigured.
+func (e *Engine) reresolveStale(c *config.Config, snap map[string]health.Status) {
+	wgs, _ := neededTunnels(c)
+	for _, t := range wgs {
+		if st, ok := snap[t.Name]; ok && st.Exists && st.Reason == health.ReasonStaleHandshake {
+			e.wg.Reresolve(t)
+		}
+	}
 }
 
 // restartOpenVPN starts needed OpenVPN clients that exited.

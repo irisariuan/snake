@@ -149,6 +149,14 @@ PersistentKeepalive = 25
 * snake creates the interface with `ip` and configures it with `wg`.
   Changing a tunnel's peers reconfigures it with `wg syncconf`, which keeps
   the session when it can.
+* A tunnel is not started while another WireGuard interface (a firmware
+  client such as `wgc1`, or another saved tunnel) uses the same private key
+  with the same server: the server keeps one connection per key, so both
+  would keep dropping. The error names the other interface. The same key
+  with different servers is fine.
+* While a tunnel has no recent handshake, snake looks up its `Endpoint`
+  host name again (like wireguard-tools' `reresolve-dns`), so a server whose
+  address changed is reached again without reconfiguring it.
 
 ### OpenVPN
 
@@ -888,7 +896,10 @@ Each tunnel used by an enabled policy is checked every `health_interval`
 seconds (default 15):
 
 * Interface exists and is up. For WireGuard, the latest handshake is newer than
-  `handshake_max_age`. For the firmware's OpenVPN clients,
+  `handshake_max_age`. A handshake that is up to a minute older is checked
+  once more with a probe, which makes WireGuard handshake again: an idle
+  tunnel can pass the limit just before it re-keys, and failing over then
+  would cut every connection. For the firmware's OpenVPN clients,
   `vpn_clientN_state` is 2 (connected); snake's own (`ovxN`) rely on the
   probes below.
 * TCP connects to `probe_targets` **through the tunnel**. The sockets carry a

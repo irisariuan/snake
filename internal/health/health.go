@@ -134,7 +134,7 @@ func (m *Monitor) Link(s config.Settings, tunnel string) Status {
 		st.Handshake = m.wgHandshake(st.Iface)
 		age := time.Since(st.Handshake)
 		if st.Handshake.IsZero() || age > time.Duration(s.HandshakeMaxAge)*time.Second {
-			st.Reason = "stale WireGuard handshake"
+			st.Reason = ReasonStaleHandshake
 			return st
 		}
 	} else if strings.HasPrefix(tunnel, "ovpnc") {
@@ -147,6 +147,40 @@ func (m *Monitor) Link(s config.Settings, tunnel string) Status {
 	}
 	st.LinkOK = true
 	return st
+}
+
+// ReasonStaleHandshake is Link's reason for a WireGuard tunnel whose
+// latest handshake is older than HandshakeMaxAge.
+const ReasonStaleHandshake = "stale WireGuard handshake"
+
+// handshakeGrace is how far past HandshakeMaxAge a handshake may be and
+// still be checked again with traffic before the tunnel counts as down.
+const handshakeGrace = 60 * time.Second
+
+// recheckHandshake is for a WireGuard tunnel whose handshake just passed
+// HandshakeMaxAge. That happens on a working, idle tunnel too: when the
+// server started the last handshake, WireGuard only handshakes again once
+// the keys expire (180 s) and a packet is sent, and keepalives go out
+// every 25 s. Failing over then would cut every connection. A probe sends
+// traffic, which makes WireGuard handshake again if the server answers:
+// the tunnel is up if it passes and the handshake is then fresh. It
+// reports whether it did so, with the probe's round trip for Check to
+// count.
+func (m *Monitor) recheckHandshake(s config.Settings, st *Status) (time.Duration, bool) {
+	maxAge := time.Duration(s.HandshakeMaxAge) * time.Second
+	if st.Reason != ReasonStaleHandshake || st.Handshake.IsZero() || time.Since(st.Handshake) > maxAge+handshakeGrace {
+		return 0, false
+	}
+	rtt, err := probe(s.ProbeMark(st.Tunnel), s.ProbeTargets, 5*time.Second)
+	if err != nil {
+		return 0, false
+	}
+	hs := m.wgHandshake(st.Iface)
+	if hs.IsZero() || time.Since(hs) > maxAge {
+		return 0, false
+	}
+	st.Handshake, st.Reason, st.LinkOK = hs, "", true
+	return rtt, true
 }
 
 func (m *Monitor) wgHandshake(iface string) time.Time {
@@ -411,6 +445,8 @@ func field(doc map[string]any, path string) string {
 // throughput in the background when due (Settings.SpeedTestInterval).
 func (m *Monitor) Check(s config.Settings, tunnel string, geoDue, speed bool) Status {
 	st := m.Link(s, tunnel)
+	rtt, probed := m.recheckHandshake(s, &st)
+	var perr error
 	m.mu.Lock()
 	prev := m.status[tunnel]
 	m.mu.Unlock()
@@ -423,9 +459,11 @@ func (m *Monitor) Check(s config.Settings, tunnel string, geoDue, speed bool) St
 		st.RTTMs, st.Loss = prev.RTTMs, prev.Loss
 	}
 	if st.LinkOK {
-		rtt, err := probe(s.ProbeMark(tunnel), s.ProbeTargets, 5*time.Second)
+		if !probed {
+			rtt, perr = probe(s.ProbeMark(tunnel), s.ProbeTargets, 5*time.Second)
+		}
 		st.everProbed = true
-		st.observe(rtt, err)
+		st.observe(rtt, perr)
 		st.ProbeOK = st.ProbeFails < s.ProbeFailures
 		if !st.ProbeOK {
 			st.Reason = fmt.Sprintf("probe failed %d times", st.ProbeFails)

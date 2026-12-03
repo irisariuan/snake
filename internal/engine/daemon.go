@@ -118,6 +118,9 @@ func (e *Engine) checkHealth(geo bool) {
 	wg.Wait()
 
 	snap := e.mon.Snapshot()
+	if !e.DryRun {
+		e.reresolveStale(cfg, snap)
+	}
 	var lk []string
 	for _, t := range tunnels {
 		s := snap[t]

@@ -6,13 +6,17 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/system"
 )
+
+const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 func TestObserve(t *testing.T) {
 	var st Status
@@ -142,5 +146,56 @@ func TestSpeedTestHTTP(t *testing.T) {
 	}
 	if _, err := SpeedTest(0, srv.URL+"/missing"); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		t.Fatalf("404: %v", err)
+	}
+}
+
+// A handshake that just passed the limit on an idle tunnel is checked
+// again with traffic before the tunnel counts as down: failing over would
+// cut every connection.
+func TestRecheckHandshake(t *testing.T) {
+	s := config.DefaultSettings()
+	old := probe
+	defer func() { probe = old }()
+	var probes int
+	probeErr := error(nil)
+	probe = func(uint32, []string, time.Duration) (time.Duration, error) {
+		probes++
+		return 30 * time.Millisecond, probeErr
+	}
+	rec := &system.Recorder{Responses: map[string]string{}}
+	m := NewMonitor(rec)
+	stale := func(age time.Duration) Status {
+		return Status{Tunnel: "wgx1", Iface: "wgx1", Exists: true, Up: true, Reason: ReasonStaleHandshake,
+			Handshake: time.Now().Add(-age)}
+	}
+	setHS := func(age time.Duration) {
+		rec.Responses["wg show wgx1 latest-handshakes"] = key + "\t" + strconv.FormatInt(time.Now().Add(-age).Unix(), 10) + "\n"
+	}
+
+	// The probe made WireGuard handshake again: up.
+	setHS(2 * time.Second)
+	st := stale(185 * time.Second)
+	if rtt, ok := m.recheckHandshake(s, &st); !ok || rtt != 30*time.Millisecond || !st.LinkOK || st.Reason != "" {
+		t.Fatalf("fresh after probe: ok=%v %+v", ok, st)
+	}
+	// The probe passed but no new handshake: still stale.
+	setHS(185 * time.Second)
+	st = stale(185 * time.Second)
+	if _, ok := m.recheckHandshake(s, &st); ok || st.LinkOK || st.Reason != ReasonStaleHandshake {
+		t.Fatalf("still stale: ok=%v %+v", ok, st)
+	}
+	// The probe failed: down.
+	probeErr = errors.New("timeout")
+	setHS(2 * time.Second)
+	st = stale(185 * time.Second)
+	if _, ok := m.recheckHandshake(s, &st); ok || st.LinkOK {
+		t.Fatalf("probe failed: ok=%v %+v", ok, st)
+	}
+	// Long past the limit, or never connected: down without a probe.
+	probeErr, probes = nil, 0
+	for _, st := range []Status{stale(time.Duration(s.HandshakeMaxAge)*time.Second + handshakeGrace + time.Minute), {Tunnel: "wgx1", Iface: "wgx1", Reason: ReasonStaleHandshake}} {
+		if _, ok := m.recheckHandshake(s, &st); ok || probes != 0 {
+			t.Fatalf("rechecked a dead tunnel: %+v (%d probes)", st, probes)
+		}
 	}
 }
