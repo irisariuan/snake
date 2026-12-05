@@ -58,7 +58,11 @@ jobs:
           sudo apt-get install -y iptables ipset iproute2 conntrack python3 dnsmasq-base openvpn openssl
           # Not autoloaded from inside the test's network namespace; without
           # them the NFQUEUE tests (drop, DNS inspector, latency, QUIC) skip.
-          sudo modprobe -a nfnetlink_queue xt_NFQUEUE
+          # ip_tables provides /proc/net/ip_tables_targets, which snake reads
+          # to detect NFQUEUE; the runner's iptables is nft-based and does
+          # not load it (routers use legacy iptables, which does).
+          sudo modprobe -a ip_tables nfnetlink_queue xt_NFQUEUE
+          grep NFQUEUE /proc/net/ip_tables_targets
       - name: Integration tests (make integration, as root)
         shell: bash
         run: |
