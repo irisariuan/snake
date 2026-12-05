@@ -1149,7 +1149,8 @@ workflow) with a tag.
 Every push to any branch and every pull request also runs `ci.yml`: one job
 builds the UI, runs `make test` and builds both binaries, and uploads them and
 the static page as artifacts; another runs `make integration` as root, with
-the OpenVPN client test required to pass.
+a check that fails if any test skipped itself (for example without OpenVPN or
+NFQUEUE).
 
 ```
 make web           # build the web UI (npm ci when web/package-lock.json changed)

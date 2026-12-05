@@ -56,20 +56,28 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y iptables ipset iproute2 conntrack python3 dnsmasq-base openvpn openssl
+          # Not autoloaded from inside the test's network namespace; without
+          # them the NFQUEUE tests (drop, DNS inspector, latency, QUIC) skip.
+          sudo modprobe -a nfnetlink_queue xt_NFQUEUE
       - name: Integration tests (make integration, as root)
         shell: bash
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
             make integration 2>&1 | tee integration.log
-      - name: Check nothing important was skipped
+      - name: Check that no test was skipped
         if: always()
         shell: bash
         run: |
-          grep -- '--- SKIP' integration.log | sed 's/^ *//' | while read -r line; do
-            echo "::warning title=Integration test skipped::$line"
-          done
-          # The OpenVPN test skips itself when openvpn is missing; here it must run.
+          # Tests skip themselves when a tool or kernel feature is missing
+          # (e.g. openvpn, NFQUEUE). The runner has them all, so a skip here
+          # means a test silently stopped running.
+          if grep -- '--- SKIP' integration.log; then
+            grep -B1 -- '--- SKIP' integration.log | grep -v -e '--- SKIP' -e '^--$' | sed 's/^ *//' | while read -r line; do
+              echo "::error title=Integration test skipped::$line"
+            done
+            exit 1
+          fi
           grep -q -- '--- PASS: TestIntegrationClient' integration.log || {
-            echo "::error::the OpenVPN integration test (internal/openvpn) did not pass"
+            echo "::error::the OpenVPN integration test (internal/openvpn) did not run"
             exit 1
           }
