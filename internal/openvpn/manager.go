@@ -123,7 +123,10 @@ func (m *Manager) run(t Tunnel) (bool, error) {
 		return false, nil
 	}
 	if alive {
-		m.stop(t.Name) // reconnect with the new configuration
+		// Reconnect with the new configuration. Only the process goes:
+		// stop would remove the files just written for the new one.
+		m.kill(t.Name)
+		_ = os.Remove(pid)
 	} else if !changed && time.Since(m.lastStart[t.Name]) < RestartDelay {
 		return false, nil
 	}
@@ -148,14 +151,19 @@ func (m *Manager) pidAlive(name string) bool {
 	return pid > 0 && m.Alive(pid, m.path(name, ".conf"))
 }
 
-// stop ends a client and removes its files (the credentials too).
-func (m *Manager) stop(name string) {
+// kill ends a client's process and waits for it to exit.
+func (m *Manager) kill(name string) {
 	if pid := m.readPid(name); pid > 0 && m.Alive(pid, m.path(name, ".conf")) {
 		m.Kill(pid)
 		for i := 0; i < 30 && m.Alive(pid, m.path(name, ".conf")); i++ {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
+}
+
+// stop ends a client and removes its files (the credentials too).
+func (m *Manager) stop(name string) {
+	m.kill(name)
 	for _, ext := range []string{".pid", ".conf", ".auth"} {
 		_ = os.Remove(m.path(name, ext))
 	}

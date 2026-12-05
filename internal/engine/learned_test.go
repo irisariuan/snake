@@ -69,3 +69,16 @@ func TestLearnedDNSAddrs(t *testing.T) {
 		t.Fatal("rule on peers accepted")
 	}
 }
+
+// "Flush learned" empties the sets, so the inspector must forget what it
+// added to them: it skips answers it still remembers adding.
+func TestFlushLearnedForgetsInspectorRecords(t *testing.T) {
+	e, _ := learnEngine(t)
+	e.dns.LoadRecords([]dnsinspect.Record{
+		{Set: "SNK_1_d4", Addr: "54.155.178.5", Name: "www.netflix.com", Rule: "netflix.com", LastSeen: time.Now()},
+	})
+	e.FlushLearned(1)
+	if r := e.dns.Records("SNK_1_d4"); len(r) != 0 {
+		t.Fatalf("records kept after the flush: %+v", r)
+	}
+}

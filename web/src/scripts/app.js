@@ -453,7 +453,8 @@ function syntaxHelp() {
     el('table', null, SYNTAX.map(function (r) { return el('tr', null, el('td', { class: 'mono' }, r[0]), el('td', null, r[1])); })),
     el('div', { class: 'muted' }, 'Importing also converts AdGuard (||example.com^), hosts (0.0.0.0 example.com) and dnsmasq (server=/a/b/...) lines. With CNAME matching on, a rule also matches any name in the answer\'s CNAME chain.'));
 }
-function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+// esc makes text safe as HTML content and inside a quoted attribute.
+function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 function span(cls, text) { return text ? '<span class="t-' + cls + '">' + esc(text) + '</span>' : ''; }
 // Highlight one line of the rule-file format.
 function hlLine(line) {

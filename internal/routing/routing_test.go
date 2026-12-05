@@ -29,6 +29,10 @@ func TestSyncReconciles(t *testing.T) {
 	out := rec.Joined()
 	for _, s := range []string{
 		"ip -4 route replace default dev wgc1 table 1001",
+		// The guard keeps a kill-switch table blocked when the kernel
+		// removes the tunnel route with its interface.
+		"ip -4 route replace unreachable default metric 4294967295 table 1001",
+		"ip -4 route replace unreachable default metric 4294967295 table 1301",
 		"ip -4 route replace unreachable default table 1002",
 		"ip -4 route flush table 1003",
 		"ip -4 rule add pref 5202 fwmark 0x20000/0xc0ff0000 lookup 1002",
@@ -50,6 +54,23 @@ func TestSyncReconciles(t *testing.T) {
 	// adds happen before deletes
 	if strings.Index(out, "rule add pref 5202") > strings.Index(out, "rule del pref 5209") {
 		t.Error("delete before add")
+	}
+}
+
+// A policy without kill switch falls back to WAN when its tunnel goes
+// away, so its table must not keep a guard from an earlier configuration.
+func TestSyncNoGuardWithoutKillSwitch(t *testing.T) {
+	rec := &system.Recorder{}
+	err := Manager{R: rec}.Sync(config.DefaultSettings(), []PolicyRoute{{ID: 1, Iface: "wgc1"}}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := rec.Joined()
+	if strings.Contains(out, "route replace unreachable default metric 4294967295 table 1001") {
+		t.Errorf("guard installed without kill switch:\n%s", out)
+	}
+	if !strings.Contains(out, "ip -4 route del unreachable default metric 4294967295 table 1001") {
+		t.Errorf("stale guard not removed:\n%s", out)
 	}
 }
 

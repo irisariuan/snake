@@ -98,9 +98,10 @@ func main() {
 	case "stop":
 		err = stop(hasFlag(args, "--flush"))
 	case "restart":
-		_ = stop(false)
-		time.Sleep(time.Second)
-		err = start()
+		if err = stop(false); err == nil {
+			time.Sleep(time.Second)
+			err = start()
+		}
 	case "disable":
 		err = disableCmd()
 	case "enable":
@@ -303,13 +304,34 @@ func start() error {
 	return cmd.Process.Release()
 }
 
+// How long stop waits for the daemon to exit after SIGTERM, and after the
+// SIGKILL that follows.
+var stopWait, killWait = 15 * time.Second, 5 * time.Second
+
+// waitGone waits up to d for the daemon process to exit.
+func waitGone(d time.Duration) bool {
+	for end := time.Now().Add(d); pidAlive(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(end) {
+			return false
+		}
+	}
+	return true
+}
+
 func stop(flush bool) error {
 	b, err := os.ReadFile(paths().PID)
 	if err == nil && pidAlive() {
 		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 		_ = syscall.Kill(pid, syscall.SIGTERM)
-		for i := 0; i < 50 && pidAlive(); i++ {
-			time.Sleep(100 * time.Millisecond)
+		// Report "stopped" only once the process is gone: start() does
+		// nothing while the old daemon is alive, so returning early left
+		// "snake restart" and the restart after an update with no daemon.
+		if !waitGone(stopWait) {
+			fmt.Println("snake daemon did not stop, killing it")
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			if !waitGone(killWait) {
+				return fmt.Errorf("snake daemon (pid %d) is still running", pid)
+			}
 		}
 		fmt.Println("snake daemon stopped")
 	} else {
