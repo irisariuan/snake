@@ -62,7 +62,7 @@ jobs:
           # to detect NFQUEUE; the runner's iptables is nft-based and does
           # not load it (routers use legacy iptables, which does).
           sudo modprobe -a ip_tables nfnetlink_queue xt_NFQUEUE
-          grep NFQUEUE /proc/net/ip_tables_targets
+          sudo grep NFQUEUE /proc/net/ip_tables_targets
       - name: Integration tests (make integration, as root)
         shell: bash
         run: |
