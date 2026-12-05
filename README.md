@@ -1137,11 +1137,19 @@ file. `make arm64`, `make armv7` and `make test` build the UI first. A plain
 `go build` without it still works; the binary then shows a "web UI not built"
 notice instead of the UI.
 
-Releases are built by GitHub Actions: push a tag like `v1.2.3` and
-`.github/workflows/release.yml` builds the web UI, tests, builds `snake-arm64`
-and `snake-armv7`, and publishes them with `SHA256SUMS` as a GitHub release.
-Every push also builds the UI, runs tests and builds (`ci.yml`), and uploads
-the binaries and the static page as artifacts.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): every
+push to `main` is released as the next patch version (`v1.2.3` → `v1.2.4`),
+so merging to `main` ships to routers that auto-update. The workflow builds
+the web UI, tests, builds `snake-arm64` and `snake-armv7`, and publishes them
+with `SHA256SUMS` as a GitHub release. To push to `main` without a release,
+put `[skip release]` in the head commit's message. For another version, push
+a tag like `v1.3.0`, or run the workflow by hand (Actions → Release → Run
+workflow) with a tag.
+
+Every push to any branch and every pull request also runs `ci.yml`: one job
+builds the UI, runs `make test` and builds both binaries, and uploads them and
+the static page as artifacts; another runs `make integration` as root, with
+the OpenVPN client test required to pass.
 
 ```
 make web           # build the web UI (npm ci when web/package-lock.json changed)

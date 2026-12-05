@@ -39,10 +39,21 @@ test: web
 	SNAKE_REQUIRE_UI=1 go test ./...
 
 # Applies real rules and runs a real OpenVPN client in a throwaway network
-# namespace (root, needs ipset + iproute2; openvpn + openssl for the client).
+# namespace (root, needs iptables + ipset + iproute2, conntrack, python3 and
+# dnsmasq; openvpn + openssl for the client). Runs every package that has
+# `//go:build integration` tests, each in its own namespace.
+INTEGRATION_PKGS := $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:build integration' internal)))
+
+# Test binaries are built first, because the namespace has no network to
+# download modules; each runs from its package directory, like `go test`.
 integration:
-	SNAKE_INTEGRATION=1 unshare -n go test -count=1 -tags integration ./internal/engine -run Integration -v
-	SNAKE_INTEGRATION=1 unshare -n go test -count=1 -tags integration ./internal/openvpn -run Integration -v  # needs openvpn, openssl
+	@mkdir -p dist/integration
+	@for p in $(INTEGRATION_PKGS); do \
+		bin=$(CURDIR)/dist/integration/$$(echo $$p | tr / _)test; \
+		echo "== ./$$p"; \
+		go test -c -tags integration -o $$bin ./$$p || exit 1; \
+		(cd $$p && SNAKE_INTEGRATION=1 unshare -n $$bin -test.count=1 -test.run Integration -test.v) || exit 1; \
+	done
 
 # Serves the UI with a fake engine on http://127.0.0.1:18444 (token: testtoken).
 ui-dev: web
