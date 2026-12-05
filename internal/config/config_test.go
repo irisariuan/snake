@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/irisariuan/snake/internal/update"
 	"os"
 	"path/filepath"
 	"slices"
@@ -441,6 +442,29 @@ func TestLegacyRouteConverted(t *testing.T) {
 	}
 	if !c.Policies[0].HasSessions() {
 		t.Error("conditional rules start sessions")
+	}
+}
+
+func TestUpdateNotices(t *testing.T) {
+	c := load(t)
+	c.Settings.UpdateNotices = ""
+	c.Normalize()
+	c.ApplyDefaults()
+	if c.Settings.UpdateNotices != update.DefaultNoticeURL {
+		t.Errorf("default update_notices = %q", c.Settings.UpdateNotices)
+	}
+	for in, want := range map[string]string{" OFF ": "off", " https://ntfy.example/t ": "https://ntfy.example/t"} {
+		c.Settings.UpdateNotices = in
+		c.Normalize()
+		c.ApplyDefaults()
+		if err := c.Validate(); err != nil || c.Settings.UpdateNotices != want {
+			t.Errorf("update_notices %q -> %q, %v; want %q", in, c.Settings.UpdateNotices, err, want)
+		}
+	}
+	c.Settings.UpdateNotices = "ntfy.sh/topic"
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "update_notices") {
+		t.Errorf("bad update_notices accepted: %v", err)
 	}
 }
 
