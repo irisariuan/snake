@@ -30,8 +30,16 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build web UI (Astro + Tailwind → static page)
         run: make web
-      - name: Test (gofmt, JS tests, go vet, Go unit tests)
+      - name: Install Chromium for the UI smoke test
+        run: cd web && npx playwright install --with-deps chromium
+      - name: Test (gofmt, JS tests, go vet, Go unit tests, UI smoke test)
         run: make test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-test-results-${{ github.sha }}
+          path: web/test-results/
+          retention-days: 7
       - name: Build
         run: make arm64 armv7
       - uses: actions/upload-artifact@v4
