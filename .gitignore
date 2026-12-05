@@ -5,3 +5,5 @@ internal/webui/build/site/
 web/node_modules/
 web/.astro/
 .env
+web/test-results/
+web/playwright-report/

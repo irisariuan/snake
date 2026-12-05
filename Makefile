@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/irisariuan/snake/internal/engine.Version=$(VERSION)
 BUILD   := CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "$(LDFLAGS)"
 
-.PHONY: all arm64 armv7 web web-deps test integration ui-dev clean
+.PHONY: all arm64 armv7 web web-deps test ui-test integration ui-dev clean
 
 all: arm64
 
@@ -37,6 +37,13 @@ test: web
 	cd web && npm test
 	go vet ./...
 	SNAKE_REQUIRE_UI=1 go test ./...
+	$(MAKE) ui-test
+
+# Playwright smoke test of every UI screen against the ui-dev fake engine
+# (web/e2e). Needs Chromium: `cd web && npx playwright install chromium`, or
+# PW_CHROMIUM=/path/to/chromium. Reuses a running `make ui-dev` if there is one.
+ui-test: web
+	cd web && npx playwright test
 
 # Applies real rules and runs a real OpenVPN client in a throwaway network
 # namespace (root, needs ipset + iproute2; openvpn + openssl for the client).
