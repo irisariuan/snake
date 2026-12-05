@@ -1424,7 +1424,9 @@ function viewUpdates(bool, txt) {
     el('span', null, 'Latest release'), el('span', null, u.latest ? (u.url ? el('a', { href: u.url, target: '_blank', rel: 'noopener', class: 'tw:text-info' }, u.latest) : u.latest) : '–',
       ' ', u.available ? badge('update available', 'info') : u.latest && u.comparable ? badge('up to date', 'ok') : null),
     el('span', null, 'Checked'), el('span', null, ago(u.checked_at)),
-    el('span', null, 'Previous'), el('span', null, u.previous || 'none kept'));
+    el('span', null, 'Previous'), el('span', null, u.previous || 'none kept'),
+    u.notices ? el('span', null, 'Release notices') : null,
+    u.notices ? el('span', null, u.notices === 'connected' ? badge('listening', 'ok') : u.notices === 'off' ? 'off' : badge('connecting…', 'warn')) : null);
   card.appendChild(kv);
   if (u.error) card.appendChild(el('div', { class: 'small tw:text-warn' }, u.error));
   var busy = !!state.updBusy || u.busy;
@@ -1442,6 +1444,7 @@ function viewUpdates(bool, txt) {
   card.appendChild(viewVersions(u, busy));
   card.appendChild(bool('auto_update', 'Install updates automatically', 'Checked twice a day. The daemon restarts after an update and rolls back by itself if the new version does not start.'));
   card.appendChild(txt('update_repo', 'Release repository (GitHub owner/name)'));
+  card.appendChild(txt('update_notices', 'Release notices (ntfy topic URL)', 'The daemon keeps a connection to this ntfy topic and checks for an update as soon as a release is announced there, instead of at the next twice-daily check. A notice only starts the normal check. Empty = the project\'s topic; "off" = no connection.'));
   return card;
 }
 

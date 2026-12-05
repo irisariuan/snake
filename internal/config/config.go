@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/internal/update"
 )
 
 // Tunnel names supported by Asuswrt-Merlin.
@@ -247,6 +248,11 @@ type Settings struct {
 	STUNTestServers []string `json:"stun_test_servers"`
 	AutoUpdate      bool     `json:"auto_update"` // install new releases automatically
 	UpdateRepo      string   `json:"update_repo"` // GitHub owner/name releases come from
+	// UpdateNotices is the URL of the ntfy topic the daemon subscribes to
+	// for "a release is out" notices, so it checks at once instead of at
+	// the next twice-daily check; "off" = no subscription. A notice only
+	// starts the normal check.
+	UpdateNotices string `json:"update_notices"`
 	// Router-wide DoT / DoH blocking: policy (each policy's toggle), always
 	// (whole LAN) or never (overrides every policy).
 	BlockDoT string `json:"block_dot"`
@@ -601,6 +607,7 @@ func DefaultSettings() Settings {
 		LANInterfaces:     DefaultLANInterfaces,
 		STUNTestServers:   []string{"stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"},
 		UpdateRepo:        "irisariuan/snake",
+		UpdateNotices:     update.DefaultNoticeURL,
 		BlockDoT:          BlockPolicy,
 		BlockDoH:          BlockPolicy,
 		DoHDomains:        append([]string(nil), DefaultDoHDomains...),
@@ -685,6 +692,11 @@ func (c *Config) ApplyDefaults() {
 	}
 	if s.UpdateRepo == "" {
 		s.UpdateRepo = d.UpdateRepo
+	}
+	if s.UpdateNotices = strings.TrimSpace(s.UpdateNotices); s.UpdateNotices == "" {
+		s.UpdateNotices = d.UpdateNotices
+	} else if strings.EqualFold(s.UpdateNotices, update.NoticeOff) {
+		s.UpdateNotices = update.NoticeOff
 	}
 	if s.BlockDoT == "" {
 		s.BlockDoT = d.BlockDoT
@@ -1017,6 +1029,9 @@ func (c *Config) Validate() error {
 	}
 	if u, err := url.Parse(s.SpeedTestURL); s.SpeedTestURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
 		add("speed_test_url %q must be an http(s) URL", s.SpeedTestURL)
+	}
+	if err := update.CheckNoticeURL(s.UpdateNotices); s.UpdateNotices != "" && err != nil {
+		add("update_notices %v", err)
 	}
 	for _, t := range s.ProbeTargets {
 		if _, _, err := net.SplitHostPort(t); err != nil {

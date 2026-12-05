@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,45 +124,113 @@ func remountWebUI() {
 	}
 }
 
-// autoUpdate checks for releases a few minutes after start and then twice
-// a day; with auto_update on it installs them and restarts.
+// A release notice is only a hint from a public topic, so it is rate
+// limited: checks it starts are at least noticeGap apart, and each waits a
+// random noticeJitter first so routers do not all ask GitHub in the same
+// second. If the release is not visible yet, one more check follows after
+// noticeRetry.
+const (
+	noticeGap    = 10 * time.Minute
+	noticeJitter = 30 * time.Second
+	noticeRetry  = 2 * time.Minute
+)
+
+// autoUpdate checks for releases a few minutes after start, then twice a
+// day, and at once when the release workflow announces one on the notice
+// topic (Settings.UpdateNotices); with auto_update on it installs them and
+// restarts. The twice-daily check does not depend on the notices.
 func autoUpdate(ctx context.Context, e *engine.Engine, u *update.Updater) {
+	notice := make(chan struct{}, 1)
+	l := &update.Listener{
+		URL:      func() string { return e.Config().Settings.UpdateNotices },
+		OnNotice: func() { poke(notice) },
+		OnState:  u.SetNotices,
+	}
+	go l.Run(ctx)
+
 	t := time.NewTimer(3 * time.Minute)
 	defer t.Stop()
+	var (
+		lastNotice time.Time
+		retry      <-chan time.Time
+	)
 	for {
+		noticed := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			t.Reset(12 * time.Hour)
+		case <-retry:
+			retry = nil
+		case <-notice:
+			wait := time.Duration(rand.Int63n(int64(noticeJitter)))
+			if d := noticeGap - time.Since(lastNotice); d > wait {
+				wait = d
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			drain(notice) // notices that arrived while waiting are covered
+			lastNotice, noticed = time.Now(), true
+			logx.Infof("update: release notice received, checking")
 		}
-		t.Reset(12 * time.Hour)
-		cctx, cancel := context.WithTimeout(ctx, time.Minute)
-		in, err := u.Check(cctx)
-		cancel()
-		if err != nil {
-			logx.Warnf("update check: %v", err)
-			continue
+		available, done := updateOnce(ctx, e, u)
+		if done {
+			return
 		}
-		if !in.Available {
-			continue
+		if noticed && !available {
+			retry = time.After(noticeRetry)
 		}
-		if !e.Config().Settings.AutoUpdate || !installedSelf() {
-			logx.Infof("update available: %s (running %s)", in.Latest, in.Current)
-			continue
-		}
-		ictx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		v, err := u.Install(ictx)
-		cancel()
-		if err != nil {
-			logx.Errorf("auto-update to %s: %v", in.Latest, err)
-			continue
-		}
-		logx.Infof("auto-update: installed %s (was %s), restarting", v, in.Current)
-		if err := restartVerified(); err != nil {
-			logx.Errorf("auto-update: restart: %v", err)
-		}
-		return
 	}
+}
+
+func poke(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
+func drain(c chan struct{}) {
+	select {
+	case <-c:
+	default:
+	}
+}
+
+// updateOnce runs one update check and, with auto_update on, installs the
+// release it finds. done: the new version is installed and the daemon is
+// restarting.
+func updateOnce(ctx context.Context, e *engine.Engine, u *update.Updater) (available, done bool) {
+	cctx, cancel := context.WithTimeout(ctx, time.Minute)
+	in, err := u.Check(cctx)
+	cancel()
+	if err != nil {
+		logx.Warnf("update check: %v", err)
+		return false, false
+	}
+	if !in.Available {
+		return false, false
+	}
+	if !e.Config().Settings.AutoUpdate || !installedSelf() {
+		logx.Infof("update available: %s (running %s)", in.Latest, in.Current)
+		return true, false
+	}
+	ictx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	v, err := u.Install(ictx)
+	cancel()
+	if err != nil {
+		logx.Errorf("auto-update to %s: %v", in.Latest, err)
+		return true, false
+	}
+	logx.Infof("auto-update: installed %s (was %s), restarting", v, in.Current)
+	if err := restartVerified(); err != nil {
+		logx.Errorf("auto-update: restart: %v", err)
+	}
+	return true, true
 }
 
 // ---------- CLI ----------

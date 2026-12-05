@@ -139,6 +139,10 @@ test('Settings shows health options and the update from the fake releases', asyn
   await expect(body).toContainText('v1.1.0 update available');
   await expect(page.getByRole('button', { name: 'Install v1.1.0' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Roll back to v0.9.0' })).toBeVisible();
+  // The release notice topic starts as the project's ntfy topic.
+  await expect(body).toContainText('Release notices (ntfy topic URL)');
+  const values = await body.locator('input[type=text]').evaluateAll((els) => els.map((e) => e.value));
+  expect(values.some((v) => /^https:\/\/ntfy\.sh\/snake-releases-/.test(v))).toBe(true);
 });
 
 test('Import shows the Domain VPN Routing importer', async ({ page }) => {

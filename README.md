@@ -71,6 +71,16 @@ SSH: `snake update [--check]`, `snake update --list`,
 * The daemon checks for a new release a few minutes after it starts and then
   twice a day. Turn on **Install updates automatically** to install new
   releases without asking.
+* The daemon also learns of a release right away: the release workflow
+  announces it on an [ntfy](https://ntfy.sh) topic, and the daemon keeps one
+  outbound connection to that topic (**Release notices**, shown as
+  *listening* when it is up). A notice only starts the normal check below;
+  nothing in it is used, so a false one costs one extra check (at most one
+  every 10 minutes). If the connection drops the daemon reconnects by itself,
+  and the twice-daily check continues either way. The topic is on the public
+  ntfy.sh service, which sees the router's address like any site it connects
+  to. Set **Release notices** to another ntfy topic URL (for a fork or your
+  own ntfy server), or to `off` for no connection.
 * An update downloads the binary for this router's CPU, verifies it against
   the release's `SHA256SUMS`, and checks that it runs before replacing
   anything. The old binary is kept as `/jffs/addons/snake/snake.prev`.
@@ -1141,7 +1151,10 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`): every
 push to `main` is released as the next patch version (`v1.2.3` → `v1.2.4`),
 so merging to `main` ships to routers that auto-update. The workflow builds
 the web UI, tests, builds `snake-arm64` and `snake-armv7`, and publishes them
-with `SHA256SUMS` as a GitHub release. To push to `main` without a release,
+with `SHA256SUMS` as a GitHub release, then announces the release on the
+ntfy topic routers listen to (see Updates and rollback; the repository
+variable `NTFY_TOPIC_URL` changes where, and the default must match
+`DefaultNoticeURL` in `internal/update/notice.go`). To push to `main` without a release,
 put `[skip release]` in the head commit's message. For another version, push
 a tag like `v1.3.0`, or run the workflow by hand (Actions → Release → Run
 workflow) with a tag.

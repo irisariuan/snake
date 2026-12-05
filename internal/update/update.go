@@ -47,6 +47,9 @@ type Info struct {
 	Error      string    `json:"error,omitempty"`
 	Previous   string    `json:"previous,omitempty"` // version a rollback would restore
 	Busy       bool      `json:"busy"`
+	// Notices is the state of the release notice subscription (off,
+	// connecting, connected); empty when nothing listens (the CLI).
+	Notices string `json:"notices,omitempty"`
 }
 
 type release struct {
@@ -76,6 +79,14 @@ type Updater struct {
 	info Info
 	rel  *release
 	busy bool
+}
+
+// SetNotices records the state of the release notice subscription for
+// Info.
+func (u *Updater) SetNotices(state string) {
+	u.imu.Lock()
+	u.info.Notices = state
+	u.imu.Unlock()
 }
 
 // Asset is the release asset name for this build's CPU.
