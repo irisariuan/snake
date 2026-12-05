@@ -209,17 +209,33 @@ func (m Manager) reconcileRules(v6 bool, want []rule) error {
 	return nil
 }
 
+// guardMetric is the metric of the unreachable default route kept beside a
+// kill-switch table's tunnel route. The kernel removes the tunnel route by
+// itself when the interface goes down or disappears; the guard then blocks
+// the table until the next apply, instead of the traffic falling through
+// to the main table (WAN).
+const guardMetric = "4294967295"
+
 // setDefault points the table's default route at iface, or makes it
 // unreachable (kill) / absent (fall through to main), without a gap.
 func (m Manager) setDefault(v6 bool, table, iface string, kill bool) error {
 	switch {
 	case iface != "":
+		var guardErr error
+		if kill {
+			_, guardErr = m.ip(v6, "route", "replace", "unreachable", "default", "metric", guardMetric, "table", table)
+		} else {
+			_, _ = m.ip(v6, "route", "del", "unreachable", "default", "metric", guardMetric, "table", table)
+		}
 		_, err := m.ip(v6, "route", "replace", "default", "dev", iface, "table", table)
 		if err != nil && strings.Contains(err.Error(), "Cannot find device") {
 			// The tunnel is not up yet (just started) or went away: block
 			// the table until it appears rather than let the traffic fall
 			// through to WAN. Its appearance triggers another apply.
 			_, err = m.ip(v6, "route", "replace", "unreachable", "default", "table", table)
+		}
+		if err == nil {
+			err = guardErr
 		}
 		return err
 	case kill:

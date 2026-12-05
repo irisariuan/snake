@@ -127,6 +127,14 @@ func TestManager(t *testing.T) {
 	if started, _ := m.Sync(want); len(started) != 1 || len(killed) != 1 {
 		t.Fatalf("not restarted with the new password (killed %v)", killed)
 	}
+	// The replacement starts from the files just written: stopping the
+	// old client must not remove them.
+	if _, err := os.Stat(conf); err != nil {
+		t.Fatalf("configuration removed before the restart: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "ovx1.auth")); !strings.Contains(string(b), "new") {
+		t.Fatalf("credentials after the restart: %q", b)
+	}
 	// No longer needed: stopped, files removed.
 	_ = os.WriteFile(filepath.Join(dir, "ovx1.pid"), []byte("4343\n"), 0o644)
 	alive[4343] = true

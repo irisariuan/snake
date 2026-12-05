@@ -62,40 +62,58 @@ func (e *Engine) Run(ctx context.Context) error {
 	defer asnT.Stop()
 	defer saveT.Stop()
 
-	e.checkHealth(true)
-	for {
-		select {
-		case <-ctx.Done():
-			e.saveSets()
-			e.stopSNI()
-			e.rtc.Stop()
-			e.dns.Stop()
-			e.fwd.Stop()
-			logx.Infof("daemon stopped")
-			return nil
-		case <-healthT.C:
-			e.checkHealth(false)
-		case <-e.kick:
-			e.checkHealth(true)
-		case <-hookT.C:
-			e.mu.Lock()
-			hooks := e.plan.Hooks
-			e.mu.Unlock()
-			if len(hooks) > 0 && !(netfilter.Applier{R: e.R}).HooksPresent(hooks) {
-				logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
-				_ = e.Apply("firewall restart detected")
-			}
-		case <-asnT.C:
-			go e.refreshASNs(false)
-		case <-saveT.C:
-			e.saveSets()
-		case <-sessT.C:
-			if !e.Disabled() {
-				e.refreshSessionsNow()
+	// The periodic work runs beside the wait for shutdown: a health check
+	// of a tunnel that is up but passes no traffic takes many seconds, and
+	// a stop that waited for it outlasted "snake restart" and the restart
+	// check after an update.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.checkHealth(true)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-healthT.C:
+				e.checkHealth(false)
+			case <-e.kick:
+				e.checkHealth(true)
+			case <-hookT.C:
+				e.mu.Lock()
+				hooks := e.plan.Hooks
+				e.mu.Unlock()
+				if len(hooks) > 0 && !(netfilter.Applier{R: e.R}).HooksPresent(hooks) {
+					logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
+					_ = e.Apply("firewall restart detected")
+				}
+			case <-asnT.C:
+				go e.refreshASNs(false)
+			case <-saveT.C:
+				e.saveSets()
+			case <-sessT.C:
+				if !e.Disabled() {
+					e.refreshSessionsNow()
+				}
 			}
 		}
+	}()
+	<-ctx.Done()
+	select {
+	case <-done:
+	case <-time.After(shutdownGrace):
+		logx.Warnf("stopping while a health check or apply is still running")
 	}
+	e.saveSets()
+	e.stopSNI()
+	e.rtc.Stop()
+	e.dns.Stop()
+	e.fwd.Stop()
+	logx.Infof("daemon stopped")
+	return nil
 }
+
+// shutdownGrace is how long a stop waits for the periodic work in flight.
+var shutdownGrace = 2 * time.Second
 
 // checkHealth probes all used tunnels in parallel, runs failover and applies
 // when needed.
@@ -542,7 +560,12 @@ func (e *Engine) FlushLearned(id int) {
 	e.clearSessions(id)
 	for _, k := range []string{netfilter.KindDomain, netfilter.KindDrop, netfilter.KindSession} {
 		for _, v6 := range []bool{false, true} {
-			_ = ips.Flush(netfilter.SetName(id, k, v6))
+			set := netfilter.SetName(id, k, v6)
+			_ = ips.Flush(set)
+			// The inspector skips answers it added recently: without
+			// this the flushed addresses stayed out of the set until
+			// its cache expired.
+			e.dns.Forget(set, nil)
 		}
 	}
 	e.event("", "flush", "flushed learned addresses of policy %d", id)

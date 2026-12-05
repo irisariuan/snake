@@ -418,6 +418,11 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 	if e.DryRun || e.Disabled() {
 		return nil
 	}
+	// One writer at a time, from reading the sessions to loading the
+	// chains: two concurrent writers could load the older reading last
+	// and drop a session added in between.
+	e.sessWriteMu.Lock()
+	defer e.sessWriteMu.Unlock()
 	s := &e.sess
 	s.mu.Lock()
 	active := s.active

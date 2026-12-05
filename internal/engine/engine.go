@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -113,7 +114,7 @@ type Engine struct {
 	mon         *health.Monitor
 	rtc         *webrtc.Tracker
 	nl          *netfilter.NL
-	compiled    map[int]*match.Set // domain rules of compiledFor, by policy id
+	compiled    map[int]compiledRules // domain rules of compiledFor, by policy id
 	compiledFor *config.Config
 	learn       *learn.Store
 	learnMu     sync.Mutex   // serialises learning-set syncs
@@ -125,6 +126,7 @@ type Engine struct {
 	wg          *wireguard.Manager // snake's own WireGuard tunnels (wgx1...)
 	ovpn        *openvpn.Manager   // snake's own OpenVPN clients (ovx1...)
 	sess        sessionStore       // device sessions (session: rules, WebRTC peers)
+	sessWriteMu sync.Mutex         // serialises writeSessionChains
 	cond        condStore          // addresses of route: rules' if: atoms
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
@@ -1340,20 +1342,41 @@ func (e *Engine) runtime() *config.Config {
 	return e.rt
 }
 
-// domainSet returns a policy's compiled domain rules, compiled once per
-// configuration.
+// domainSet returns a policy's compiled domain rules. They are cached by
+// policy id together with the rules they were compiled from: a caller may
+// still hold a policy of the previous configuration (an apply that was
+// running when the configuration changed), and its rules must not be
+// handed to callers with the new one.
 func (e *Engine) domainSet(p config.Policy) *match.Set {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if s, ok := e.compiled[p.ID]; ok && e.compiledFor == e.rt {
-		return s
+	if c, ok := e.compiled[p.ID]; ok && sameRules(c.domains, p.Domains) {
+		return c.set
 	}
-	if e.compiledFor != e.rt {
-		e.compiled, e.compiledFor = map[int]*match.Set{}, e.rt
+	if e.compiled == nil || e.compiledFor != e.rt {
+		e.compiled, e.compiledFor = map[int]compiledRules{}, e.rt
 	}
 	s := p.DomainRules()
-	e.compiled[p.ID] = s
+	e.compiled[p.ID] = compiledRules{domains: p.Domains, set: s}
 	return s
+}
+
+// compiledRules is a policy's compiled domain rules and their source.
+type compiledRules struct {
+	domains []string
+	set     *match.Set
+}
+
+// sameRules reports whether two rule lists are equal; lists sharing their
+// storage (copies of one policy) are equal without comparing the rules.
+func sameRules(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 || &a[0] == &b[0] {
+		return true
+	}
+	return slices.Equal(a, b)
 }
 
 // UpdateConfig applies fn to a copy of the configuration, then validates,
