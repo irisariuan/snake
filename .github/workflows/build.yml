@@ -24,6 +24,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build web UI (Astro + Tailwind → static page)
         run: make web
+      - name: Install Chromium for the UI smoke test
+        run: cd web && npx playwright install --with-deps chromium
       - run: make test
       - name: Integration test (real iptables/ipset in a netns)
         run: |

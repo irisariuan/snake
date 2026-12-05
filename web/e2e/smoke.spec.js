@@ -1,0 +1,149 @@
+// Smoke test: every main screen of the UI renders against the fake engine
+// (internal/api/ui_harness_test.go), with no script errors and no failed
+// API calls. It checks that screens come up with the harness's data, not
+// the details of each control.
+import { test, expect } from '@playwright/test';
+
+const TOKEN = 'testtoken';
+
+// Collects page errors, console errors and failed /api/ calls for one test.
+function watch(page) {
+  const problems = [];
+  page.on('pageerror', (e) => problems.push('page error: ' + e.message));
+  page.on('console', (m) => {
+    // The daemon answers /favicon.ico with 401 (no token); browsers ask anyway.
+    if (m.type() !== 'error' || /\/favicon\.ico$/.test(m.location().url)) return;
+    problems.push('console error: ' + m.text() + ' at ' + m.location().url);
+  });
+  page.on('response', (r) => {
+    if (new URL(r.url()).pathname.startsWith('/api/') && r.status() >= 400) problems.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`);
+  });
+  page.on('requestfailed', (r) => problems.push('request failed: ' + r.url() + ' ' + (r.failure() || {}).errorText));
+  // A prompt() or confirm() would mean the token was refused or a click
+  // asked for something destructive; fail instead of hanging.
+  page.on('dialog', (d) => { problems.push(`unexpected ${d.type()}: ${d.message()}`); d.dismiss(); });
+  return problems;
+}
+
+async function open(page) {
+  await page.goto('/#token=' + TOKEN);
+  await expect(page.locator('#snake .tabs')).toBeVisible();
+  await expect(page.locator('#snake')).not.toContainText('Loading...');
+}
+
+function tab(page, name) {
+  return page.locator('#snake .tabs .tab', { hasText: name });
+}
+
+async function go(page, name) {
+  await tab(page, name).click();
+  await expect(tab(page, name)).toHaveClass(/\bon\b/);
+}
+
+let problems;
+test.beforeEach(({ page }) => { problems = watch(page); });
+test.afterEach(() => { expect(problems, problems.join('\n')).toEqual([]); });
+
+test('loads with the token from the URL and hides it', async ({ page }) => {
+  await open(page);
+  await expect(page).toHaveURL(/\/$/);
+  expect(await page.evaluate(() => localStorage.getItem('snake_token'))).toBe(TOKEN);
+  await expect(page.locator('#snake h2')).toContainText('snake: split tunnelling');
+  await expect(page.getByRole('button', { name: 'Emergency disable' })).toBeVisible();
+  await expect(page.locator('#snake .tabs .tab')).toHaveText([
+    'Status', 'Policies', 'Tunnels', 'Rule lists', 'Devices & groups', 'Learnings', 'Diagnostics', 'Settings', 'Import',
+  ]);
+});
+
+test('Status shows tunnel health, policies and events', async ({ page }) => {
+  await open(page);
+  await expect(tab(page, 'Status')).toHaveClass(/\bon\b/);
+  const body = page.locator('#snake');
+  await expect(body).toContainText('WAN 198.51.100.20');
+  await expect(body).toContainText('wgc1');
+  await expect(body).toContainText('203.0.113.9');
+  await expect(body).toContainText('ovx1 (Paris)');
+  await expect(body).toContainText('interface down');
+  await expect(body).toContainText('Netflix US');
+  for (const h of ['Tunnels', 'Policies', 'Events']) await expect(body.locator('h3', { hasText: h })).toBeVisible();
+  for (const b of ['Re-check tunnels', 'Re-check speed', 'Re-apply rules']) await expect(page.getByRole('button', { name: b })).toBeVisible();
+});
+
+test('Policies lists policies and opens the editor', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const body = page.locator('#snake');
+  for (const p of ['Netflix US', 'Disney UK TV', 'Console']) await expect(body).toContainText(p);
+  await expect(page.getByRole('button', { name: '+ New policy' })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  await expect(body).toContainText('Tunnels (failover order)');
+  await expect(body).toContainText('Kill switch');
+  await expect(body).toContainText('wgx1 (Tokyo)');
+  // Opening the editor changes nothing until a field is edited.
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+});
+
+test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const body = page.locator('#snake');
+  await expect(body).toContainText('Router VPN clients');
+  await expect(body).toContainText('Saved tunnels');
+  await expect(body).toContainText('WireGuard (1 of 20)');
+  await expect(body).toContainText('OpenVPN (1 of 20)');
+  // Names are in text inputs (set as .value, so not matchable by attribute).
+  const names = await body.locator('input[type="text"]').evaluateAll((els) => els.map((e) => e.value));
+  expect(names).toEqual(expect.arrayContaining(['Tokyo', 'Paris']));
+});
+
+test('Rule lists shows the empty state', async ({ page }) => {
+  await open(page);
+  await go(page, 'Rule lists');
+  await expect(page.locator('#snake')).toContainText('No rule lists yet.');
+  await expect(page.getByRole('button', { name: '+ New list' })).toBeVisible();
+});
+
+test('Devices & groups shows groups and LAN clients', async ({ page }) => {
+  await open(page);
+  await go(page, 'Devices & groups');
+  const body = page.locator('#snake');
+  await expect(body).toContainText('Groups');
+  await expect(body).toContainText('LAN clients');
+  for (const d of ['Living-room TV', 'Pixel 8', 'iPad (kids)', 'Phone abroad']) await expect(body).toContainText(d);
+});
+
+test('Learnings loads the learned server groups', async ({ page }) => {
+  await open(page);
+  await go(page, 'Learnings');
+  const body = page.locator('#snake');
+  await expect(body).toContainText('STUN/TURN server groups');
+  await expect(body).toContainText('Google STUN (shared)');
+  await expect(body).toContainText('Old relay (disabled)');
+});
+
+test('Diagnostics offers domain and DNS tests', async ({ page }) => {
+  await open(page);
+  await go(page, 'Diagnostics');
+  const body = page.locator('#snake');
+  await expect(body).toContainText('Test a domain');
+  await expect(body).toContainText('DNS lookup');
+  await expect(body).toContainText('Generated firewall rules');
+  await expect(body).toContainText('Tunnel wgc1 (US)');
+});
+
+test('Settings shows health options and the update from the fake releases', async ({ page }) => {
+  await open(page);
+  await go(page, 'Settings');
+  const body = page.locator('#snake');
+  await expect(body).toContainText('Health & failover');
+  await expect(body).toContainText('v1.1.0 update available');
+  await expect(page.getByRole('button', { name: 'Install v1.1.0' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Roll back to v0.9.0' })).toBeVisible();
+});
+
+test('Import shows the Domain VPN Routing importer', async ({ page }) => {
+  await open(page);
+  await go(page, 'Import');
+  await expect(page.locator('#snake')).toContainText('Import from Domain VPN Routing');
+  await expect(page.getByRole('button', { name: 'Preview' })).toBeVisible();
+});
