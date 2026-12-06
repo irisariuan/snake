@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -228,5 +229,38 @@ func TestIPv6Probe(t *testing.T) {
 	}
 	if (Status{}).IPv6Usable() {
 		t.Fatal("IPv6 usable without an address")
+	}
+}
+
+// The IPv6 probe needs a completed TLS handshake: a target that accepts
+// the connection and then says nothing (a path that only passes small
+// packets looks like this) fails; the next target is tried.
+func TestTLSProbe(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	good := srv.Listener.Addr().String()
+	d := &net.Dialer{Timeout: time.Second}
+	if err := tlsProbe(d, "tcp4", []string{silent.Addr().String()}, 300*time.Millisecond); err == nil || !strings.Contains(err.Error(), "TLS handshake") {
+		t.Fatalf("silent target: %v", err)
+	}
+	if err := tlsProbe(d, "tcp4", []string{silent.Addr().String(), good}, 300*time.Millisecond); err != nil {
+		t.Fatalf("second target answers: %v", err)
+	}
+	if err := tlsProbe(d, "tcp4", []string{"127.0.0.1:1"}, 300*time.Millisecond); err == nil {
+		t.Fatal("closed port passed")
 	}
 }

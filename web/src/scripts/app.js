@@ -386,7 +386,7 @@ function viewStatus(b) {
         t.rtt_ms ? [el('span', null, 'Latency'), el('span', null, t.rtt_ms.toFixed(0) + ' ms avg' + (t.loss >= 0.005 ? ', ' + (t.loss * 100).toFixed(0) + '% loss' : ''))] : null,
         t.throughput_mbps || t.speed_error || t.speed_testing ? [el('span', null, 'Speed'), el('span', null, t.throughput_mbps ? t.throughput_mbps.toFixed(1) + ' Mbit/s (' + ago(t.speed_checked) + ')' : '', t.speed_testing ? el('span', { class: 'muted' }, (t.throughput_mbps ? ' · ' : '') + 'testing…') : null, t.speed_error ? el('div', { class: 'small tw:text-warn' }, t.speed_error) : null)] : null,
         isWG(k) ? [el('span', null, 'Handshake'), el('span', null, ago(t.handshake))] : k.indexOf('ovpnc') === 0 ? [el('span', null, 'State'), el('span', null, t.client_state === '2' ? 'connected' : (t.client_state || '?'))] : null,
-        el('span', null, 'IPv6'), el('span', null, t.has_ipv6 ? (t.ipv6_broken ? 'has an address, but nothing answers over IPv6: not used' : 'yes') : 'no'),
+        el('span', null, 'IPv6'), el('span', null, t.has_ipv6 ? (t.ipv6_broken ? 'has an address, but IPv6 does not work through it: not used' + (t.ipv6_error ? ' (' + t.ipv6_error + ')' : '') : 'yes') : 'no'),
         el('span', null, 'Geo'), el('span', null, t.geo_error ? t.geo_error : ago(t.geo_checked))));
   })));
 
