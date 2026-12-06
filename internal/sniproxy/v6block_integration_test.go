@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,11 +44,16 @@ func TestIntegrationV6BlockFallback(t *testing.T) {
 	pl, _ := net.Listen("tcp", ":0")
 	port := pl.Addr().(*net.TCPAddr).Port
 	pl.Close()
-	sh(`ip link set lo up; sysctl -qw net.ipv4.ip_forward=1
+	// The resolver and the server exist in the policy's table only, so
+	// their replies fail the reverse path check (on a router they are
+	// internet addresses, which the main table knows): switched off here.
+	allRP := strings.TrimSpace(sh("sysctl -n net.ipv4.conf.all.rp_filter"))
+	defer exec.Command("sysctl", "-qw", "net.ipv4.conf.all.rp_filter="+allRP).Run()
+	sh(`ip link set lo up; sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0
 ip link add rc0 type veth peer name c0 netns snkc
 ip link add rs0 type veth peer name s0 netns snks
 ip addr add 10.1.0.1/24 dev rc0; ip link set rc0 up
-ip addr add 10.2.0.1/24 dev rs0; ip link set rs0 up
+ip addr add 10.2.0.1/24 dev rs0; ip link set rs0 up; sysctl -qw net.ipv4.conf.rs0.rp_filter=0
 ip -n snkc addr add 10.1.0.2/24 dev c0; ip -n snkc link set c0 up; ip -n snkc link set lo up; ip -n snkc route add default via 10.1.0.1
 ip -n snks addr add 10.2.0.2/24 dev s0; ip -n snks link set s0 up; ip -n snks link set lo up
 ip -n snks addr add 10.9.0.53/32 dev lo; ip -n snks addr add 10.9.0.80/32 dev lo
