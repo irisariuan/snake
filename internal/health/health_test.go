@@ -199,3 +199,34 @@ func TestRecheckHandshake(t *testing.T) {
 		}
 	}
 }
+
+// A tunnel with an IPv6 address whose IPv6 never answered is not used for
+// IPv6 from the first failed probe; one that worked gets as many failures
+// as IPv4 does, and a success makes it usable again.
+func TestIPv6Probe(t *testing.T) {
+	fail := errors.New("i/o timeout")
+	st := Status{HasIPv6: true}
+	if !st.IPv6Usable() {
+		t.Fatal("unprobed IPv6 not usable")
+	}
+	st.observe6(fail, 3)
+	if st.IPv6Usable() || st.IPv6Error == "" {
+		t.Fatalf("dead IPv6 still used: %+v", st)
+	}
+	st.observe6(nil, 3)
+	if !st.IPv6Usable() || st.IPv6Error != "" || st.IPv6Fails != 0 {
+		t.Fatalf("working IPv6 not used: %+v", st)
+	}
+	st.observe6(fail, 3)
+	st.observe6(fail, 3)
+	if !st.IPv6Usable() {
+		t.Fatalf("IPv6 given up on after two failures: %+v", st)
+	}
+	st.observe6(fail, 3)
+	if st.IPv6Usable() {
+		t.Fatalf("IPv6 still used after three failures: %+v", st)
+	}
+	if (Status{}).IPv6Usable() {
+		t.Fatal("IPv6 usable without an address")
+	}
+}

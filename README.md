@@ -429,7 +429,7 @@ snake rules export --policy "Netflix US" --expand
 | Block DoT | Rejects port 853 (DoT/DoQ), so Android "Private DNS" falls back to normal DNS. |
 | Block QUIC | Rejects UDP 443 (optional). |
 | Route HTTPS by server name | HTTPS connections no set matched go through snake's transparent SNI proxy, which routes them by the name in the TLS ClientHello. Lets devices keep DoH/DoT. See below. |
-| IPv6 | *tunnel*: route IPv6 through the tunnel if it has IPv6, else reject IPv6 policy traffic so clients fall back to IPv4. *block*: always reject. *off*: untouched. |
+| IPv6 | *tunnel*: route IPv6 through the tunnel if it has IPv6, else reject IPv6 policy traffic so clients fall back to IPv4. A tunnel "has IPv6" when its interface has an IPv6 address **and** IPv6 answers through it: the health check also probes over IPv6, so an IPv6 address or `::/0` in the config of a provider that carries IPv4 only is detected (Status shows *IPv6 not working*) and treated as no IPv6. *block*: always reject. *off*: untouched. |
 | WebRTC | See below. |
 
 **Settings → DNS** can override *Block DoT* and *Block DoH* router-wide, each
@@ -613,6 +613,11 @@ What it costs and where it stops:
   anything else Relay (`refuse_ech` is kept in step for older versions).
 * **Only TLS on port 443.** Other ports, plain HTTP, and non-TLS protocols
   on 443 (sent via WAN after 5 seconds of silence) are not routed by name.
+* **IPv6 through an IPv4-only tunnel.** A device connecting over IPv6 has
+  its connection to the proxy open before the proxy knows where it belongs,
+  so it can no longer fall back to IPv4 by itself. When the policy's tunnel
+  cannot carry IPv6 (or its IPv6 turns out not to answer), the proxy resolves
+  the server name through the policy's DNS and connects over IPv4 instead.
 * **IPv6** HTTPS over TCP is sniffed only when `ip6tables` has NAT.
   Without it, IPv6 HTTPS of devices using encrypted DNS bypasses the domain
   rules (the leak audit says so); IPv6 QUIC is still read.

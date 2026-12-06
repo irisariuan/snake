@@ -476,7 +476,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 			} else {
 				st.IPv6Mode = netfilter.V6Off
 			}
-		case snap[st.ActiveTunnel].HasIPv6 && caps.IPv6NAT:
+		case snap[st.ActiveTunnel].IPv6Usable() && caps.IPv6NAT:
 			st.IPv6Mode = netfilter.V6Route
 		default:
 			st.IPv6Mode = netfilter.V6Block
