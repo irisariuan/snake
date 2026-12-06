@@ -106,3 +106,39 @@ func TestSNIProxyLifecycle(t *testing.T) {
 		t.Fatalf("redirect not flushed: running=%v", e.sni.Running())
 	}
 }
+
+func TestSNIPoliciesIPv6Modes(t *testing.T) {
+	dir := t.TempDir()
+	c := config.Default()
+	c.Settings.PreResolve = false
+	c.Policies = []config.Policy{
+		{Name: "block", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a.com"},
+			Leak: config.Leak{IPv6: config.IPv6Tunnel, WebRTC: "off", SniffSNI: true, DNSServer: "9.9.9.9"}},
+		{Name: "off", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"b.com"},
+			Leak: config.Leak{IPv6: config.IPv6Off, WebRTC: "off", SniffSNI: true}},
+	}
+	c.Normalize()
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	e := New(DefaultPaths(dir), &system.Recorder{})
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	caps := Caps{IPv6: true, IPv6NAT: true}
+	e.mu.Lock()
+	e.caps = caps
+	e.active[1] = "wgc1" // IPv4-only tunnel -> V6Block
+	e.active[2] = "wgc1" // Leak.IPv6 == "off" -> V6Off
+	e.mu.Unlock()
+	pols := e.sniPolicies(e.runtime(), e.states(e.runtime(), caps), caps)
+	if len(pols) != 2 {
+		t.Fatalf("got %d policies", len(pols))
+	}
+	if !pols[0].V6Block || pols[0].V6Off || pols[0].DNSServer != "9.9.9.9" || pols[0].Set6 == "" {
+		t.Fatalf("V6Block policy: %+v", pols[0])
+	}
+	if !pols[1].V6Off || pols[1].V6Block || pols[1].Set6 != "" {
+		t.Fatalf("V6Off policy: %+v", pols[1])
+	}
+}

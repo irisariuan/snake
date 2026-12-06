@@ -54,13 +54,15 @@ func neededTunnels(c *config.Config) ([]wireguard.Tunnel, []openvpn.Tunnel) {
 func (e *Engine) syncSnakeTunnels(c *config.Config) []string {
 	var errs []string
 	wgs, ovs := neededTunnels(c)
-	if err := e.wg.Sync(wgs); err != nil {
+	wgChanged, err := e.wg.SyncChanged(wgs)
+	if err != nil {
 		errs = append(errs, err.Error())
 	}
 	started, err := e.ovpn.Sync(ovs)
 	if err != nil {
 		errs = append(errs, err.Error())
 	}
+	e.noteWireGuard(wgChanged)
 	e.noteStarted(started)
 	return errs
 }
@@ -74,6 +76,20 @@ func (e *Engine) reresolveStale(c *config.Config, snap map[string]health.Status)
 		if st, ok := snap[t.Name]; ok && st.Exists && st.Reason == health.ReasonStaleHandshake {
 			e.wg.Reresolve(t)
 		}
+	}
+}
+
+// noteWireGuard schedules a quick health check after new or reconfigured
+// WireGuard tunnels have had a moment to complete their first handshake.
+func (e *Engine) noteWireGuard(changed []string) {
+	for _, n := range changed {
+		e.event("", "tunnel", "configured WireGuard tunnel %s", n)
+	}
+	if len(changed) > 0 && e.isDaemon() {
+		go func() {
+			time.Sleep(2 * time.Second)
+			e.Kick()
+		}()
 	}
 }
 

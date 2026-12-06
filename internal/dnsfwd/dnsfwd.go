@@ -549,3 +549,13 @@ func (m *Manager) Endpoints() map[int]string {
 	}
 	return out
 }
+
+// Endpoint returns the host:port of policy id's running forwarder, or "".
+func (m *Manager) Endpoint(id int) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.srvs[id]; ok {
+		return s.udp.LocalAddr().String()
+	}
+	return ""
+}

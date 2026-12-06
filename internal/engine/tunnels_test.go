@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -84,5 +85,24 @@ func TestApplyRunsNeededTunnelsOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ovpn", "ovx1.auth")); !os.IsNotExist(err) {
 		t.Fatal("credentials of a stopped client left behind")
+	}
+
+	// Switching the policy from wgx1 to a second WireGuard server wgx2
+	// drops wgx1 from active before Apply removes wgx1, so routing never
+	// points at the deleted wgx1 interface.
+	e.mon.Set(health.Status{Tunnel: "wgx1", Exists: true, Up: true, LinkOK: true, ProbeOK: true, Healthy: true})
+	e.Decide()
+	rec.Commands = nil
+	c3 := e.Config()
+	c3.Policies[0].Tunnels = []string{"wgx2"}
+	if err := e.SetConfig(c3); err != nil {
+		t.Fatalf("switch to wgx2: %v", err)
+	}
+	out3 := rec.Joined()
+	if strings.Contains(out3, "default dev wgx1 table 1001") {
+		t.Fatalf("kept routing policy table through removed wgx1:\n%s", out3)
+	}
+	if !strings.Contains(out3, "ip link add dev wgx2 type wireguard") {
+		t.Fatalf("wgx2 not created:\n%s", out3)
 	}
 }

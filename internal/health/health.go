@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -201,24 +200,6 @@ func (m *Monitor) wgHandshake(iface string) time.Time {
 		return time.Time{}
 	}
 	return time.Unix(latest, 0)
-}
-
-// markedDialer returns a dialer whose sockets carry the tunnel probe mark, so
-// they are routed through the tunnel's probe table (never WAN).
-func markedDialer(mark uint32, timeout time.Duration) *net.Dialer {
-	return &net.Dialer{
-		Timeout: timeout,
-		Control: func(network, address string, c syscall.RawConn) error {
-			var serr error
-			err := c.Control(func(fd uintptr) {
-				serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, int(mark))
-			})
-			if err != nil {
-				return err
-			}
-			return serr
-		},
-	}
 }
 
 // probe is Probe (replaced in tests).
@@ -468,9 +449,11 @@ func (m *Monitor) Check(s config.Settings, tunnel string, geoDue, speed bool) St
 		if !st.ProbeOK {
 			st.Reason = fmt.Sprintf("probe failed %d times", st.ProbeFails)
 		}
-		// Geo check: periodic, and whenever a tunnel just became healthy
-		// (a reconnect may land on a different server/country).
-		if st.ProbeOK && (geoDue || !st.geoWasHealthy || time.Since(st.GeoChecked) > time.Duration(s.GeoInterval)*time.Second) {
+		// Geo check: periodic, whenever a tunnel just became healthy (a
+		// reconnect may land on a different server/country), and after a
+		// minute if an earlier lookup failed before the exit was known.
+		geoRetry := st.Country == "" && st.GeoError != "" && time.Since(st.GeoChecked) > time.Minute
+		if st.ProbeOK && (geoDue || !st.geoWasHealthy || geoRetry || time.Since(st.GeoChecked) > time.Duration(s.GeoInterval)*time.Second) {
 			ip, cc, err := Geo(s.ProbeMark(tunnel), s)
 			st.GeoChecked = time.Now()
 			if err != nil {

@@ -482,13 +482,23 @@ func TestQUICQueueDropAndECH(t *testing.T) {
 		}
 	})
 	t.Run("ipv6 off", func(t *testing.T) {
-		// Set6 "": the policy leaves IPv6 alone, so nothing is learned or marked.
-		p, q, _ := quicProxy(quicPolicy())
+		// Set6 "" / V6Off: the policy leaves IPv6 alone (including ech: route),
+		// so nothing is learned or marked.
+		pol := quicPolicy()
+		pol.V6Off = true
+		pol.ECH = ECHRoute
+		p, q, _ := quicProxy(pol)
 		r := &recVerdicts{}
 		d := sealInitial(t, quicV1, 1, []byte{7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt("example.tv")))))
 		p.quicPacket(q, r, 6, 0, udp6("2001:db8::20", 50020, "2001:db8:1::80", d))
 		if v := r.wait(t, 1)[0]; v.kind != "accept" {
 			t.Errorf("%+v", v)
+		}
+		r2 := &recVerdicts{}
+		d2 := sealInitial(t, quicV1, 1, []byte{8}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt("cloudflare-ech.com"), ech))))
+		p.quicPacket(q, r2, 7, 0, udp6("2001:db8::20", 50021, "2001:db8:1::81", d2))
+		if v := r2.wait(t, 1)[0]; v.kind != "accept" {
+			t.Errorf("ech route with V6Off marked IPv6: %+v", v)
 		}
 	})
 }

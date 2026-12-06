@@ -243,14 +243,27 @@ func (e *Engine) SetConfig(c *config.Config) error {
 			return err
 		}
 	}
+	var dropped []int
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()
 	e.rtc.MarkMask = c.Settings.MarkMask
 	e.rtc.ConnMask = c.Settings.ConnMarkMask
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
+	for _, p := range e.rt.Policies {
+		if e.active[p.ID] != "" && e.activeTunnel(p) == "" {
+			delete(e.active, p.ID)
+			dropped = append(dropped, p.ID)
+		}
+	}
 	e.mu.Unlock()
 	e.event("", "config", "configuration saved")
 	err := e.Apply("config change")
+	for _, id := range dropped {
+		e.flushConntrack(id)
+	}
+	if e.isDaemon() {
+		e.Kick()
+	}
 	go e.refreshASNs(false)
 	go e.PreResolve()
 	return err
@@ -547,7 +560,6 @@ func (e *Engine) Apply(reason string) error {
 		return fmt.Errorf("no configuration loaded")
 	}
 	s := cfg.Settings
-	states := e.states(cfg, caps)
 	ips := e.ipset()
 	nf := netfilter.Applier{R: e.R}
 	rt := routing.Manager{R: e.R}
@@ -556,7 +568,13 @@ func (e *Engine) Apply(reason string) error {
 	// 0. snake's own tunnels that policies use: the routes below point at them.
 	if !e.DryRun {
 		errs = append(errs, e.syncSnakeTunnels(cfg)...)
+		for _, t := range usedTunnels(cfg) {
+			if _, ok := e.mon.Get(t); !ok {
+				e.mon.Seed(s, t)
+			}
+		}
 	}
+	states := e.states(cfg, caps)
 
 	// 1. ipsets
 	specs := setSpecs(cfg, states, caps.IPv6)
@@ -882,7 +900,18 @@ func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState,
 			continue
 		}
 		sp := sniproxy.Policy{ID: p.ID, Name: p.Name, Set: e.domainSet(p), Mark: s.PolicyMark(p.ID),
-			Set4: netfilter.SetName(p.ID, netfilter.KindDomain, false), ECH: p.Leak.ECH}
+			Set4: netfilter.SetName(p.ID, netfilter.KindDomain, false), ECH: p.Leak.ECH,
+			DNSServer: p.Leak.DNSServer}
+		switch st.IPv6Mode {
+		case netfilter.V6Block:
+			sp.V6Block = true
+		case netfilter.V6Off:
+			sp.V6Off = true
+		}
+		if p.Leak.Encrypted() {
+			id := p.ID
+			sp.DNSForwarder = func() string { return e.fwd.Endpoint(id) }
+		}
 		if caps.IPv6 && st.IPv6Mode != netfilter.V6Off {
 			sp.Set6 = netfilter.SetName(p.ID, netfilter.KindDomain, true)
 		}

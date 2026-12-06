@@ -337,11 +337,11 @@ func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) 
 			done.verdict = verdictDrop
 		}
 	case d.routed:
+		if dst.Addr().Is6() && (d.pol.V6Off || (d.pol.Set6 == "" && !d.pol.V6Block)) {
+			break // the policy leaves IPv6 alone
+		}
 		if p.commit(client, dst.Addr(), hello, d, true) {
 			break // the policy's rules route it now
-		}
-		if dst.Addr().Is6() && d.pol.Set6 == "" && !d.echAll {
-			break // the policy leaves IPv6 alone
 		}
 		done.mark = d.pol.Mark
 	}

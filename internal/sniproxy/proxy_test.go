@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/irisariuan/snake/internal/match"
 )
 
@@ -656,5 +658,174 @@ func TestProxySessionRule(t *testing.T) {
 	}
 	if l := h.sets.get("SNK_1_d4"); len(l) != 0 {
 		t.Fatalf("session destination learned into the set: %v", l)
+	}
+}
+
+// An IPv6 connection redirected to the proxy whose policy blocks IPv6 (e.g.
+// an IPv4-only WireGuard tunnel) cannot dial the IPv6 destination (its policy
+// table is unreachable) and must not reset after SYN-ACK (which breaks Happy
+// Eyeballs with PR_CONNECT_RESET_ERROR). Instead, the server name is resolved
+// to IPv4 and dialled over IPv4 with the policy's mark.
+func TestProxyIPv6V6BlockDialsIPv4(t *testing.T) {
+	pol := netflix()
+	pol.V6Block = true
+	pol.Set6 = "SNK_1_d6"
+	pol.ECH = ECHRoute
+
+	var dialled []string
+	var mu sync.Mutex
+	var upPort uint16
+	h := newHarness(t, []Policy{pol}, func(h *harness) {
+		upAddr := h.up.Addr().(*net.TCPAddr).AddrPort()
+		upPort = upAddr.Port()
+		v6Dst := netip.AddrPortFrom(netip.MustParseAddr("2606:4700::6810:1"), upPort)
+		h.p.origDst = func(*net.TCPConn) (netip.AddrPort, error) { return v6Dst, nil }
+		h.p.lookupV4 = func(_ context.Context, _ Policy, name string) ([]netip.Addr, error) {
+			if name == "multi.netflix.com" {
+				return []netip.Addr{netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("203.0.113.7")}, nil
+			}
+			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		}
+		h.p.dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
+			mu.Lock()
+			dialled = append(dialled, addr)
+			mu.Unlock()
+			h.marks <- mark
+			if strings.HasPrefix(addr, "[") && mark != 0 {
+				return nil, errors.New("network is unreachable")
+			}
+			if strings.HasPrefix(addr, "198.51.100.1:") {
+				return nil, errors.New("connection timeout")
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", upAddr.String())
+		}
+	})
+
+	// Plain SNI over IPv6: dials resolved IPv4 with policy mark, learns IPv6
+	// (so future connections reject on SYN) and IPv4 (so IPv4 takes kernel path).
+	hello := buildHello(sniExt("www.netflix.com"))
+	got, err := h.send(t, append(hello, "ok"...))
+	if err != nil || !bytes.Equal(got, append(hello, "ok"...)) {
+		t.Fatalf("v6 block relay: %v, got %q", err, got)
+	}
+	if m := h.mark(t); m != 0x10000 {
+		t.Fatalf("mark %#x, want 0x10000", m)
+	}
+	if s := h.sets.get("SNK_1_d6"); len(s) != 1 || s[0] != "2606:4700::6810:1" {
+		t.Fatalf("IPv6 destination not learned into Set6: %v", s)
+	}
+	if s := h.sets.get("SNK_1_d4"); len(s) != 1 || s[0] != "203.0.113.7" {
+		t.Fatalf("resolved IPv4 destination not learned into Set4: %v", s)
+	}
+
+	// Multiple A records: falls back to the second IPv4 when the first fails.
+	if _, err := h.send(t, buildHello(sniExt("multi.netflix.com"))); err != nil {
+		t.Fatalf("multi A fallback: %v", err)
+	}
+	_ = h.mark(t)
+	_ = h.mark(t)
+
+	// ECH with ech: route over IPv6: dials resolved IPv4 of outer name with
+	// policy mark, without learning the shared CDN IPv6 or IPv4 addresses.
+	h.sets = &fakeSets{}
+	h.p.Sets = h.sets
+	echHello := buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
+	got, err = h.send(t, echHello)
+	if err != nil || !bytes.Equal(got, echHello) {
+		t.Fatalf("ech route v6 block relay: %v", err)
+	}
+	if m := h.mark(t); m != 0x10000 {
+		t.Fatalf("ech route mark %#x, want 0x10000", m)
+	}
+	if len(h.sets.get("SNK_1_d6")) != 0 || len(h.sets.get("SNK_1_d4")) != 0 {
+		t.Fatalf("shared ECH CDN addresses learned: v6=%v v4=%v", h.sets.get("SNK_1_d6"), h.sets.get("SNK_1_d4"))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, a := range dialled {
+		if strings.HasPrefix(a, "[") {
+			t.Fatalf("dialled unreachable IPv6 upstream %s", a)
+		}
+	}
+}
+
+// A V6Off policy enforces drop: rules on IPv6 but leaves routing to later
+// policies or WAN unmarked.
+func TestProxyIPv6V6OffLeavesIPv6Alone(t *testing.T) {
+	v6Off := netflix()
+	v6Off.V6Off = true
+	v6Off.Set6 = ""
+	v6Off.ECH = ECHRoute
+
+	h := newHarness(t, []Policy{v6Off}, func(h *harness) {
+		upAddr := h.up.Addr().(*net.TCPAddr).AddrPort()
+		v6Dst := netip.AddrPortFrom(netip.MustParseAddr("2606:4700::2"), upAddr.Port())
+		h.p.origDst = func(*net.TCPConn) (netip.AddrPort, error) { return v6Dst, nil }
+		h.p.dial = func(ctx context.Context, mark uint32, _ string) (net.Conn, error) {
+			h.marks <- mark
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", upAddr.String())
+		}
+	})
+	for _, payload := range [][]byte{
+		buildHello(sniExt("www.netflix.com")),
+		buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0}),
+	} {
+		if _, err := h.send(t, payload); err != nil {
+			t.Fatal(err)
+		}
+		if m := h.mark(t); m != 0 {
+			t.Fatalf("V6Off policy marked IPv6 connection: %#x", m)
+		}
+	}
+	// drop: rules still apply on IPv6.
+	if got, _ := h.send(t, buildHello(sniExt("ads.netflix.com"))); len(got) != 0 {
+		t.Fatalf("V6Off policy failed to block drop: rule on IPv6")
+	}
+}
+
+func TestResolveV4AndCache(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	var queries atomic.Int32
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			queries.Add(1)
+			var q dnsmessage.Message
+			_ = q.Unpack(buf[:n])
+			qn := q.Questions[0].Name
+			resp := dnsmessage.Message{
+				Header:    dnsmessage.Header{ID: q.ID, Response: true, RCode: dnsmessage.RCodeSuccess},
+				Questions: q.Questions,
+				Answers: []dnsmessage.Resource{
+					// Loopback is filtered out; public IPv4 is kept.
+					{Header: dnsmessage.ResourceHeader{Name: qn, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60}, Body: &dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}}},
+					{Header: dnsmessage.ResourceHeader{Name: qn, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60}, Body: &dnsmessage.AResource{A: [4]byte{203, 0, 113, 99}}},
+				},
+			}
+			out, _ := resp.Pack()
+			_, _ = pc.WriteTo(out, addr)
+		}
+	}()
+	ep := pc.LocalAddr().String()
+	pol := Policy{ID: 1, Name: "nf", V6Block: true, DNSForwarder: func() string { return ep }}
+	var p Proxy
+	addrs, err := p.resolveV4(context.Background(), pol, "www.netflix.com")
+	if err != nil || len(addrs) != 1 || addrs[0].String() != "203.0.113.99" {
+		t.Fatalf("resolveV4: %v %v", addrs, err)
+	}
+	// Second call hits the cache without querying upstream again.
+	addrs2, err := p.resolveV4(context.Background(), pol, "www.netflix.com")
+	if err != nil || len(addrs2) != 1 || addrs2[0].String() != "203.0.113.99" || queries.Load() != 1 {
+		t.Fatalf("cache: %v %v queries=%d", addrs2, err, queries.Load())
 	}
 }

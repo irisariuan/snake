@@ -44,6 +44,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake/internal/dnslookup"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/match"
 )
@@ -88,6 +89,21 @@ type Policy struct {
 	// connections: ECHDrop, ECHRelay ("" = relay), ECHRoute or
 	// ECHPassthrough.
 	ECH string
+	// V6Block: the policy blocks IPv6 (e.g. its active tunnel is IPv4-only,
+	// or leak.ipv6 is "block"), so its IPv6 routing table is unreachable.
+	// An accepted IPv6 TCP connection resolves ServerName to IPv4 through
+	// the policy's DNS and dials over IPv4 with Mark instead of resetting
+	// after SYN-ACK (which breaks Happy Eyeballs with PR_CONNECT_RESET_ERROR).
+	V6Block bool
+	// V6Off: the policy leaves IPv6 alone (leak.ipv6 is "off"); IPv6
+	// connections go via WAN unmarked.
+	V6Off bool
+	// DNSServer is the IPv4 resolver asked (with Mark) when translating an
+	// IPv6 connection for a V6Block policy; defaults to 1.1.1.1:53.
+	DNSServer string
+	// DNSForwarder returns the host:port of the policy's local DoT/DoH
+	// forwarder when encrypted tunnel DNS is active ("" if none).
+	DNSForwarder func() string
 }
 
 // ECH modes (config.ECHDrop, ... ; repeated to keep the package standalone).
@@ -142,21 +158,28 @@ var (
 	// helloTimeout is how long a client may take to send its ClientHello.
 	// A protocol where the server speaks first sends nothing; it is then
 	// relayed via WAN.
-	helloTimeout = 5 * time.Second
-	dialTimeout  = 10 * time.Second
+	helloTimeout    = 5 * time.Second
+	dialTimeout     = 10 * time.Second
+	v4LookupTimeout = 4 * time.Second
 	// learnTTL skips re-adding a destination learned recently.
 	learnTTL = 5 * time.Minute
 	// maxConns bounds concurrent proxied connections.
 	maxConns int64 = 4096
 )
 
+type v4CacheEntry struct {
+	addrs []netip.Addr
+	exp   time.Time
+}
+
 // Proxy is the running proxy. The zero value is stopped.
 type Proxy struct {
 	Sets SetAdder
 
 	// Test hooks.
-	origDst func(*net.TCPConn) (netip.AddrPort, error)
-	dial    func(ctx context.Context, mark uint32, addr string) (net.Conn, error)
+	origDst  func(*net.TCPConn) (netip.AddrPort, error)
+	dial     func(ctx context.Context, mark uint32, addr string) (net.Conn, error)
+	lookupV4 func(ctx context.Context, pol Policy, name string) ([]netip.Addr, error)
 
 	mu    sync.Mutex
 	cfg   Config
@@ -166,6 +189,9 @@ type Proxy struct {
 
 	learnMu sync.Mutex
 	learned map[string]time.Time
+
+	v4Mu    sync.Mutex
+	v4Cache map[string]v4CacheEntry
 
 	active  atomic.Int64
 	conns   atomic.Uint64
@@ -356,17 +382,22 @@ func reset(c *net.TCPConn) {
 
 // match finds the first policy whose rules match name and that applies to
 // the client.
-func (p *Proxy) match(name string, client netip.Addr) (Policy, match.Result, bool) {
-	return matchIn(name, p.applicable(client))
+func (p *Proxy) match(name string, client netip.Addr, v6 bool) (Policy, match.Result, bool) {
+	return matchIn(name, p.applicable(client), v6)
 }
 
-// matchIn finds the first of pols whose rules match name.
-func matchIn(name string, pols []Policy) (Policy, match.Result, bool) {
+// matchIn finds the first of pols whose rules match name. On IPv6, a
+// V6Off policy only enforces its drop: rules, leaving routing to later
+// policies or WAN (matching 6/mangle).
+func matchIn(name string, pols []Policy, v6 bool) (Policy, match.Result, bool) {
 	if name == "" {
 		return Policy{}, match.Result{}, false
 	}
 	for _, pol := range pols {
 		if res := pol.Set.MatchAny(name); res.Matched {
+			if v6 && pol.V6Off && !res.Drop && !res.Route {
+				continue
+			}
 			return pol, res, true
 		}
 	}
@@ -430,7 +461,7 @@ const (
 // policies take every ECH connection (route after its own rules). A route
 // policy's destination is not learned, since it is a CDN address that
 // many unrelated sites share.
-func matchECH(name string, pols []Policy) (pol Policy, res match.Result, outcome int) {
+func matchECH(name string, pols []Policy, v6 bool) (pol Policy, res match.Result, outcome int) {
 	for _, pol := range pols {
 		switch pol.ECH {
 		case ECHDrop:
@@ -438,10 +469,10 @@ func matchECH(name string, pols []Policy) (pol Policy, res match.Result, outcome
 		case ECHPassthrough:
 			return pol, match.Result{}, echPassed
 		}
-		if pol, res, ok := matchIn(name, []Policy{pol}); ok {
+		if pol, res, ok := matchIn(name, []Policy{pol}, v6); ok {
 			return pol, res, echByRule
 		}
-		if pol.ECH == ECHRoute {
+		if pol.ECH == ECHRoute && !(v6 && pol.V6Off) {
 			return pol, match.Result{Matched: true}, echRouteAll
 		}
 	}
@@ -469,10 +500,11 @@ type decision struct {
 func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who string) decision {
 	var d decision
 	ok := false
+	v6 := dst.Addr().Is6()
 	if hello.ECH {
 		p.ech.Add(1)
 		var outcome int
-		d.pol, d.res, outcome = matchECH(hello.ServerName, p.applicable(client))
+		d.pol, d.res, outcome = matchECH(hello.ServerName, p.applicable(client), v6)
 		switch outcome {
 		case echReset:
 			p.echRef.Add(1)
@@ -491,7 +523,7 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 			ok = true
 		}
 	} else {
-		d.pol, d.res, ok = p.match(hello.ServerName, client)
+		d.pol, d.res, ok = p.match(hello.ServerName, client, v6)
 	}
 	// Destinations of route: rules' if: atoms count for their conditions.
 	if hello.ServerName != "" {
@@ -530,6 +562,8 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 		d.dropKernel = routeDrop || p.learnNow(dst.Addr(), d.pol.DropSet4, d.pol.DropSet6)
 		logx.Debugf("%s: %s -> %s (%s) blocked by %s rule %s", who, client, dst, hello.ServerName, d.pol.Name, d.res.Rule)
 		d.reset = true
+	case ok && v6 && d.pol.V6Off:
+		// Policy leaves IPv6 alone: sent via WAN unmarked.
 	case ok:
 		d.routed = true
 		p.matched.Add(1)
@@ -625,15 +659,24 @@ func (p *Proxy) handle(c *net.TCPConn) {
 
 	d := p.decide(client, dst, hello, "sni proxy")
 	var mark uint32
+	routed := d.routed
+	v4Fallback := false
 	switch {
 	case d.reset:
 		reset(c)
 		return
+	case d.routed && dst.Addr().Is6() && d.pol.V6Off:
+		// Policy leaves IPv6 alone: send via WAN unmarked.
+		routed = false
+	case d.routed && dst.Addr().Is6() && d.pol.V6Block:
+		mark = d.pol.Mark
+		v4Fallback = true
+		p.commit(client, dst.Addr(), hello, d, false)
 	case d.routed:
 		mark = d.pol.Mark
 		p.commit(client, dst.Addr(), hello, d, false)
 	}
-	pol, ok := d.pol, d.routed
+	pol, ok := d.pol, routed
 	dial := p.dial
 	if dial == nil {
 		dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
@@ -641,7 +684,12 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	up, err := dial(ctx, mark, dst.String())
+	var up net.Conn
+	if v4Fallback {
+		up, err = p.dialV4(ctx, dial, d, hello.ServerName, dst.Port())
+	} else {
+		up, err = dial(ctx, mark, dst.String())
+	}
 	cancel()
 	if err != nil {
 		who := "WAN"
@@ -665,6 +713,137 @@ func (p *Proxy) handle(c *net.TCPConn) {
 func isTimeout(err error) bool {
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// dialV4 resolves name to IPv4 through d.pol's DNS and dials port over IPv4
+// with d.pol.Mark, for IPv6 connections accepted when the policy blocks IPv6
+// (e.g. an IPv4-only WireGuard tunnel).
+func (p *Proxy) dialV4(ctx context.Context, dial func(context.Context, uint32, string) (net.Conn, error), d decision, name string, port uint16) (net.Conn, error) {
+	if name == "" {
+		return nil, errors.New("IPv6 blocked by policy and connection has no TLS server name")
+	}
+	lookup := p.lookupV4
+	if lookup == nil {
+		lookup = p.resolveV4
+	}
+	addrs, err := lookup(ctx, d.pol, name)
+	if err != nil {
+		return nil, err
+	}
+	if len(addrs) > 3 {
+		addrs = addrs[:3]
+	}
+	var lastErr error
+	for i, a := range addrs {
+		actx := ctx
+		var cancel context.CancelFunc
+		if i+1 < len(addrs) {
+			actx, cancel = context.WithTimeout(ctx, dialTimeout/2)
+		}
+		up, derr := dial(actx, d.pol.Mark, netip.AddrPortFrom(a, port).String())
+		if cancel != nil {
+			cancel()
+		}
+		if derr == nil {
+			if !d.echAll && !d.res.Session && !d.res.Route {
+				p.learn(a, d.pol.Set4, "")
+			}
+			return up, nil
+		}
+		lastErr = derr
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip.Addr, error) {
+	key := strconv.Itoa(pol.ID) + " " + name
+	now := time.Now()
+	p.v4Mu.Lock()
+	if e, ok := p.v4Cache[key]; ok && now.Before(e.exp) && len(e.addrs) > 0 {
+		addrs := append([]netip.Addr(nil), e.addrs...)
+		p.v4Mu.Unlock()
+		return addrs, nil
+	}
+	p.v4Mu.Unlock()
+
+	var baseDial dnslookup.Dialer
+	var server string
+	if pol.DNSForwarder != nil {
+		if ep := pol.DNSForwarder(); ep != "" {
+			server = ep
+			nd := &net.Dialer{Timeout: v4LookupTimeout}
+			baseDial = nd.DialContext
+		}
+	}
+	if baseDial == nil {
+		server = "1.1.1.1:53"
+		if s, err := dnslookup.Server(pol.DNSServer); err == nil {
+			if ap, perr := netip.ParseAddrPort(s); perr == nil && ap.Addr().Is4() {
+				server = s
+			}
+		}
+		baseDial = markedDialer(pol.Mark, v4LookupTimeout).DialContext
+	}
+	dialDNS := func(dctx context.Context, network, addr string) (net.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return baseDial(dctx, network, addr)
+	}
+	timeout := v4LookupTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem < timeout {
+			timeout = rem
+		}
+	}
+	res := dnslookup.Lookup(dialDNS, server, name, "A", timeout)
+	if res.Error != "" {
+		return nil, errors.New(res.Error)
+	}
+	var addrs []netip.Addr
+	var minTTL uint32
+	for _, r := range res.Records {
+		if r.Section != "answer" || r.Type != "A" {
+			continue
+		}
+		a, err := netip.ParseAddr(r.Data)
+		if err != nil || !a.Is4() || a.IsUnspecified() || a.IsLoopback() || a.IsMulticast() {
+			continue
+		}
+		addrs = append(addrs, a)
+		if r.TTL > 0 && (minTTL == 0 || r.TTL < minTTL) {
+			minTTL = r.TTL
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("no IPv4 address for %s (%s)", name, res.Rcode)
+	}
+	ttl := 2 * time.Minute
+	if minTTL > 0 {
+		ttl = time.Duration(minTTL) * time.Second
+		if ttl < 30*time.Second {
+			ttl = 30 * time.Second
+		} else if ttl > 5*time.Minute {
+			ttl = 5 * time.Minute
+		}
+	}
+	p.v4Mu.Lock()
+	if p.v4Cache == nil {
+		p.v4Cache = map[string]v4CacheEntry{}
+	}
+	if len(p.v4Cache) >= 4096 {
+		for k, e := range p.v4Cache {
+			if !now.Before(e.exp) {
+				delete(p.v4Cache, k)
+			}
+		}
+	}
+	p.v4Cache[key] = v4CacheEntry{addrs: append([]netip.Addr(nil), addrs...), exp: now.Add(ttl)}
+	p.v4Mu.Unlock()
+	return addrs, nil
 }
 
 // relay copies both ways until both directions finish. Between two TCP

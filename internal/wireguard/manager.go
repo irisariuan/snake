@@ -65,12 +65,20 @@ func (m *Manager) wg(cmd, iface, conf string) error {
 // Sync brings the interfaces to the wanted state and removes snake's
 // interfaces that are no longer wanted.
 func (m *Manager) Sync(want []Tunnel) error {
+	_, err := m.SyncChanged(want)
+	return err
+}
+
+// SyncChanged is Sync, also returning the interfaces that were created or
+// reconfigured.
+func (m *Manager) SyncChanged(want []Tunnel) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.applied == nil {
 		m.applied = map[string]string{}
 	}
 	var errs []string
+	var changed []string
 	keep := map[string]bool{}
 	others := m.foreignPairs()
 	claimed := map[keyPair]string{}
@@ -85,9 +93,12 @@ func (m *Manager) Sync(want []Tunnel) error {
 			claimed[p] = t.Name
 		}
 		keep[t.Name] = true
-		if err := m.up(t); err != nil {
+		ch, err := m.up(t)
+		if err != nil {
 			errs = append(errs, fmt.Sprintf("wireguard %s: %v", t.Name, err))
 			delete(m.applied, t.Name)
+		} else if ch {
+			changed = append(changed, t.Name)
 		}
 	}
 	for _, n := range m.existing() {
@@ -99,9 +110,9 @@ func (m *Manager) Sync(want []Tunnel) error {
 		}
 	}
 	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "; "))
+		return changed, fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
-	return nil
+	return changed, nil
 }
 
 // keyPair identifies a connection as the VPN server sees it: the client's
@@ -195,14 +206,15 @@ func (m *Manager) RemoveAll() {
 	m.applied = map[string]string{}
 }
 
-func (m *Manager) up(t Tunnel) error {
+func (m *Manager) up(t Tunnel) (bool, error) {
 	created := false
+	reconfigured := false
 	if _, err := m.R.Run("ip", "link", "show", "dev", t.Name); err != nil {
 		if _, err := m.R.Run("ip", "link", "add", "dev", t.Name, "type", "wireguard"); err != nil {
 			// The module is normally loaded on demand; try once by hand.
 			_, _ = m.R.Run("modprobe", "wireguard")
 			if _, err2 := m.R.Run("ip", "link", "add", "dev", t.Name, "type", "wireguard"); err2 != nil {
-				return fmt.Errorf("create interface (does this firmware have WireGuard?): %v", err)
+				return false, fmt.Errorf("create interface (does this firmware have WireGuard?): %v", err)
 			}
 		}
 		created = true
@@ -219,18 +231,19 @@ func (m *Manager) up(t Tunnel) error {
 		}
 		if created || err != nil {
 			if err = m.wg("setconf", t.Name, conf); err != nil {
-				return fmt.Errorf("configure: %v", redact(err, t.Conf))
+				return false, fmt.Errorf("configure: %v", redact(err, t.Conf))
 			}
 		}
 		m.applied[t.Name] = h
+		reconfigured = true
 	}
 	if err := m.addresses(t); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := m.R.Run("ip", "link", "set", "dev", t.Name, "mtu", strconv.Itoa(t.Conf.Mtu()), "up"); err != nil {
-		return fmt.Errorf("bring up: %v", err)
+		return false, fmt.Errorf("bring up: %v", err)
 	}
-	return nil
+	return reconfigured, nil
 }
 
 // addresses makes the interface carry exactly the configured addresses
