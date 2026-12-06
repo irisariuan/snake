@@ -579,3 +579,39 @@ func TestDropSessionChain(t *testing.T) {
 		"-A SNAKE_D1 -d 203.0.113.10 -p tcp -j REJECT --reject-with tcp-reset",
 	)
 }
+
+func TestInboundMSSClamp(t *testing.T) {
+	c, st := states(t)
+	plan := Build(c.Settings, st, Options{
+		IPv6:       true,
+		IPv6NAT:    true,
+		TunnelMTUs: map[string]int{"wgc1": 1280, "tun12": 1420},
+	})
+	m4 := plan.Restore["4/mangle"]
+	mustContain(t, m4,
+		"-A SNAKE_MSS -o wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
+		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1241:65535 -j TCPMSS --set-mss 1240",
+		"-A SNAKE_MSS -i tun12 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1381:65535 -j TCPMSS --set-mss 1380",
+	)
+	m6 := plan.Restore["6/mangle"]
+	mustContain(t, m6,
+		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1221:65535 -j TCPMSS --set-mss 1220",
+		"-A SNAKE_MSS -i tun12 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1361:65535 -j TCPMSS --set-mss 1360",
+	)
+	// Tunnel with MTU too small for IPv6 (below 1280) still clamps IPv4 but skips IPv6;
+	// tunnel with missing MTU emits no inbound rule.
+	plan2 := Build(c.Settings, st, Options{
+		IPv6:       true,
+		IPv6NAT:    true,
+		TunnelMTUs: map[string]int{"wgc1": 1000},
+	})
+	mustContain(t, plan2.Restore["4/mangle"],
+		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 961:65535 -j TCPMSS --set-mss 960",
+	)
+	if strings.Contains(plan2.Restore["4/mangle"], "-A SNAKE_MSS -i tun12") {
+		t.Error("unexpected inbound MSS rule for tunnel without MTU")
+	}
+	if strings.Contains(plan2.Restore["6/mangle"], "-A SNAKE_MSS -i wgc1") {
+		t.Error("unexpected IPv6 inbound MSS rule for MTU below 1280")
+	}
+}

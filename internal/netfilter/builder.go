@@ -60,6 +60,12 @@ type Options struct {
 	// destination, which identifies them even when their conntrack mark is
 	// lost.
 	TunnelAddrs map[string][]string
+	// TunnelMTUs are the link MTUs of each tunnel interface. Used to clamp
+	// inbound SYN-ACK MSS on -i <ifc> with an explicit --set-mss: Linux's
+	// --clamp-mss-to-pmtu looks up the reverse route without policy fwmark
+	// and sees WAN's MTU instead of the tunnel's, letting LAN clients send
+	// packets larger than the tunnel MTU (e.g. post-quantum ClientHellos).
+	TunnelMTUs map[string]int
 	// WANAddrs identify connections already NATed onto WAN. Firmware can
 	// overwrite their conntrack mark with a value that resembles a policy.
 	WANAddrs []string
@@ -686,6 +692,16 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	sort.Strings(ifaces)
 	for _, ifc := range ifaces {
 		mangle.add(ChainMSS, "-o", ifc, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu")
+		if mtu := opt.TunnelMTUs[ifc]; mtu > 0 {
+			hdr, minMSS := 40, 536
+			if v6 {
+				hdr, minMSS = 60, 1220
+			}
+			if mss := mtu - hdr; mss >= minMSS && mss < 65535 {
+				mangle.add(ChainMSS, "-i", ifc, "-p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss",
+					fmt.Sprintf("%d:65535", mss+1), "-j TCPMSS --set-mss", fmt.Sprint(mss))
+			}
+		}
 		for _, st := range states {
 			if st.Policy.Enabled && (!v6 || st.IPv6Mode != V6Off) {
 				nat.add(ChainNAT, "-o", ifc, "-m connmark --mark", hex(s.ConnMark(st.Policy.ID))+"/"+cmask, "-j MASQUERADE")

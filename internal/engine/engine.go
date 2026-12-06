@@ -693,8 +693,9 @@ func (e *Engine) Apply(reason string) error {
 		sessIDs = append(sessIDs, st.Policy.ID)
 	}
 	e.setSessionChains(sessActive)
+	used := usedTunnels(cfg)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(usedTunnels(cfg)), WANAddrs: e.wanAddrs(), SNIPort: sniPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
 	if err := nf.Apply(plan); err != nil {
@@ -839,6 +840,20 @@ func tunnelAddrs(tunnels []string) map[string][]string {
 			out[ifc] = append(out[ifc], ipn.IP.String())
 		}
 		sort.Strings(out[ifc])
+	}
+	return out
+}
+
+// tunnelMTUs returns the link MTU of each tunnel interface.
+func tunnelMTUs(tunnels []string) map[string]int {
+	out := map[string]int{}
+	for _, t := range tunnels {
+		ifc := config.TunnelInterface(t)
+		ni, err := net.InterfaceByName(ifc)
+		if err != nil || ni.MTU <= 0 {
+			continue
+		}
+		out[ifc] = ni.MTU
 	}
 	return out
 }
