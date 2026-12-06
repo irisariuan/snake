@@ -142,7 +142,7 @@ func (e *Engine) checkHealth(geo bool) {
 	var lk []string
 	for _, t := range tunnels {
 		s := snap[t]
-		lk = append(lk, fmt.Sprintf("%s:%v%v%v", t, s.Exists, s.Up, s.HasIPv6))
+		lk = append(lk, fmt.Sprintf("%s:%v%v%v", t, s.Exists, s.Up, s.IPv6Usable()))
 	}
 	// A reconnect can give the tunnel a new address: the rules that keep
 	// its connections in it name the address.

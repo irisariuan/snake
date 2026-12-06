@@ -315,7 +315,7 @@ function tunnelSection(b, kind) {
           el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: w.enabled, onchange: function (e) { w.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, 'Enabled'))),
         stateBadge),
       el('div', { class: 'small muted tw:my-1' }, users.length ? 'Used by: ' + users.join(', ') + (active.length < users.length ? ' (disabled policies do not start it)' : '') : 'Saved, not used: add it to a policy\'s tunnels to start it.'),
-      h && w.enabled && active.length ? el('div', { class: 'small muted tw:my-1' }, (kind === 'wireguard' ? 'Handshake ' + ago(h.handshake) + ' · ' : '') + 'exit ' + (h.exit_ip || '?') + ' ' + (h.country || '') + (h.has_ipv6 ? ' · IPv6' : '')) : null,
+      h && w.enabled && active.length ? el('div', { class: 'small muted tw:my-1' }, (kind === 'wireguard' ? 'Handshake ' + ago(h.handshake) + ' · ' : '') + 'exit ' + (h.exit_ip || '?') + ' ' + (h.country || '') + (h.has_ipv6 ? (h.ipv6_broken ? ' · IPv6 not working' : ' · IPv6') : '')) : null,
       kind === 'openvpn' ? el('div', { class: 'row tw:my-1.5' },
         el('span', { class: 'small muted' }, 'Username'), el('input', { type: 'text', value: w.username || '', size: 20, autocomplete: 'off', onchange: function (e) { w.username = e.target.value.trim(); markDirty(); } }),
         el('span', { class: 'small muted' }, 'Password'), el('input', { type: 'password', value: w.password || '', size: 20, autocomplete: 'new-password', onchange: function (e) { w.password = e.target.value; markDirty(); } }),
@@ -386,7 +386,7 @@ function viewStatus(b) {
         t.rtt_ms ? [el('span', null, 'Latency'), el('span', null, t.rtt_ms.toFixed(0) + ' ms avg' + (t.loss >= 0.005 ? ', ' + (t.loss * 100).toFixed(0) + '% loss' : ''))] : null,
         t.throughput_mbps || t.speed_error || t.speed_testing ? [el('span', null, 'Speed'), el('span', null, t.throughput_mbps ? t.throughput_mbps.toFixed(1) + ' Mbit/s (' + ago(t.speed_checked) + ')' : '', t.speed_testing ? el('span', { class: 'muted' }, (t.throughput_mbps ? ' · ' : '') + 'testing…') : null, t.speed_error ? el('div', { class: 'small tw:text-warn' }, t.speed_error) : null)] : null,
         isWG(k) ? [el('span', null, 'Handshake'), el('span', null, ago(t.handshake))] : k.indexOf('ovpnc') === 0 ? [el('span', null, 'State'), el('span', null, t.client_state === '2' ? 'connected' : (t.client_state || '?'))] : null,
-        el('span', null, 'IPv6'), el('span', null, t.has_ipv6 ? 'yes' : 'no'),
+        el('span', null, 'IPv6'), el('span', null, t.has_ipv6 ? (t.ipv6_broken ? 'has an address, but nothing answers over IPv6: not used' : 'yes') : 'no'),
         el('span', null, 'Geo'), el('span', null, t.geo_error ? t.geo_error : ago(t.geo_checked))));
   })));
 

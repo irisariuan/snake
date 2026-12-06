@@ -19,11 +19,17 @@ import (
 
 // Status is the observed health of one tunnel.
 type Status struct {
-	Tunnel      string    `json:"tunnel"`
-	Iface       string    `json:"iface"`
-	Exists      bool      `json:"exists"`
-	Up          bool      `json:"up"`
-	HasIPv6     bool      `json:"has_ipv6"`
+	Tunnel  string `json:"tunnel"`
+	Iface   string `json:"iface"`
+	Exists  bool   `json:"exists"`
+	Up      bool   `json:"up"`
+	HasIPv6 bool   `json:"has_ipv6"`
+	// IPv6Broken: the interface has an IPv6 address, but nothing answers
+	// over IPv6 through the tunnel (an address or ::/0 in the config of a
+	// provider that carries IPv4 only). Its IPv6 is then not used.
+	IPv6Broken  bool      `json:"ipv6_broken,omitempty"`
+	IPv6Fails   int       `json:"ipv6_fails,omitempty"`
+	IPv6Error   string    `json:"ipv6_error,omitempty"`
 	Handshake   time.Time `json:"handshake,omitempty"` // WireGuard only
 	ClientState string    `json:"client_state,omitempty"`
 	LinkOK      bool      `json:"link_ok"`
@@ -52,7 +58,23 @@ type Status struct {
 	LastChecked   time.Time `json:"last_checked"`
 	everProbed    bool
 	geoWasHealthy bool
+	ipv6Worked    bool // an IPv6 probe has succeeded since the tunnel came up
 }
+
+// observe6 records the outcome of an IPv6 probe through the tunnel.
+func (s *Status) observe6(err error, failures int) {
+	if err != nil {
+		s.IPv6Fails++
+		s.IPv6Error = err.Error()
+	} else {
+		s.IPv6Fails, s.IPv6Error, s.ipv6Worked = 0, "", true
+	}
+	s.IPv6Broken = s.IPv6Fails > 0 && (!s.ipv6Worked || s.IPv6Fails >= failures)
+}
+
+// IPv6Usable reports whether IPv6 can be routed through the tunnel: it has
+// an IPv6 address and its IPv6 has not been found dead.
+func (s Status) IPv6Usable() bool { return s.HasIPv6 && !s.IPv6Broken }
 
 // Monitor tracks tunnel health.
 type Monitor struct {
@@ -208,11 +230,25 @@ var probe = Probe
 // Probe performs a TCP connect to each target through the tunnel; any
 // success counts as a pass.
 func Probe(mark uint32, targets []string, timeout time.Duration) (time.Duration, error) {
+	return probeNet("tcp4", mark, targets, timeout)
+}
+
+// ProbeTargets6 are asked over IPv6 to see whether a tunnel with an IPv6
+// address really carries IPv6 (the public resolvers of the IPv4 defaults).
+var ProbeTargets6 = []string{"[2606:4700:4700::1111]:443", "[2001:4860:4860::8888]:443", "[2620:fe::fe]:443"}
+
+// probe6 dials the IPv6 targets through the tunnel (replaced in tests).
+var probe6 = func(mark uint32, targets []string, timeout time.Duration) error {
+	_, err := probeNet("tcp6", mark, targets, timeout)
+	return err
+}
+
+func probeNet(network string, mark uint32, targets []string, timeout time.Duration) (time.Duration, error) {
 	d := markedDialer(mark, timeout)
 	var last error
 	for _, t := range targets {
 		start := time.Now()
-		c, err := d.Dial("tcp4", t)
+		c, err := d.Dial(network, t)
 		if err == nil {
 			c.Close()
 			return time.Since(start), nil
@@ -438,6 +474,9 @@ func (m *Monitor) Check(s config.Settings, tunnel string, geoDue, speed bool) St
 		st.everProbed = prev.everProbed
 		st.geoWasHealthy = prev.geoWasHealthy
 		st.RTTMs, st.Loss = prev.RTTMs, prev.Loss
+		if st.HasIPv6 && st.LinkOK {
+			st.IPv6Broken, st.IPv6Fails, st.IPv6Error, st.ipv6Worked = prev.IPv6Broken, prev.IPv6Fails, prev.IPv6Error, prev.ipv6Worked
+		}
 	}
 	if st.LinkOK {
 		if !probed {
@@ -448,6 +487,18 @@ func (m *Monitor) Check(s config.Settings, tunnel string, geoDue, speed bool) St
 		st.ProbeOK = st.ProbeFails < s.ProbeFailures
 		if !st.ProbeOK {
 			st.Reason = fmt.Sprintf("probe failed %d times", st.ProbeFails)
+		}
+		// An IPv6 address on the interface does not mean the tunnel
+		// carries IPv6. Checked only while IPv4 answers, so a tunnel
+		// that is down altogether does not count against its IPv6. One
+		// that never answered is given up on at once; one that did,
+		// after as many failures as IPv4 gets.
+		if st.HasIPv6 && perr == nil {
+			targets := ProbeTargets6
+			if st.IPv6Broken {
+				targets = targets[:1] // known dead: do not hold the check up
+			}
+			st.observe6(probe6(s.ProbeMark(tunnel), targets, 3*time.Second), s.ProbeFailures)
 		}
 		// Geo check: periodic, whenever a tunnel just became healthy (a
 		// reconnect may land on a different server/country), and after a

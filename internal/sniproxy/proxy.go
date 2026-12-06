@@ -685,9 +685,24 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	var up net.Conn
-	if v4Fallback {
+	switch {
+	case v4Fallback:
 		up, err = p.dialV4(ctx, dial, d, hello.ServerName, dst.Port())
-	} else {
+	case routed && dst.Addr().Is6() && hello.ServerName != "":
+		// Through a tunnel that should carry IPv6. If it does not (an
+		// IPv6 address configured for a provider that routes IPv4 only),
+		// the client cannot fall back by itself any more: its connection
+		// to the proxy is already open. Try IPv4 by name instead.
+		c6, cancel6 := context.WithTimeout(ctx, dialTimeout/3)
+		up, err = dial(c6, mark, dst.String())
+		cancel6()
+		if err != nil {
+			if up4, err4 := p.dialV4(ctx, dial, d, hello.ServerName, dst.Port()); err4 == nil {
+				logx.Debugf("sni proxy: %s (%s) via policy %s: IPv6 failed (%v), connected over IPv4", dst, hello.ServerName, pol.Name, err)
+				up, err = up4, nil
+			}
+		}
+	default:
 		up, err = dial(ctx, mark, dst.String())
 	}
 	cancel()

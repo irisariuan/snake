@@ -750,6 +750,52 @@ func TestProxyIPv6V6BlockDialsIPv4(t *testing.T) {
 	}
 }
 
+// A tunnel that should carry IPv6 but does not (an IPv6 address configured
+// for a provider that routes IPv4 only): the client's connection to the
+// proxy is open already, so it cannot fall back by itself. The proxy tries
+// IPv4 by name instead of resetting it.
+func TestProxyIPv6RouteFallsBackToIPv4(t *testing.T) {
+	pol := netflix()
+	pol.Set6 = "SNK_1_d6"
+	var dialled []string
+	var mu sync.Mutex
+	h := newHarness(t, []Policy{pol}, func(h *harness) {
+		upAddr := h.up.Addr().(*net.TCPAddr).AddrPort()
+		v6Dst := netip.AddrPortFrom(netip.MustParseAddr("2606:4700::6810:1"), upAddr.Port())
+		h.p.origDst = func(*net.TCPConn) (netip.AddrPort, error) { return v6Dst, nil }
+		h.p.lookupV4 = func(context.Context, Policy, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		}
+		h.p.dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
+			mu.Lock()
+			dialled = append(dialled, addr)
+			mu.Unlock()
+			if strings.HasPrefix(addr, "[") {
+				return nil, errors.New("i/o timeout")
+			}
+			h.marks <- mark
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", upAddr.String())
+		}
+	})
+	hello := buildHello(sniExt("www.netflix.com"))
+	got, err := h.send(t, append(hello, "ok"...))
+	if err != nil || !bytes.Equal(got, append(hello, "ok"...)) {
+		t.Fatalf("relay after IPv6 failure: %v, got %q", err, got)
+	}
+	if m := h.mark(t); m != 0x10000 {
+		t.Fatalf("mark %#x, want 0x10000", m)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(dialled) != 2 || !strings.HasPrefix(dialled[0], "[2606:4700::6810:1]") || !strings.HasPrefix(dialled[1], "203.0.113.7:") {
+		t.Fatalf("dialled %v, want IPv6 then IPv4", dialled)
+	}
+	if st := h.p.Stats(); st.Errors != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
 // A V6Off policy enforces drop: rules on IPv6 but leaves routing to later
 // policies or WAN unmarked.
 func TestProxyIPv6V6OffLeavesIPv6Alone(t *testing.T) {
