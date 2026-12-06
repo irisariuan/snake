@@ -512,7 +512,7 @@ func status() error {
 		fmt.Println("LAST ERROR:", st.LastError)
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "\nTUNNEL\tIFACE\tHEALTHY\tEXIT\tCOUNTRY\tRTT\tAVG\tLOSS\tMBIT/S\tREASON")
+	fmt.Fprintln(tw, "\nTUNNEL\tIFACE\tHEALTHY\tEXIT\tCOUNTRY\tRTT\tAVG\tLOSS\tMBIT/S\tIPV6\tREASON")
 	var names []string
 	for n := range st.Tunnels {
 		names = append(names, n)
@@ -527,7 +527,25 @@ func status() error {
 		if t.ThroughputMbps > 0 {
 			mbps = fmt.Sprintf("%.1f", t.ThroughputMbps)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%v\t%s\t%s\t%s\t%s\t%.0f%%\t%s\t%s\n", n, t.Iface, t.Healthy, t.ExitIP, t.Country, t.ProbeRTT, avg, t.Loss*100, mbps, t.Reason)
+		v6 := "no"
+		switch {
+		case t.IPv6Broken:
+			v6 = "not working"
+			if t.Reason == "" {
+				t.Reason = "IPv6: " + t.IPv6Error
+			}
+		case t.HasIPv6:
+			v6 = "yes"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%v\t%s\t%s\t%s\t%s\t%.0f%%\t%s\t%s\t%s\n", n, t.Iface, t.Healthy, t.ExitIP, t.Country, t.ProbeRTT, avg, t.Loss*100, mbps, v6, t.Reason)
+	}
+	if x := st.SNI; x != nil {
+		_ = tw.Flush()
+		fmt.Printf("\nSNI proxy %s: %d conns + %d QUIC, %d matched, %d open, %d ECH (%d routed, %d dropped, %d passed), %d blocked, %d failed, %d refused\n",
+			x.Listen, x.Conns, x.QUIC, x.Matched, x.Active, x.ECH, x.ECHRouted, x.ECHRefused, x.ECHPassed, x.Dropped, x.Errors, x.Refused)
+		if x.LastError != "" {
+			fmt.Printf("  last error %s: %s\n", x.LastErrAt.Format(time.RFC3339), x.LastError)
+		}
 	}
 	fmt.Fprintln(tw, "\nPOLICY\tSCOPE\tROUTE\tIPV6\tWEBRTC\tTRAFFIC\tSETS")
 	for _, p := range st.Policies {

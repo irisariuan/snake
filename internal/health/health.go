@@ -3,6 +3,7 @@ package health
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -237,10 +238,40 @@ func Probe(mark uint32, targets []string, timeout time.Duration) (time.Duration,
 // address really carries IPv6 (the public resolvers of the IPv4 defaults).
 var ProbeTargets6 = []string{"[2606:4700:4700::1111]:443", "[2001:4860:4860::8888]:443", "[2620:fe::fe]:443"}
 
-// probe6 dials the IPv6 targets through the tunnel (replaced in tests).
+// probe6 checks IPv6 through the tunnel (replaced in tests).
 var probe6 = func(mark uint32, targets []string, timeout time.Duration) error {
-	_, err := probeNet("tcp6", mark, targets, timeout)
-	return err
+	return tlsProbe(markedDialer(mark, timeout), "tcp6", targets, timeout)
+}
+
+// tlsProbe connects to a target and completes a TLS handshake with it. A
+// TCP connection alone is three small packets; the handshake sends a
+// ClientHello of the size browsers send (with a post-quantum key share it
+// spans two packets) and receives the server's certificates, so a path
+// that only passes small packets, or stalls after the connection opened,
+// fails like it does for a browser. The certificate is not checked: only
+// the transport is tested, and the router's clock may be wrong.
+func tlsProbe(d *net.Dialer, network string, targets []string, timeout time.Duration) error {
+	var last error
+	for _, t := range targets {
+		last = func() error {
+			c, err := d.Dial(network, t)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(timeout))
+			host, _, _ := net.SplitHostPort(t)
+			tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true, ServerName: host})
+			if err := tc.Handshake(); err != nil {
+				return fmt.Errorf("TLS handshake with %s: %w", t, err)
+			}
+			return nil
+		}()
+		if last == nil {
+			return nil
+		}
+	}
+	return last
 }
 
 func probeNet(network string, mark uint32, targets []string, timeout time.Duration) (time.Duration, error) {

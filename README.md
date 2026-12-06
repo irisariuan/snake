@@ -429,7 +429,7 @@ snake rules export --policy "Netflix US" --expand
 | Block DoT | Rejects port 853 (DoT/DoQ), so Android "Private DNS" falls back to normal DNS. |
 | Block QUIC | Rejects UDP 443 (optional). |
 | Route HTTPS by server name | HTTPS connections no set matched go through snake's transparent SNI proxy, which routes them by the name in the TLS ClientHello. Lets devices keep DoH/DoT. See below. |
-| IPv6 | *tunnel*: route IPv6 through the tunnel if it has IPv6, else reject IPv6 policy traffic so clients fall back to IPv4. A tunnel "has IPv6" when its interface has an IPv6 address **and** IPv6 answers through it: the health check also probes over IPv6, so an IPv6 address or `::/0` in the config of a provider that carries IPv4 only is detected (Status shows *IPv6 not working*) and treated as no IPv6. *block*: always reject. *off*: untouched. |
+| IPv6 | *tunnel*: route IPv6 through the tunnel if it has IPv6, else reject IPv6 policy traffic so clients fall back to IPv4. A tunnel "has IPv6" when its interface has an IPv6 address **and** IPv6 works through it: the health check also completes a TLS handshake over IPv6 (a browser-sized hello out, certificates back, so paths that only pass small packets fail too), so an IPv6 address or `::/0` in the config of a provider that carries IPv4 only is detected (Status shows *IPv6 not working*) and treated as no IPv6. *block*: always reject. *off*: untouched. |
 | WebRTC | See below. |
 
 **Settings → DNS** can override *Block DoT* and *Block DoH* router-wide, each
