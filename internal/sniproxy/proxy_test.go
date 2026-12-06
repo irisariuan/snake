@@ -796,19 +796,29 @@ func TestProxyIPv6RouteFallsBackToIPv4(t *testing.T) {
 	}
 }
 
-// A V6Off policy enforces drop: rules on IPv6 but leaves routing to later
-// policies or WAN unmarked.
-func TestProxyIPv6V6OffLeavesIPv6Alone(t *testing.T) {
+// A policy whose rules leave IPv6 alone (leak.ipv6 "off") has no IPv6 route
+// into its tunnel. A connection the proxy matched to it must not leave via
+// WAN for that: it is carried over IPv4 with the policy's mark, by rule and
+// by ech: route alike. Its drop: rules apply as on IPv4.
+func TestProxyIPv6V6OffGoesThroughTunnelOverIPv4(t *testing.T) {
 	v6Off := netflix()
 	v6Off.V6Off = true
 	v6Off.Set6 = ""
 	v6Off.ECH = ECHRoute
 
+	var dialled []string
+	var mu sync.Mutex
 	h := newHarness(t, []Policy{v6Off}, func(h *harness) {
 		upAddr := h.up.Addr().(*net.TCPAddr).AddrPort()
 		v6Dst := netip.AddrPortFrom(netip.MustParseAddr("2606:4700::2"), upAddr.Port())
 		h.p.origDst = func(*net.TCPConn) (netip.AddrPort, error) { return v6Dst, nil }
-		h.p.dial = func(ctx context.Context, mark uint32, _ string) (net.Conn, error) {
+		h.p.lookupV4 = func(context.Context, Policy, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		}
+		h.p.dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
+			mu.Lock()
+			dialled = append(dialled, addr)
+			mu.Unlock()
 			h.marks <- mark
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", upAddr.String())
@@ -818,12 +828,22 @@ func TestProxyIPv6V6OffLeavesIPv6Alone(t *testing.T) {
 		buildHello(sniExt("www.netflix.com")),
 		buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0}),
 	} {
-		if _, err := h.send(t, payload); err != nil {
-			t.Fatal(err)
+		if got, err := h.send(t, payload); err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("relay: %v", err)
 		}
-		if m := h.mark(t); m != 0 {
-			t.Fatalf("V6Off policy marked IPv6 connection: %#x", m)
+		if m := h.mark(t); m != 0x10000 {
+			t.Fatalf("mark %#x, want the policy's", m)
 		}
+	}
+	mu.Lock()
+	for _, a := range dialled {
+		if !strings.HasPrefix(a, "203.0.113.7:") {
+			t.Errorf("dialled %s, want IPv4", a)
+		}
+	}
+	mu.Unlock()
+	if st := h.p.Stats(); st.Matched != 2 || st.ECHRouted != 1 {
+		t.Fatalf("stats %+v", st)
 	}
 	// drop: rules still apply on IPv6.
 	if got, _ := h.send(t, buildHello(sniExt("ads.netflix.com"))); len(got) != 0 {

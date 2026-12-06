@@ -616,8 +616,13 @@ What it costs and where it stops:
 * **IPv6 through an IPv4-only tunnel.** A device connecting over IPv6 has
   its connection to the proxy open before the proxy knows where it belongs,
   so it can no longer fall back to IPv4 by itself. When the policy's tunnel
-  cannot carry IPv6 (or its IPv6 turns out not to answer), the proxy resolves
-  the server name through the policy's DNS and connects over IPv4 instead.
+  does not get IPv6 (IPv6 *block* or *off*, a tunnel without IPv6, or one
+  whose IPv6 turns out not to answer), the proxy resolves the server name
+  through the policy's DNS and connects over IPv4 instead. This holds for
+  IPv6 *off* too: the policy's set rules leave IPv6 alone, but a connection
+  the proxy matched by name (or took with ECH *Route*) goes through the
+  tunnel, not via WAN. Its QUIC over IPv6 is dropped, so the browser uses
+  TCP.
 * **IPv6** HTTPS over TCP is sniffed only when `ip6tables` has NAT.
   Without it, IPv6 HTTPS of devices using encrypted DNS bypasses the domain
   rules (the leak audit says so); IPv6 QUIC is still read.

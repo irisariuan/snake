@@ -95,8 +95,10 @@ type Policy struct {
 	// the policy's DNS and dials over IPv4 with Mark instead of resetting
 	// after SYN-ACK (which breaks Happy Eyeballs with PR_CONNECT_RESET_ERROR).
 	V6Block bool
-	// V6Off: the policy leaves IPv6 alone (leak.ipv6 is "off"); IPv6
-	// connections go via WAN unmarked.
+	// V6Off: the policy's rules do nothing to IPv6 (leak.ipv6 is "off"), so
+	// it has no IPv6 routing table either. A connection the proxy matched
+	// to the policy still belongs in its tunnel: like with V6Block, it is
+	// carried over IPv4.
 	V6Off bool
 	// DNSServer is the IPv4 resolver asked (with Mark) when translating an
 	// IPv6 connection for a V6Block policy; defaults to 1.1.1.1:53.
@@ -382,22 +384,17 @@ func reset(c *net.TCPConn) {
 
 // match finds the first policy whose rules match name and that applies to
 // the client.
-func (p *Proxy) match(name string, client netip.Addr, v6 bool) (Policy, match.Result, bool) {
-	return matchIn(name, p.applicable(client), v6)
+func (p *Proxy) match(name string, client netip.Addr) (Policy, match.Result, bool) {
+	return matchIn(name, p.applicable(client))
 }
 
-// matchIn finds the first of pols whose rules match name. On IPv6, a
-// V6Off policy only enforces its drop: rules, leaving routing to later
-// policies or WAN (matching 6/mangle).
-func matchIn(name string, pols []Policy, v6 bool) (Policy, match.Result, bool) {
+// matchIn finds the first of pols whose rules match name.
+func matchIn(name string, pols []Policy) (Policy, match.Result, bool) {
 	if name == "" {
 		return Policy{}, match.Result{}, false
 	}
 	for _, pol := range pols {
 		if res := pol.Set.MatchAny(name); res.Matched {
-			if v6 && pol.V6Off && !res.Drop && !res.Route {
-				continue
-			}
 			return pol, res, true
 		}
 	}
@@ -461,7 +458,7 @@ const (
 // policies take every ECH connection (route after its own rules). A route
 // policy's destination is not learned, since it is a CDN address that
 // many unrelated sites share.
-func matchECH(name string, pols []Policy, v6 bool) (pol Policy, res match.Result, outcome int) {
+func matchECH(name string, pols []Policy) (pol Policy, res match.Result, outcome int) {
 	for _, pol := range pols {
 		switch pol.ECH {
 		case ECHDrop:
@@ -469,10 +466,10 @@ func matchECH(name string, pols []Policy, v6 bool) (pol Policy, res match.Result
 		case ECHPassthrough:
 			return pol, match.Result{}, echPassed
 		}
-		if pol, res, ok := matchIn(name, []Policy{pol}, v6); ok {
+		if pol, res, ok := matchIn(name, []Policy{pol}); ok {
 			return pol, res, echByRule
 		}
-		if pol.ECH == ECHRoute && !(v6 && pol.V6Off) {
+		if pol.ECH == ECHRoute {
 			return pol, match.Result{Matched: true}, echRouteAll
 		}
 	}
@@ -500,11 +497,10 @@ type decision struct {
 func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who string) decision {
 	var d decision
 	ok := false
-	v6 := dst.Addr().Is6()
 	if hello.ECH {
 		p.ech.Add(1)
 		var outcome int
-		d.pol, d.res, outcome = matchECH(hello.ServerName, p.applicable(client), v6)
+		d.pol, d.res, outcome = matchECH(hello.ServerName, p.applicable(client))
 		switch outcome {
 		case echReset:
 			p.echRef.Add(1)
@@ -523,7 +519,7 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 			ok = true
 		}
 	} else {
-		d.pol, d.res, ok = p.match(hello.ServerName, client, v6)
+		d.pol, d.res, ok = p.match(hello.ServerName, client)
 	}
 	// Destinations of route: rules' if: atoms count for their conditions.
 	if hello.ServerName != "" {
@@ -562,8 +558,6 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 		d.dropKernel = routeDrop || p.learnNow(dst.Addr(), d.pol.DropSet4, d.pol.DropSet6)
 		logx.Debugf("%s: %s -> %s (%s) blocked by %s rule %s", who, client, dst, hello.ServerName, d.pol.Name, d.res.Rule)
 		d.reset = true
-	case ok && v6 && d.pol.V6Off:
-		// Policy leaves IPv6 alone: sent via WAN unmarked.
 	case ok:
 		d.routed = true
 		p.matched.Add(1)
@@ -665,10 +659,9 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	case d.reset:
 		reset(c)
 		return
-	case d.routed && dst.Addr().Is6() && d.pol.V6Off:
-		// Policy leaves IPv6 alone: send via WAN unmarked.
-		routed = false
-	case d.routed && dst.Addr().Is6() && d.pol.V6Block:
+	case d.routed && dst.Addr().Is6() && (d.pol.V6Block || d.pol.V6Off):
+		// The policy's tunnel does not get IPv6 (blocked, or left alone
+		// by its rules): through the tunnel over IPv4, by name.
 		mark = d.pol.Mark
 		v4Fallback = true
 		p.commit(client, dst.Addr(), hello, d, false)

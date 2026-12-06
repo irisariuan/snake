@@ -337,8 +337,15 @@ func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) 
 			done.verdict = verdictDrop
 		}
 	case d.routed:
-		if dst.Addr().Is6() && (d.pol.V6Off || (d.pol.Set6 == "" && !d.pol.V6Block)) {
-			break // the policy leaves IPv6 alone
+		if dst.Addr().Is6() && d.pol.V6Off {
+			// No IPv6 route into the tunnel, and QUIC cannot be carried
+			// over IPv4 for the client: dropped, so the browser falls
+			// back to TCP, which the proxy takes through the tunnel.
+			done.verdict = verdictDrop
+			break
+		}
+		if dst.Addr().Is6() && d.pol.Set6 == "" && !d.pol.V6Block {
+			break // no IPv6 set to route it with: left alone
 		}
 		if p.commit(client, dst.Addr(), hello, d, true) {
 			break // the policy's rules route it now
