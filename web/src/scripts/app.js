@@ -256,10 +256,23 @@ function viewTunnels(b) {
   takeoverCard(b);
   b.appendChild(el('h3', null, 'Saved tunnels'));
   b.appendChild(el('p', { class: 'muted small' }, 'More VPNs than the firmware allows, from the files your VPN provider gives you for its WireGuard or OpenVPN apps. ' +
-    'A saved tunnel runs only while an enabled policy uses it (as its main tunnel or a failover backup); the others stay stopped. ' +
+    (cfg.settings.always_start_tunnels ? 'Every enabled saved tunnel is kept running, also those no policy uses. ' : 'A saved tunnel runs only while an enabled policy uses it (as its main tunnel or a failover backup); the others stay stopped. ') +
     'snake routes traffic itself: the file\'s routes and DNS settings are ignored (each policy chooses its resolver) and its scripts are not run. Changes take effect on "Save & apply".'));
+  b.appendChild(el('div', { class: 'row tw:mb-2.5' },
+    el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: !!cfg.settings.always_start_tunnels, onchange: function (e) { cfg.settings.always_start_tunnels = e.target.checked; markDirty(); render(); } }),
+      el('span', null, 'Always start saved tunnels', el('div', { class: 'small muted' }, 'Keeps every enabled saved tunnel connected, also when no enabled policy uses it. Those carry no traffic and are not health-checked until a policy uses them.'))),
+    btn('Restart saved tunnels', function () { restartTunnels(); })));
   tunnelSection(b, 'wireguard');
   tunnelSection(b, 'openvpn');
+}
+// Reconnects the running saved tunnels (all, or one).
+function restartTunnels(id) {
+  if (!confirm('Restart ' + (id ? tunLabel(id) : 'all running saved tunnels') + '?\n\nConnections through ' + (id ? 'it' : 'them') + ' drop for a few seconds while ' + (id ? 'it reconnects' : 'they reconnect') + '. The firmware\'s VPN clients (wgc, ovpnc) are not restarted.')) return;
+  api('POST', '/api/tunnels/restart' + (id ? '?ids=' + encodeURIComponent(id) : '')).then(function (r) {
+    var n = (r.tunnels || []).length;
+    toast(r.error ? 'Restarted with errors: ' + r.error : n ? 'Restarting ' + r.tunnels.join(', ') : 'No saved tunnel is running');
+    refreshStatus(); setTimeout(refreshStatus, 4000); setTimeout(refreshStatus, 12000);
+  }).catch(function (e) { toast(e.message); });
 }
 // Firmware VPN clients -> saved tunnels (GET previews, POST does it).
 function takeoverCard(b) {
@@ -306,7 +319,8 @@ function tunnelSection(b, kind) {
   list.forEach(function (w, i) {
     var h = st.tunnels && st.tunnels[w.id];
     var users = tunUsers(w.id), active = tunUsers(w.id, true);
-    var stateBadge = !w.enabled ? badge('disabled') : !active.length ? badge('stopped: no enabled policy uses it') : h ? tunnelBadge(h) : badge('starting');
+    var always = !!state.cfg.settings.always_start_tunnels, runs = w.enabled && (active.length || always);
+    var stateBadge = !w.enabled ? badge('disabled') : !active.length ? badge(always ? 'kept running: no enabled policy uses it' : 'stopped: no enabled policy uses it') : h ? tunnelBadge(h, w.id) : badge('starting');
     var ta = el('textarea', { class: 'tw:min-h-[170px]', spellcheck: 'false', placeholder: k.placeholder, oninput: function (e) { w.conf = e.target.value; markDirty(); } }, w.conf || '');
     b.appendChild(el('div', { class: 'card' },
       el('div', { class: 'row tw:justify-between' },
@@ -314,7 +328,7 @@ function tunnelSection(b, kind) {
           el('input', { type: 'text', value: w.name, placeholder: 'Name, e.g. Tokyo', size: 24, maxlength: 40, onchange: function (e) { w.name = e.target.value.trim(); markDirty(); } }),
           el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: w.enabled, onchange: function (e) { w.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, 'Enabled'))),
         stateBadge),
-      el('div', { class: 'small muted tw:my-1' }, users.length ? 'Used by: ' + users.join(', ') + (active.length < users.length ? ' (disabled policies do not start it)' : '') : 'Saved, not used: add it to a policy\'s tunnels to start it.'),
+      el('div', { class: 'small muted tw:my-1' }, users.length ? 'Used by: ' + users.join(', ') + (active.length < users.length ? ' (disabled policies do not start it)' : '') : always ? 'Saved, not used: kept running by "Always start saved tunnels".' : 'Saved, not used: add it to a policy\'s tunnels to start it.'),
       h && w.enabled && active.length ? el('div', { class: 'small muted tw:my-1' }, (kind === 'wireguard' ? 'Handshake ' + ago(h.handshake) + ' · ' : '') + 'exit ' + (h.exit_ip || '?') + ' ' + (h.country || '') + (h.has_ipv6 ? (h.ipv6_broken ? ' · IPv6 not working' : ' · IPv6') : '')) : null,
       kind === 'openvpn' ? el('div', { class: 'row tw:my-1.5' },
         el('span', { class: 'small muted' }, 'Username'), el('input', { type: 'text', value: w.username || '', size: 20, autocomplete: 'off', onchange: function (e) { w.username = e.target.value.trim(); markDirty(); } }),
@@ -327,6 +341,10 @@ function tunnelSection(b, kind) {
           if (!w.name && name) w.name = name.replace(/\.(conf|ovpn)$/i, '').replace(/[^A-Za-z0-9 _.\-+]/g, ' ').trim().slice(0, 40);
           markDirty(); render();
         }); }),
+        runs ? btn('Restart', function () {
+          if (state.dirty) { toast('Save or discard your unsaved changes first'); return; }
+          restartTunnels(w.id);
+        }) : null,
         btn('Delete', function () {
           if (users.length) { toast('Remove ' + w.id + ' from these policies first: ' + users.join(', ')); return; }
           if (!confirm('Delete ' + k.label + ' tunnel ' + tunLabel(w.id) + '?')) return;
@@ -345,7 +363,8 @@ function tunnelSection(b, kind) {
 }
 
 // ---------- status ----------
-function tunnelBadge(t) {
+function tunnelBadge(t, id) {
+  if (id && ((state.status || {}).idle_tunnels || []).indexOf(id) >= 0) return badge('idle: reconnects on traffic');
   if (!t) return badge('unknown');
   if (t.healthy) return badge('healthy', 'ok');
   if (!t.exists) return badge('missing', 'bad');
@@ -365,6 +384,7 @@ function viewStatus(b) {
         refreshStatus(); setTimeout(refreshStatus, 4000); setTimeout(refreshStatus, 35000);
       }).catch(function (e) { toast(e.message); });
     }),
+    btn('Restart tunnels', function () { restartTunnels(); }),
     btn('Re-apply rules', function () { api('POST', '/api/apply').then(function () { toast('Applied'); refreshStatus(); }).catch(function (e) { toast(e.message); }); }),
     el('span', { class: 'muted small' }, 'WAN ' + (s.wan_ip || '?') + ' · uptime ' + s.uptime + ' · applied ' + ago(s.last_apply) + ' · IPv6 ' + (s.caps.ipv6 ? 'yes' : 'no') + ' · NFQUEUE ' + (s.caps.nfqueue ? 'yes' : 'no') + ' · ipset netlink ' + (s.caps.ipset_netlink ? 'yes' : 'no') +
       (s.dns_inspector ? ' · DNS inspector: ' + s.dns_inspector.answers + ' answers' + (s.dns_inspector.tcp ? ' (' + s.dns_inspector.tcp + ' over TCP)' : '') + ', ' + s.dns_inspector.matched + ' matched' + (s.dns_inspector.dropped ? ' (' + s.dns_inspector.dropped + ' blocked)' : '') + ', ' + s.dns_inspector.added + ' IPs added' : '') +
@@ -379,7 +399,7 @@ function viewStatus(b) {
   b.appendChild(el('div', { class: 'grid' }, tn.map(function (k) {
     var t = s.tunnels[k];
     return el('div', { class: 'card' },
-      el('div', { class: 'row tw:justify-between' }, el('b', null, (snakeTunnel(k) ? tunLabel(k) : k + ' (' + t.iface + ')')), tunnelBadge(t)),
+      el('div', { class: 'row tw:justify-between' }, el('b', null, (snakeTunnel(k) ? tunLabel(k) : k + ' (' + t.iface + ')')), tunnelBadge(t, k)),
       el('div', { class: 'kv tw:mt-1.5' },
         el('span', null, 'Exit'), el('span', null, (t.exit_ip || '?') + ' ' + (t.country || '')),
         el('span', null, 'Probe'), el('span', null, t.probe_ok ? ('ok ' + (t.probe_rtt || '')) : ('failing (' + t.probe_fails + ')')),
@@ -738,7 +758,7 @@ function stripMeta(text) { return text.split('\n').filter(function (l) { return 
 
 // ---------- policies ----------
 function defaultPolicy() {
-  return { id: 0, name: '', enabled: true, tunnels: [], selection: 'priority', kill_switch: true, expected_country: '', domains: [], lists: [], ignore_cname: false, asns: [], cidrs: [], devices: [], exclude_devices: [],
+  return { id: 0, name: '', enabled: true, tunnels: [], selection: 'priority', kill_switch: true, stop_idle: false, expected_country: '', domains: [], lists: [], ignore_cname: false, asns: [], cidrs: [], devices: [], exclude_devices: [],
     leak: { dns_via_tunnel: true, dns_server: '9.9.9.9', dns_protocol: 'udp', hijack_dns: true, block_dot: true, block_doh: true, block_quic: false, sniff_sni: false, ech: 'relay', ipv6: 'tunnel', webrtc: 'track' } };
 }
 function viewPolicies(b) {
@@ -761,6 +781,7 @@ function viewPolicies(b) {
       if (p.lists.length) m.push('lists: ' + p.lists.join(', '));
       var prot = [];
       if (p.kill_switch) prot.push('kill');
+      if (p.stop_idle) prot.push('idle-stop');
       if (p.leak.hijack_dns) prot.push('dns53');
       if (p.leak.dns_via_tunnel) prot.push('dns→vpn' + (p.leak.dns_protocol && p.leak.dns_protocol !== 'udp' ? ' (' + p.leak.dns_protocol + ')' : ''));
       var gs = state.cfg.settings;
@@ -837,8 +858,9 @@ function viewEditor(b) {
       chk(p, 'enabled', 'Enabled'),
       el('label', { class: 'f' }, 'Tunnels (failover order)'), tunBox,
       selectionMode(p),
-      el('div', { class: 'small muted' }, 'Need more than the router\'s ten VPN clients? Save WireGuard or OpenVPN configurations in the Tunnels tab; they run only while a policy uses them.'),
+      el('div', { class: 'small muted' }, 'Need more than the router\'s ten VPN clients? Save WireGuard or OpenVPN configurations in the Tunnels tab; they run only while a policy uses them, unless "Always start saved tunnels" is on there.'),
       chk(p, 'kill_switch', 'Kill switch', 'When no tunnel is healthy, block this traffic instead of sending it via WAN.'),
+      chk(p, 'stop_idle', 'Disconnect when idle', 'After ' + (state.cfg.settings.idle_stop_after || 300) + ' seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware\'s clients stay connected.'),
       el('label', { class: 'f' }, 'Expected exit country (ISO code, optional)'),
       el('input', { type: 'text', value: p.expected_country, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
       el('div', { class: 'small muted' }, 'A tunnel whose exit country differs is treated as failed for this policy.')),
@@ -1192,6 +1214,7 @@ function viewSettings(b) {
       list('probe_targets', 'Probe targets (host:port, TCP through each tunnel)'),
       num('probe_failures', 'Consecutive probe failures before failover'),
       bool('auto_failback', 'Auto fail-back to higher-priority tunnel'),
+      num('idle_stop_after', 'Idle disconnect (s)', 'Policies with "Disconnect when idle": how long without a connection before their saved WireGuard tunnels disconnect.'),
       num('failback_hold', 'Fail-back hold-down (s)', 'The primary must be healthy this long before traffic moves back. Automatic selection waits this long before moving to a tunnel that came back too.'),
       num('auto_switch_margin', 'Auto-switch margin (%)', 'Automatic tunnel selection leaves a working tunnel only for one at least this much better.'),
       num('auto_switch_hold', 'Auto-switch hold (s)', 'Automatic tunnel selection stays on a working tunnel at least this long before switching for performance.'),

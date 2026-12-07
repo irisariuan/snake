@@ -199,6 +199,29 @@ func (s *Server) routes(authed bool) http.Handler {
 		}
 		writeJSON(w, res)
 	})
+	// Reconnect snake's own running tunnels (ids: a comma-separated list;
+	// all of them when empty).
+	mux.HandleFunc("POST /api/tunnels/restart", func(w http.ResponseWriter, r *http.Request) {
+		var ids []string
+		for _, id := range strings.Split(r.URL.Query().Get("ids"), ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		done, err := s.E.RestartTunnels(ids)
+		if done == nil {
+			done = []string{}
+		}
+		if err != nil && len(done) == 0 {
+			writeErr(w, 400, err)
+			return
+		}
+		res := map[string]any{"result": "restarted", "tunnels": done}
+		if err != nil {
+			res["error"] = err.Error()
+		}
+		writeJSON(w, res)
+	})
 	s.learnRoutes(mux)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {

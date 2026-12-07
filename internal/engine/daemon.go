@@ -57,6 +57,8 @@ func (e *Engine) Run(ctx context.Context) error {
 	saveT := time.NewTicker(time.Duration(cfg.Settings.SaveInterval) * time.Second)
 	sessT := time.NewTicker(20 * time.Second) // renew live sessions, end expired ones
 	defer sessT.Stop()
+	idleT := time.NewTicker(idleTick) // policies with stop_idle
+	defer idleT.Stop()
 	defer healthT.Stop()
 	defer hookT.Stop()
 	defer asnT.Stop()
@@ -90,6 +92,8 @@ func (e *Engine) Run(ctx context.Context) error {
 				go e.refreshASNs(false)
 			case <-saveT.C:
 				e.saveSets()
+			case <-idleT.C:
+				e.idleCheckNow()
 			case <-sessT.C:
 				if !e.Disabled() {
 					e.refreshSessionsNow()
@@ -127,6 +131,9 @@ func (e *Engine) checkHealth(geo bool) {
 	speed := speedTunnels(cfg)
 	var wg sync.WaitGroup
 	for _, t := range tunnels {
+		if e.tunnelIdle(t) {
+			continue // disconnected while idle: a probe would connect it
+		}
 		wg.Add(1)
 		go func(t string) {
 			defer wg.Done()
@@ -240,11 +247,14 @@ type Status struct {
 	LastError  string                   `json:"last_error,omitempty"`
 	WANIP      string                   `json:"wan_ip"`
 	Tunnels    map[string]health.Status `json:"tunnels"`
-	Policies   []PolicyStatus           `json:"policies"`
-	Events     []Event                  `json:"events"`
-	DNS        *dnsinspect.Stats        `json:"dns_inspector,omitempty"`
-	SNI        *sniproxy.Stats          `json:"sni_proxy,omitempty"`
-	Warnings   []string                 `json:"warnings,omitempty"`
+	// IdleTunnels are disconnected until their policies have traffic
+	// again (stop_idle); their status in Tunnels is from before.
+	IdleTunnels []string          `json:"idle_tunnels"`
+	Policies    []PolicyStatus    `json:"policies"`
+	Events      []Event           `json:"events"`
+	DNS         *dnsinspect.Stats `json:"dns_inspector,omitempty"`
+	SNI         *sniproxy.Stats   `json:"sni_proxy,omitempty"`
+	Warnings    []string          `json:"warnings,omitempty"`
 }
 
 // Status builds the status document.
@@ -297,6 +307,7 @@ func (e *Engine) Status() Status {
 	}
 	st.WANIP = system.NVRAM{R: e.R}.Get("wan0_ipaddr")
 	st.Tunnels = e.mon.Snapshot()
+	st.IdleTunnels = e.IdleTunnels()
 	ips := e.ipset()
 	counters := (netfilter.Applier{R: e.R}).Counters(false)
 	if caps.IPv6 {
