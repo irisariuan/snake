@@ -54,3 +54,26 @@ func TestTeardownRemovesEveryInterfaceHook(t *testing.T) {
 		t.Errorf("hook of an unlisted interface left behind: %v", rec.Commands)
 	}
 }
+
+func TestIPSetCounts(t *testing.T) {
+	rec := &system.Recorder{Responses: map[string]string{"ipset list -t": "Name: SNK_1_d4\nType: hash:net\nRevision: 6\nHeader: family inet hashsize 1024 maxelem 131072 timeout 86400\nSize in memory: 1432\nReferences: 2\nNumber of entries: 17\n\n" +
+		"Name: other\nType: hash:ip\nNumber of entries: 5\n\n" +
+		"Name: SNK_DOH4\nType: hash:net\nReferences: 1\n\n" + // an ipset too old to print the count
+		"Name: SNK_2_s6\nType: hash:ip\nNumber of entries: 0\n"}}
+	got := IPSet{R: rec}.Counts()
+	want := map[string]int{"SNK_1_d4": 17, "SNK_DOH4": 0, "SNK_2_s6": 0}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if n, ok := got[k]; !ok || n != v {
+			t.Errorf("%s: got %d (%v), want %d", k, n, ok, v)
+		}
+	}
+	if len(rec.Commands) != 1 {
+		t.Errorf("commands: %v", rec.Commands)
+	}
+	if c := (IPSet{R: &system.Recorder{Fail: map[string]bool{"ipset list -t": true}}}).Counts(); c != nil {
+		t.Errorf("unreadable listing: %v", c)
+	}
+}

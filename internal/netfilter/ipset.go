@@ -185,6 +185,34 @@ func (x IPSet) Count(name string) int {
 	return 0
 }
 
+// Counts returns the number of entries of every snake set, from one
+// listing of all sets (the status page needs a dozen sets per policy: a
+// process each was most of its cost). A set that is missing is not in the
+// result; nil if the sets cannot be listed.
+func (x IPSet) Counts() map[string]int {
+	out, err := x.R.Run("ipset", "list", "-t")
+	if err != nil {
+		return nil
+	}
+	counts := map[string]int{}
+	name := ""
+	for _, l := range strings.Split(out, "\n") {
+		if n, ok := strings.CutPrefix(l, "Name:"); ok {
+			name = strings.TrimSpace(n)
+			if strings.HasPrefix(name, SetPrefix) {
+				counts[name] = 0
+			} else {
+				name = ""
+			}
+			continue
+		}
+		if n, ok := strings.CutPrefix(l, "Number of entries:"); ok && name != "" {
+			counts[name], _ = strconv.Atoi(strings.TrimSpace(n))
+		}
+	}
+	return counts
+}
+
 // Members lists up to limit members.
 func (x IPSet) Members(name string, limit int) []string {
 	out, err := x.R.Run("ipset", "list", name)

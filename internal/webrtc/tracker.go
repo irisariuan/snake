@@ -444,23 +444,54 @@ func LiveFlow(line string) (src, dst string, ok bool) {
 
 // parseConn parses any conntrack line. marked: it carries a policy mark;
 // live: it is not a closing TCP connection.
+//
+// The whole table is read every 20 seconds, and it has thousands of lines
+// on a busy router: the line is walked in place, without a slice of its
+// fields or a copy of an address that is already in its short form.
 func parseConn(line string, mask uint32, shift uint) (c Conn, marked, live bool) {
-	f := strings.Fields(line)
-	if len(f) < 6 {
-		return
-	}
-	c.V6 = f[0] == "ipv6"
 	var mark uint64
-	for _, x := range f {
-		if c.Src == "" && strings.HasPrefix(x, "src=") {
-			c.Src = strings.TrimPrefix(x, "src=")
+	fields, closing := 0, false
+	for i := 0; i < len(line); {
+		for i < len(line) && asciiSpace(line[i]) {
+			i++
 		}
-		if c.Dst == "" && strings.HasPrefix(x, "dst=") {
-			c.Dst = strings.TrimPrefix(x, "dst=")
+		start := i
+		for i < len(line) && !asciiSpace(line[i]) {
+			i++
 		}
-		if strings.HasPrefix(x, "mark=") {
-			mark, _ = strconv.ParseUint(strings.TrimPrefix(x, "mark="), 10, 32)
+		if i == start {
+			break
 		}
+		x := line[start:i]
+		if fields == 0 {
+			c.V6 = x == "ipv6"
+		}
+		fields++
+		if len(x) < 5 {
+			continue
+		}
+		switch x[0] {
+		case 'T', 'C', 'F':
+			// Only established-ish flows keep a session alive.
+			if x == "TIME_WAIT" || x == "CLOSE" || x == "FIN_WAIT" {
+				closing = true
+			}
+		case 's':
+			if c.Src == "" && x[:4] == "src=" {
+				c.Src = x[4:]
+			}
+		case 'd':
+			if c.Dst == "" && x[:4] == "dst=" {
+				c.Dst = x[4:]
+			}
+		case 'm':
+			if x[:5] == "mark=" {
+				mark, _ = strconv.ParseUint(x[5:], 10, 32)
+			}
+		}
+	}
+	if fields < 6 {
+		return Conn{}, false, false
 	}
 	if c.Src == "" {
 		return
@@ -468,14 +499,20 @@ func parseConn(line string, mask uint32, shift uint) (c Conn, marked, live bool)
 	c.Src, c.Dst = canonIP(c.Src), canonIP(c.Dst)
 	c.ID = int((uint32(mark) & mask) >> shift)
 	marked = c.ID != 0
-	// Only established-ish flows keep a session alive.
-	live = !strings.Contains(line, " TIME_WAIT ") && !strings.Contains(line, " CLOSE ") && !strings.Contains(line, " FIN_WAIT ")
+	live = !closing
 	return
 }
 
+func asciiSpace(b byte) bool {
+	return b == ' ' || (b >= '\t' && b <= '\r')
+}
+
 // canonIP normalises an address: /proc/net/nf_conntrack prints IPv6 in full
-// form, ipset in compressed form.
+// form, ipset in compressed form. An IPv4 address has one form only.
 func canonIP(s string) string {
+	if strings.IndexByte(s, ':') < 0 {
+		return s
+	}
 	if ip := net.ParseIP(s); ip != nil {
 		return ip.String()
 	}
