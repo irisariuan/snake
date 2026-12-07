@@ -126,6 +126,18 @@ Turn on **Always start saved tunnels** (Tunnels tab, setting
 those no enabled policy uses. Those carry no traffic and are not
 health-checked until a policy uses them.
 
+**Disconnect when idle** (a policy's switch, `stop_idle`): once the policy
+has had no connection for `idle_stop_after` seconds (Settings, default
+300), its saved WireGuard tunnels disconnect. The interface and the routes
+stay; the keepalive and the health checks stop, so nothing is sent and the
+VPN server sees no client. The first packet makes WireGuard handshake
+again, so traffic neither waits for snake nor leaves via WAN, and within a
+few seconds snake resumes the keepalive and the health checks. A tunnel
+several policies use disconnects only when all of them have the switch on
+and are idle. A connection that stays open counts as a connection, also
+when it carries nothing. Saved OpenVPN tunnels and the firmware's clients
+are not covered: they hold a session for as long as they run.
+
 **Restart saved tunnels** (Tunnels tab; **Restart** on one tunnel;
 **Restart tunnels** on the Status tab; `POST /api/tunnels/restart?ids=wgx1,ovx2`)
 reconnects the running saved tunnels: WireGuard interfaces are created

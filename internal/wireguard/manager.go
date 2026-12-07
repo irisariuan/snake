@@ -196,6 +196,26 @@ func (m *Manager) Reresolve(t Tunnel) {
 	}
 }
 
+// Keepalive switches the persistent keepalive of a running interface's
+// peers on (as configured) or off. Off, WireGuard sends nothing until
+// there is traffic, and the server sees no client.
+func (m *Manager) Keepalive(t Tunnel, on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.applied[t.Name]; !ok || t.Conf == nil {
+		return // not running, or not configured by this manager
+	}
+	for _, p := range t.Conf.Peers {
+		ka := 0
+		if on {
+			if ka = p.Keepalive; ka == 0 {
+				ka = DefaultKeepalive
+			}
+		}
+		_, _ = m.R.Run("wg", "set", t.Name, "peer", p.PublicKey, "persistent-keepalive", strconv.Itoa(ka))
+	}
+}
+
 // RemoveAll deletes every interface snake created.
 func (m *Manager) RemoveAll() {
 	m.mu.Lock()

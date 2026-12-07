@@ -150,8 +150,13 @@ type Policy struct {
 	// Selection is how the active tunnel is chosen among the usable ones:
 	// SelectPriority (list order, the default), or automatically by
 	// measured performance: SelectLatency, SelectSpeed or SelectBalanced.
-	Selection       string   `json:"selection"`
-	KillSwitch      bool     `json:"kill_switch"`      // drop instead of WAN when no tunnel healthy
+	Selection  string `json:"selection"`
+	KillSwitch bool   `json:"kill_switch"` // drop instead of WAN when no tunnel healthy
+	// StopIdle disconnects the policy's saved WireGuard tunnels after
+	// Settings.IdleStopAfter without a connection of the policy (and of
+	// the other policies using the tunnel, which must all have it on). The
+	// first packet reconnects them.
+	StopIdle        bool     `json:"stop_idle"`
 	ExpectedCountry string   `json:"expected_country"` // ISO 3166 alpha-2, optional
 	Domains         []string `json:"domains"`          // domain rules, see package match for the format
 	IgnoreCNAME     bool     `json:"ignore_cname"`     // match the queried name only, not its CNAME chain
@@ -244,6 +249,9 @@ type Settings struct {
 	// those no enabled policy uses. Off: a saved tunnel runs only while an
 	// enabled policy lists it.
 	AlwaysStartTunnels bool `json:"always_start_tunnels"`
+	// IdleStopAfter is how long a policy with stop_idle must be without
+	// connections before its tunnels are disconnected, seconds.
+	IdleStopAfter int `json:"idle_stop_after"`
 	// LANInterfaces are the iptables -i patterns of client traffic,
 	// separated by spaces: the LAN bridges plus the router's VPN servers
 	// (WireGuard wgs*, OpenVPN tun21/tun22), whose clients are covered
@@ -587,6 +595,7 @@ func DefaultSettings() Settings {
 		SessionTimeout:    120,
 		PeerTimeout:       600,
 		SessionTTL:        600,
+		IdleStopAfter:     300,
 		STUNServerTTL:     86400,
 		HealthInterval:    15,
 		HandshakeMaxAge:   180,
@@ -662,6 +671,7 @@ func (c *Config) ApplyDefaults() {
 	setInt(&s.SessionTimeout, d.SessionTimeout)
 	setInt(&s.PeerTimeout, d.PeerTimeout)
 	setInt(&s.SessionTTL, d.SessionTTL)
+	setInt(&s.IdleStopAfter, d.IdleStopAfter)
 	setInt(&s.STUNServerTTL, d.STUNServerTTL)
 	setInt(&s.HealthInterval, d.HealthInterval)
 	setInt(&s.HandshakeMaxAge, d.HandshakeMaxAge)

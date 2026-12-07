@@ -77,6 +77,7 @@ test('Policies lists policies and opens the editor', async ({ page }) => {
   await expect(page.getByRole('button', { name: '+ New policy' })).toBeVisible();
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
   await expect(body).toContainText('Tunnels (failover order)');
+  await expect(body).toContainText('Disconnect when idle');
   await expect(body).toContainText('Kill switch');
   await expect(body).toContainText('wgx1 (Tokyo)');
   // Opening the editor changes nothing until a field is edited.

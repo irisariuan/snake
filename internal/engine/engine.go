@@ -126,8 +126,11 @@ type Engine struct {
 	wg          *wireguard.Manager // snake's own WireGuard tunnels (wgx1...)
 	ovpn        *openvpn.Manager   // snake's own OpenVPN clients (ovx1...)
 	sess        sessionStore       // device sessions (session: rules, WebRTC peers)
-	sessWriteMu sync.Mutex         // serialises writeSessionChains
-	cond        condStore          // addresses of route: rules' if: atoms
+	idle        idleState          // tunnels disconnected while their policies are idle
+	// ifaceTx reads an interface's sent bytes (tests replace it).
+	ifaceTx     func(iface string) (uint64, bool)
+	sessWriteMu sync.Mutex // serialises writeSessionChains
+	cond        condStore  // addresses of route: rules' if: atoms
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
 	sniErr        string // why the SNI proxy is not running
