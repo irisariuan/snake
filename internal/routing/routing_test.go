@@ -129,6 +129,21 @@ func TestSyncMissingDevice(t *testing.T) {
 	}
 }
 
+// A rule is matched by whole words: the resolver 1.1.1.1 is not the
+// 1.1.1.10 of a rule that is already there.
+func TestRuleMatchesWholeWords(t *testing.T) {
+	r := rule{pref: 5001, spec: []string{"iif", "lo", "oif", "wgc1", "to", "1.1.1.1/32"}, table: 1301}
+	if r.matches(existingRule{pref: 5001, text: "from all to 1.1.1.10 iif lo oif wgc1 lookup 1301"}) {
+		t.Error("to 1.1.1.1 matched a rule to 1.1.1.10")
+	}
+	if r.matches(existingRule{pref: 5001, text: "from all to 1.1.1.1 iif lo oif wgc11 lookup 1301"}) {
+		t.Error("oif wgc1 matched a rule for wgc11")
+	}
+	if !r.matches(existingRule{pref: 5001, text: "from all to 1.1.1.1 iif lo oif wgc1 lookup 1301"}) {
+		t.Error("the rule itself did not match")
+	}
+}
+
 // Unused tables are flushed only when they hold a route: one listing, not
 // a flush per table number.
 func TestSyncFlushesOnlyTablesWithRoutes(t *testing.T) {

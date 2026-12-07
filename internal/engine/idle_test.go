@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -80,8 +81,17 @@ func TestStopIdleTunnels(t *testing.T) {
 	if len(e.IdleTunnels()) != 0 {
 		t.Fatal("disconnected without knowing the connections")
 	}
-	// No connection: disconnected after the grace period, not before.
+	// A connection the SNI proxy relays has no conntrack mark: it keeps
+	// the tunnel connected for as long as it is open.
 	readable = true
+	open := map[int]int{pid: 1}
+	e.sniStats = func() sniproxy.Stats { return sniproxy.Stats{OpenByPolicy: open} }
+	step(30 * time.Second)
+	if out := step(90 * time.Second); out != "" || len(e.IdleTunnels()) != 0 {
+		t.Fatalf("disconnected under an open proxied connection: %q", out)
+	}
+	open = nil
+	// No connection: disconnected after the grace period, not before.
 	if out := step(30 * time.Second); out != "" {
 		t.Fatalf("disconnected before the grace period: %q", out)
 	}
@@ -110,6 +120,16 @@ func TestStopIdleTunnels(t *testing.T) {
 	step(30 * time.Second)
 	if out := step(60 * time.Second); out != keepalive("0") {
 		t.Fatalf("idle again: got %q", out)
+	}
+	// A restart creates the interface again, connected: no longer idle.
+	if _, err := e.RestartTunnels([]string{"wgx1"}); err != nil {
+		t.Fatal(err)
+	}
+	if e.tunnelIdle("wgx1") {
+		t.Fatal("still idle after a restart")
+	}
+	if out := step(30*time.Second) + step(60*time.Second); out != keepalive("0") {
+		t.Fatalf("idle after the restart: got %q", out)
 	}
 	step(30 * time.Second)
 	c2 := e.Config()

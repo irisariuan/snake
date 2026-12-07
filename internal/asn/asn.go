@@ -54,6 +54,16 @@ func (c *Cache) Prefixes(n int, force bool) ([]string, error) {
 	return p, nil
 }
 
+// Cached returns the prefixes last fetched for an ASN, whatever their age,
+// without ever asking the network (nil when there are none yet).
+func (c *Cache) Cached(n int) []string {
+	var cached entry
+	if b, err := os.ReadFile(c.path(n)); err == nil {
+		_ = json.Unmarshal(b, &cached)
+	}
+	return cached.Prefixes
+}
+
 // Stale reports whether an ASN needs refreshing.
 func (c *Cache) Stale(n int) bool {
 	st, err := os.Stat(c.path(n))

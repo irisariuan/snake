@@ -130,6 +130,29 @@ func Decide(rules []Rules, a Answer) (Rules, match.Result, bool) {
 	return Rules{}, match.Result{}, false
 }
 
+// Decision is one policy whose rules match an answer.
+type Decision struct {
+	Rules  Rules
+	Result match.Result
+}
+
+// DecideAll returns every policy whose rules match the answer, in policy
+// order.
+func DecideAll(rules []Rules, a Answer) []Decision {
+	all := append([]string{a.Question}, a.Chain...)
+	var out []Decision
+	for _, r := range rules {
+		names := all
+		if !r.FollowCNAME {
+			names = all[:1]
+		}
+		if res := r.Set.MatchAny(names...); res.Matched {
+			out = append(out, Decision{r, res})
+		}
+	}
+	return out
+}
+
 // Stats are counters for the UI.
 type Stats struct {
 	Answers  uint64 `json:"answers"`
@@ -415,10 +438,43 @@ func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	// Addresses of route: rules' if: atoms count for their conditions,
 	// whatever routes the answer (negated atoms are not routed at all).
 	recordConds(rules, ans)
-	r, res, ok := Decide(rules, ans)
-	if !ok {
-		return nil
+	// Every policy whose rules match gets the answer: each has its own
+	// sets, which only its own devices are matched against, so a rule
+	// shared by two device policies must fill both. (Only the first one
+	// got it once, and the second policy's devices then went via WAN, or
+	// past its drop: rule.) Session and route/drop session rules act for
+	// the asking device, so those stay with the first policy that has one.
+	var works []func()
+	perDevice := false
+	for _, d := range DecideAll(rules, ans) {
+		device := d.Result.Route || (d.Result.Session && d.Rules.Session != nil)
+		if device {
+			if perDevice {
+				continue
+			}
+			perDevice = true
+		}
+		if w := i.apply(d.Rules, d.Result, ans, dst); w != nil {
+			works = append(works, w)
+		}
 	}
+	switch len(works) {
+	case 0:
+		return nil
+	case 1:
+		return works[0]
+	}
+	return func() {
+		for _, w := range works {
+			w()
+		}
+	}
+}
+
+// apply does what one policy's matching rule asks for an answer sent to
+// dst. It returns the work that must finish before the answer is released
+// (nil: none).
+func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) func() {
 	if res.Route {
 		// Route or drop sessions for the asking device, by its condition;
 		// never the sets.

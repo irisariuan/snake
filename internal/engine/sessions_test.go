@@ -192,6 +192,48 @@ func TestDropSessions(t *testing.T) {
 	}
 }
 
+// A blocked attempt renews the drop session of the device that made it,
+// not another device's session to the same address.
+func TestDropAttemptRenewsOnlyItsDevice(t *testing.T) {
+	e, rec := sessionEngine(t)
+	if _, err := e.UpdateConfig(func(c *config.Config) error {
+		c.Policies[0].Domains = []string{"example.com", "drop[ttl=60]:ads.example.net"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := e.domainSet(e.runtime().Policies[0]).MatchAny("x.ads.example.net")
+	for _, dev := range []string{"192.168.50.23", "192.168.50.24"} {
+		if _, err := e.RouteAction(1, dev, []string{"203.0.113.9"}, r.Rule, "x.ads.example.net", r.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	rec.Responses = map[string]string{"iptables-save -c -t filter": "[0:0] -A SNAKE_D1 -s 192.168.50.23/32 -d 203.0.113.9/32 -p tcp -j REJECT --reject-with tcp-reset\n" +
+		"[2:120] -A SNAKE_D1 -s 192.168.50.24/32 -d 203.0.113.9/32 -p tcp -j REJECT --reject-with tcp-reset\n"}
+	e.refreshSessions(strings.NewReader(""), start.Add(50*time.Second))
+	e.refreshSessions(strings.NewReader(""), start.Add(100*time.Second))
+	ss := e.Sessions(1)
+	if len(ss) != 1 || ss[0].Client != "192.168.50.24" {
+		t.Fatalf("want only 192.168.50.24's session renewed, got %+v", ss)
+	}
+}
+
+func TestRuleSource(t *testing.T) {
+	for spec, want := range map[string]string{
+		"-s 192.168.1.5":                        "192.168.1.5",
+		"-s 192.168.1.5/32 -d 1.2.3.4/32":       "192.168.1.5",
+		"-s 192.168.1.0/24":                     "192.168.1.0/24",
+		"-m mac --mac-source AA:BB:CC:00:11:22": "mac aa:bb:cc:00:11:22",
+		"-d 1.2.3.4/32 -p tcp -j REJECT":        "",
+		"-s fd00::5/128 -d 2001:db8::1/128":     "fd00::5",
+	} {
+		if got := specSource(spec); got != want {
+			t.Errorf("specSource(%q) = %q, want %q", spec, got, want)
+		}
+	}
+}
+
 // ttl=-1: sessions never expire; set=1/0/toggle turn them on, off or flip
 // them at each lookup; rules matching one lookup apply top to bottom; they
 // survive a restart.

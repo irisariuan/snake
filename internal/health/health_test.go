@@ -232,6 +232,28 @@ func TestIPv6Probe(t *testing.T) {
 	}
 }
 
+// IPv6 found dead is probed again once a minute, not at every check (the
+// probe of a dead path costs its whole timeout each time).
+func TestIPv6ProbeBackoff(t *testing.T) {
+	now := time.Now()
+	st := Status{HasIPv6: true}
+	if !st.ipv6ProbeDue(now) {
+		t.Fatal("first IPv6 probe not due")
+	}
+	st.ipv6Checked = now
+	st.observe6(errors.New("i/o timeout"), 3)
+	if st.ipv6ProbeDue(now.Add(30 * time.Second)) {
+		t.Error("dead IPv6 probed again after 30 s")
+	}
+	if !st.ipv6ProbeDue(now.Add(61 * time.Second)) {
+		t.Error("dead IPv6 not probed again after a minute")
+	}
+	st.observe6(nil, 3)
+	if !st.ipv6ProbeDue(now.Add(time.Second)) {
+		t.Error("working IPv6 not probed at every check")
+	}
+}
+
 // The IPv6 probe needs a completed TLS handshake: a target that accepts
 // the connection and then says nothing (a path that only passes small
 // packets looks like this) fails; the next target is tried.

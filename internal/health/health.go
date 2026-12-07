@@ -60,6 +60,17 @@ type Status struct {
 	everProbed    bool
 	geoWasHealthy bool
 	ipv6Worked    bool // an IPv6 probe has succeeded since the tunnel came up
+	ipv6Checked   time.Time
+}
+
+// ipv6Retry is how often IPv6 found dead on a tunnel is probed again. The
+// probe of a dead path runs into its timeout, so repeating it at every
+// check would hold each check up for that long.
+const ipv6Retry = time.Minute
+
+// ipv6ProbeDue reports whether to probe the tunnel's IPv6 at this check.
+func (s *Status) ipv6ProbeDue(now time.Time) bool {
+	return !s.IPv6Broken || now.Sub(s.ipv6Checked) >= ipv6Retry
 }
 
 // observe6 records the outcome of an IPv6 probe through the tunnel.
@@ -507,6 +518,7 @@ func (m *Monitor) Check(s config.Settings, tunnel string, geoDue, speed bool) St
 		st.RTTMs, st.Loss = prev.RTTMs, prev.Loss
 		if st.HasIPv6 && st.LinkOK {
 			st.IPv6Broken, st.IPv6Fails, st.IPv6Error, st.ipv6Worked = prev.IPv6Broken, prev.IPv6Fails, prev.IPv6Error, prev.ipv6Worked
+			st.ipv6Checked = prev.ipv6Checked
 		}
 	}
 	if st.LinkOK {
@@ -524,11 +536,12 @@ func (m *Monitor) Check(s config.Settings, tunnel string, geoDue, speed bool) St
 		// that is down altogether does not count against its IPv6. One
 		// that never answered is given up on at once; one that did,
 		// after as many failures as IPv4 gets.
-		if st.HasIPv6 && perr == nil {
+		if now := time.Now(); st.HasIPv6 && perr == nil && st.ipv6ProbeDue(now) {
 			targets := ProbeTargets6
 			if st.IPv6Broken {
 				targets = targets[:1] // known dead: do not hold the check up
 			}
+			st.ipv6Checked = now
 			st.observe6(probe6(s.ProbeMark(tunnel), targets, 3*time.Second), s.ProbeFailures)
 		}
 		// Geo check: periodic, whenever a tunnel just became healthy (a

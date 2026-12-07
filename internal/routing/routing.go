@@ -166,7 +166,8 @@ func (r rule) matches(e existingRule) bool {
 		if k == "to" {
 			v = strings.TrimSuffix(v, "/32")
 		}
-		if !strings.Contains(e.text, k+" "+v) {
+		// Whole words: "to 1.1.1.1" is not in "to 1.1.1.10".
+		if !strings.Contains(" "+e.text+" ", " "+k+" "+v+" ") {
 			return false
 		}
 	}

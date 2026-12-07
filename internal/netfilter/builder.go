@@ -657,6 +657,14 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
 		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
 		nat.add(ChainSNI, "-d", strings.Join(private, ","), "-j RETURN")
+		// The router's own WAN address: a port forward reached from the
+		// LAN (NAT loopback). The proxy would dial it from the router,
+		// where the forward does not apply.
+		for _, addr := range opt.WANAddrs {
+			if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+				nat.add(ChainSNI, "-d", ip.String(), "-j RETURN")
+			}
+		}
 		// DoH resolvers and drop sets keep their filter verdicts, which a
 		// redirected connection (now addressed to the router) would skip.
 		nat.add(ChainSNI, "-m set --match-set", doh, "dst -j RETURN")
@@ -702,6 +710,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			// without the match would reject the whole mangle table.
 			if mss := mtu - hdr; mss >= minMSS && mss < 65535 {
 				mangle.add(ChainMSS, "-i", ifc, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss", fmt.Sprint(mss))
+				// Outbound too: the usable MTU can be below the link's
+				// (WireGuard over a small WAN MTU), which is all that
+				// --clamp-mss-to-pmtu sees. Without this the server was
+				// still told a size that does not fit.
+				mangle.add(ChainMSS, "-o", ifc, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss", fmt.Sprint(mss))
 			}
 		}
 		for _, st := range states {

@@ -66,6 +66,9 @@ func (x IPSet) Ensure(s SetSpec) error {
 	return nil
 }
 
+// TempName is the name of the scratch set used to replace set n.
+func TempName(n string) string { return tmpName(n) }
+
 // EnsureAll creates the missing sets among specs in one run of the ipset
 // tool (an apply ensures some twenty sets: a process each before). If the
 // batch is refused, as it is when a set exists with other parameters, each
@@ -116,6 +119,7 @@ func (x IPSet) Replace(s SetSpec, members []string) error {
 		return err
 	}
 	if _, err := x.R.Run("ipset", "swap", tmp, s.Name); err != nil {
+		_, _ = x.R.Run("ipset", "destroy", tmp)
 		return err
 	}
 	_, err := x.R.Run("ipset", "destroy", tmp)

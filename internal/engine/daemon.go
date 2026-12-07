@@ -50,11 +50,11 @@ func (e *Engine) Run(ctx context.Context) error {
 	go e.refreshASNs(false)
 	go e.PreResolve()
 
-	cfg := e.runtime()
-	healthT := time.NewTicker(time.Duration(cfg.Settings.HealthInterval) * time.Second)
+	healthEvery, saveEvery := e.intervals()
+	healthT := time.NewTicker(healthEvery)
 	hookT := time.NewTicker(30 * time.Second)
 	asnT := time.NewTicker(time.Hour)
-	saveT := time.NewTicker(time.Duration(cfg.Settings.SaveInterval) * time.Second)
+	saveT := time.NewTicker(saveEvery)
 	sessT := time.NewTicker(20 * time.Second) // renew live sessions, end expired ones
 	defer sessT.Stop()
 	idleT := time.NewTicker(idleTick) // policies with stop_idle
@@ -73,6 +73,17 @@ func (e *Engine) Run(ctx context.Context) error {
 		defer close(done)
 		e.checkHealth(true)
 		for {
+			// health_interval and save_interval follow the settings
+			// (seen at the latest at the next idle tick).
+			if h, s := e.intervals(); h != healthEvery || s != saveEvery {
+				if h != healthEvery {
+					healthT.Reset(h)
+				}
+				if s != saveEvery {
+					saveT.Reset(s)
+				}
+				healthEvery, saveEvery = h, s
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -114,6 +125,20 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.fwd.Stop()
 	logx.Infof("daemon stopped")
 	return nil
+}
+
+// intervals returns how often tunnels are health-checked and how often the
+// learned sets are saved.
+func (e *Engine) intervals() (health, save time.Duration) {
+	s := e.runtime().Settings
+	d := config.DefaultSettings()
+	if s.HealthInterval <= 0 {
+		s.HealthInterval = d.HealthInterval
+	}
+	if s.SaveInterval <= 0 {
+		s.SaveInterval = d.SaveInterval
+	}
+	return time.Duration(s.HealthInterval) * time.Second, time.Duration(s.SaveInterval) * time.Second
 }
 
 // shutdownGrace is how long a stop waits for the periodic work in flight.

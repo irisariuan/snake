@@ -123,6 +123,9 @@ function refreshStatus() {
   }).catch(function () {});
 }
 function save() {
+  // An open policy editor holds changes that are not in the configuration
+  // yet; saving used to close it and lose them without a word.
+  if (state.edit) { toast('Finish the policy you are editing first ("' + (state.edit.idx < 0 ? 'Add policy' : 'Update policy') + '" or "Cancel")'); return Promise.resolve(); }
   return api('PUT', '/api/config', state.cfg).then(function (c) {
     state.cfg = fixCfg(c); state.dirty = false; state.edit = null; toast('Saved and applied');
     return load();
@@ -802,7 +805,7 @@ function viewPolicies(b) {
           btn('↑', function () { if (i > 0) { pols.splice(i - 1, 0, pols.splice(i, 1)[0]); markDirty(); render(); } }),
           btn('↓', function () { if (i < pols.length - 1) { pols.splice(i + 1, 0, pols.splice(i, 1)[0]); markDirty(); render(); } }),
           btn('Edit', function () { state.edit = { idx: i, p: clone(p) }; render(); }),
-          btn('Flush learned', function () { api('POST', '/api/policies/' + p.id + '/flush').then(function () { toast('Flushed ' + p.name); }); }),
+          btn('Flush learned', function () { api('POST', '/api/policies/' + p.id + '/flush').then(function () { toast('Flushed ' + p.name); }).catch(function (e) { toast(e.message); }); }),
           btn('Delete', function () { if (confirm('Delete policy ' + p.name + '?')) { pols.splice(i, 1); markDirty(); render(); } }, 'danger')));
     }))));
 }
@@ -827,7 +830,10 @@ function viewEditor(b) {
     onChange: function (v) { p.devices = v.include; p.exclude_devices = v.exclude; },
     props: { devices: deviceOptions(), groups: groupOptions(), emptyMeaning: 'every device on the LAN', noun: 'This policy' },
   });
-  var rulesEd = ruleEditor({ value: policyRulesText(p), height: 240,
+  // The rule text reaches the policy only at "Update policy": keep what was
+  // typed in the edit state, so a redraw (status refresh, a toggle of
+  // snake) does not put the old rules back.
+  var rulesEd = ruleEditor({ value: ed.rules != null ? ed.rules : policyRulesText(p), height: 240, onChange: function (v) { ed.rules = v; },
     placeholder: 'netflix.com\n**.nflxvideo.net\n/^ipv4-c\\d+-.*\\.oca\\.nflxvideo\\.net$/\n!=ads.netflix.com\nasn:2906\ncidr:23.246.0.0/18' });
   var listBox = el('div');
   mountState(listBox, ChecklistPicker, {
@@ -1161,7 +1167,7 @@ function dnsLookupCard(testRouting) {
 
 function browserLeakTest(box) {
   box.innerHTML = 'Running...';
-  var s = state.status;
+  var s = state.status || {};
   var known = {};
   if (s.wan_ip) known[s.wan_ip] = 'WAN (real IP)';
   Object.keys(s.tunnels || {}).forEach(function (k) { if (s.tunnels[k].exit_ip) known[s.tunnels[k].exit_ip] = 'tunnel ' + k + ' ' + (s.tunnels[k].country || ''); });
@@ -1380,9 +1386,13 @@ function waitRestart(from) {
   (function poll() {
     tries++;
     api('GET', '/api/status').then(function (s) {
-      if (s.version !== from || tries > 40) { state.upd = null; toast('snake ' + s.version + ' is running'); load(); return; }
+      if (s.version !== from) { state.upd = null; toast('snake ' + s.version + ' is running'); load(); return; }
+      if (tries > 40) { state.upd = null; toast('snake ' + s.version + ' is still running: the new version did not start. See the log on the Status tab.'); load(); return; }
       setTimeout(poll, 3000);
-    }, function () { if (tries <= 40) setTimeout(poll, 3000); });
+    }, function () {
+      if (tries <= 40) setTimeout(poll, 3000);
+      else toast('snake has not answered since the restart. Check the router.');
+    });
   })();
 }
 function updAction(path, msg, question) {
@@ -1683,6 +1693,8 @@ function viewImport(b) {
   var dir = el('input', { type: 'text', value: '/jffs/configs/domain_vpn_routing', size: 40 });
   var out = el('div');
   function go(apply) {
+    // Importing reloads the configuration, which would drop unsaved edits.
+    if (apply && state.dirty) { toast('Save or discard your unsaved changes before importing'); return; }
     out.textContent = 'Reading...';
     api('POST', '/api/import-dvr?dir=' + encodeURIComponent(dir.value) + (apply ? '&apply=1' : '')).then(function (r) {
       out.innerHTML = '';
