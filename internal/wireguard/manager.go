@@ -206,6 +206,20 @@ func (m *Manager) RemoveAll() {
 	m.applied = map[string]string{}
 }
 
+// Remove deletes the named interfaces of snake's, so that the next Sync
+// creates and configures them from scratch.
+func (m *Manager) Remove(names ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, n := range names {
+		if m.Owned == nil || !m.Owned(n) {
+			continue
+		}
+		_, _ = m.R.Run("ip", "link", "del", "dev", n)
+		delete(m.applied, n)
+	}
+}
+
 func (m *Manager) up(t Tunnel) (bool, error) {
 	created := false
 	reconfigured := false

@@ -240,6 +240,10 @@ type Settings struct {
 	DoHCanary      bool   `json:"doh_canary"` // answer CanaryDomains with NXDOMAIN
 	PreResolve     bool   `json:"pre_resolve"`
 	FlushConntrack bool   `json:"flush_conntrack"`
+	// AlwaysStartTunnels runs every enabled saved tunnel (wgx, ovx), also
+	// those no enabled policy uses. Off: a saved tunnel runs only while an
+	// enabled policy lists it.
+	AlwaysStartTunnels bool `json:"always_start_tunnels"`
 	// LANInterfaces are the iptables -i patterns of client traffic,
 	// separated by spaces: the LAN bridges plus the router's VPN servers
 	// (WireGuard wgs*, OpenVPN tun21/tun22), whose clients are covered

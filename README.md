@@ -121,6 +121,17 @@ instant and their health is known). Saved tunnels no enabled policy lists
 stay stopped. snake never starts the firmware's own clients, and stops
 them only when it [takes them over](#taking-over-the-firmwares-vpn-clients).
 
+Turn on **Always start saved tunnels** (Tunnels tab, setting
+`always_start_tunnels`) to keep every enabled saved tunnel connected, also
+those no enabled policy uses. Those carry no traffic and are not
+health-checked until a policy uses them.
+
+**Restart saved tunnels** (Tunnels tab; **Restart** on one tunnel;
+**Restart tunnels** on the Status tab; `POST /api/tunnels/restart?ids=wgx1,ovx2`)
+reconnects the running saved tunnels: WireGuard interfaces are created
+again and OpenVPN clients are started again. Connections through them drop
+for a few seconds. The firmware's own clients are not restarted.
+
 1. Web UI → **Tunnels** → **+ Add WireGuard tunnel** or **+ Add OpenVPN
    tunnel**.
 2. Paste the file (or **Load .conf/.ovpn file…**), give it a name, and

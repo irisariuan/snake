@@ -66,7 +66,7 @@ test('Status shows tunnel health, policies and events', async ({ page }) => {
   await expect(body).toContainText('interface down');
   await expect(body).toContainText('Netflix US');
   for (const h of ['Tunnels', 'Policies', 'Events']) await expect(body.locator('h3', { hasText: h })).toBeVisible();
-  for (const b of ['Re-check tunnels', 'Re-check speed', 'Re-apply rules']) await expect(page.getByRole('button', { name: b })).toBeVisible();
+  for (const b of ['Re-check tunnels', 'Re-check speed', 'Restart tunnels', 'Re-apply rules']) await expect(page.getByRole('button', { name: b })).toBeVisible();
 });
 
 test('Policies lists policies and opens the editor', async ({ page }) => {
@@ -91,6 +91,11 @@ test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
   await expect(body).toContainText('Saved tunnels');
   await expect(body).toContainText('WireGuard (1 of 20)');
   await expect(body).toContainText('OpenVPN (1 of 20)');
+  await expect(page.getByRole('button', { name: 'Restart saved tunnels' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(1); // ovx1: a policy uses it; wgx1 is stopped
+  await body.getByText('Always start saved tunnels').click();
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(2);
+  await expect(body).toContainText('kept running: no enabled policy uses it');
   // Names are in text inputs (set as .value, so not matchable by attribute).
   const names = await body.locator('input[type="text"]').evaluateAll((els) => els.map((e) => e.value));
   expect(names).toEqual(expect.arrayContaining(['Tokyo', 'Paris']));
