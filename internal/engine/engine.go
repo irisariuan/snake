@@ -603,10 +603,13 @@ func (e *Engine) Apply(reason string) error {
 	want := map[string]bool{}
 	for _, sp := range specs {
 		want[sp.Name] = true
-		if err := ips.Ensure(sp); err != nil {
-			errs = append(errs, err.Error())
-		}
 	}
+	for _, err := range ips.EnsureAll(specs) {
+		errs = append(errs, err.Error())
+	}
+	// Sizes of the sets as they are now, for replaceIfChanged: one
+	// listing, not one per set.
+	counts := ips.Counts()
 	// QUIC flow sets, if QUIC can be read. A kernel without the
 	// hash:ip,port,ip set type cannot: QUIC is then rejected as before.
 	quicOK := e.quicPossible(cfg, states, caps)
@@ -624,27 +627,27 @@ func (e *Engine) Apply(reason string) error {
 	// Replace, not add: the DoH sets hold exactly the dedicated resolver
 	// addresses. (Older versions also added DNS answers for DoH hostnames,
 	// which included shared Google front-end addresses.)
-	e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.DoHSet4, Type: "hash:net"}, v4, &errs)
+	e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.DoHSet4, Type: "hash:net"}, v4, &errs)
 	if caps.IPv6 {
-		e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.DoHSet6, Type: "hash:net", V6: true}, v6, &errs)
+		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.DoHSet6, Type: "hash:net", V6: true}, v6, &errs)
 	}
 	for _, st := range states {
 		p := st.Policy
 		if st.Drops {
 			rs := e.domainSet(p)
 			d4, d6 := netfilter.SplitFamilies(e.netEntriesOf(rs.DropASNs, rs.DropCIDRs))
-			e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
+			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
 			if caps.IPv6 {
-				e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
+				e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
 			}
 		}
 		if len(p.ASNs)+len(p.CIDRs) == 0 {
 			continue
 		}
 		n4, n6 := netfilter.SplitFamilies(e.netEntries(p))
-		e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, false), Type: "hash:net", MaxElem: 262144}, n4, &errs)
+		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, false), Type: "hash:net", MaxElem: 262144}, n4, &errs)
 		if caps.IPv6 {
-			e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
+			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
 		}
 	}
 
@@ -1191,13 +1194,25 @@ func (e *Engine) isDaemon() bool {
 	return e.daemon
 }
 
-func (e *Engine) replaceIfChanged(ips netfilter.IPSet, spec netfilter.SetSpec, entries []string, errs *[]string) {
+// setCount is the number of entries of a set (-1 if missing), from a
+// listing of all sets when there is one (nil: the set is asked for).
+func setCount(ips netfilter.IPSet, counts map[string]int, name string) int {
+	if counts == nil {
+		return ips.Count(name)
+	}
+	if n, ok := counts[name]; ok {
+		return n
+	}
+	return -1
+}
+
+func (e *Engine) replaceIfChanged(ips netfilter.IPSet, counts map[string]int, spec netfilter.SetSpec, entries []string, errs *[]string) {
 	h := sha256.Sum256([]byte(strings.Join(entries, ",")))
 	hs := fmt.Sprintf("%x", h[:8])
 	e.mu.Lock()
 	same := e.netHashes[spec.Name] == hs
 	e.mu.Unlock()
-	if same && ips.Count(spec.Name) == len(entries) {
+	if same && setCount(ips, counts, spec.Name) == len(entries) {
 		return
 	}
 	if err := ips.Replace(spec, entries); err != nil {

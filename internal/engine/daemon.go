@@ -333,7 +333,7 @@ func (e *Engine) Status() Status {
 	st.WANIP = system.NVRAM{R: e.R}.Get("wan0_ipaddr")
 	st.Tunnels = e.mon.Snapshot()
 	st.IdleTunnels = e.IdleTunnels()
-	ips := e.ipset()
+	setCounts := e.ipset().Counts()
 	counters := (netfilter.Applier{R: e.R}).Counters(false)
 	if caps.IPv6 {
 		for k, v := range (netfilter.Applier{R: e.R}).Counters(true) {
@@ -363,7 +363,7 @@ func (e *Engine) Status() Status {
 						continue
 					}
 					n := netfilter.SetName(p.ID, kind, v6)
-					if c := ips.Count(n); c >= 0 {
+					if c, ok := setCounts[n]; ok {
 						ps.Sets[n] = c
 					}
 				}

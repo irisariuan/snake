@@ -143,3 +143,58 @@ func TestRuleMatchesWholeWords(t *testing.T) {
 		t.Error("the rule itself did not match")
 	}
 }
+
+// Unused tables are flushed only when they hold a route: one listing, not
+// a flush per table number.
+func TestSyncFlushesOnlyTablesWithRoutes(t *testing.T) {
+	rec := &system.Recorder{Responses: map[string]string{
+		"ip -4 route show table all": "default dev wgc1 table 1001 scope link\n" +
+			"unreachable default table 1001 metric 4294967295\n" +
+			"default dev wgc5 table 1007 scope link\n" + // policy 7 is gone
+			"unreachable default table 1305 metric 4294967295\n" + // so is its probe table
+			"default via 10.0.0.1 dev eth0 table 200\n" + // not snake's
+			"local 127.0.0.1 dev lo table local scope host\n",
+	}}
+	err := Manager{R: rec}.Sync(config.DefaultSettings(), []PolicyRoute{{ID: 1, Iface: "wgc1", Kill: true}}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flushes []string
+	for _, c := range rec.Commands {
+		if strings.Contains(c, "route flush") {
+			flushes = append(flushes, c)
+		}
+	}
+	if got, want := strings.Join(flushes, "\n"), "ip -4 route flush table 1007\nip -4 route flush table 1305"; got != want {
+		t.Errorf("flushes:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Without a readable listing every table is flushed, as before.
+func TestSyncFlushesAllTablesWithoutListing(t *testing.T) {
+	for _, rec := range []*system.Recorder{
+		{Fail: map[string]bool{"ip -4 route show table all": true}},
+		{Responses: map[string]string{"ip -4 route show table all": "default dev eth0\n"}},
+	} {
+		if err := (Manager{R: rec}).Sync(config.DefaultSettings(), []PolicyRoute{{ID: 1, Iface: "wgc1"}}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		n := strings.Count(rec.Joined(), "route flush table")
+		if want := config.MaxTunnels + 300; n != want {
+			t.Errorf("%d flushes, want %d", n, want)
+		}
+		if strings.Contains(rec.Joined(), "route flush table 1001") {
+			t.Error("active table flushed")
+		}
+	}
+}
+
+func TestTeardownFlushesTablesWithRoutes(t *testing.T) {
+	rec := &system.Recorder{Responses: map[string]string{
+		"ip -4 route show table all": "default dev wgc1 table 1001 scope link\nlocal 127.0.0.1 dev lo table local scope host\n",
+	}}
+	Manager{R: rec}.Teardown(false)
+	if out := rec.Joined(); !strings.Contains(out, "ip -4 route flush table 1001") || strings.Count(out, "route flush") != 1 {
+		t.Errorf("teardown:\n%s", out)
+	}
+}

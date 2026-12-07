@@ -4,6 +4,7 @@ package routing
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -106,12 +107,11 @@ func (m Manager) Sync(s config.Settings, routes []PolicyRoute, probes []ProbeRou
 			errs = append(errs, err.Error())
 		}
 	}
-	for t := netfilter.PolicyTableBase; t <= netfilter.ProbeTableBase+config.MaxTunnels; t++ {
-		if used[t] {
-			continue
-		}
-		for _, v6 := range fams {
-			_, _ = m.ip(v6, "route", "flush", "table", strconv.Itoa(t))
+	for _, v6 := range fams {
+		for _, t := range m.tablesWithRoutes(v6) {
+			if !used[t] {
+				_, _ = m.ip(v6, "route", "flush", "table", strconv.Itoa(t))
+			}
 		}
 	}
 	if len(errs) > 0 {
@@ -261,10 +261,44 @@ func (m Manager) Teardown(ipv6 bool) {
 	}
 	for _, v6 := range fams {
 		m.deleteRules(v6)
-		for t := netfilter.PolicyTableBase; t <= netfilter.ProbeTableBase+config.MaxTunnels; t++ {
+		for _, t := range m.tablesWithRoutes(v6) {
 			_, _ = m.ip(v6, "route", "flush", "table", strconv.Itoa(t))
 		}
 	}
+}
+
+// tablesWithRoutes lists snake's routing tables that hold a route, from one
+// listing of all tables. There are some 350 table numbers and a router
+// uses a handful: flushing each one took a process per table and family
+// on every apply. If the listing cannot be read, every table is returned.
+func (m Manager) tablesWithRoutes(v6 bool) []int {
+	first, last := netfilter.PolicyTableBase, netfilter.ProbeTableBase+config.MaxTunnels
+	out, err := m.ip(v6, "route", "show", "table", "all")
+	// A listing of all tables names the table of each route outside main.
+	if err != nil || (strings.TrimSpace(out) != "" && !strings.Contains(out, " table ")) {
+		all := make([]int, 0, last-first+1)
+		for t := first; t <= last; t++ {
+			all = append(all, t)
+		}
+		return all
+	}
+	seen := map[int]bool{}
+	var tables []int
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		for i := 0; i+1 < len(f); i++ {
+			if f[i] != "table" {
+				continue
+			}
+			if t, err := strconv.Atoi(f[i+1]); err == nil && t >= first && t <= last && !seen[t] {
+				seen[t] = true
+				tables = append(tables, t)
+			}
+			break
+		}
+	}
+	sort.Ints(tables)
+	return tables
 }
 
 // LooseRPFilter sets rp_filter=2 on an interface so asymmetric replies from

@@ -230,6 +230,12 @@ func (s *Server) routes(authed bool) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Vary", "Accept-Encoding")
+		if acceptsGzip(r) {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(webui.StandaloneGzip())
+			return
+		}
 		_, _ = w.Write(webui.Standalone())
 	})
 	if !authed {
@@ -321,6 +327,18 @@ func (s *Server) importDVR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, res)
+}
+
+// acceptsGzip reports whether the client takes a gzip response.
+func acceptsGzip(r *http.Request) bool {
+	for _, e := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		name, q, _ := strings.Cut(strings.TrimSpace(e), ";")
+		if strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			q = strings.TrimSpace(q)
+			return q != "q=0" && q != "q=0.0" && q != "q=0.00" && q != "q=0.000"
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
