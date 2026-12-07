@@ -77,3 +77,46 @@ func TestIPSetCounts(t *testing.T) {
 		t.Errorf("unreadable listing: %v", c)
 	}
 }
+
+func TestIPSetEnsureAll(t *testing.T) {
+	specs := []SetSpec{
+		{Name: "SNK_1_d4", Type: "hash:net", Timeout: 600, MaxElem: 131072},
+		{Name: "SNK_1_d6", Type: "hash:net", V6: true, Timeout: 600, MaxElem: 131072},
+		{Name: "SNK_DOH4", Type: "hash:net"},
+	}
+	rec := &system.Recorder{}
+	if errs := (IPSet{R: rec}).EnsureAll(specs); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	want := "ipset -exist restore <<EOF\n" +
+		"create SNK_1_d4 hash:net family inet maxelem 131072 timeout 600\n" +
+		"create SNK_1_d6 hash:net family inet6 maxelem 131072 timeout 600\n" +
+		"create SNK_DOH4 hash:net family inet\nEOF"
+	if len(rec.Commands) != 1 || rec.Commands[0] != want {
+		t.Errorf("commands:\n%s\nwant:\n%s", rec.Joined(), want)
+	}
+
+	// A set that exists with other parameters makes the batch fail: each
+	// set is then ensured by itself, which swaps that one for a new set.
+	rec = &system.Recorder{Fail: map[string]bool{"ipset -exist restore": true, "ipset -exist create SNK_1_d6": true}}
+	if errs := (IPSet{R: rec}).EnsureAll(specs); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	for _, c := range []string{
+		"ipset -exist create SNK_1_d4 hash:net family inet maxelem 131072 timeout 600",
+		"ipset create SNK_1_d6_t hash:net family inet6 maxelem 131072 timeout 600",
+		"ipset swap SNK_1_d6_t SNK_1_d6",
+		"ipset -exist create SNK_DOH4 hash:net family inet",
+	} {
+		if !hasCmd(rec, c) {
+			t.Errorf("missing %q in\n%s", c, rec.Joined())
+		}
+	}
+	rec = &system.Recorder{Fail: map[string]bool{"ipset -exist restore": true, "ipset -exist create SNK_1_d6": true, "ipset swap": true}}
+	if errs := (IPSet{R: rec}).EnsureAll(specs); len(errs) != 1 {
+		t.Errorf("errors: %v", errs)
+	}
+	if errs := (IPSet{R: rec}).EnsureAll(nil); errs != nil || len(rec.Commands) == 0 {
+		t.Errorf("no specs: %v", errs)
+	}
+}
