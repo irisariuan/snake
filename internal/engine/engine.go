@@ -695,7 +695,7 @@ func (e *Engine) Apply(reason string) error {
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
 	if err := nf.Apply(plan); err != nil {
@@ -844,18 +844,53 @@ func tunnelAddrs(tunnels []string) map[string][]string {
 	return out
 }
 
-// tunnelMTUs returns the link MTU of each tunnel interface.
-func tunnelMTUs(tunnels []string) map[string]int {
+// wgOverhead is what WireGuard adds to a packet over an IPv6 underlay
+// (80 bytes; 60 over IPv4). The larger one is assumed: the endpoint's
+// family can change with a roam.
+const wgOverhead = 80
+
+// tunnelMTUs returns the usable MTU of each tunnel interface: its link
+// MTU, lowered for WireGuard to what fits through WAN. A tunnel left at
+// 1420 over a PPPoE WAN (1492) carries 1412 at most.
+func (e *Engine) tunnelMTUs(tunnels []string) map[string]int {
 	out := map[string]int{}
+	wan := e.wanMTU()
 	for _, t := range tunnels {
 		ifc := config.TunnelInterface(t)
 		ni, err := net.InterfaceByName(ifc)
 		if err != nil || ni.MTU <= 0 {
 			continue
 		}
-		out[ifc] = ni.MTU
+		mtu := ni.MTU
+		if config.IsWireGuard(t) && wan > wgOverhead && wan-wgOverhead < mtu {
+			mtu = wan - wgOverhead
+		}
+		out[ifc] = mtu
 	}
 	return out
+}
+
+// wanMTU is the smallest link MTU of the connected WAN interfaces (0 if
+// unknown).
+func (e *Engine) wanMTU() int {
+	nv := system.NVRAM{R: e.R}
+	min := 0
+	for _, unit := range []string{"wan0", "wan1"} {
+		if ip := net.ParseIP(nv.Get(unit + "_ipaddr")); ip == nil || ip.IsUnspecified() {
+			continue
+		}
+		for _, key := range []string{"_gw_ifname", "_pppoe_ifname", "_ifname"} {
+			ni, err := net.InterfaceByName(nv.Get(unit + key))
+			if err != nil || ni.MTU <= 0 {
+				continue
+			}
+			if min == 0 || ni.MTU < min {
+				min = ni.MTU
+			}
+			break
+		}
+	}
+	return min
 }
 
 // forwarders lists the DoT/DoH forwarders of policies resolving through
