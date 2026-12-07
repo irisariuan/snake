@@ -151,6 +151,12 @@ func (e *Engine) checkHealth(geo bool) {
 		ifc := config.TunnelInterface(t)
 		lk = append(lk, ifc+"="+strings.Join(addrs[ifc], "/"))
 	}
+	// The inbound MSS clamp names the tunnel's MTU.
+	mtus := e.tunnelMTUs(tunnels)
+	for _, t := range tunnels {
+		ifc := config.TunnelInterface(t)
+		lk = append(lk, fmt.Sprintf("%s.mtu=%d", ifc, mtus[ifc]))
+	}
 	// Refresh WAN-affinity guards after a DHCP/PPPoE address change too.
 	lk = append(lk, "wan="+strings.Join(e.wanAddrs(), "/"))
 	linkKey := strings.Join(lk, ",")

@@ -60,11 +60,12 @@ type Options struct {
 	// destination, which identifies them even when their conntrack mark is
 	// lost.
 	TunnelAddrs map[string][]string
-	// TunnelMTUs are the link MTUs of each tunnel interface. Used to clamp
-	// inbound SYN-ACK MSS on -i <ifc> with an explicit --set-mss: Linux's
-	// --clamp-mss-to-pmtu looks up the reverse route without policy fwmark
-	// and sees WAN's MTU instead of the tunnel's, letting LAN clients send
-	// packets larger than the tunnel MTU (e.g. post-quantum ClientHellos).
+	// TunnelMTUs are the usable MTUs of each tunnel interface. Used to
+	// clamp inbound SYN-ACK MSS on -i <ifc> with an explicit --set-mss:
+	// Linux's --clamp-mss-to-pmtu looks up the reverse route without policy
+	// fwmark and sees WAN's MTU instead of the tunnel's, letting LAN clients
+	// send packets larger than the tunnel MTU (e.g. post-quantum
+	// ClientHellos).
 	TunnelMTUs map[string]int
 	// WANAddrs identify connections already NATed onto WAN. Firmware can
 	// overwrite their conntrack mark with a value that resembles a policy.
@@ -697,9 +698,10 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			if v6 {
 				hdr, minMSS = 60, 1220
 			}
+			// No tcpmss match: --set-mss never raises an MSS, and a kernel
+			// without the match would reject the whole mangle table.
 			if mss := mtu - hdr; mss >= minMSS && mss < 65535 {
-				mangle.add(ChainMSS, "-i", ifc, "-p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss",
-					fmt.Sprintf("%d:65535", mss+1), "-j TCPMSS --set-mss", fmt.Sprint(mss))
+				mangle.add(ChainMSS, "-i", ifc, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss", fmt.Sprint(mss))
 			}
 		}
 		for _, st := range states {
