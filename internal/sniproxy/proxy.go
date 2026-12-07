@@ -149,8 +149,11 @@ type Stats struct {
 	QUIC       uint64         `json:"quic"`                 // QUIC connections whose ClientHello was read
 	QUICOther  uint64         `json:"quic_other"`           // long header UDP 443 packets that were not a readable Initial (sent on unchanged)
 	ByPolicy   map[int]uint64 `json:"by_policy,omitempty"`
-	LastError  string         `json:"last_error,omitempty"`
-	LastErrAt  time.Time      `json:"last_error_at,omitempty"`
+	// OpenByPolicy counts the relayed connections open now that go
+	// through each policy's tunnel.
+	OpenByPolicy map[int]int `json:"open_by_policy,omitempty"`
+	LastError    string      `json:"last_error,omitempty"`
+	LastErrAt    time.Time   `json:"last_error_at,omitempty"`
 }
 
 // Tunables (variables so tests can shorten them).
@@ -210,6 +213,7 @@ type Proxy struct {
 	quicUndecoded atomic.Uint64
 	statMu        sync.Mutex
 	byPol         map[int]uint64
+	openPol       map[int]int // relayed connections open now, by policy
 	lastErr       string
 	lastAt        time.Time
 }
@@ -315,6 +319,12 @@ func (p *Proxy) Stats() Stats {
 		s.ByPolicy = map[int]uint64{}
 		for k, v := range p.byPol {
 			s.ByPolicy[k] = v
+		}
+	}
+	if len(p.openPol) > 0 {
+		s.OpenByPolicy = map[int]int{}
+		for k, v := range p.openPol {
+			s.OpenByPolicy[k] = v
 		}
 	}
 	s.LastError, s.LastErrAt = p.lastErr, p.lastAt
@@ -715,6 +725,12 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		reset(c)
 		return
 	}
+	if ok {
+		// Counted while open: the connection carries no conntrack mark,
+		// so nothing else tells that the policy's tunnel is in use.
+		p.open(pol.ID, 1)
+		defer p.open(pol.ID, -1)
+	}
 	if len(buf) > 0 {
 		if _, err := up.Write(buf); err != nil {
 			_ = up.Close()
@@ -723,6 +739,18 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 	}
 	relay(c, up)
+}
+
+// open adds n to the count of open connections relayed through a policy.
+func (p *Proxy) open(id, n int) {
+	p.statMu.Lock()
+	defer p.statMu.Unlock()
+	if p.openPol == nil {
+		p.openPol = map[int]int{}
+	}
+	if p.openPol[id] += n; p.openPol[id] <= 0 {
+		delete(p.openPol, id)
+	}
 }
 
 func isTimeout(err error) bool {

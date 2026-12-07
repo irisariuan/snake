@@ -89,6 +89,24 @@ func (e *Engine) IdleTunnels() []string {
 	return out
 }
 
+// idleForget drops what is known about tunnels that were just created
+// again (a restart): they are connected, with their keepalive on, and
+// their health is checked from the next check on.
+func (e *Engine) idleForget(tunnels ...string) {
+	st := &e.idle
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := time.Now()
+	for _, t := range tunnels {
+		if st.idle[t] {
+			delete(st.idle, t)
+			delete(st.tx, t)
+			delete(st.since, t)
+			st.last[t] = now
+		}
+	}
+}
+
 func (e *Engine) tunnelIdle(t string) bool {
 	e.idle.mu.Lock()
 	defer e.idle.mu.Unlock()
@@ -196,9 +214,20 @@ func (e *Engine) idleCheck(now time.Time, conntrack func() (io.ReadCloser, bool)
 			f.Close()
 		}
 		// Connections relayed by the SNI proxy carry no policy mark.
-		by := e.sni.Stats().ByPolicy
+		// They count while they are open, like conntrack entries do, and
+		// when one came and went between two scans.
+		sni := e.sni.Stats()
+		if e.sniStats != nil {
+			sni = e.sniStats()
+		}
+		by := sni.ByPolicy
 		for id, n := range by {
 			if n != st.sni[id] {
+				active[id] = true
+			}
+		}
+		for id, n := range sni.OpenByPolicy {
+			if n > 0 {
 				active[id] = true
 			}
 		}

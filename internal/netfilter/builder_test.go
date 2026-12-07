@@ -287,6 +287,15 @@ func TestSNIRedirect(t *testing.T) {
 	if strings.Contains(n4, "aa:bb:cc:00:00:09") {
 		t.Error("whole-device policy redirected to the SNI proxy")
 	}
+	// The router's WAN address is left to the firmware's port forwards.
+	wan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, WANAddrs: []string{"198.51.100.20", "0.0.0.0", "bad"}})
+	mustContain(t, wan.Restore["4/nat"], "-A SNAKE_SNI -d 198.51.100.20 -j RETURN")
+	if w4 := wan.Restore["4/nat"]; strings.Index(w4, "-j REDIRECT --to-ports 5340") < strings.Index(w4, "-d 198.51.100.20 -j RETURN") {
+		t.Error("redirect before the WAN address RETURN")
+	}
+	if strings.Contains(wan.Restore["4/nat"], "-d 0.0.0.0 -j RETURN") || strings.Contains(wan.Restore["6/nat"], "198.51.100.20") {
+		t.Error("unset or other-family WAN address in the SNI chain")
+	}
 	if strings.Index(n4, "-j REDIRECT --to-ports 5340") < strings.Index(n4, "SNK_2_z4") {
 		t.Error("redirect before the RETURN rules")
 	}
@@ -591,6 +600,7 @@ func TestInboundMSSClamp(t *testing.T) {
 	mustContain(t, m4,
 		"-A SNAKE_MSS -o wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
 		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240",
+		"-A SNAKE_MSS -o wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240",
 		"-A SNAKE_MSS -i tun12 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1380",
 	)
 	m6 := plan.Restore["6/mangle"]

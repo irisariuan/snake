@@ -189,6 +189,7 @@ func (e *Engine) RestartTunnels(ids []string) ([]string, error) {
 	e.wg.Remove(wgNames...)
 	e.ovpn.Stop(ovNames...)
 	e.applyMu.Unlock()
+	e.idleForget(wgNames...)
 	// The next health check applies again whatever it finds: an OpenVPN
 	// interface comes back a few seconds after this apply.
 	e.mu.Lock()

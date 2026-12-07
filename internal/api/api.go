@@ -312,9 +312,11 @@ func (s *Server) importDVR(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, res)
 		return
 	}
-	c := s.E.Config()
-	importdvr.Merge(c, res.Policies)
-	if err := s.E.SetConfig(c); err != nil {
+	// Read and written under one lock: a save in between is not undone.
+	if _, err := s.E.UpdateConfig(func(c *config.Config) error {
+		importdvr.Merge(c, res.Policies)
+		return nil
+	}); err != nil {
 		writeErr(w, 400, err)
 		return
 	}

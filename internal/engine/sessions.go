@@ -703,11 +703,18 @@ func (e *Engine) savePermanent() {
 	s.saved = string(b)
 	s.mu.Unlock()
 	tmp := e.P.Sessions + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+	err = os.WriteFile(tmp, b, 0o600)
+	if err == nil {
 		err = os.Rename(tmp, e.P.Sessions)
-		if err != nil {
-			logx.Warnf("sessions: save: %v", err)
+	}
+	if err != nil {
+		logx.Warnf("sessions: save: %v", err)
+		// Not saved: the next call must try again.
+		s.mu.Lock()
+		if s.saved == string(b) {
+			s.saved = ""
 		}
+		s.mu.Unlock()
 	}
 }
 

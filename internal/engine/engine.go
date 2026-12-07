@@ -128,7 +128,9 @@ type Engine struct {
 	sess        sessionStore       // device sessions (session: rules, WebRTC peers)
 	idle        idleState          // tunnels disconnected while their policies are idle
 	// ifaceTx reads an interface's sent bytes (tests replace it).
-	ifaceTx     func(iface string) (uint64, bool)
+	ifaceTx func(iface string) (uint64, bool)
+	// sniStats reads the SNI proxy's counters (tests replace it).
+	sniStats    func() sniproxy.Stats
 	sessWriteMu sync.Mutex // serialises writeSessionChains
 	cond        condStore  // addresses of route: rules' if: atoms
 	// conntrackPath is the kernel's connection table (tests replace it).
@@ -234,8 +236,17 @@ func cloneConfig(c *config.Config) *config.Config {
 	return &cp
 }
 
-// SetConfig validates, persists and applies a new configuration.
+// SetConfig validates, persists and applies a new configuration. Writers
+// take turns: two at once could leave one configuration on disk and the
+// other one running.
 func (e *Engine) SetConfig(c *config.Config) error {
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	return e.setConfig(c)
+}
+
+// setConfig is SetConfig for callers holding cfgMu.
+func (e *Engine) setConfig(c *config.Config) error {
 	c.ApplyDefaults()
 	c.Normalize()
 	if err := c.Validate(); err != nil {
@@ -1197,9 +1208,10 @@ func (e *Engine) netEntriesOf(asns []int, cidrs []string) []string {
 		if cache == nil {
 			break
 		}
-		// Cache only: network fetches happen in refreshASNs.
-		pf, _ := (&asn.Cache{Dir: cache.Dir, MaxAge: 100 * 365 * 24 * time.Hour}).Prefixes(n, false)
-		out = append(out, pf...)
+		// Cache only: network fetches happen in refreshASNs. (An ASN not
+		// fetched yet must not be fetched here: Apply holds its lock, and
+		// with the WAN down at boot each one waited a minute.)
+		out = append(out, cache.Cached(n)...)
 	}
 	return out
 }
@@ -1399,6 +1411,10 @@ func (e *Engine) RecheckSpeed() int {
 	return len(ts)
 }
 
+// Settings returns the current settings (a cheap read: Config copies the
+// whole configuration).
+func (e *Engine) Settings() config.Settings { return e.runtime().Settings }
+
 // Monitor exposes the health monitor.
 func (e *Engine) Monitor() *health.Monitor { return e.mon }
 
@@ -1470,7 +1486,7 @@ func (e *Engine) UpdateConfig(fn func(c *config.Config) error) (*config.Config, 
 	if err := fn(c); err != nil {
 		return nil, err
 	}
-	if err := e.SetConfig(c); err != nil {
+	if err := e.setConfig(c); err != nil {
 		return nil, err
 	}
 	return e.Config(), nil

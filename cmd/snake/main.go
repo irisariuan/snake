@@ -277,7 +277,15 @@ func pidAlive() bool {
 		return false
 	}
 	cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	return strings.Contains(string(cmdline), "snake")
+	return isDaemonCmdline(string(cmdline))
+}
+
+// isDaemonCmdline tells a snake process from another program that got the
+// daemon's old pid, by the program name. The whole command line will not
+// do: snake's own OpenVPN clients have "snake" in their arguments.
+func isDaemonCmdline(cmdline string) bool {
+	argv0, _, _ := strings.Cut(cmdline, "\x00")
+	return strings.Contains(filepath.Base(argv0), "snake")
 }
 
 func start() error {
@@ -779,11 +787,28 @@ func writeHook(h hookFile) error {
 			keep = append(keep, l)
 		}
 	}
-	keep = append(keep, h.line)
+	keep = hookInsert(keep, h.line)
 	if err := os.WriteFile(p, []byte(strings.Join(keep, "\n")+"\n"), 0o755); err != nil {
 		return err
 	}
 	return os.Chmod(p, 0o755)
+}
+
+// hookInsert adds snake's line to a script: at the end, or before a final
+// "exit" of the user's, after which it would never run.
+func hookInsert(lines []string, line string) []string {
+	last := len(lines) - 1
+	for last >= 0 && strings.TrimSpace(lines[last]) == "" {
+		last--
+	}
+	if last >= 0 {
+		if f := strings.Fields(lines[last]); len(f) > 0 && len(f) <= 2 && f[0] == "exit" {
+			out := append([]string(nil), lines[:last]...)
+			out = append(out, line)
+			return append(out, lines[last:]...)
+		}
+	}
+	return append(lines, line)
 }
 
 func removeHook(h hookFile) {

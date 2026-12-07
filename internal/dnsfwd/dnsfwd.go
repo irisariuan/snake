@@ -113,6 +113,11 @@ func newDoT(u Upstream) *dot { return &dot{up: u, pool: make(chan *tls.Conn, 4)}
 
 func (d *dot) dial(ctx context.Context) (*tls.Conn, error) {
 	nd := upstreamDialer(d.up, queryTimeout)
+	// No TCP keepalive: a pooled connection would send a probe through
+	// the tunnel every 15 seconds for as long as the server keeps it
+	// open, and a tunnel that disconnects when idle (stop_idle) never
+	// would. A connection that died is found by the retry in exchange.
+	nd.KeepAlive = -1
 	raw, err := nd.DialContext(ctx, "tcp", d.up.addr())
 	if err != nil {
 		return nil, err
