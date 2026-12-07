@@ -417,7 +417,8 @@ snake rules export --policy "Netflix US" --expand
 * **The DNS inspector** handles everything else (and CNAME chains). It reads
   dnsmasq's answers to LAN clients (UDP and TCP) from an NFQUEUE on the
   router's OUTPUT path, matches every name in the answer, and adds the A/AAAA
-  addresses to the first matching policy's set. Only then does it release the
+  addresses to the set of every policy whose rules match (each policy's set
+  applies to its own devices). Only then does it release the
   answer, so the client's first connection is already routed.
 * **Latency.** Every DNS answer to the LAN passes through the inspector, so
   it is built to stay out of the way of names no policy routes:

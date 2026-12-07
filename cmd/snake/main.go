@@ -249,7 +249,7 @@ func runDaemon() error {
 	go func() {
 		for s := range sig {
 			if s == syscall.SIGHUP {
-				if err := e.Load(); err != nil {
+				if err := e.Reload(); err != nil {
 					logx.Errorf("reload: %v", err)
 					continue
 				}

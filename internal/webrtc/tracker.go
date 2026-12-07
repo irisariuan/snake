@@ -82,6 +82,9 @@ type Tracker struct {
 	MarkMask uint32
 	// ConnMask is where the policy id is in conntrack marks (0: MarkMask).
 	ConnMask uint32
+	// Conntrack opens the kernel's connection table (false: it cannot be
+	// read). nil: /proc/net/nf_conntrack, which some kernels do not have.
+	Conntrack func() (io.ReadCloser, bool)
 
 	// ServerRoute reports how a known STUN/TURN server is routed: the
 	// policy id, or 0 for WAN. known=false means the server is not learned
@@ -254,7 +257,7 @@ func (t *Tracker) openQueue(ctx context.Context, tr PolicyTrack) error {
 func (t *Tracker) repeat(nf *nfqueue.Nfqueue, id, orig, mark uint32, st *Stats) {
 	// Clear the Adaptive QoS direction bits too: SNAKE only saves a policy
 	// mark from a packet without them.
-	if err := nf.SetVerdictWithOption(id, nfqueue.NfRepeat, nfqueue.WithMark(orig&^(t.MarkMask|qosDirMask)|mark)); err != nil {
+	if err := nf.SetVerdictWithOption(id, nfqueue.NfRepeat, nfqueue.WithMark(orig&^(t.markMask()|qosDirMask)|mark)); err != nil {
 		atomic.AddUint64(&st.Errors, 1)
 	}
 }
@@ -262,15 +265,25 @@ func (t *Tracker) repeat(nf *nfqueue.Nfqueue, id, orig, mark uint32, st *Stats) 
 // qosDirMask is config.QoSDirMask.
 const qosDirMask = 0xc0000000
 
+// SetMasks changes the mark masks while the tracker runs (a saved
+// configuration). The queue goroutines read them at every packet.
+func (t *Tracker) SetMasks(mark, conn uint32) {
+	atomic.StoreUint32(&t.MarkMask, mark)
+	atomic.StoreUint32(&t.ConnMask, conn)
+}
+
+func (t *Tracker) markMask() uint32 { return atomic.LoadUint32(&t.MarkMask) }
+
 func (t *Tracker) connMask() uint32 {
-	if t.ConnMask != 0 {
-		return t.ConnMask
+	if m := atomic.LoadUint32(&t.ConnMask); m != 0 {
+		return m
 	}
-	return t.MarkMask
+	return t.markMask()
 }
 
 func (t *Tracker) policyMark(id int) uint32 {
-	return uint32(id) << markShift(t.MarkMask) & t.MarkMask
+	m := t.markMask()
+	return uint32(id) << markShift(m) & m
 }
 
 func markShift(mask uint32) uint {
@@ -376,9 +389,18 @@ func (t *Tracker) refreshOnce() {
 		tracked[id] = true
 	}
 	t.mu.Unlock()
-	f, err := os.Open("/proc/net/nf_conntrack")
-	if err != nil {
-		return
+	var f io.ReadCloser
+	if t.Conntrack != nil {
+		var ok bool
+		if f, ok = t.Conntrack(); !ok {
+			return
+		}
+	} else {
+		pf, err := os.Open("/proc/net/nf_conntrack")
+		if err != nil {
+			return
+		}
+		f = pf
 	}
 	defer f.Close()
 	t.refreshFrom(f, tracked, shift)

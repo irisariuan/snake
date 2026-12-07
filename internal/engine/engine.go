@@ -180,6 +180,7 @@ func New(p Paths, r system.Runner) *Engine {
 			e.disabled.Store(true)
 		}
 	}
+	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
 	e.rtc.OnServer = e.onServer
 	e.rtc.OnScan = e.onScan
@@ -204,12 +205,20 @@ func (e *Engine) Load() error {
 	}
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()
-	e.rtc.MarkMask = c.Settings.MarkMask
-	e.rtc.ConnMask = c.Settings.ConnMarkMask
+	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	e.mu.Unlock()
 	e.loadPermanent()
 	return e.openLearnings()
+}
+
+// Reload reads the configuration from disk again, like Load, but waits
+// for a configuration change in progress (UpdateConfig) so that neither
+// overwrites the other.
+func (e *Engine) Reload() error {
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	return e.Load()
 }
 
 // Config returns a deep copy of the current configuration.
@@ -260,8 +269,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	var dropped []int
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()
-	e.rtc.MarkMask = c.Settings.MarkMask
-	e.rtc.ConnMask = c.Settings.ConnMarkMask
+	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	for _, p := range e.rt.Policies {
 		if e.active[p.ID] != "" && e.activeTunnel(p) == "" {
@@ -720,8 +728,14 @@ func (e *Engine) Apply(reason string) error {
 	}
 
 	// 4. stale sets (now unreferenced)
+	// A "_t" set is the scratch copy of a set being replaced: keep those
+	// of wanted sets (a replace may be running), drop the leftovers.
+	wantTmp := map[string]bool{}
+	for n := range want {
+		wantTmp[netfilter.TempName(n)] = true
+	}
 	for _, n := range ips.Names() {
-		if !want[n] && !strings.HasSuffix(n, "_t") {
+		if !want[n] && !wantTmp[n] {
 			_ = ips.Destroy(n)
 		}
 	}
@@ -1351,7 +1365,7 @@ func (e *Engine) flushConntrack(id int) {
 	e.mu.Lock()
 	cfg, caps := e.rt, e.caps
 	e.mu.Unlock()
-	if !cfg.Settings.FlushConntrack || !caps.Conntrack || e.DryRun {
+	if cfg == nil || !cfg.Settings.FlushConntrack || !caps.Conntrack || e.DryRun {
 		return
 	}
 	m := fmt.Sprintf("0x%x/0x%x", cfg.Settings.ConnMark(id), cfg.Settings.ConnMarkMask)

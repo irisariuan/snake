@@ -66,6 +66,9 @@ func (x IPSet) Ensure(s SetSpec) error {
 	return nil
 }
 
+// TempName is the name of the scratch set used to replace set n.
+func TempName(n string) string { return tmpName(n) }
+
 func tmpName(n string) string {
 	t := n + "_t"
 	if len(t) > 31 {
@@ -91,6 +94,7 @@ func (x IPSet) Replace(s SetSpec, members []string) error {
 		return err
 	}
 	if _, err := x.R.Run("ipset", "swap", tmp, s.Name); err != nil {
+		_, _ = x.R.Run("ipset", "destroy", tmp)
 		return err
 	}
 	_, err := x.R.Run("ipset", "destroy", tmp)

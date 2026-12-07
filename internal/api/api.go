@@ -88,7 +88,7 @@ func (s *Server) routes(authed bool) http.Handler {
 		writeJSON(w, map[string]string{"result": "applied"})
 	})
 	mux.HandleFunc("POST /api/reload", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.E.Load(); err != nil {
+		if err := s.E.Reload(); err != nil {
 			writeErr(w, 400, err)
 			return
 		}

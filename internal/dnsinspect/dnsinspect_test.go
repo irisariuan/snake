@@ -2,11 +2,14 @@ package dnsinspect
 
 import (
 	"net"
+	"strings"
 	"testing"
 
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // BuildAnswer builds a DNS response with an optional CNAME chain.
@@ -82,5 +85,76 @@ func TestDecide(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s %v: policy %d, want %d", c.q, c.chain, got, c.want)
 		}
+	}
+}
+
+// A rule shared by two policies fills the sets of both: each policy's set
+// is matched against its own devices only.
+func TestDecideAll(t *testing.T) {
+	rules := []Rules{
+		{ID: 1, Name: "a", Set: match.MustCompile([]string{"*.example.com", "!skip.example.com"}), FollowCNAME: true},
+		{ID: 2, Name: "b", Set: match.MustCompile([]string{"*.example.com", "drop:ads.example.com"}), FollowCNAME: true},
+		{ID: 3, Name: "c", Set: match.MustCompile([]string{"other.org"}), FollowCNAME: true},
+	}
+	ids := func(q string) (out []int, drops []bool) {
+		for _, d := range DecideAll(rules, Answer{Question: q}) {
+			out = append(out, d.Rules.ID)
+			drops = append(drops, d.Result.Drop)
+		}
+		return
+	}
+	if got, _ := ids("www.example.com"); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Errorf("shared rule: policies %v, want [1 2]", got)
+	}
+	if got, _ := ids("skip.example.com"); len(got) != 1 || got[0] != 2 {
+		t.Errorf("excluded in the first policy: policies %v, want [2]", got)
+	}
+	// Routed by the first policy, blocked by the second: each for its devices.
+	if got, drops := ids("ads.example.com"); len(got) != 2 || drops[0] || !drops[1] {
+		t.Errorf("route in one, drop in the other: %v drop %v", got, drops)
+	}
+	if got, _ := ids("nothing.net"); len(got) != 0 {
+		t.Errorf("no match: %v", got)
+	}
+}
+
+// One answer goes into the sets of every matching policy; a session rule
+// acts once, for the first policy that has one.
+func TestAnswerReachesEveryMatchingPolicy(t *testing.T) {
+	rec := &system.Recorder{}
+	sessions := map[int]int{}
+	session := func(id int) func(string, []string, string, string, match.Opts) error {
+		return func(string, []string, string, string, match.Opts) error { sessions[id]++; return nil }
+	}
+	in := &Inspector{IPSet: netfilter.IPSet{R: rec}}
+	in.SetRules([]Rules{
+		{ID: 1, Name: "a", Set: match.MustCompile([]string{"*.example.com"}), Set4: "SNK_1_d4"},
+		{ID: 2, Name: "b", Set: match.MustCompile([]string{"*.example.com", "drop:ads.example.com"}), Set4: "SNK_2_d4", DropSet4: "SNK_2_x4"},
+		{ID: 3, Name: "c", Set: match.MustCompile([]string{"session:*.example.com"}), Set4: "SNK_3_d4", Session: session(3)},
+		{ID: 4, Name: "d", Set: match.MustCompile([]string{"session:*.example.com"}), Set4: "SNK_4_d4", Session: session(4)},
+	})
+	run := func(q, ip string) string {
+		rec.Commands = nil
+		if w := in.handleMsg(net.ParseIP("192.168.50.23"), BuildAnswer(t, q, nil, ip), false); w != nil {
+			w()
+		}
+		return rec.Joined()
+	}
+	out := run("www.example.com", "203.0.113.7")
+	for _, set := range []string{"SNK_1_d4", "SNK_2_d4"} {
+		if !strings.Contains(out, set) {
+			t.Errorf("answer not added to %s:\n%s", set, out)
+		}
+	}
+	if strings.Contains(out, "SNK_3_d4") || strings.Contains(out, "SNK_4_d4") {
+		t.Errorf("session rule filled a set:\n%s", out)
+	}
+	if sessions[3] != 1 || sessions[4] != 0 {
+		t.Errorf("sessions started: %v, want one in policy 3 only", sessions)
+	}
+	// Routed by policy 1, blocked by policy 2.
+	out = run("ads.example.com", "203.0.113.8")
+	if !strings.Contains(out, "SNK_1_d4") || !strings.Contains(out, "SNK_2_x4") || strings.Contains(out, "SNK_2_d4") {
+		t.Errorf("route in one policy, drop in the other:\n%s", out)
 	}
 }

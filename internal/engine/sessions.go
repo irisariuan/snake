@@ -512,10 +512,19 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 	def := e.sessionTTL()
 	changed := map[int]bool{}
 	s.mu.Lock()
+	// A blocked attempt renews only the sessions whose own rules counted
+	// it (their device, or one they are shared with), not every device's
+	// session to the same address.
 	hits := map[sessionKey]bool{}
 	for k, se := range s.m {
-		if se.Source == SessionDrop && attempts[sessionKey{Policy: k.Policy, Addr: k.Addr}] {
-			hits[k] = true
+		if se.Source != SessionDrop {
+			continue
+		}
+		for _, spec := range shareSpecs(se, isV6(k.Addr), groups) {
+			if attempts[sessionKey{Policy: k.Policy, Client: specSource(spec), Addr: k.Addr}] {
+				hits[k] = true
+				break
+			}
 		}
 	}
 	for k, se := range s.m {
@@ -577,7 +586,8 @@ func (e *Engine) clearSessions(policy int) {
 }
 
 // dropAttempts reads the drop session chains' packet counters and returns
-// the (policy, address) pairs with blocked attempts since the last scan.
+// the (policy, source, address) rules with blocked attempts since the last
+// scan. The source (Client of the key) is normalised by ruleSource.
 func (e *Engine) dropAttempts() map[sessionKey]bool {
 	out := map[sessionKey]bool{}
 	if e.DryRun {
@@ -621,8 +631,41 @@ func (e *Engine) dropAttempts() map[sessionKey]bool {
 	return out
 }
 
+// ruleSource normalises the source match of a chain rule: an address
+// ("192.168.1.5"), a network ("192.168.1.0/24"), a MAC ("mac
+// aa:bb:cc:dd:ee:ff") or "" for a rule that matches every device.
+func ruleSource(kind, v string) string {
+	if kind == "mac" {
+		if hw, err := net.ParseMAC(v); err == nil {
+			return "mac " + hw.String()
+		}
+		return "mac " + strings.ToLower(v)
+	}
+	if ip := net.ParseIP(strings.TrimSuffix(strings.TrimSuffix(v, "/32"), "/128")); ip != nil {
+		return ip.String()
+	}
+	if _, n, err := net.ParseCIDR(v); err == nil {
+		return n.String()
+	}
+	return v
+}
+
+// specSource is ruleSource of a shareSpecs entry.
+func specSource(spec string) string {
+	f := strings.Fields(spec)
+	for i := 0; i+1 < len(f); i++ {
+		switch f[i] {
+		case "-s":
+			return ruleSource("ip", f[i+1])
+		case "--mac-source":
+			return ruleSource("mac", f[i+1])
+		}
+	}
+	return ""
+}
+
 // parseDropCounters sums "[pkts:bytes] -A SNAKE_D<id> ... -d ADDR ..."
-// lines of iptables-save -c per (policy, address).
+// lines of iptables-save -c per (policy, source, address).
 func parseDropCounters(save string, counts map[sessionKey]uint64) {
 	for _, l := range strings.Split(save, "\n") {
 		if !strings.HasPrefix(l, "[") {
@@ -644,11 +687,12 @@ func parseDropCounters(save string, counts map[sessionKey]uint64) {
 		if _, err := fmt.Sscanf(f[1], "SNAKE_D%d", &id); err != nil {
 			continue
 		}
+		src := specSource(strings.Join(f[2:], " "))
 		for i := 2; i+1 < len(f); i++ {
 			if f[i] == "-d" {
 				a := strings.TrimSuffix(strings.TrimSuffix(f[i+1], "/32"), "/128")
 				if ip := net.ParseIP(a); ip != nil {
-					counts[sessionKey{Policy: id, Addr: ip.String()}] += pkts
+					counts[sessionKey{Policy: id, Client: src, Addr: ip.String()}] += pkts
 				}
 				break
 			}
