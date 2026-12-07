@@ -36,12 +36,17 @@ const (
 	// idleScanEvery is how often connections are counted for tunnels that
 	// are connected.
 	idleScanEvery = 20 * time.Second
+	// idleSettle is how long after disconnecting a tunnel its sent bytes
+	// are not read as traffic: the answers to the last health probe make
+	// WireGuard send a keepalive of its own about ten seconds later.
+	idleSettle = 30 * time.Second
 )
 
 type idleState struct {
 	mu       sync.Mutex
 	last     map[string]time.Time // tunnel: last time one of its policies had a connection
 	idle     map[string]bool      // tunnel: disconnected
+	since    map[string]time.Time // idle tunnel: when it was disconnected
 	tx       map[string]uint64    // idle tunnel: bytes sent when it was last looked at
 	lastScan time.Time
 	sni      map[int]uint64 // SNI proxy connections per policy at the last scan
@@ -131,7 +136,7 @@ func (e *Engine) idleCheck(now time.Time, conntrack func() (io.ReadCloser, bool)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.last == nil {
-		st.last, st.idle, st.tx, st.sni = map[string]time.Time{}, map[string]bool{}, map[string]uint64{}, map[int]uint64{}
+		st.last, st.since, st.idle, st.tx, st.sni = map[string]time.Time{}, map[string]time.Time{}, map[string]bool{}, map[string]uint64{}, map[int]uint64{}
 	}
 	var woke, slept []string
 	wake := func(t string) {
@@ -160,7 +165,7 @@ func (e *Engine) idleCheck(now time.Time, conntrack func() (io.ReadCloser, bool)
 	// Idle tunnels: any byte sent is traffic (nothing of snake's sends
 	// into an idle tunnel).
 	for t := range elig {
-		if !st.idle[t] {
+		if !st.idle[t] || now.Sub(st.since[t]) < idleSettle {
 			continue
 		}
 		tx, ok := e.txBytes(config.TunnelInterface(t))
@@ -169,7 +174,7 @@ func (e *Engine) idleCheck(now time.Time, conntrack func() (io.ReadCloser, bool)
 			continue
 		}
 		if base, seen := st.tx[t]; !seen {
-			st.tx[t] = tx // first look after the last probes went out
+			st.tx[t] = tx
 		} else if tx != base {
 			wake(t)
 		}
@@ -217,6 +222,7 @@ func (e *Engine) idleCheck(now time.Time, conntrack func() (io.ReadCloser, bool)
 			if now.Sub(st.last[t]) >= grace {
 				e.wg.Keepalive(running[t], false)
 				st.idle[t] = true
+				st.since[t] = now
 				delete(st.tx, t)
 				slept = append(slept, t)
 			}

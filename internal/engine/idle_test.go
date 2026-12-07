@@ -93,6 +93,9 @@ func TestStopIdleTunnels(t *testing.T) {
 	}
 	// The last probe's bytes are not traffic; silence keeps it idle.
 	tx = 1200
+	if out := step(25 * time.Second); out != "" { // WireGuard's own keepalive after the last probe
+		t.Fatalf("woke while settling: %q", out)
+	}
 	step(5 * time.Second)
 	if out := step(5 * time.Second); out != "" || !e.tunnelIdle("wgx1") {
 		t.Fatalf("woke without traffic: %q", out)
@@ -108,6 +111,7 @@ func TestStopIdleTunnels(t *testing.T) {
 	if out := step(60 * time.Second); out != keepalive("0") {
 		t.Fatalf("idle again: got %q", out)
 	}
+	step(30 * time.Second)
 	c2 := e.Config()
 	c2.Policies[0].StopIdle = false
 	if err := e.SetConfig(c2); err != nil {
