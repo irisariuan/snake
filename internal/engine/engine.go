@@ -26,6 +26,7 @@ import (
 	"github.com/irisariuan/snake/internal/dnsmasq"
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/health"
+	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/match"
@@ -166,7 +167,7 @@ type Engine struct {
 
 // New creates an engine.
 func New(p Paths, r system.Runner) *Engine {
-	mp := &mitm.Proxy{Dir: p.Base}
+	mp := &mitm.Proxy{Dir: p.Base, Hub: &inspect.Hub{}}
 	e := &Engine{
 		P:           p,
 		mitm:        mp,
@@ -1116,7 +1117,8 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 		ifaces = nil // nothing would be intercepted: do not redirect whole networks for it
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
-		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0})
+		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0,
+		Content: e.contentPolicies(cfg, states, caps)})
 	e.mu.Lock()
 	e.sniErr = ""
 	if err != nil {

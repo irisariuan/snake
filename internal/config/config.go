@@ -169,6 +169,12 @@ type Policy struct {
 	ExcludeDevices []string `json:"exclude_devices"`
 	Lists          []string `json:"lists"` // names of rule lists merged into this policy
 	Leak           Leak     `json:"leak"`
+	// Content are the policy's content rules, for connections the mitm
+	// experiment intercepts (experimental builds). The policies that
+	// apply to the device are tried in order, as for domain rules; the
+	// first one with a rule for the site takes the connection, and its
+	// rules apply top to bottom.
+	Content []ContentRule `json:"content,omitempty"`
 }
 
 // RuleList is a reusable, importable/exportable set of rules (a .rules file).

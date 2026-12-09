@@ -18,7 +18,12 @@ function watch(page) {
   page.on('response', (r) => {
     if (new URL(r.url()).pathname.startsWith('/api/') && r.status() >= 400) problems.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`);
   });
-  page.on('requestfailed', (r) => problems.push('request failed: ' + r.url() + ' ' + (r.failure() || {}).errorText));
+  page.on('requestfailed', (r) => {
+    // The live viewer's stream ends by being aborted ("Stop watching").
+    const why = (r.failure() || {}).errorText;
+    if (new URL(r.url()).pathname === '/api/mitm/live' && why === 'net::ERR_ABORTED') return;
+    problems.push('request failed: ' + r.url() + ' ' + why);
+  });
   // A prompt() or confirm() would mean the token was refused or a click
   // asked for something destructive; fail instead of hanging.
   page.on('dialog', (d) => { problems.push(`unexpected ${d.type()}: ${d.message()}`); d.dismiss(); });
@@ -82,6 +87,33 @@ test('Policies lists policies and opens the editor', async ({ page }) => {
   await expect(body).toContainText('wgx1 (Tokyo)');
   // Opening the editor changes nothing until a field is edited.
   await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+});
+
+test('The policy editor edits content rules', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const card = page.locator('#content-card');
+  await expect(card).toContainText('No content rules.');
+  await card.getByRole('button', { name: 'Add content rule' }).click();
+  const rule = card.locator('[data-content-rule="0"]');
+  await rule.getByLabel('Pattern').fill('tracking-id');
+  await rule.getByLabel('Pattern').blur();
+  // The replacement only shows for the replace action.
+  await expect(rule.getByLabel('Replacement')).toBeHidden();
+  await rule.getByLabel('Action').selectOption('replace');
+  await rule.getByLabel('Replacement').fill('none');
+  await rule.getByLabel('Replacement').blur();
+  // The address belongs to the request: choosing it switches to upload.
+  await rule.getByLabel('Where').selectOption('url');
+  await expect(card.locator('[data-content-rule="0"]').getByLabel('Direction')).toHaveValue('upload');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const again = page.locator('#content-card [data-content-rule="0"]');
+  await expect(again.getByLabel('Pattern')).toHaveValue('tracking-id');
+  await expect(again.getByLabel('Action')).toHaveValue('replace');
+  await expect(again.getByLabel('Replacement')).toHaveValue('none');
 });
 
 // With unsaved changes pending, "Save & apply" while a policy is open in
@@ -207,6 +239,16 @@ test('Settings shows the experiments, their scopes and the certificate authority
   expect((await request.get('/mitm/ca.key')).status()).toBe(404);
   expect((await request.get('/api/experiments')).status()).toBe(401);
   expect((await request.post('/api/mitm/regenerate')).status()).toBe(401);
+  // The live viewer: watching connects, shows the waiting state, and needs the token.
+  const liveCard = card.locator('#live');
+  await expect(liveCard).toContainText('Live viewer');
+  await liveCard.locator('#live-toggle').click();
+  await expect(liveCard.locator('#live-toggle')).toHaveText('Stop watching');
+  await expect(liveCard.locator('#live-rows')).toContainText('Waiting for intercepted requests');
+  await liveCard.locator('#live-toggle').click();
+  await expect(liveCard.locator('#live-toggle')).toHaveText('Watch');
+  expect((await request.get('/api/mitm/live')).status()).toBe(401);
+  expect((await request.post('/api/mitm/live/content', { data: { on: true } })).status()).toBe(401);
   // The join page is on unless turned off, and forgetting its devices needs the token.
   await expect(card.locator('#mitm-portal')).toBeChecked();
   expect((await request.post('/api/mitm/portal/forget')).status()).toBe(401);

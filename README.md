@@ -235,6 +235,46 @@ to open in Safari; a system that tests over IPv6 on a router without IPv6
 NAT is not shown the window; TVs show none. `mitm.portal_off` turns the
 page off.
 
+**Content rules.** A policy can carry content rules for the HTTPS the
+experiment intercepts from its devices (policy editor, or `content` in the
+policy). They resolve like domain rules: the policies that apply to the
+device are tried in policy order, the first one with a rule for the site
+takes the connection, and its rules apply top to bottom. Each rule has
+
+- a direction: `upload` (what the device sends) or `download` (what the
+  site answers);
+- a place: `url` (`https://host/path?query`, upload only), `headers`
+  (each as a line `name: value`, name in lower case) or `body`;
+- a pattern: plain text, matched without regard to case, or a regular
+  expression (RE2 syntax);
+- optional `sites`, written as in `mitm.domains`;
+- an action: `record` (counted and shown in the live viewer), `block`
+  (an address or header match answers 403 without asking the site; a body
+  match cuts the message there), `replace` (every match becomes
+  `replace`; `$1` stands for a group) or `route` (the site's address
+  joins the policy's learned addresses, so later connections take its
+  tunnel; a running connection cannot be moved).
+
+With rules for a site (or the live viewer open), the proxy relays that
+connection as HTTP/1.1 or HTTP/2 instead of copying bytes. Bodies are
+matched as a stream, so a match across two chunks is found; they are
+matched only when they are text (pages, JSON, XML, scripts, forms), after
+decompression (gzip, deflate, brotli, zstd), up to the first 1 MB. A body
+a replace rule applies to is sent on decompressed, without
+`Content-Length`. Limits: a block in a download cannot take back bytes
+that already arrived; replace breaks whatever verifies its content
+(scripts with integrity hashes, signed downloads, app updates, request
+signatures); a match of a regular expression longer than 4 KB that lies
+across two chunks can be missed; WebSocket frames and other protocols
+after an upgrade are not matched; the site sees Go's HTTP/2 behaviour,
+not the browser's.
+
+**Live viewer.** Settings → Experiments shows the intercepted requests as
+they happen (device, site, request, status, sizes, matching rules), with
+filters. "Show content" also keeps headers and the first 64 KB of text
+bodies. Everything is in the router's memory only (the last 200
+requests), and content is dropped when the option is turned off.
+
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
 the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an

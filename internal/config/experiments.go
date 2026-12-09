@@ -150,6 +150,7 @@ func (c *Config) normalizeExperiments() {
 		c.Experiments = nil
 	}
 	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, normalizeMITMDomain))
+	c.normalizeContent()
 }
 
 // MITMAll is the domain list entry that covers every site.
@@ -224,6 +225,7 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 			add("mitm.domains: %q is not a domain name (use a name like example.com, !example.com to exclude one, or * for every site)", d)
 		}
 	}
+	c.validateContent(add)
 	if c.MITM.MaxConns < 0 || c.MITM.MaxConns > 4096 {
 		add("mitm.max_conns must be between 0 and 4096")
 	}
