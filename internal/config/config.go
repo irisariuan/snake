@@ -524,6 +524,11 @@ type Config struct {
 	WireGuard []WireGuard `json:"wireguard"`
 	// OpenVPN are OpenVPN clients snake runs itself (ovx1...).
 	OpenVPN []OpenVPN `json:"openvpn"`
+	// Experiments are the feature flags of experimental builds, by flag
+	// name (experiments.go); MITM are the settings of the mitm experiment.
+	// Stable builds keep both and ignore them.
+	Experiments map[string]FlagScope `json:"experiments,omitempty"`
+	MITM        MITM                 `json:"mitm,omitzero"`
 
 	migratedMask uint32 // set by Load, see MigratedMarkMask
 }
@@ -859,6 +864,7 @@ func ParseASN(s string) (int, error) {
 
 // Normalize cleans user input in place (dedup, lowercase) and assigns ids.
 func (c *Config) Normalize() {
+	c.normalizeExperiments()
 	used := map[int]bool{}
 	for _, p := range c.Policies {
 		if p.ID > 0 {
@@ -1222,6 +1228,7 @@ func (c *Config) Validate() error {
 			add("%sdns_forward_port + policy id exceeds 65535", pre)
 		}
 	}
+	c.validateExperiments(add)
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}

@@ -169,6 +169,46 @@ test('Settings shows health options and the update from the fake releases', asyn
   expect(values.some((v) => /^https:\/\/ntfy\.sh\/snake-releases-/.test(v))).toBe(true);
 });
 
+test('Settings keeps experimental builds apart and never suggests one', async ({ page }) => {
+  await open(page);
+  await go(page, 'Settings');
+  await page.getByRole('button', { name: 'Install another version…' }).click();
+  const sel = page.locator('#rel-pick');
+  await expect(sel).toBeVisible();
+  // A release is preselected although two experimental builds are newer.
+  await expect(sel).toHaveValue('v1.1.0');
+  const groups = await sel.locator('optgroup').evaluateAll((els) => els.map((g) => g.label + ': ' + [...g.querySelectorAll('option')].map((o) => o.value).join(' ')));
+  expect(groups).toEqual(['Releases: v1.1.0 v1.0.0 v0.9.0 v0.8.0-rc1 v0.7.0', 'Experimental builds (installed by hand only): v1.1.1-exp.2 v1.1.1-exp.1']);
+  // The offered update is the release, not the newer experimental build.
+  await expect(page.getByRole('button', { name: 'Install v1.1.0', exact: true }).first()).toBeVisible();
+  await sel.selectOption('v1.1.1-exp.2');
+  await expect(page.getByRole('button', { name: 'Install experimental v1.1.1-exp.2' })).toBeVisible();
+});
+
+test('Settings shows the experiments, their scopes and the certificate authority', async ({ page, request }) => {
+  await open(page);
+  await go(page, 'Settings');
+  const card = page.locator('#experiments');
+  await expect(card).toContainText('TLS interception with Encrypted Client Hello upstream');
+  await expect(card).toContainText('Risk:');
+  const flag = card.locator('[data-flag=mitm]');
+  await expect(flag.getByText('off', { exact: true })).toBeVisible();
+  await flag.getByLabel('Whole router').check();
+  await expect(flag.getByText('on', { exact: true })).toBeVisible();
+  await expect(card.locator('#mitm-domains')).toBeVisible();
+  await expect(card.locator('#mitm-fp')).toHaveText(/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+  await expect(card).toContainText('Certificate Trust Settings');
+  // The certificate downloads need no token (a phone's browser has none);
+  // everything else about the experiment does.
+  const crt = await request.get('/mitm/ca.crt');
+  expect(crt.status()).toBe(200);
+  expect(await crt.text()).toContain('BEGIN CERTIFICATE');
+  expect((await request.get('/mitm/ca.mobileconfig')).status()).toBe(200);
+  expect((await request.get('/mitm/ca.key')).status()).toBe(404);
+  expect((await request.get('/api/experiments')).status()).toBe(401);
+  expect((await request.post('/api/mitm/regenerate')).status()).toBe(401);
+});
+
 test('Import shows the Domain VPN Routing importer', async ({ page }) => {
   await open(page);
   await go(page, 'Import');

@@ -108,6 +108,126 @@ SSH: `snake update [--check]`, `snake update --list`,
 Uninstall with `snake uninstall`. This removes rules, routes, sets, hooks and
 the page; add `--purge` to delete the config too.
 
+## Experimental builds and experiments
+
+Unfinished features are developed on the `experiment` branch. Every push
+there is published as an experimental build, `v<version>-exp.<n>` (for
+example `v2.0.0-exp.1`), as a GitHub pre-release. `<version>` is the
+release the experiments are heading for, from the file
+`.experiment-version`.
+
+- **A release never installs an experimental build by itself.** The
+  update check of a release asks GitHub for the "latest release", which
+  GitHub defines as the most recent release that is neither a pre-release
+  nor a draft, and experimental builds are not announced on the release
+  notice topic.
+- To try one, open Settings → Updates → "Install another version" and pick
+  it from the group "Experimental builds" (or `snake update --version
+  v2.0.0-exp.1`). The running version is kept for "Roll back".
+- A router that runs an experimental build follows newer experimental
+  builds with its normal update check (when "Install updates
+  automatically" is on). It is not moved to a release by itself. To leave
+  the channel, pick a release under "Install another version"; picking the
+  latest release keeps automatic updates on.
+
+An experimental build has an **Experiments** section in Settings. Every
+experiment is off until it is switched on, and can be on for
+
+- the whole router,
+- the clients of chosen policies, and/or
+- chosen networks: the bridges the firmware creates for guest, IoT or VLAN
+  Wi-Fi networks (`br52` ...). A network that shares the main LAN's
+  bridge and addresses cannot be switched separately; use a policy with
+  its devices.
+
+The flags live in the configuration (`experiments`). A release keeps them
+and ignores them, so going back to a release and forward again loses
+nothing.
+
+```json
+"experiments": { "mitm": { "policies": [2], "networks": ["br52"] } },
+"mitm": { "domains": ["example.com"] }
+```
+
+### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
+
+A device that sends the site name in clear (plain SNI) cannot be given
+ECH from outside: the name is part of the handshake the device signs. The
+only way is for the router to end the device's TLS connection itself and
+open its own connection to the site, this time with ECH. That is what
+this experiment does, for the domains you list.
+
+**What this means.** The router decrypts and re-encrypts that traffic.
+Whoever controls the router can read it. Devices must trust a certificate
+authority that lives on the router. Use it only on your own devices and
+for domains where hiding the site name from the network beyond the router
+is worth that.
+
+A connection is intercepted only when all of this holds; otherwise it is
+relayed untouched, exactly as without the experiment:
+
+- the experiment is on for the client and the server name is under one of
+  `mitm.domains` (each entry covers its subdomains);
+- the connection passes the SNI proxy and its destination port is 443.
+  For a **network** the experiment is on for, snake sends all of that
+  bridge's HTTPS to the proxy itself (and reads its QUIC), with no policy
+  involved; no other network gets any new rule. With "whole router" or a
+  policy scope, only devices of a policy with "Route HTTPS by TLS server
+  name" on pass the proxy;
+- the device is not using ECH itself already;
+- the site publishes an ECH configuration in its HTTPS DNS record (asked
+  through the policy's resolver and tunnel for routed connections,
+  otherwise the router's resolver);
+- the router's own TLS 1.3 handshake with the site succeeded with ECH
+  accepted and a certificate valid for the name under the firmware's CA
+  bundle. This happens before the device gets any answer. If it fails
+  (bad certificate, ECH rejected), the device's connection is relayed
+  untouched and the device judges the site's certificate itself; the
+  router never vouches for a certificate it could not verify. If the site
+  answers the rejection with a fresh ECH configuration, the handshake is
+  repeated once with it;
+- the device has not refused the router's certificate for this name in
+  the last 24 hours. A device without the authority, or an app that pins
+  the site's certificate, fails once; after that its connections to that
+  name pass through. Apps that complete the handshake and hang up at once
+  three times in a row are treated the same way. Settings lists these
+  pairs and can clear them;
+- fewer than `mitm.max_conns` (default 256) connections are being
+  intercepted, and the router's clock is set.
+
+**A dedicated network.** The simplest setup: create a network (guest /
+IoT / VLAN) in the firmware, switch the experiment on for that network
+only, and list the domains. Devices that join it get interception for the
+listed domains; everything else they do is relayed untouched, and devices
+on every other network behave exactly as before. A connection one of your
+policies already routes by address (its destination is in the policy's
+sets) does not pass the proxy and is not intercepted. If the experiment
+cannot work (no authority, flag off), the network is not redirected.
+
+The connection to the site leaves the same way it would have without the
+experiment (through the policy's tunnel, or WAN), and the device speaks
+the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an
+intercepted name is dropped so the device falls back to TCP.
+
+**The authority.** An ECDSA P-256 certificate authority is created on the
+router the first time the experiment is switched on:
+`/jffs/addons/snake/mitm-ca.key` (mode 0600, never served by the API) and
+`mitm-ca.crt`. Certificates for sites are issued in memory, valid 14 days.
+Devices download the authority's certificate without a token from
+
+- `http://<router>:<api port>/mitm/ca.crt` (PEM),
+- `.../mitm/ca.cer` (DER),
+- `.../mitm/ca.mobileconfig` (Apple profile),
+
+and Settings shows its SHA-256 fingerprint to compare, with the steps for
+each system. Known limits: Android apps built for Android 7 or later
+trust only the built-in authorities unless their developer opted in
+(Chrome does accept it); Firefox keeps its own list; most TVs and
+streaming boxes cannot add an authority at all, so leave them out of the
+experiment's scope. "New authority" replaces it; remove the old
+certificate from your devices then, and remove it when you stop using the
+experiment.
+
 ## More than ten VPNs: saved tunnels
 
 The firmware has five WireGuard and five OpenVPN clients. For more, save the

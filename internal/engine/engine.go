@@ -24,10 +24,12 @@ import (
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/dnsmasq"
+	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/routing"
@@ -121,12 +123,14 @@ type Engine struct {
 	learnRoute  atomic.Value // map[string]int: server -> policy (0 = WAN), as installed
 	dns         *dnsinspect.Inspector
 	dnsOn       bool
-	fwd         dnsfwd.Manager     // DoT/DoH forwarders for resolve-via-tunnel
-	sni         *sniproxy.Proxy    // transparent SNI proxy (sniff_sni)
-	wg          *wireguard.Manager // snake's own WireGuard tunnels (wgx1...)
-	ovpn        *openvpn.Manager   // snake's own OpenVPN clients (ovx1...)
-	sess        sessionStore       // device sessions (session: rules, WebRTC peers)
-	idle        idleState          // tunnels disconnected while their policies are idle
+	fwd         dnsfwd.Manager       // DoT/DoH forwarders for resolve-via-tunnel
+	sni         *sniproxy.Proxy      // transparent SNI proxy (sniff_sni)
+	mitm        *mitm.Proxy          // the mitm experiment, behind the SNI proxy
+	ifaces      func() []fwnet.Iface // test hook for fwnet.Live
+	wg          *wireguard.Manager   // snake's own WireGuard tunnels (wgx1...)
+	ovpn        *openvpn.Manager     // snake's own OpenVPN clients (ovx1...)
+	sess        sessionStore         // device sessions (session: rules, WebRTC peers)
+	idle        idleState            // tunnels disconnected while their policies are idle
 	// ifaceTx reads an interface's sent bytes (tests replace it).
 	ifaceTx func(iface string) (uint64, bool)
 	// sniStats reads the SNI proxy's counters (tests replace it).
@@ -159,13 +163,15 @@ type Engine struct {
 
 // New creates an engine.
 func New(p Paths, r system.Runner) *Engine {
+	mp := &mitm.Proxy{Dir: p.Base}
 	e := &Engine{
 		P:           p,
+		mitm:        mp,
 		R:           r,
 		mon:         health.NewMonitor(r),
 		rtc:         webrtc.NewTracker(netfilter.IPSet{R: r}, 0),
 		dns:         &dnsinspect.Inspector{IPSet: netfilter.IPSet{R: r}},
-		sni:         &sniproxy.Proxy{Sets: netfilter.IPSet{R: r}},
+		sni:         &sniproxy.Proxy{Sets: netfilter.IPSet{R: r}, MITM: mp},
 		wg:          NewWireGuard(r),
 		ovpn:        NewOpenVPN(r),
 		active:      map[int]string{},
@@ -559,13 +565,17 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 		}
 	}
 	// SNI proxy heartbeat sets: the redirect to the proxy matches them.
+	// Needed when a policy sniffs, or the mitm experiment redirects whole
+	// networks to the proxy.
+	sc, mitmOn := mitmScope(cfg)
+	sniff := mitmOn && len(sc.Networks) > 0
 	for _, st := range states {
-		if st.Policy.Sniffs() {
-			specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet4, Type: "hash:net", Timeout: netfilter.SNIAliveTimeout})
-			if v6 {
-				specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet6, Type: "hash:net", V6: true, Timeout: netfilter.SNIAliveTimeout})
-			}
-			break
+		sniff = sniff || st.Policy.Sniffs()
+	}
+	if sniff {
+		specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet4, Type: "hash:net", Timeout: netfilter.SNIAliveTimeout})
+		if v6 {
+			specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet6, Type: "hash:net", V6: true, Timeout: netfilter.SNIAliveTimeout})
 		}
 	}
 	// DoH sets always exist (cheap) so dnsmasq never logs missing-set errors.
@@ -711,7 +721,7 @@ func (e *Engine) Apply(reason string) error {
 	}
 	// SNI proxy: started before the rules redirect to it. If it cannot
 	// listen, no redirect is installed (HTTPS would otherwise break).
-	sniPort, quicQueue := e.configureSNI(cfg, states, caps, quicOK, &errs)
+	sniPort, quicQueue, sniIfaces := e.configureSNI(cfg, states, caps, quicOK, &errs)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -731,7 +741,7 @@ func (e *Engine) Apply(reason string) error {
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
 	if err := nf.Apply(plan); err != nil {
@@ -1066,26 +1076,35 @@ func splitClients(clients []string) (map[string]bool, []netip.Prefix) {
 // configureSNI starts, updates or stops the SNI proxy and its QUIC queue
 // (when quic) and returns the port the rules may redirect to and the queue
 // they may send QUIC to (0: none).
-func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState, caps Caps, quic bool, errs *[]string) (port, queue int) {
+//
+// ifaces are the networks whose HTTPS is redirected to the proxy as a
+// whole, for the mitm experiment (nil: none, or the experiment cannot
+// intercept, in which case their traffic is left alone).
+func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState, caps Caps, quic bool, errs *[]string) (port, queue int, ifaces []string) {
 	pols := e.sniPolicies(cfg, states, caps)
+	live := e.liveIfaces()
+	ifaces = mitmIfaces(cfg, live)
 	s := cfg.Settings
 	port = s.SNIProxyPort
 	if quic {
 		queue = s.QUICQueue()
 	}
 	if e.DryRun {
-		if len(pols) == 0 {
-			return 0, 0
+		if len(pols) == 0 && len(ifaces) == 0 {
+			return 0, 0, nil
 		}
-		return port, queue // show the rules in plans
+		return port, queue, ifaces // show the rules in plans
 	}
 	if !e.isDaemon() {
 		// One-shot applies (firewall hooks) have no proxy to redirect to;
 		// the daemon re-applies within 30 seconds.
-		return 0, 0
+		return 0, 0, nil
+	}
+	if !e.configureMITM(cfg, live) {
+		ifaces = nil // nothing would be intercepted: do not redirect whole networks for it
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
-		QUICQueue: uint16(queue), MarkMask: s.MarkMask})
+		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0})
 	e.mu.Lock()
 	e.sniErr = ""
 	if err != nil {
@@ -1095,8 +1114,8 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if err != nil {
 		*errs = append(*errs, err.Error())
 	}
-	if len(pols) == 0 {
-		return 0, 0
+	if len(pols) == 0 && len(ifaces) == 0 {
+		return 0, 0, nil
 	}
 	if !e.sni.Running() {
 		port = 0
@@ -1107,7 +1126,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if port > 0 {
 		e.sniHeartbeat(caps) // before the rules redirect to the proxy
 	}
-	return port, queue
+	return port, queue, ifaces
 }
 
 // sniHeartbeatEvery is how often the daemon refreshes the SNI proxy's
@@ -1171,7 +1190,9 @@ func (e *Engine) quicPossible(cfg *config.Config, states []netfilter.PolicyState
 			return true
 		}
 	}
-	return false
+	// Networks redirected for the mitm experiment: their QUIC is read too.
+	sc, on := mitmScope(cfg)
+	return on && len(sc.Networks) > 0
 }
 
 // quicSetSpecs are the QUIC flow sets of the families QUIC is read in.

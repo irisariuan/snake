@@ -12,9 +12,20 @@ name: Release
 # step announces the release on an ntfy topic the routers listen to, so
 # they check at once and not at their next twice-daily check.
 
+#
+# Every push to the experiment branch is released the same way as an
+# experimental build: v<version in .experiment-version>-exp.<n>
+# (v2.0.0-exp.1, -exp.2, ...), published as a GitHub pre-release and not
+# announced on ntfy. No
+# router installs one by itself from a stable version: GitHub's "latest
+# release", which is all a stable version asks for, is never a
+# pre-release. A user picks it in the web UI (Settings -> Updates ->
+# Install another version). A router that already runs an experimental
+# build follows newer ones with its normal update check.
+
 on:
   push:
-    branches: [main]
+    branches: [main, experiment]
     tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
@@ -63,6 +74,24 @@ jobs:
             last=${last:-v0.0.0}
             IFS=. read -r major minor patch <<< "${last#v}"
             tag="v$major.$minor.$((patch + 1))"
+            if [ "$GITHUB_REF_NAME" = experiment ]; then
+              # An experimental build: vX.Y.Z-exp.N, N counting up per
+              # X.Y.Z. X.Y.Z is the version the experiment is heading
+              # for, from the file .experiment-version (e.g. 2.0.0); without
+              # that file it is the next stable patch version.
+              if [ -f .experiment-version ]; then
+                base=$(tr -d ' \t\r\n' < .experiment-version)
+                echo "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "bad .experiment-version: $base"; exit 1; }
+                tag="v$base"
+              fi
+              if have=$(git tag --points-at "$GITHUB_SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-exp\.[0-9]+$' | head -1) && [ -n "$have" ]; then
+                echo "$GITHUB_SHA is already released as $have"
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              n=$(git tag -l "$tag-exp.*" | sed -n "s/^$tag-exp\.\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
+              tag="$tag-exp.$(( ${n:-0} + 1 ))"
+            fi
             echo "last release $last, releasing $GITHUB_SHA as $tag"
           fi
           echo "TAG=$tag" >> "$GITHUB_ENV"

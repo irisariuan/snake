@@ -657,3 +657,39 @@ func TestInboundMSSClamp(t *testing.T) {
 		t.Error("unexpected IPv6 inbound MSS rule for MTU below 1280")
 	}
 }
+
+// A network redirected as a whole (the mitm experiment's network scope):
+// only that interface's HTTPS and QUIC go to the proxy; with no sniffing
+// policy nothing else is touched, and without the option no rule exists.
+func TestSNIIfaces(t *testing.T) {
+	c, st := states(t) // no policy sniffs
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Raw: true, Raw6: true, SNIPort: 5340, QUICQueue: 455, SNIIfaces: []string{"br52"}})
+	n4 := plan.Restore["4/nat"]
+	mustContain(t, n4,
+		"-A SNAKE_DNS -i br52 -p tcp --dport 443 -j SNAKE_SNI",
+		"-A SNAKE_SNI -m set ! --match-set SNK_UP4 dst -j RETURN",
+		"-A SNAKE_SNI -p tcp -j REDIRECT --to-ports 5340",
+	)
+	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_DNS -i br52 -p tcp --dport 443 -j SNAKE_SNI")
+	mustContain(t, plan.Restore["4/filter"], "--dport 5340 -m conntrack --ctstate DNAT -j ACCEPT")
+	mustContain(t, plan.Restore["4/raw"], "-A SNAKE_RAW -i br52 -p udp --dport 443 -m set ! --match-set")
+	for key, text := range plan.Restore {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "SNAKE_SNI") && strings.HasPrefix(line, "-A SNAKE_DNS") && !strings.Contains(line, "-i br52 ") {
+				t.Errorf("%s: another interface is sent to the proxy: %s", key, line)
+			}
+			if strings.Contains(line, "NFQUEUE --queue-num 455") && !strings.Contains(line, "-i br52 ") {
+				t.Errorf("%s: another interface's QUIC is queued: %s", key, line)
+			}
+		}
+	}
+	// Without the QUIC queue, the network's unclaimed QUIC is rejected so
+	// its devices fall back to TCP.
+	noq := Build(c.Settings, st, Options{SNIPort: 5340, SNIIfaces: []string{"br52"}})
+	mustContain(t, noq.Restore["4/filter"], "-A SNAKE_FWD -i br52 -p udp --dport 443 -m connmark --mark 0/0x3fc00000 -j REJECT")
+	// Off: no proxy rules at all.
+	off := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Raw: true, Raw6: true, SNIPort: 5340, QUICQueue: 455})
+	if strings.Contains(off.Restore["4/nat"], "SNAKE_SNI") || strings.Contains(off.Restore["4/raw"], "NFQUEUE --queue-num 455") {
+		t.Error("proxy rules without anything to redirect")
+	}
+}

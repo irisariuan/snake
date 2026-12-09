@@ -233,3 +233,112 @@ func TestReleasesAndInstallVersion(t *testing.T) {
 		t.Fatalf("failed installs touched the binary: %q", got)
 	}
 }
+
+func TestExperimentalVersions(t *testing.T) {
+	cases := []struct {
+		latest, current string
+		want            bool
+	}{
+		{"v1.3.25-exp.2", "v1.3.25-exp.1", true},
+		{"v1.3.25-exp.10", "v1.3.25-exp.9", true},
+		{"v1.3.25-exp.1", "v1.3.25-exp.1", false},
+		{"v1.3.25-exp.1", "v1.3.25-exp.2", false},
+		{"v1.3.26-exp.1", "v1.3.25-exp.7", true},
+		{"v1.3.25-exp.3", "v1.3.24", true},  // newer than the stable release it was branched after
+		{"v1.3.24", "v1.3.25-exp.3", false}, // the latest stable release is older than the experimental build
+		{"v1.3.25", "v1.3.25-exp.3", true},
+		{"v1.3.25-exp.3", "v1.3.25", false},
+		// The experiment line has a major version of its own.
+		{"v2.0.0-exp.2", "v2.0.0-exp.1", true},
+		{"v2.0.0-exp.1", "v1.3.30", true},
+		{"v1.3.30", "v2.0.0-exp.1", false}, // no later 1.x release replaces an experimental 2.0 build
+		{"v2.0.0", "v2.0.0-exp.9", true},
+	}
+	for _, c := range cases {
+		if got := Newer(c.latest, c.current); got != c.want {
+			t.Errorf("Newer(%q, %q) = %v, want %v", c.latest, c.current, got, c.want)
+		}
+	}
+	for v, want := range map[string]string{"v1.3.25-exp.1": ChannelExperimental, "v1.3.25-exp.1-2-gabc1234": ChannelExperimental,
+		"v1.3.25": ChannelStable, "v1.3.25-rc1": ChannelStable, "v1.3.25-3-gabc1234": ChannelStable, "dev": ChannelStable} {
+		if got := Channel(v); got != want {
+			t.Errorf("Channel(%q) = %q, want %q", v, got, want)
+		}
+	}
+}
+
+// channelServer serves GitHub's two answers: "latest" is the newest
+// release that is not a pre-release (GitHub's rule), the list has all.
+func channelServer(t *testing.T, hits *[]string) *httptest.Server {
+	t.Helper()
+	rel := func(tag string, pre bool) map[string]any {
+		return map[string]any{"tag_name": tag, "prerelease": pre, "assets": []map[string]any{
+			{"name": Asset(), "browser_download_url": "http://x/bin"}, {"name": SumsAsset, "browser_download_url": "http://x/sums"}}}
+	}
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*hits = append(*hits, r.URL.Path)
+		switch r.URL.Path {
+		case "/repos/o/r/releases/latest":
+			_ = json.NewEncoder(w).Encode(rel("v1.3.24", false))
+		case "/repos/o/r/releases":
+			_ = json.NewEncoder(w).Encode([]map[string]any{rel("v1.3.25-exp.2", true), rel("v1.3.25-rc1", true), rel("v1.3.25-exp.1", true), rel("v1.3.24", false), rel("v1.3.23", false)})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+// A stable version is never offered an experimental build, and does not
+// even look at the list of releases.
+func TestStableChannelIgnoresExperimentalBuilds(t *testing.T) {
+	var hits []string
+	srv := channelServer(t, &hits)
+	defer srv.Close()
+	for _, cur := range []string{"v1.3.23", "v1.3.24"} {
+		hits = nil
+		u := &Updater{Current: cur, Repo: func() string { return "o/r" }, APIBase: srv.URL}
+		in, err := u.Check(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.Channel != ChannelStable || in.Latest != "v1.3.24" || in.Available != (cur == "v1.3.23") || in.Stable != "" {
+			t.Fatalf("%s: %+v", cur, in)
+		}
+		if len(hits) != 1 || hits[0] != "/repos/o/r/releases/latest" {
+			t.Fatalf("%s asked %v", cur, hits)
+		}
+	}
+}
+
+// An experimental build follows newer experimental builds, and is not
+// moved to a stable release by itself.
+func TestExperimentalChannelFollowsExperimentalBuilds(t *testing.T) {
+	var hits []string
+	srv := channelServer(t, &hits)
+	defer srv.Close()
+	u := &Updater{Current: "v1.3.25-exp.1", Repo: func() string { return "o/r" }, APIBase: srv.URL}
+	in, err := u.Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Channel != ChannelExperimental || in.Latest != "v1.3.25-exp.2" || !in.Available || in.Stable != "v1.3.24" {
+		t.Fatalf("%+v", in)
+	}
+	u = &Updater{Current: "v1.3.25-exp.2", Repo: func() string { return "o/r" }, APIBase: srv.URL}
+	if in, err = u.Check(context.Background()); err != nil || in.Available || in.Latest != "v1.3.25-exp.2" {
+		t.Fatalf("%+v %v", in, err)
+	}
+	// Leaving the channel for the latest stable release keeps automatic
+	// updates on; going back further turns them off, as for any downgrade.
+	if u.Pins("v1.3.24") || !u.Pins("v1.3.23") || !u.Pins("v1.3.25-exp.1") {
+		t.Fatalf("Pins: latest stable %v, older stable %v, older experimental %v", u.Pins("v1.3.24"), u.Pins("v1.3.23"), u.Pins("v1.3.25-exp.1"))
+	}
+	st := &Updater{Current: "v1.3.24", Repo: func() string { return "o/r" }, APIBase: srv.URL}
+	if st.Pins("v1.3.25-exp.2") || !st.Pins("v1.3.23") {
+		t.Fatal("Pins on the stable channel")
+	}
+	rels, err := u.Releases(context.Background())
+	if err != nil || len(rels) != 5 || !rels[0].Experimental || rels[0].Version != "v1.3.25-exp.2" || rels[1].Experimental != (rels[1].Version != "v1.3.25-rc1") {
+		t.Fatalf("releases %+v %v", rels, err)
+	}
+}

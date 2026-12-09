@@ -223,6 +223,7 @@ func (s *Server) routes(authed bool) http.Handler {
 		writeJSON(w, res)
 	})
 	s.learnRoutes(mux)
+	s.experimentRoutes(mux)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -259,7 +260,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			w.WriteHeader(204)
 			return
 		}
-		if r.URL.Path == "/" {
+		if r.URL.Path == "/" || publicPath(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

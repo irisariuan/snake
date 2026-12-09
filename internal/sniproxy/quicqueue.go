@@ -327,6 +327,10 @@ func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) 
 	client, dst := f.key.src.Addr(), f.key.dst
 	d := p.decide(client, dst, hello, "sni proxy (quic)")
 	switch {
+	case !d.reset && p.quicMITM(client, dst, hello, d):
+		// The mitm experiment intercepts this name over TCP: without
+		// QUIC the device falls back to it.
+		done.verdict = verdictDrop
 	case d.reset && !d.res.Drop:
 		done.verdict = verdictDrop // ech: drop
 	case d.reset:
@@ -379,4 +383,20 @@ func (q *quicState) sweepLocked(now time.Time) {
 	if len(q.done) >= 8192 {
 		q.done = map[quicKey]quicDone{}
 	}
+}
+
+// quicMITM reports whether a QUIC connection must be dropped because the
+// mitm experiment would intercept the same connection over TCP: the name
+// is covered for the client and the site publishes an ECH configuration.
+func (p *Proxy) quicMITM(client netip.Addr, dst netip.AddrPort, hello Hello, d decision) bool {
+	if !p.wantsMITM(client, dst, hello) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if p.MITM.ECH(ctx, p.mitmDNS(d.pol, d.routed), hello.ServerName) == nil {
+		return false
+	}
+	p.MITM.NoteQUICDrop()
+	return true
 }

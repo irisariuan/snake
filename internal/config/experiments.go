@@ -1,0 +1,216 @@
+package config
+
+import (
+	"sort"
+	"strings"
+)
+
+// Experiments are features that exist only in experimental builds
+// (versions like v1.3.25-exp.1, published as GitHub pre-releases from the
+// experiment branch and installed by hand). Each is switched by a flag in
+// Config.Experiments. A stable build keeps the flags in the configuration
+// but ignores them, so rolling back from an experimental build is safe.
+
+// Flag describes one experiment.
+type Flag struct {
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Risk        string `json:"risk"` // what can go wrong, shown before it is turned on
+}
+
+// Flag names.
+const FlagMITM = "mitm"
+
+// Flags is the registry of experiments this build knows.
+var Flags = []Flag{
+	{
+		Name:  FlagMITM,
+		Title: "TLS interception with Encrypted Client Hello upstream",
+		Description: "For the domains listed under MITM, the router answers the device's HTTPS connection with a certificate from its own authority " +
+			"and opens its own connection to the site using Encrypted Client Hello (ECH), so the site name is hidden from the network between the router and the site. " +
+			"Only sites that publish an ECH configuration are intercepted; everything else passes through untouched.",
+		Risk: "The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. " +
+			"Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.",
+	},
+}
+
+// FlagByName finds a flag in the registry.
+func FlagByName(name string) (Flag, bool) {
+	for _, f := range Flags {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return Flag{}, false
+}
+
+// FlagScope is where one experiment is on: the whole router, the clients
+// of some policies, the clients of some networks (bridge interfaces such
+// as br52, see package fwnet), or any mix of them.
+type FlagScope struct {
+	Router   bool     `json:"router,omitempty"`
+	Policies []int    `json:"policies,omitempty"`
+	Networks []string `json:"networks,omitempty"`
+}
+
+// Any reports whether the flag is on anywhere.
+func (f FlagScope) Any() bool { return f.Router || len(f.Policies) > 0 || len(f.Networks) > 0 }
+
+// ForPolicy reports whether the flag is on for a policy's clients.
+func (f FlagScope) ForPolicy(id int) bool {
+	if f.Router {
+		return true
+	}
+	for _, p := range f.Policies {
+		if p == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ForNetwork reports whether the flag is on for a network's clients.
+func (f FlagScope) ForNetwork(ifname string) bool {
+	if f.Router {
+		return true
+	}
+	for _, n := range f.Networks {
+		if n == ifname {
+			return true
+		}
+	}
+	return false
+}
+
+// ExperimentalVersion reports whether a version is an experimental build:
+// a release from the experiment branch (vX.Y.Z-exp.N, also with a git
+// describe suffix), or a development build that is no release at all.
+func ExperimentalVersion(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "dev" || !strings.HasPrefix(v, "v") {
+		return true
+	}
+	return strings.Contains(v, "-exp.")
+}
+
+// Experiment returns a flag's scope if this build runs experiments
+// (experimental: ExperimentalVersion of the running version) and knows the
+// flag; otherwise the zero scope (off everywhere).
+func (c *Config) Experiment(name string, experimental bool) FlagScope {
+	if !experimental || c == nil {
+		return FlagScope{}
+	}
+	if _, ok := FlagByName(name); !ok {
+		return FlagScope{}
+	}
+	return c.Experiments[name]
+}
+
+// MITM are the settings of the mitm experiment.
+type MITM struct {
+	// Domains are intercepted: each entry covers the name and its
+	// subdomains ("example.com" covers www.example.com).
+	Domains []string `json:"domains,omitempty"`
+	// MaxConns caps the connections intercepted at once; further ones
+	// pass through untouched. 0 = DefaultMITMMaxConns.
+	MaxConns int `json:"max_conns,omitempty"`
+}
+
+// DefaultMITMMaxConns is the default cap on intercepted connections.
+const DefaultMITMMaxConns = 256
+
+// Max returns the effective connection cap.
+func (m MITM) Max() int {
+	if m.MaxConns > 0 {
+		return m.MaxConns
+	}
+	return DefaultMITMMaxConns
+}
+
+func (c *Config) normalizeExperiments() {
+	for name, sc := range c.Experiments {
+		sc.Policies = dedupInt(sc.Policies)
+		sort.Ints(sc.Policies)
+		sc.Networks = dedup(mapStr(sc.Networks, strings.TrimSpace))
+		if !sc.Any() {
+			delete(c.Experiments, name)
+			continue
+		}
+		c.Experiments[name] = sc
+	}
+	if len(c.Experiments) == 0 {
+		c.Experiments = nil
+	}
+	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, func(s string) string {
+		return NormalizeDomain(strings.TrimPrefix(strings.TrimSpace(s), "*."))
+	}))
+}
+
+// validateExperiments checks what a build of any channel can check: the
+// shapes. Unknown flag names are kept (another build may know them).
+func (c *Config) validateExperiments(add func(string, ...any)) {
+	ids := map[int]bool{}
+	for _, p := range c.Policies {
+		ids[p.ID] = true
+	}
+	for name, sc := range c.Experiments {
+		for _, id := range sc.Policies {
+			if !ids[id] {
+				add("experiments.%s: no policy with id %d", name, id)
+			}
+		}
+		for _, n := range sc.Networks {
+			if !validIfname(n) {
+				add("experiments.%s: %q is not a network interface name", name, n)
+			}
+		}
+	}
+	for _, d := range c.MITM.Domains {
+		if !validDomain(d) {
+			add("mitm.domains: %q is not a domain name", d)
+		}
+	}
+	if c.MITM.MaxConns < 0 || c.MITM.MaxConns > 4096 {
+		add("mitm.max_conns must be between 0 and 4096")
+	}
+}
+
+func validIfname(s string) bool {
+	if s == "" || len(s) > 15 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func validDomain(s string) bool {
+	if s == "" || len(s) > 253 || !strings.Contains(s, ".") {
+		return false
+	}
+	for _, l := range strings.Split(s, ".") {
+		if l == "" || len(l) > 63 {
+			return false
+		}
+		for _, r := range l {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Covers reports whether name is one of the intercepted domains.
+func (m MITM) Covers(name string) bool {
+	for _, d := range m.Domains {
+		if name == d || strings.HasSuffix(name, "."+d) {
+			return true
+		}
+	}
+	return false
+}

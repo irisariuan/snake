@@ -74,6 +74,11 @@ type Options struct {
 	// connections of sniffing policies' clients that no policy claimed are
 	// redirected to it. 0 installs no redirect (proxy not running).
 	SNIPort int
+	// SNIIfaces are client interfaces (bridges of whole networks) whose
+	// HTTPS goes to the SNI proxy for every client, whether or not a
+	// policy sniffs for it: the networks the mitm experiment is on for.
+	// No other interface's traffic is touched by them.
+	SNIIfaces []string
 	// Raw and Raw6: iptables / ip6tables have the raw table.
 	Raw, Raw6 bool
 	// QUICQueue > 0 is the queue the SNI proxy reads QUIC ClientHellos
@@ -668,9 +673,14 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// which routes them by TLS server name. Only families with NAT can be
 	// redirected.
 	sniScope := scopes["sni"] != nil || len(guarded["sni"]) > 0
-	if opt.SNIPort > 0 && sniScope && (!v6 || opt.IPv6NAT) {
+	sniIfaces := append([]string(nil), opt.SNIIfaces...)
+	sort.Strings(sniIfaces)
+	if opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT) {
 		nat.chain(ChainSNI)
 		emit(nat, ChainDNS, "sni", "sni", rules(nat, []string{"-p tcp --dport 443 -j", ChainSNI}))
+		for _, ifc := range sniIfaces {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443 -j", ChainSNI)
+		}
 		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
 		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
 		nat.add(ChainSNI, "-d", strings.Join(private, ","), "-j RETURN")
@@ -707,6 +717,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			// browsers fall back to TCP, which is sniffed. QUIC to policy
 			// destinations (connmark set) still goes through the tunnel.
 			emit(filter, ChainFwd, "sni", "sniq", rules(filter, []string{"-p udp --dport 443 -m connmark --mark 0/" + cmask, "-j REJECT --reject-with", reject}))
+			for _, ifc := range sniIfaces {
+				filter.add(ChainFwd, "-i", ifc, "-p udp --dport 443 -m connmark --mark 0/"+cmask, "-j REJECT --reject-with", reject)
+			}
 		}
 	}
 	// QUIC: the first packets of new UDP 443 flows go to the SNI proxy,
@@ -715,9 +728,13 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// before conntrack, so a ClientHello split over several packets
 	// creates one conntrack entry. Fail-open: with the daemon down, QUIC
 	// goes on as if not read.
-	if opt.quic(v6) && sniScope {
+	if opt.quic(v6) && (sniScope || len(sniIfaces) > 0) {
 		emit(raw, ChainRaw, "sni", "sniq", rules(raw, []string{"-p udp --dport 443 -m set ! --match-set", QUICFlowSet(v6),
 			"src,src,dst -j NFQUEUE --queue-num", fmt.Sprint(opt.QUICQueue), "--queue-bypass"}))
+		for _, ifc := range sniIfaces {
+			raw.add(ChainRaw, "-i", ifc, "-p udp --dport 443 -m set ! --match-set", QUICFlowSet(v6),
+				"src,src,dst -j NFQUEUE --queue-num", fmt.Sprint(opt.QUICQueue), "--queue-bypass")
+		}
 	}
 
 	ifaces := make([]string, 0, len(tunnels))
