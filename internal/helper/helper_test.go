@@ -93,7 +93,7 @@ func TestHelperIntercepts(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return Bundle{Domains: []string{"*", "!skipped.example.com"}, MaxConns: 16, Plain: true, Nets: nets, Watching: true,
-			Content: []ContentPolicy{{ID: 7, Name: "p", Rules: []config.ContentRule{{Direction: config.ContentDownload, Where: config.ContentBody, Pattern: "hello", Action: config.ContentReplace, Replace: "HELLO"}}}}}
+			Content: []ContentPolicy{{ID: 7, Name: "p", Rules: []config.ContentRule{{Sites: []string{"example.com/page"}, Direction: config.ContentDownload, Where: config.ContentBody, Pattern: "hello", Action: config.ContentReplace, Replace: "HELLO"}}}}}
 	}
 	cert, keyPEM, err := mitm.ReadCAFiles(caDir)
 	if err != nil {

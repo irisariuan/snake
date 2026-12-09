@@ -250,7 +250,7 @@ func TestRequestRules(t *testing.T) {
 		t.Error("not blocked by the header rule")
 	}
 	// The site filter.
-	if !set.Covers("api.other.example") || set.pick("www.example.com", "upload", "url")[0].Index != 1 || len(set.pick("www.example.com", "upload", "url")) != 1 {
+	if !set.Covers("api.other.example") || set.pick("www.example.com", "/", "upload", "url")[0].Index != 1 || len(set.pick("www.example.com", "/", "upload", "url")) != 1 {
 		t.Error("site filter")
 	}
 }
@@ -301,5 +301,44 @@ func benchScan(b *testing.B, r config.ContentRule) {
 			_ = ch.write(text[j:min(len(text), j+16<<10)])
 		}
 		_ = ch.close()
+	}
+}
+
+// Rules limited to a path apply to requests under it only, in both
+// directions, and go by the path the device asked for.
+func TestRulesByPath(t *testing.T) {
+	in := func(site string, r config.ContentRule) config.ContentRule { r.Sites = []string{site}; return r }
+	rules := []config.ContentRule{
+		in("www.example.com/helloworld", rule("upload", "url", "/helloworld", "replace", "/moved", false)),
+		in("www.example.com/helloworld", rule("download", "body", "hello", "replace", "BYE", false)),
+		in("www.example.com/admin", rule("upload", "headers", "user-agent", "block", "", false)),
+	}
+	get := func(path string) (blocked bool, sent, body string, matches int) {
+		x := exchange(rules, nil)
+		req, _ := http.NewRequest("GET", "https://www.example.com"+path, nil)
+		req.Header.Set("User-Agent", "t")
+		if x.Request(req, "www.example.com") {
+			return true, "", "", len(x.ev.Matches)
+		}
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("hello there"))}
+		x.Response(resp, "www.example.com")
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return false, req.URL.RequestURI(), string(b), len(x.ev.Matches)
+	}
+	// Under the path: the address is rewritten, and the answer's rule still
+	// applies although the request now goes elsewhere.
+	if blocked, sent, body, n := get("/helloworld/page?a=1"); blocked || sent != "/moved/page?a=1" || body != "BYE there" || n != 2 {
+		t.Errorf("under the path: blocked %v, sent %q, body %q, %d rules matched", blocked, sent, body, n)
+	}
+	// Elsewhere on the site: untouched, also where the text would match.
+	if blocked, sent, body, n := get("/other?next=/helloworld"); blocked || sent != "/other?next=/helloworld" || body != "hello there" || n != 0 {
+		t.Errorf("another path: blocked %v, sent %q, body %q, %d rules matched", blocked, sent, body, n)
+	}
+	if blocked, _, body, _ := get("/helloworldwide"); blocked || body != "hello there" {
+		t.Errorf("a longer name is another path: blocked %v, body %q", blocked, body)
+	}
+	if blocked, _, _, _ := get("/admin/users"); !blocked {
+		t.Error("the rule for /admin did not block")
 	}
 }

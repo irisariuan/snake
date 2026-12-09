@@ -53,6 +53,7 @@ type Exchange struct {
 	set     *Set
 	hub     *Hub
 	content bool
+	path    string // the request's path, as the device asked for it
 	dst     netip.Addr
 
 	mu sync.Mutex
@@ -126,7 +127,7 @@ func headerLines(h http.Header) []string {
 
 // headers applies header rules to h in place and reports a block.
 func (x *Exchange) headers(h http.Header, host, direction string) (blocked bool) {
-	rules := x.set.pick(host, direction, config.ContentHeaders)
+	rules := x.set.pick(host, x.path, direction, config.ContentHeaders)
 	for _, r := range rules {
 		for k, vs := range h {
 			name := strings.ToLower(k)
@@ -170,8 +171,14 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	x.mu.Lock()
 	x.ev.Method = req.Method
 	x.ev.Path = req.URL.RequestURI()
+	// Rules with a path go by the path the device asked for, also after
+	// a rule rewrote the address.
+	x.path = req.URL.Path
+	if x.path == "" {
+		x.path = "/"
+	}
 	x.mu.Unlock()
-	for _, r := range x.set.pick(host, config.ContentUpload, config.ContentURL) {
+	for _, r := range x.set.pick(host, x.path, config.ContentUpload, config.ContentURL) {
 		full := []byte("https://" + host + req.URL.RequestURI())
 		locs := r.re.FindAllSubmatchIndex(full, -1)
 		if len(locs) == 0 {
@@ -214,7 +221,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
-		rules := x.set.pick(host, config.ContentUpload, config.ContentBody)
+		rules := x.set.pick(host, x.path, config.ContentUpload, config.ContentBody)
 		if p := plan(rules, req.Header, x.content, x.hit); p != nil {
 			enc := req.Header.Get("Content-Encoding")
 			if p.edit {
@@ -262,7 +269,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		return false
 	}
 	body := &countBody{rc: resp.Body, n: &x.ev.Recv, mu: &x.mu}
-	rules := x.set.pick(host, config.ContentDownload, config.ContentBody)
+	rules := x.set.pick(host, x.path, config.ContentDownload, config.ContentBody)
 	if p := plan(rules, resp.Header, x.content, x.hit); p != nil {
 		enc := resp.Header.Get("Content-Encoding")
 		if p.edit {

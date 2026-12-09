@@ -94,14 +94,15 @@ func (s *Set) Covers(name string) bool {
 	return false
 }
 
-// pick returns the set's rules for a site, direction and place, in order.
-func (s *Set) pick(name, direction, where string) []*Rule {
+// pick returns the set's rules for a request to a site (its path without
+// the query), direction and place, in order.
+func (s *Set) pick(name, path, direction, where string) []*Rule {
 	if s == nil {
 		return nil
 	}
 	var out []*Rule
 	for _, r := range s.Rules {
-		if r.Direction == direction && r.Where == where && r.Covers(name) {
+		if r.Direction == direction && r.Where == where && r.CoversPath(name, path) {
 			out = append(out, r)
 		}
 	}

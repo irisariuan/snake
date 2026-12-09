@@ -1018,13 +1018,14 @@ function contentRulesCard(p) {
           el('input', { type: 'text', class: 'tw:grow', placeholder: 'Text to find, or a regular expression', value: r.pattern || '', 'aria-label': 'Pattern', onchange: function (e) { r.pattern = e.target.value; } }),
           el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: !!r.regex, onchange: function (e) { r.regex = e.target.checked; } }), ' Regular expression')),
         repl,
-        el('input', { type: 'text', placeholder: 'Sites: example.com, !not.example.com (empty = every intercepted site)', value: (r.sites || []).join(', '), 'aria-label': 'Sites',
+        el('input', { type: 'text', placeholder: 'Sites and paths: example.com, example.com/shop, */api, !not.example.com (empty = every intercepted site)', value: (r.sites || []).join(', '), 'aria-label': 'Sites', title: 'example.com covers the site and its subdomains. example.com/shop limits the rule to that path and everything below it, example.com/shop* to every path that starts so, */api to that path on every site. ! in front leaves a site or a path out. Paths are case-sensitive and compared without the query.',
           onchange: function (e) { r.sites = lines(e.target.value); } })));
     });
   }
   draw();
   var g = group('pol-content', 'Content rules (experimental)', function () { return p.content.length ? p.content.length + (p.content.length === 1 ? ' rule' : ' rules') : 'none'; }, [
     el('div', { class: 'small muted tw:mb-1.5' }, 'For HTTPS the mitm experiment intercepts (Interception tab) from this policy\'s devices. The policies that apply to a device are tried in order, as for domain rules: the first one with a rule for the site takes the connection, and its rules apply top to bottom. ' +
+      'A rule can be limited to sites and to paths on them: example.com/shop is that path and everything below it (not /shopping), example.com/shop* every path that starts so, */api the path on every site, and ! in front leaves a site or path out. Paths are case-sensitive and compared without the query. ' +
       'Upload is what the device sends, download what the site answers. Plain text is matched without regard to case; bodies are matched as text only (pages, JSON, scripts, forms), decompressed, up to the first 1 MB. ' +
       'Block cuts the message at the match (earlier bytes of a download have already arrived). Replace rewrites it, which breaks anything that verifies its content: scripts with integrity hashes, signed downloads, app updates. "Route" adds the site\'s address to this policy\'s learned addresses, so later connections take its tunnel.'),
     list,
