@@ -146,6 +146,23 @@ func LoadCA(dir string) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseCA(cb, kb)
+}
+
+// ReadCAFiles returns the authority's certificate and key as stored in
+// dir (PEM), for the helper that intercepts on the router's behalf.
+func ReadCAFiles(dir string) (cert, key []byte, err error) {
+	if key, err = os.ReadFile(filepath.Join(dir, caKeyFile)); err != nil {
+		return nil, nil, err
+	}
+	if cert, err = os.ReadFile(filepath.Join(dir, caCertFile)); err != nil {
+		return nil, nil, err
+	}
+	return cert, key, nil
+}
+
+// ParseCA builds an authority from its PEM certificate and key.
+func ParseCA(cb, kb []byte) (*CA, error) {
 	kblk, _ := pem.Decode(kb)
 	cblk, _ := pem.Decode(cb)
 	if kblk == nil || cblk == nil {
@@ -170,20 +187,39 @@ func LoadCA(dir string) (*CA, error) {
 // The key is written with mode 0600 before the certificate, so a crash
 // in between leaves no usable half.
 func CreateCA(dir string, now time.Time) (*CA, error) {
+	ca, certPEM, keyPEM, err := generateCA(now)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(filepath.Join(dir, caCertFile))
+	if err := writeFile(filepath.Join(dir, caKeyFile), keyPEM, 0o600); err != nil {
+		return nil, err
+	}
+	if err := writeFile(filepath.Join(dir, caCertFile), certPEM, 0o644); err != nil {
+		return nil, err
+	}
+	return ca, nil
+}
+
+// generateCA makes a new authority in memory.
+func generateCA(now time.Time) (ca *CA, certPEM, keyPEM []byte, err error) {
 	if now.Before(minClock) {
-		return nil, fmt.Errorf("mitm: the router's clock (%s) is not set yet; not creating a certificate authority", now.Format("2006-01-02"))
+		return nil, nil, nil, fmt.Errorf("mitm: the router's clock (%s) is not set yet; not creating a certificate authority", now.Format("2006-01-02"))
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	serial, err := randSerial()
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	ski := sha256.Sum256(pubDER)
 	tmpl := &x509.Certificate{
@@ -200,27 +236,18 @@ func CreateCA(dir string, now time.Time) (*CA, error) {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	kder, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	_ = os.Remove(filepath.Join(dir, caCertFile))
-	if err := writeFile(filepath.Join(dir, caKeyFile), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder}), 0o600); err != nil {
-		return nil, err
-	}
-	if err := writeFile(filepath.Join(dir, caCertFile), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	return newCA(cert, key)
+	ca, err = newCA(cert, key)
+	return ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder}), err
 }
 
 func writeFile(path string, data []byte, mode os.FileMode) error {

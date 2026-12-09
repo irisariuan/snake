@@ -140,11 +140,20 @@ jobs:
       - name: Build
         if: steps.pick.outputs.skip != 'true'
         run: make arm64 armv7 VERSION="$TAG"
+      # The interception helper (experimental builds) as Docker images for
+      # `docker load`: a Raspberry Pi is arm64, a PC amd64. The amd64 one
+      # is started once, so a broken image is not published.
+      - name: Build the helper's Docker images
+        if: steps.pick.outputs.skip != 'true'
+        run: |
+          make helper-images VERSION="$TAG"
+          docker load -i dist/snake-helper-amd64.tar.gz
+          docker run --rm snake-helper:"$TAG" bench
       - name: Checksums
         if: steps.pick.outputs.skip != 'true'
         working-directory: dist
         run: |
-          sha256sum snake-arm64 snake-armv7 > SHA256SUMS
+          sha256sum snake-arm64 snake-armv7 snake-helper-arm64.tar.gz snake-helper-amd64.tar.gz > SHA256SUMS
           cat SHA256SUMS
       - name: Publish
         if: steps.pick.outputs.skip != 'true'
@@ -153,10 +162,11 @@ jobs:
         run: |
           pre=""
           case "$TAG" in *-*) pre="--prerelease" ;; esac
+          files="dist/snake-arm64 dist/snake-armv7 dist/snake-helper-arm64.tar.gz dist/snake-helper-amd64.tar.gz dist/SHA256SUMS"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/snake-arm64 dist/snake-armv7 dist/SHA256SUMS --clobber
+            gh release upload "$TAG" $files --clobber
           else
-            gh release create "$TAG" dist/snake-arm64 dist/snake-armv7 dist/SHA256SUMS \
+            gh release create "$TAG" $files \
               --title "snake $TAG" --generate-notes --verify-tag $pre
           fi
       # Routers keep a subscription to this topic (the daemon's

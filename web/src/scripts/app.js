@@ -1745,6 +1745,87 @@ function mitmSites(x) {
     'Ticked (the default), the router\'s DNS answers the relay\'s names (mask.icloud.com, mask-h2.icloud.com) with "no such name", which is how Apple lets a network switch the relay off; the device then says Private Relay is unavailable on this network. The router\'s DNS serves every network, so this reaches every Apple device behind the router, not only those being intercepted.'));
   return box;
 }
+// Helper: a second machine that intercepts in the router's place.
+var helperTest = { running: false, error: '' };
+function helperToken() {
+  var a = new Uint8Array(24), out = '';
+  (window.crypto || window.msCrypto).getRandomValues(a);
+  for (var i = 0; i < a.length; i++) out += ('0' + a[i].toString(16)).slice(-2);
+  return out;
+}
+function mitmHelper(x) {
+  var m = state.cfg.mitm, hi = x.helper || {};
+  m.helper = m.helper || {};
+  var hc = m.helper, hl = hi.health || null;
+  var box = el('div', { class: 'card', id: 'mitm-helper' },
+    el('div', null, el('b', null, 'Helper device'), ' ', !hi.configured ? badge('not in use') : hi.alive ? badge('intercepting', 'ok') : badge('router intercepts', 'warn')));
+  box.appendChild(more('Interception is the heaviest work snake does. A second machine on the LAN (for example a Raspberry Pi) can do it instead: while the helper answers, the router forwards the HTTPS of the networks ticked under Networks and certificate to it; the moment it stops answering, the router\'s own proxy takes the next connections again. ' +
+    'Only networks are forwarded, not "Whole router" or policies, and not the network the helper itself is on (put the helper on the main network and the intercepted devices on another one). IPv4 only. Connections without a server name cannot be forwarded to a site by the helper and are refused there. ' +
+    'The helper receives the certificate authority\'s private key from the router, sealed with the pairing token, and keeps it in memory only: whoever controls the helper can read everything that is intercepted.'));
+  function set(k, v) { if (v === '' || v === 0) delete hc[k]; else hc[k] = v; markDirty(); }
+  box.appendChild(el('div', { class: 'cols' },
+    el('div', null, el('label', { class: 'f' }, 'Helper\'s address (private IPv4, fixed)'),
+      el('input', { type: 'text', id: 'helper-addr', placeholder: '192.168.50.9', value: hc.addr || '', onchange: function (e) { set('addr', e.target.value.trim()); render(); } })),
+    el('div', null, el('label', { class: 'f' }, 'Port (0 = 5350; the next one is used too)'),
+      el('input', { type: 'number', id: 'helper-port', value: hc.port || 0, onchange: function (e) { set('port', parseInt(e.target.value, 10) || 0); render(); } }))));
+  box.appendChild(el('div', null, el('label', { class: 'f' }, 'Pairing token (at least 32 characters; the same on the helper)'),
+    el('div', { class: 'row' },
+      el('input', { type: 'text', id: 'helper-token', class: 'tw:flex-1 tw:min-w-0', autocomplete: 'off', spellcheck: 'false', value: hc.token || '', onchange: function (e) { set('token', e.target.value.trim()); render(); } }),
+      btn('Generate', function () { set('token', helperToken()); render(); }, 'btn-sm'))));
+  if (hc.addr || hc.token) {
+    var ver = x.version || '', arch = hl && hl.arch ? hl.arch.replace('linux/', '') : 'arm64';
+    var file = 'snake-helper-' + arch + '.tar.gz';
+    var cmd = 'curl -LO https://github.com/irisariuan/snake/releases/download/' + ver + '/' + file + '\n' +
+      'docker load -i ' + file + '\n' +
+      'docker run -d --name snake-helper --restart unless-stopped --network host \\\n' +
+      '  -e SNAKE_ROUTER=' + (hi.router_api || '<router address>:<snake port>') + ' \\\n' +
+      '  -e SNAKE_TOKEN=' + (hc.token || '<pairing token>') + (hc.port ? ' \\\n  -e SNAKE_PORT=' + hc.port : '') + ' \\\n' +
+      '  snake-helper:' + ver;
+    box.appendChild(el('details', { id: 'helper-run' }, el('summary', { class: 'small' }, 'Start the helper with Docker'),
+      el('div', { class: 'small muted' }, 'On the helper (64-bit Raspberry Pi OS or any Linux with Docker; for an Intel or AMD machine take snake-helper-amd64.tar.gz). Save the settings here first. Use the same snake version on both sides.'),
+      el('pre', { class: 'small tw:overflow-x-auto', id: 'helper-cmd' }, cmd)));
+  }
+  if (hi.configured || hi.error || (hi.skipped || []).length) {
+    box.appendChild(el('div', { class: 'kv tw:my-1.5', id: 'helper-state' },
+      el('span', null, 'State'), el('span', null, hi.alive ? 'the helper intercepts' : 'the router intercepts itself', hi.since ? ' (since ' + ago(hi.since) + ')' : ''),
+      el('span', null, 'Networks forwarded to it'), el('span', null, (hi.networks || []).join(', ') || 'none'),
+      (hi.skipped || []).length ? el('span', null, 'Not forwarded (the helper is on it)') : null, (hi.skipped || []).length ? el('span', null, hi.skipped.join(', ')) : null,
+      hl ? el('span', null, 'Helper') : null, hl ? el('span', null, (hl.version || '?') + ', ' + (hl.arch || '?') + ', ' + (hl.cpus || '?') + ' cores') : null,
+      hl ? el('span', null, 'Connections taken / open') : null, hl ? el('span', null, String(hl.conns || 0) + ' / ' + String(hl.active || 0)) : null,
+      hl ? el('span', null, 'Intercepted there') : null, hl ? el('span', null, String((hl.mitm || {}).intercepted || 0)) : null,
+      hl ? el('span', null, 'Refused: no server name / other') : null, hl ? el('span', null, String(hl.no_name || 0) + ' / ' + String(hl.refused || 0)) : null));
+    if (hi.error) box.appendChild(el('div', { class: 'small tw:text-warn', id: 'helper-error' }, 'Last check: ' + hi.error));
+    if (hl && hl.version && x.version && hl.version !== x.version) box.appendChild(el('div', { class: 'small tw:text-warn' }, 'The helper runs ' + hl.version + ', the router ' + x.version + ': use the same version on both.'));
+  } else if (hc.addr && hc.token) {
+    box.appendChild(el('div', { class: 'small muted' }, 'Not in use yet: save the settings, and tick at least one network under Networks and certificate that the helper is not on.'));
+  }
+  // Speed: what the helper can do, what the router can do, and the link between them.
+  var sp = el('div', { class: 'card', id: 'helper-speed' }, el('b', null, 'Speed test'));
+  var hm = hl && hl.bench_mbps ? hl.bench_mbps : 0, rm = hi.router_mbps || 0, lk = hi.link_mbps || 0;
+  sp.appendChild(el('div', { class: 'kv tw:my-1.5' },
+    el('span', null, 'Router, one core'), el('span', { id: 'speed-router' }, rm ? Math.round(rm * 8) + ' Mbit/s intercepted (' + Math.round(rm) + ' MB/s)' : 'not measured'),
+    el('span', null, 'Helper, one core'), el('span', { id: 'speed-helper' }, hm ? Math.round(hm * 8) + ' Mbit/s intercepted (' + Math.round(hm) + ' MB/s)' : 'not measured'),
+    el('span', null, 'Link router to helper'), el('span', { id: 'speed-link' }, lk ? Math.round(lk) + ' Mbit/s' : 'not measured')));
+  if (lk) {
+    var eff = lk / 2, verdict = 'Every intercepted byte crosses this link twice (router to helper, and back out through the router), so the helper can carry about ' + Math.round(eff) + ' Mbit/s in total, however fast its processor is.';
+    if (rm && eff < rm * 8) verdict += ' That is less than the router manages by itself on one core (' + Math.round(rm * 8) + ' Mbit/s): over this link the helper is the slower choice. A cable to the helper changes that.';
+    else if (hm && hm * 8 < eff) verdict += ' The helper\'s processor (' + Math.round(hm * 8) + ' Mbit/s per core) is the limit, not the link.';
+    sp.appendChild(el('div', { class: 'small', id: 'speed-verdict' }, verdict));
+  } else {
+    sp.appendChild(el('div', { class: 'small muted' }, 'On Wi-Fi, every intercepted byte crosses the air twice (router to helper, and back out through the router): the helper can carry about half the link\'s speed. Measure it before relying on it.'));
+  }
+  if (helperTest.error) sp.appendChild(el('div', { class: 'small tw:text-warn', id: 'speed-error' }, helperTest.error));
+  sp.appendChild(el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn btn-sm', id: 'helper-test', disabled: helperTest.running ? true : null, onclick: function () {
+    helperTest.running = true; helperTest.error = ''; render();
+    api('POST', '/api/mitm/helper/test').then(function (r) {
+      helperTest.running = false; helperTest.error = r.error ? 'Test: ' + r.error : '';
+      if (state.exp && r.helper) state.exp.helper = r.helper;
+      render();
+    }).catch(function (e) { helperTest.running = false; helperTest.error = e.message; render(); });
+  } }, helperTest.running ? 'Measuring… (about 10 seconds)' : 'Test speed'), btn('Refresh', loadExperiments, 'btn-sm')));
+  sp.appendChild(more('The test encrypts and decrypts through a local interception for 3 seconds on the router and on the helper (one core each; several connections use several cores), then downloads 16 MB from the helper to measure the link. It runs on the settings that are saved, and the router\'s number is measured without a helper too. It loads both machines while it runs.'));
+  return [box, sp];
+}
 // Networks and certificate: where it is on, the join page, the authority.
 function mitmNetworks(x) {
   var m = state.cfg.mitm, st = x.mitm || {};
@@ -1800,7 +1881,7 @@ function mitmNetworks(x) {
         mitmAction('/api/mitm/regenerate', 'New certificate authority created', 'Create a new certificate authority?\n\nEvery device has to install the new certificate; until then its connections to the listed domains fail once and then pass through untouched. Remove the old certificate from your devices.');
       }, 'danger')));
     box.appendChild(el('div', { class: 'small muted' }, 'On the device, open ', el('code', null, base + '/mitm/ca.crt'), ' (Apple: ', el('code', null, base + '/mitm/ca.mobileconfig'),
-      ') in its browser while it is on the main network, and compare the fingerprint above with the one the device shows. The private key never leaves the router.'));
+      ') in its browser while it is on the main network, and compare the fingerprint above with the one the device shows. ' + ((m.helper || {}).addr ? 'The private key is kept on the router and, sealed with the pairing token, sent to the helper, which holds it in memory only.' : 'The private key never leaves the router.')));
     box.appendChild(el('details', null, el('summary', { class: 'small' }, 'How to install it on each kind of device'), el('ul', { class: 'small' },
       el('li', null, el('b', null, 'iPhone, iPad: '), 'open the Apple profile in Safari, then Settings → Profile Downloaded → Install. Then Settings → General → About → Certificate Trust Settings, and turn on full trust for it.'),
       el('li', null, el('b', null, 'Mac: '), 'open the .crt (Keychain Access), add it to the System keychain, open it there and set "When using this certificate" to Always Trust. Firefox keeps its own list: see Firefox below.'),
@@ -1819,10 +1900,11 @@ function viewInterception(b) {
   if (!x && !state.expLoading) loadExperiments();
   if (!x) { b.appendChild(el('p', { class: 'muted' }, 'Loading…')); return; }
   if (x.error) { b.appendChild(el('div', { class: 'small tw:text-warn' }, x.error, ' ', btn('Retry', loadExperiments))); return; }
-  b.appendChild(sections('mitm', [['overview', 'Overview'], ['networks', 'Networks and certificate'], ['sites', 'Sites'], ['live', 'Live viewer']], function (cur, body) {
+  b.appendChild(sections('mitm', [['overview', 'Overview'], ['networks', 'Networks and certificate'], ['sites', 'Sites'], ['helper', 'Helper'], ['live', 'Live viewer']], function (cur, body) {
     if (cur !== 'live') liveStop();
     if (cur === 'networks') add(body, mitmNetworks(x));
     else if (cur === 'sites') add(body, mitmSites(x));
+    else if (cur === 'helper') add(body, mitmHelper(x));
     else if (cur === 'live') add(body, x.mitm && x.mitm.ca ? viewLive(x) : el('div', { class: 'card', id: 'live' }, el('b', null, 'Live viewer'), el('div', { class: 'small muted' }, 'Nothing to watch yet: turn interception on under Networks and certificate and save, so the router creates its certificate authority.')));
     else add(body, mitmOverview(x));
   }));

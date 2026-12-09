@@ -1,0 +1,12 @@
+# The interception helper (README: "A helper device for interception"):
+# the snake binary in its helper mode, and the certificate authorities it
+# checks sites against. Built by `make helper-images`, which puts both
+# files into the build directory; nothing is run inside the image, so an
+# arm64 image builds on any machine.
+FROM scratch
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY snake /snake
+# Forwarded connections, and the router's checks on the next port.
+EXPOSE 5350 5351
+USER 65534:65534
+ENTRYPOINT ["/snake", "helper"]

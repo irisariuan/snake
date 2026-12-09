@@ -32,6 +32,7 @@ type ExperimentsInfo struct {
 	Networks  []fwnet.Network   `json:"networks"`
 	MITM      *mitm.Stats       `json:"mitm,omitempty"`
 	Portal    *PortalInfo       `json:"portal,omitempty"`
+	Helper    *HelperInfo       `json:"helper,omitempty"`
 	Content   *inspect.Counters `json:"content,omitempty"`
 }
 
@@ -49,6 +50,7 @@ func (e *Engine) Experiments() ExperimentsInfo {
 		st := e.mitm.Stats()
 		in.MITM = &st
 		in.Portal = e.portalInfo()
+		in.Helper = e.helperInfo()
 		cs := e.Hub().Stats()
 		in.Content = &cs
 	}

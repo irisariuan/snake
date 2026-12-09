@@ -1,6 +1,11 @@
 package sniproxy
 
-import "net/netip"
+import (
+	"context"
+	"net"
+	"net/netip"
+	"time"
+)
 
 var sharedNeigh neighbors
 
@@ -20,3 +25,18 @@ type Neighbor struct {
 
 // Neighbors reads the neighbour table afresh.
 func Neighbors() ([]Neighbor, error) { return dumpNeighborList() }
+
+// SetNeighbors replaces the kernel's neighbour table as the source of
+// clients' MAC addresses (the helper is told the router's table).
+func (p *Proxy) SetNeighbors(table func() (map[netip.Addr]string, error)) {
+	p.neigh.mu.Lock()
+	p.neigh.dump = table
+	p.neigh.fetched = time.Time{}
+	p.neigh.mu.Unlock()
+}
+
+// SetDial replaces how the proxy connects to sites (tests of packages
+// that embed the proxy).
+func (p *Proxy) SetDial(dial func(ctx context.Context, mark uint32, addr string) (net.Conn, error)) {
+	p.dial = dial
+}
