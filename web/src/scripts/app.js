@@ -11,7 +11,7 @@ import ChecklistPicker from '../components/ChecklistPicker.jsx';
 var CTX = window.SNAKE_CTX || {};
 var TUNNELS = ['wgc1', 'wgc2', 'wgc3', 'wgc4', 'wgc5', 'ovpnc1', 'ovpnc2', 'ovpnc3', 'ovpnc4', 'ovpnc5'];
 var MAX_WG = 20, MAX_OVPN = 20; // snake's saved tunnels: wgx1-20, ovx1-20
-var state = { tab: 'status', cfg: null, dirty: false, status: null, clients: [], edit: null, error: '' };
+var state = { sub: { settings: 'general', mitm: 'overview' }, open: {}, tab: 'status', cfg: null, dirty: false, status: null, clients: [], edit: null, error: '' };
 var root;
 
 // ---------- helpers ----------
@@ -36,6 +36,63 @@ function add(e, c) {
 }
 function badge(text, kind) { return el('span', { class: 'badge' + (kind ? ' b-' + kind : '') }, text); }
 function btn(text, fn, cls) { return el('button', { type: 'button', class: 'btn ' + (cls || ''), onclick: fn }, text); }
+// A collapsible card. Closed, it shows a one-line summary of what is
+// inside (sum: text, or a function evaluated when drawn and when closed).
+// Whether it is open is remembered while the page stays loaded.
+function group(id, title, sum, kids, open) {
+  var isOpen = id in state.open ? state.open[id] : !!open;
+  var sumEl = el('span', { class: 'small muted grp-sum' });
+  function summarize() { sumEl.textContent = typeof sum === 'function' ? sum() : (sum || ''); }
+  summarize();
+  return el('details', { class: 'card grp', 'data-group': id, open: isOpen ? true : null, ontoggle: function (e) { state.open[id] = e.target.open; if (!e.target.open) summarize(); } },
+    el('summary', null, el('b', null, title), sumEl), kids);
+}
+// A long explanation: its first sentence, with the rest behind "more".
+function more(text) {
+  text = String(text || '');
+  if (text.length <= 140) return el('div', { class: 'small muted' }, text);
+  var cut = text.indexOf('. '), short;
+  if (cut < 40 || cut > 200) { cut = text.lastIndexOf(' ', 120); if (cut < 0) cut = 120; short = text.slice(0, cut).replace(/[\s:;,]+$/, '') + '… '; }
+  else short = text.slice(0, cut + 1) + ' ';
+  var body = el('span', null, short);
+  var open = false;
+  var link = el('button', { type: 'button', class: 'more', 'aria-expanded': 'false', onclick: function () {
+    open = !open;
+    body.textContent = open ? text + ' ' : short;
+    link.textContent = open ? 'less' : 'more';
+    link.setAttribute('aria-expanded', String(open));
+  } }, 'more');
+  return el('div', { class: 'small muted' }, body, link);
+}
+// The address remembers the tab and its section (#settings/dns), so a
+// reload or a link opens the same place.
+function navHash() { return '#' + state.tab + (state.sub[state.tab] ? '/' + state.sub[state.tab] : ''); }
+function setNav(tab, sub) {
+  state.tab = tab;
+  if (sub) state.sub[tab] = sub;
+  try { history.replaceState(null, '', location.pathname + location.search + navHash()); } catch (e) {}
+}
+function takeNavFromURL() {
+  var m = /^#([a-z]+)(?:\/([a-z]+))?$/.exec(location.hash || '');
+  if (!m) return;
+  var known = { status: 1, policies: 1, tunnels: 1, lists: 1, devices: 1, learn: 1, diag: 1, settings: 1, import: 1, mitm: 1 };
+  if (!known[m[1]]) return;
+  state.tab = m[1];
+  if (m[2] && state.sub[m[1]]) state.sub[m[1]] = m[2];
+}
+// The sections of one tab: a column beside the content on a wide page, a
+// row of chips above it on a narrow one (the router's own page).
+function sections(tab, items, draw) {
+  var cur = state.sub[tab];
+  if (!items.some(function (i) { return i[0] === cur; })) cur = state.sub[tab] = items[0][0];
+  var nav = el('div', { class: 'subnav', role: 'tablist', 'aria-label': 'Sections' }, items.map(function (i) {
+    return el('button', { type: 'button', role: 'tab', 'aria-selected': String(i[0] === cur), class: 'subtab' + (i[0] === cur ? ' on' : ''), 'data-sub': i[0],
+      onclick: function () { setNav(tab, i[0]); render(); window.scrollTo(0, 0); } }, i[1]);
+  }));
+  var body = el('div', { class: 'subbody' });
+  draw(cur, body);
+  return el('div', { class: 'subouter' }, el('div', { class: 'subwrap' }, nav, body));
+}
 function toast(msg) {
   var t = el('div', { class: 'toast' }, msg);
   root.appendChild(t);
@@ -115,6 +172,7 @@ function load() {
       if (!state.dirty) state.cfg = fixCfg(r[0]);
       state.status = r[1]; state.clients = r[2] || [];
       render();
+      if (!state.exp && !state.expLoading) loadExperiments();
     }).catch(function (e) { state.error = e.message; render(); });
 }
 function refreshStatus() {
@@ -141,7 +199,7 @@ function markDirty() { if (state.dirty) return; state.dirty = true; renderBanner
 
 // ---------- layout ----------
 var TABS = [['status', 'Status'], ['policies', 'Policies'], ['tunnels', 'Tunnels'], ['lists', 'Rule lists'], ['devices', 'Devices & groups'], ['learn', 'Learnings'], ['diag', 'Diagnostics'], ['settings', 'Settings'], ['import', 'Import']];
-var bannerBox;
+var bannerBox, saveBox;
 function render() {
   var scrollY = window.scrollY;
   unmountAll();
@@ -151,10 +209,15 @@ function render() {
     el('h2', { class: 'tw:m-0' }, 'snake: split tunnelling ', el('span', { class: 'muted small' }, state.status ? state.status.version : '')),
     el('span', { class: 'row' }, fullPageLink('Open full page ↗', 'btn'),
       state.status && !off ? btn('Emergency disable', emergencyDisable, 'danger kill') : null)));
-  root.appendChild(el('div', { class: 'tabs' }, TABS.map(function (t) {
+  var tabs = TABS.slice();
+  // The interception experiment has its own tab in builds that carry it.
+  if (state.expAvail) tabs.splice(tabs.length - 2, 0, ['mitm', 'Interception']);
+  else if (state.tab === 'mitm' && state.exp) state.tab = 'settings';
+  root.appendChild(el('div', { class: 'tabs' }, tabs.map(function (t) {
     return el('button', { type: 'button', class: 'tab' + (state.tab === t[0] ? ' on' : ''), onclick: function () {
       if (state.listEdit && state.listEdit.changed && !confirm('Discard unsaved changes to the rule list?')) return;
-      state.tab = t[0]; state.edit = null; state.listEdit = null; render();
+      if (state.tab === 'mitm' && t[0] !== 'mitm') liveStop();
+      setNav(t[0]); state.edit = null; state.listEdit = null; render();
       if (t[0] === 'learn') loadLearnings();
     } }, t[1]);
   })));
@@ -166,7 +229,10 @@ function render() {
   if (!state.cfg) { root.appendChild(el('p', { class: 'muted' }, 'Loading...')); return; }
   var body = el('div');
   root.appendChild(body);
-  ({ status: viewStatus, policies: viewPolicies, tunnels: viewTunnels, lists: viewLists, devices: viewDevices, learn: viewLearnings, diag: viewDiag, settings: viewSettings, import: viewImport })[state.tab](body);
+  ({ status: viewStatus, policies: viewPolicies, tunnels: viewTunnels, lists: viewLists, devices: viewDevices, learn: viewLearnings, diag: viewDiag, settings: viewSettings, import: viewImport, mitm: viewInterception })[state.tab](body);
+  saveBox = el('div', { class: 'savebar' });
+  root.appendChild(saveBox);
+  renderBanner();
   window.scrollTo(0, scrollY);
 }
 // ---------- full page ----------
@@ -225,7 +291,11 @@ function renderBanner() {
     el('span', null, el('b', null, 'snake is DISABLED'), s.disabled_at ? ' (since ' + ago(s.disabled_at) + ')' : '',
       '. No rules are installed: all traffic uses the normal WAN connection, kill switches are off. Saved changes are stored but not applied.'),
     btn('Enable snake', emergencyEnable, 'pri')));
-  if (state.dirty) bannerBox.appendChild(el('div', { class: 'banner' }, 'You have unsaved changes.',
+  // Unsaved changes: pinned to the bottom of the window, so the button is
+  // at hand wherever the page is scrolled to.
+  var at = saveBox && root.contains(saveBox) ? saveBox : bannerBox;
+  if (saveBox) saveBox.innerHTML = '';
+  if (state.dirty) at.appendChild(el('div', { class: 'banner save' }, 'You have unsaved changes.',
     el('span', { class: 'row' }, btn('Discard', function () { state.dirty = false; state.edit = null; load(); }), btn('Save & apply', save, 'pri'))));
 }
 
@@ -848,8 +918,11 @@ function viewEditor(b) {
       items: state.cfg.rule_lists.map(function (l) { return { id: l.name, label: l.name, detail: ruleCount(l) + ' rules, ' + l.asns.length + ' ASNs, ' + l.cidrs.length + ' CIDRs' + (l.description ? ' · ' + l.description : '') }; }),
     },
   });
-  var rulesCard = el('div', { class: 'card' },
-    el('div', { class: 'row tw:justify-between' }, el('b', null, 'Rules'),
+  var rulesCard = group('pol-rules', 'Rules', function () {
+    var n = (ed.rules != null ? ed.rules : policyRulesText(p)).split('\n').filter(function (l) { l = l.trim(); return l && l.charAt(0) !== '#'; }).length;
+    return n + (n === 1 ? ' rule' : ' rules') + (p.lists.length ? ', ' + p.lists.length + (p.lists.length === 1 ? ' rule list' : ' rule lists') : '');
+  }, [
+    el('div', { class: 'row tw:justify-end' },
       el('span', { class: 'row' },
         btn('Import file…', function () { pickFile(function (text) { importText(text).then(function (r) { rulesEd.set(stripMeta(r.text)); }); }); }),
         btn('Append file…', function () { pickFile(function (text) { importText(text).then(function (r) { rulesEd.set(rulesEd.get().replace(/\n*$/, '\n\n') + stripMeta(r.text)); }); }); }),
@@ -858,11 +931,13 @@ function viewEditor(b) {
     syntaxHelp(), rulesEd.el,
     el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: !p.ignore_cname, onchange: function (e) { p.ignore_cname = !e.target.checked; } }),
       el('span', null, 'Match CNAME chains', el('div', { class: 'small muted' }, 'Also match when the queried name is an alias (CNAME) of a matching name.'))),
-    el('label', { class: 'f' }, 'Include rule lists'), listBox);
+    el('label', { class: 'f' }, 'Include rule lists'), listBox], true);
   var L = p.leak;
 
   b.appendChild(el('div', { class: 'cols' },
-    el('div', { class: 'card' },
+    group('pol-general', 'Name and tunnels', function () {
+      return (p.enabled ? '' : 'disabled, ') + (p.tunnels.length ? p.tunnels.map(tunLabel).join(' → ') : 'no tunnel') + (p.kill_switch ? ', kill switch' : '');
+    }, [
       el('label', { class: 'f' }, 'Name'), el('input', { type: 'text', value: p.name, oninput: function (e) { p.name = e.target.value; } }),
       chk(p, 'enabled', 'Enabled'),
       el('label', { class: 'f' }, 'Tunnels (failover order)'), tunBox,
@@ -872,9 +947,11 @@ function viewEditor(b) {
       chk(p, 'stop_idle', 'Disconnect when idle', 'After ' + (state.cfg.settings.idle_stop_after || 300) + ' seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware\'s clients stay connected.'),
       el('label', { class: 'f' }, 'Expected exit country (ISO code, optional)'),
       el('input', { type: 'text', value: p.expected_country, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
-      el('div', { class: 'small muted' }, 'A tunnel whose exit country differs is treated as failed for this policy.')),
-    el('div', { class: 'card' },
-      el('b', null, 'Leak protection'),
+      el('div', { class: 'small muted' }, 'A tunnel whose exit country differs is treated as failed for this policy.')], true),
+    group('pol-leak', 'Leak protection', function () {
+      var on = [L.dns_via_tunnel ? 'DNS via tunnel' : '', L.hijack_dns ? 'DNS redirect' : '', L.block_doh ? 'DoH blocked' : '', L.block_dot ? 'DoT blocked' : '', L.block_quic ? 'QUIC blocked' : '', L.sniff_sni ? 'SNI proxy' : '', 'IPv6: ' + (L.ipv6 || 'tunnel'), 'WebRTC: ' + (L.webrtc || 'track')].filter(Boolean);
+      return on.join(', ');
+    }, [
       chk(L, 'dns_via_tunnel', 'Resolve policy domains through the tunnel', 'CDNs choose servers by resolver location; this makes them pick ones near the VPN exit.'),
       dnsUpstream(L),
       chk(L, 'hijack_dns', 'Redirect hardcoded DNS (port 53) to the router', 'Catches smart TVs / apps that ignore DHCP DNS (e.g. 8.8.8.8).'),
@@ -889,13 +966,14 @@ function viewEditor(b) {
       el('label', { class: 'f' }, 'WebRTC'),
       el('select', { onchange: function (e) { L.webrtc = e.target.value; } },
         [['track', 'Track: route this service\'s WebRTC peers via the tunnel'], ['off', 'Off']].map(function (o) { return el('option', { value: o[0], selected: L.webrtc === o[0] }, o[1]); })),
-      el('div', { class: 'small muted' }, 'While a device talks to this policy\'s destinations, STUN it sends reveals the peers/relays of its calls; those are routed through the tunnel too. Other apps\' WebRTC stays on WAN.'))));
+      el('div', { class: 'small muted' }, 'While a device talks to this policy\'s destinations, STUN it sends reveals the peers/relays of its calls; those are routed through the tunnel too. Other apps\' WebRTC stays on WAN.')])));
   // Full-width cards sit below the grid: inside it, a card spanning every
   // column keeps all columns, and the row above showed an empty slot.
-  b.appendChild(el('div', { class: 'card tw:mt-3' },
-      el('b', null, 'Devices'),
+  b.appendChild(group('pol-devices', 'Devices', function () {
+      return (p.devices.length ? p.devices.length + ' included' : 'every device') + (p.exclude_devices.length ? ', ' + p.exclude_devices.length + ' excluded' : '');
+    }, [
       el('div', { class: 'small muted tw:mb-1.5' }, 'Include nothing to cover every device. Included devices only (no rules) → those whole devices go through the tunnel; with rules → only the matching destinations, only for them. Excluded devices are never handled by this policy: not routed, not blocked by its drop: rules, not under its leak protection.'),
-      devBox));
+      devBox]));
   b.appendChild(rulesCard);
   b.appendChild(contentRulesCard(p));
 
@@ -945,13 +1023,14 @@ function contentRulesCard(p) {
     });
   }
   draw();
-  return el('div', { class: 'card tw:mt-3', id: 'content-card' },
-    el('b', null, 'Content rules (experimental)'),
-    el('div', { class: 'small muted tw:mb-1.5' }, 'For HTTPS the mitm experiment intercepts (Settings → Experiments) from this policy\'s devices. The policies that apply to a device are tried in order, as for domain rules: the first one with a rule for the site takes the connection, and its rules apply top to bottom. ' +
+  var g = group('pol-content', 'Content rules (experimental)', function () { return p.content.length ? p.content.length + (p.content.length === 1 ? ' rule' : ' rules') : 'none'; }, [
+    el('div', { class: 'small muted tw:mb-1.5' }, 'For HTTPS the mitm experiment intercepts (Interception tab) from this policy\'s devices. The policies that apply to a device are tried in order, as for domain rules: the first one with a rule for the site takes the connection, and its rules apply top to bottom. ' +
       'Upload is what the device sends, download what the site answers. Plain text is matched without regard to case; bodies are matched as text only (pages, JSON, scripts, forms), decompressed, up to the first 1 MB. ' +
       'Block cuts the message at the match (earlier bytes of a download have already arrived). Replace rewrites it, which breaks anything that verifies its content: scripts with integrity hashes, signed downloads, app updates. "Route" adds the site\'s address to this policy\'s learned addresses, so later connections take its tunnel.'),
     list,
-    el('div', { class: 'row' }, btn('Add content rule', function () { p.content.push({ direction: 'download', where: 'body', pattern: '', action: 'record' }); draw(); }, 'btn-sm')));
+    el('div', { class: 'row' }, btn('Add content rule', function () { p.content.push({ direction: 'download', where: 'body', pattern: '', action: 'record' }); draw(); }, 'btn-sm'))]);
+  g.id = 'content-card';
+  return g;
 }
 // Data for the React components.
 function deviceOptions() {
@@ -1246,19 +1325,20 @@ function browserLeakTest(box) {
 function viewSettings(b) {
   var s = state.cfg.settings;
   function num(key, label, help) {
-    return el('div', null, el('label', { class: 'f' }, label), el('input', { type: 'number', value: s[key], onchange: function (e) { s[key] = parseInt(e.target.value, 10) || 0; markDirty(); } }), help ? el('div', { class: 'small muted' }, help) : null);
+    return el('div', null, el('label', { class: 'f' }, label), el('input', { type: 'number', value: s[key], onchange: function (e) { s[key] = parseInt(e.target.value, 10) || 0; markDirty(); } }), help ? more(help) : null);
   }
   function txt(key, label, help) {
-    return el('div', null, el('label', { class: 'f' }, label), el('input', { type: 'text', value: s[key], size: 36, onchange: function (e) { s[key] = e.target.value.trim(); markDirty(); } }), help ? el('div', { class: 'small muted' }, help) : null);
+    return el('div', null, el('label', { class: 'f' }, label), el('input', { type: 'text', value: s[key], size: 36, onchange: function (e) { s[key] = e.target.value.trim(); markDirty(); } }), help ? more(help) : null);
   }
   function list(key, label, help) {
-    return el('div', null, el('label', { class: 'f' }, label), el('textarea', { class: 'tw:min-h-[50px]', onchange: function (e) { s[key] = lines(e.target.value); markDirty(); } }, (s[key] || []).join('\n')), help ? el('div', { class: 'small muted' }, help) : null);
+    return el('div', null, el('label', { class: 'f' }, label), el('textarea', { class: 'tw:min-h-[50px]', onchange: function (e) { s[key] = lines(e.target.value); markDirty(); } }, (s[key] || []).join('\n')), help ? more(help) : null);
   }
   function bool(key, label, help) {
-    return el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: s[key], onchange: function (e) { s[key] = e.target.checked; markDirty(); } }), el('span', null, label, help ? el('div', { class: 'small muted' }, help) : null));
+    return el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: s[key], onchange: function (e) { s[key] = e.target.checked; markDirty(); } }), el('span', null, label, help ? more(help) : null));
   }
-  b.appendChild(el('div', { class: 'cols' },
-    el('div', { class: 'card' }, el('b', null, 'Health & failover'),
+  function general() {
+    return [
+    group('set-health', 'Health & failover', function () { return 'check every ' + s.health_interval + ' s, failover after ' + s.probe_failures + ' failed probes, fail-back ' + (s.auto_failback ? 'on' : 'off'); }, [
       num('health_interval', 'Health check interval (s)'),
       num('handshake_max_age', 'Max WireGuard handshake age (s)'),
       list('probe_targets', 'Probe targets (host:port, TCP through each tunnel)'),
@@ -1270,14 +1350,14 @@ function viewSettings(b) {
       num('auto_switch_hold', 'Auto-switch hold (s)', 'Automatic tunnel selection stays on a working tunnel at least this long before switching for performance.'),
       txt('speed_test_url', 'Speed test URL', 'Downloaded through each tunnel of policies selecting by speed or balanced (at most 50 MB is read).'),
       num('speed_test_interval', 'Speed test interval (s)', 'Also right after a tunnel becomes healthy.'),
-      bool('flush_conntrack', 'Flush connections on failover', 'Needs the conntrack tool; makes clients reconnect through the new tunnel immediately.')),
-    el('div', { class: 'card' }, el('b', null, 'Exit country check'),
+      bool('flush_conntrack', 'Flush connections on failover', 'Needs the conntrack tool; makes clients reconnect through the new tunnel immediately.')]),
+    group('set-geo', 'Exit country check', function () { return 'every ' + s.geo_interval + ' s' + (s.geo_strict ? ', strict' : ''); }, [
       txt('geo_url', 'Geo-IP URL (fetched through each tunnel)'),
       txt('geo_country_field', 'JSON field with country code'),
       txt('geo_ip_field', 'JSON field with IP'),
       num('geo_interval', 'Geo check interval (s)'),
-      bool('geo_strict', 'Strict: unknown country counts as failure')),
-    el('div', { class: 'card' }, el('b', null, 'WebRTC & sets'),
+      bool('geo_strict', 'Strict: unknown country counts as failure')]),
+    group('set-rtc', 'WebRTC & sets', function () { return 'session TTL ' + s.session_ttl + ' s, domain entries ' + (s.domain_set_timeout ? 'kept ' + s.domain_set_timeout + ' s' : 'never expire'); }, [
       num('session_timeout', 'WebRTC session window (s)', 'How long after the last policy connection a device\'s STUN is still attributed to the policy.'),
       num('session_ttl', 'Session TTL (s)', 'How long a device session (session: rules, WebRTC peers) lasts after the device\'s last connection to the address. A new connection renews it; after it ends, the next lookup starts a new one.'),
       num('stun_server_ttl', 'Learning group default idle TTL (s)', 'How long a learned STUN/TURN server stays in its group (see the Learnings tab) after its last connection. Groups can override it or be pinned.'),
@@ -1285,8 +1365,8 @@ function viewSettings(b) {
       num('domain_set_timeout', 'Domain set entry timeout (s, 0 = never)'),
       num('save_interval', 'Persist learned sets every (s)'),
       num('asn_refresh', 'ASN refresh (hours)'),
-      list('stun_test_servers', 'STUN servers for the browser leak test')),
-    el('div', { class: 'card' }, el('b', null, 'Advanced'),
+      list('stun_test_servers', 'STUN servers for the browser leak test')]),
+    group('set-adv', 'Advanced', function () { return 'API port ' + s.api_port + ', client interfaces ' + s.lan_interfaces; }, [
       bool('doh_canary', 'Answer DoH canary domains with NXDOMAIN', 'Firefox and iCloud Private Relay turn themselves off network-wide. The list is under DNS → Canary domains.'),
       bool('pre_resolve', 'Pre-resolve policy domains at start'),
       txt('lan_interfaces', 'Client interfaces (iptables -i patterns, space-separated)', 'br+ = LAN and guest networks, wgs+ = WireGuard server clients, tun2+ = OpenVPN server clients (tun mode). Remove a pattern to leave those clients alone.'),
@@ -1297,10 +1377,14 @@ function viewSettings(b) {
       el('div', { class: 'small muted' }, 'Packet mark bits owned by snake (routing). Default 0xff0000 avoids Merlin VPN Director (0xf000). Do not use bits 24-31: Broadcom routers use them for egress port, IPsec and policy routing.'),
       el('label', { class: 'f' }, 'Connection mark mask (hex)'),
       el('input', { type: 'text', value: '0x' + (s.conn_mark_mask >>> 0).toString(16), onchange: function (e) { s.conn_mark_mask = parseInt(e.target.value, 16) >>> 0; markDirty(); } }),
-      el('div', { class: 'small muted' }, 'Where snake keeps the policy of each connection in conntrack. Default 0x3fc00000 is clear of Adaptive QoS (0xc03fffff), which stores its categories in conntrack marks.')),
-    viewDNSSettings(num),
-    viewUpdates(bool, txt),
-    viewExperiments()));
+      el('div', { class: 'small muted' }, 'Where snake keeps the policy of each connection in conntrack. Default 0x3fc00000 is clear of Adaptive QoS (0xc03fffff), which stores its categories in conntrack marks.')])];
+  }
+  b.appendChild(sections('settings', [['general', 'General'], ['dns', 'DNS'], ['updates', 'Updates'], ['experiments', 'Experiments']], function (cur, body) {
+    if (cur === 'dns') add(body, viewDNSSettings(num));
+    else if (cur === 'updates') add(body, viewUpdates(bool, txt));
+    else if (cur === 'experiments') add(body, viewExperiments());
+    else add(body, general());
+  }));
 }
 
 // ---------- DNS ----------
@@ -1549,7 +1633,14 @@ function loadExperiments() {
   state.expLoading = true;
   api('GET', '/api/experiments').then(function (r) { state.exp = r; })
     .catch(function (e) { state.exp = { error: e.message, flags: [], networks: [] }; })
-    .then(function () { state.expLoading = false; if (state.tab === 'settings') render(); });
+    .then(function () {
+      state.expLoading = false;
+      var had = !!state.expAvail;
+      if (!state.exp.error) state.expAvail = !!state.exp.available;
+      // Elsewhere the page is left alone (a redraw would take a field
+      // being typed in), unless the Interception tab just appeared.
+      if (state.tab === 'settings' || state.tab === 'mitm' || had !== !!state.expAvail) render();
+    });
 }
 function flagScope(name) {
   var x = state.cfg.experiments[name] = state.cfg.experiments[name] || {};
@@ -1594,17 +1685,102 @@ function mitmAction(path, msg, question) {
   if (question && !confirm(question)) return;
   api('POST', path).then(function () { toast(msg); loadExperiments(); }).catch(function (e) { toast(e.message); });
 }
-function viewMITM(x) {
-  var m = state.cfg.mitm, st = x.mitm || {};
-  var base = CTX.apiBase || location.origin;
-  var box = el('div', { class: 'tw:my-2.5', id: 'mitm-settings' }, el('b', { class: 'small' }, 'TLS interception settings'));
+function mitmFlag(x) { return (x.flags || []).filter(function (f) { return f.name === 'mitm'; })[0]; }
+function mitmOn() {
+  var sc = state.cfg.experiments.mitm || {};
+  return !!(sc.router || (sc.policies || []).length || (sc.networks || []).length);
+}
+// Overview: whether interception is on, and what it did.
+function mitmOverview(x) {
+  var m = state.cfg.mitm, st = x.mitm || {}, po = x.portal || {};
+  var sc = flagScope('mitm');
+  var where = [sc.router ? 'the whole router' : '', sc.policies.length ? sc.policies.length + (sc.policies.length === 1 ? ' policy' : ' policies') : '', sc.networks.length ? sc.networks.length + (sc.networks.length === 1 ? ' network' : ' networks') : ''].filter(Boolean).join(', ');
+  var nsites = (m.domains || []).filter(function (d) { return d.charAt(0) !== '!'; }).length;
+  var box = el('div', { class: 'card', id: 'mitm-overview' },
+    el('div', null, el('b', null, 'TLS interception'), ' ', mitmOn() ? badge('on', 'warn') : badge('off')),
+    el('div', { class: 'kv tw:my-1.5' },
+      el('span', null, 'On for'), el('span', null, where || 'nothing yet (tick a network or policy under Networks and certificate)'),
+      el('span', null, 'Sites'), el('span', null, (m.domains || []).indexOf('*') >= 0 ? 'every site' : nsites ? nsites + ' listed' : 'none listed (nothing is intercepted)', (m.domains || []).length > nsites ? ', ' + ((m.domains || []).length - nsites) + ' excluded' : ''),
+      el('span', null, 'Certificate required on'), el('span', null, (m.strict_networks || []).length ? m.strict_networks.join(', ') : 'no network'),
+      el('span', null, 'Devices that trust the certificate'), el('span', null, String(po.enrolled || 0))));
+  if (st.enabled || st.intercepted) {
+    box.appendChild(el('div', { class: 'kv tw:my-1.5' },
+      el('span', null, 'Intercepted'), el('span', null, String(st.intercepted || 0), st.active ? ' (' + st.active + ' open)' : ''),
+      el('span', null, 'Of those: ECH upstream / ordinary TLS'), el('span', null, String((st.intercepted || 0) - (st.plain || 0)) + ' / ' + String(st.plain || 0)),
+      el('span', null, 'Passed through: no ECH at the site'), el('span', null, String(st.no_ech || 0)),
+      el('span', null, 'Passed through: site handshake failed'), el('span', null, String(st.upstream_err || 0)),
+      el('span', null, 'Passed through: device refused earlier'), el('span', null, String(st.bypassed || 0)),
+      el('span', null, 'Passed through: connection cap'), el('span', null, String(st.busy || 0)),
+      el('span', null, 'Devices that refused the certificate'), el('span', null, String(st.client_err || 0)),
+      el('span', null, 'QUIC dropped (falls back to TCP)'), el('span', null, String(st.quic_dropped || 0))));
+    if (st.last_error) box.appendChild(el('div', { class: 'small muted' }, 'Last problem (' + ago(st.last_error_at) + '): ' + st.last_error));
+  }
+  if ((st.bypass || []).length) {
+    box.appendChild(el('details', null, el('summary', { class: 'small' }, st.bypass.length + ' device and site pairs passed through untouched'),
+      el('ul', { class: 'small' }, st.bypass.map(function (y) { return el('li', null, y.client + ' → ' + y.name + ': ' + y.reason + ' (until ' + new Date(y.until).toLocaleString() + ')'); })),
+      btn('Try them again', function () { mitmAction('/api/mitm/bypass/clear', 'Cleared'); }, 'btn-sm')));
+  }
+  box.appendChild(el('div', { class: 'row' }, btn('Refresh', loadExperiments, 'btn-sm')));
+  return box;
+}
+// Sites: what is intercepted.
+function mitmSites(x) {
+  var m = state.cfg.mitm;
+  var box = el('div', { class: 'card', id: 'mitm-settings' }, el('b', null, 'Intercepted sites'));
   box.appendChild(el('div', null, el('label', { class: 'f' }, 'Intercepted domains (one per line; each covers its subdomains; * = every site; !name = never)'),
     el('textarea', { class: 'tw:min-h-[50px]', id: 'mitm-domains', onchange: function (e) { m.domains = lines(e.target.value); markDirty(); } }, (m.domains || []).join('\n')),
-    el('div', { class: 'small muted' }, 'For a network ticked above, all of its devices\' HTTPS passes through the router\'s proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. ' +
+    more('For a network ticked under Networks and certificate, all of its devices\' HTTPS passes through the router\'s proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. ' +
       'A line with only * covers every site; a line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites. ' +
       'A connection is taken only if the device is not already using ECH itself; see the option below for sites that do not publish ECH.')));
   box.appendChild(el('div', null, el('label', { class: 'f' }, 'Intercepted connections at once (0 = 256)'),
     el('input', { type: 'number', value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));
+  box.appendChild(el('label', { class: 'chk' },
+    el('input', { type: 'checkbox', id: 'mitm-ech-only', checked: !!m.ech_only, onchange: function (e) { m.ech_only = e.target.checked; markDirty(); } }),
+    ' Only intercept sites that publish Encrypted Client Hello'));
+  box.appendChild(more('Unticked (the default), every listed site is intercepted for devices that accept the certificate: the router hides the site\'s name upstream with ECH where the site offers it, and connects with ordinary TLS where it does not. Ticked, sites without ECH pass through untouched and are not seen by content rules or the live viewer. Either way, a connection in which the device itself already uses ECH cannot be intercepted.'));
+  return box;
+}
+// Networks and certificate: where it is on, the join page, the authority.
+function mitmNetworks(x) {
+  var m = state.cfg.mitm, st = x.mitm || {};
+  var base = CTX.apiBase || location.origin;
+  var f = mitmFlag(x);
+  var scope = el('div', { class: 'card', id: 'mitm-scope' }, el('b', null, 'Where interception is on'), f ? viewFlag(f, x) : null);
+  var box = el('div', { class: 'card', id: 'mitm-join' }, el('b', null, 'Join page and required certificate'));
+  var po = x.portal || {};
+  box.appendChild(el('label', { class: 'chk' },
+    el('input', { type: 'checkbox', id: 'mitm-portal', checked: !m.portal_off, onchange: function (e) { m.portal_off = !e.target.checked; if (m.portal_off) m.strict_networks = []; markDirty(); render(); } }),
+    ' Show a sign-in window offering the certificate when a device joins a network ticked above'));
+  box.appendChild(more('A device that does not trust the authority yet gets its system\'s "sign in to network" window with the certificate and the steps for that system; plain HTTP (port 80) of such a device is sent to that page, HTTPS is not touched. ' +
+    'The window stops once the device\'s browser trusts the certificate, or for 24 hours after "Not now". It only appears on networks, not for "Whole router" or policies. No system lets a page install a certificate by itself: the window hands over the file and the steps. TVs show no such window.'));
+  var strictNets = (x.networks || []).filter(function (n) { return !n.shared && flagScope('mitm').networks.indexOf(n.ifname) >= 0; });
+  if (strictNets.length) {
+    m.strict_networks = m.strict_networks || [];
+    box.appendChild(el('div', { class: 'small', id: 'mitm-strict' }, el('div', { class: 'muted' }, 'Require the certificate on these networks:'),
+      el('div', { class: 'row' }, strictNets.map(function (n) {
+        return el('label', { class: 'chk', title: m.portal_off ? 'Needs the sign-in window above: without it a device could never pass.' : '' },
+          el('input', { type: 'checkbox', 'data-strict': n.ifname, checked: !m.portal_off && m.strict_networks.indexOf(n.ifname) >= 0, disabled: !!m.portal_off,
+            onchange: function (e) { toggleIn(m.strict_networks, n.ifname, e.target.checked); markDirty(); render(); } }),
+          el('span', null, n.name + ' (' + n.ifname + ')'));
+      }))));
+    box.appendChild(more('On a ticked network, a device has no internet access until its browser has passed the check on the sign-in page: it reaches only that page, the router, local addresses and DNS, over IPv4 and IPv6. There is no "Not now" there. A device is recognised by its MAC address, so one that copies the MAC address of a device that passed gets through as well. ' +
+      'Devices that cannot install a certificate (most TVs, consoles, smart-home devices) stay offline on such a network. If snake stops, the block stops with it.'));
+  }
+  if (po.running || po.enrolled || po.skipped || po.error) {
+    box.appendChild(el('div', { class: 'kv tw:my-1.5', id: 'mitm-portal-state' },
+      el('span', null, 'Join page'), el('span', null, po.running ? 'on' : 'off', po.error ? ' (' + po.error + ')' : ''),
+      el('span', null, 'Devices that trust the certificate'), el('span', null, String(po.enrolled || 0)),
+      el('span', null, 'Devices that chose "Not now"'), el('span', null, String(po.skipped || 0)),
+      el('span', null, 'Times the page was offered'), el('span', null, String(po.shown || 0))));
+    (po.urls || []).forEach(function (u) {
+      box.appendChild(el('div', { class: 'small muted' }, 'On ' + u.network + ', the page is at ', el('code', null, u.url), ' (reachable from that network only).'));
+    });
+    if (po.enrolled || po.skipped) box.appendChild(el('div', { class: 'row' }, btn('Forget these devices', function () {
+      mitmAction('/api/mitm/portal/forget', 'Forgotten', 'Forget the devices that passed the join page?\n\nEach of them gets the sign-in window again the next time it joins.');
+    }, 'btn-sm')));
+  }
+  var join = box;
+  box = el('div', { class: 'card', id: 'mitm-ca' }, el('b', null, 'Certificate authority'));
   if (st.ca) {
     box.appendChild(el('div', { class: 'kv tw:my-1.5' },
       el('span', null, 'Authority'), el('span', null, st.ca.subject),
@@ -1631,60 +1807,20 @@ function viewMITM(x) {
   } else {
     box.appendChild(el('div', { class: 'small muted' }, st.ca_error ? 'No certificate authority: ' + st.ca_error + '.' : 'The router creates its certificate authority when the experiment is turned on and saved.'));
   }
-  box.appendChild(el('label', { class: 'chk' },
-    el('input', { type: 'checkbox', id: 'mitm-ech-only', checked: !!m.ech_only, onchange: function (e) { m.ech_only = e.target.checked; markDirty(); } }),
-    ' Only intercept sites that publish Encrypted Client Hello'));
-  box.appendChild(el('div', { class: 'small muted' }, 'Unticked (the default), every listed site is intercepted for devices that accept the certificate: the router hides the site\'s name upstream with ECH where the site offers it, and connects with ordinary TLS where it does not. Ticked, sites without ECH pass through untouched and are not seen by content rules or the live viewer. Either way, a connection in which the device itself already uses ECH cannot be intercepted.'));
-  var po = x.portal || {};
-  box.appendChild(el('label', { class: 'chk' },
-    el('input', { type: 'checkbox', id: 'mitm-portal', checked: !m.portal_off, onchange: function (e) { m.portal_off = !e.target.checked; if (m.portal_off) m.strict_networks = []; markDirty(); render(); } }),
-    ' Show a sign-in window offering the certificate when a device joins a network ticked above'));
-  box.appendChild(el('div', { class: 'small muted' }, 'A device that does not trust the authority yet gets its system\'s "sign in to network" window with the certificate and the steps for that system; plain HTTP (port 80) of such a device is sent to that page, HTTPS is not touched. ' +
-    'The window stops once the device\'s browser trusts the certificate, or for 24 hours after "Not now". It only appears on networks, not for "Whole router" or policies. No system lets a page install a certificate by itself: the window hands over the file and the steps. TVs show no such window.'));
-  var strictNets = (x.networks || []).filter(function (n) { return !n.shared && flagScope('mitm').networks.indexOf(n.ifname) >= 0; });
-  if (strictNets.length) {
-    m.strict_networks = m.strict_networks || [];
-    box.appendChild(el('div', { class: 'small', id: 'mitm-strict' }, el('div', { class: 'muted' }, 'Require the certificate on these networks:'),
-      el('div', { class: 'row' }, strictNets.map(function (n) {
-        return el('label', { class: 'chk', title: m.portal_off ? 'Needs the sign-in window above: without it a device could never pass.' : '' },
-          el('input', { type: 'checkbox', 'data-strict': n.ifname, checked: !m.portal_off && m.strict_networks.indexOf(n.ifname) >= 0, disabled: !!m.portal_off,
-            onchange: function (e) { toggleIn(m.strict_networks, n.ifname, e.target.checked); markDirty(); render(); } }),
-          el('span', null, n.name + ' (' + n.ifname + ')'));
-      }))));
-    box.appendChild(el('div', { class: 'small muted' }, 'On a ticked network, a device has no internet access until its browser has passed the check on the sign-in page: it reaches only that page, the router, local addresses and DNS, over IPv4 and IPv6. There is no "Not now" there. A device is recognised by its MAC address, so one that copies the MAC address of a device that passed gets through as well. ' +
-      'Devices that cannot install a certificate (most TVs, consoles, smart-home devices) stay offline on such a network. If snake stops, the block stops with it.'));
-  }
-  if (po.running || po.enrolled || po.skipped || po.error) {
-    box.appendChild(el('div', { class: 'kv tw:my-1.5', id: 'mitm-portal-state' },
-      el('span', null, 'Join page'), el('span', null, po.running ? 'on' : 'off', po.error ? ' (' + po.error + ')' : ''),
-      el('span', null, 'Devices that trust the certificate'), el('span', null, String(po.enrolled || 0)),
-      el('span', null, 'Devices that chose "Not now"'), el('span', null, String(po.skipped || 0)),
-      el('span', null, 'Times the page was offered'), el('span', null, String(po.shown || 0))));
-    (po.urls || []).forEach(function (u) {
-      box.appendChild(el('div', { class: 'small muted' }, 'On ' + u.network + ', the page is at ', el('code', null, u.url), ' (reachable from that network only).'));
-    });
-    if (po.enrolled || po.skipped) box.appendChild(el('div', { class: 'row' }, btn('Forget these devices', function () {
-      mitmAction('/api/mitm/portal/forget', 'Forgotten', 'Forget the devices that passed the join page?\n\nEach of them gets the sign-in window again the next time it joins.');
-    }, 'btn-sm')));
-  }
-  if (st.enabled || st.intercepted) {
-    box.appendChild(el('div', { class: 'kv tw:my-1.5' },
-      el('span', null, 'Intercepted'), el('span', null, String(st.intercepted || 0), st.active ? ' (' + st.active + ' open)' : ''),
-      el('span', null, 'Of those: ECH upstream / ordinary TLS'), el('span', null, String((st.intercepted || 0) - (st.plain || 0)) + ' / ' + String(st.plain || 0)),
-      el('span', null, 'Passed through: no ECH at the site'), el('span', null, String(st.no_ech || 0)),
-      el('span', null, 'Passed through: site handshake failed'), el('span', null, String(st.upstream_err || 0)),
-      el('span', null, 'Passed through: device refused earlier'), el('span', null, String(st.bypassed || 0)),
-      el('span', null, 'Passed through: connection cap'), el('span', null, String(st.busy || 0)),
-      el('span', null, 'Devices that refused the certificate'), el('span', null, String(st.client_err || 0)),
-      el('span', null, 'QUIC dropped (falls back to TCP)'), el('span', null, String(st.quic_dropped || 0))));
-    if (st.last_error) box.appendChild(el('div', { class: 'small muted' }, 'Last problem (' + ago(st.last_error_at) + '): ' + st.last_error));
-  }
-  if ((st.bypass || []).length) {
-    box.appendChild(el('details', null, el('summary', { class: 'small' }, st.bypass.length + ' device and site pairs passed through untouched'),
-      el('ul', { class: 'small' }, st.bypass.map(function (y) { return el('li', null, y.client + ' → ' + y.name + ': ' + y.reason + ' (until ' + new Date(y.until).toLocaleString() + ')'); })),
-      btn('Try them again', function () { mitmAction('/api/mitm/bypass/clear', 'Cleared'); }, 'btn-sm')));
-  }
-  return box;
+  return [scope, join, box];
+}
+function viewInterception(b) {
+  var x = state.exp;
+  if (!x && !state.expLoading) loadExperiments();
+  if (!x) { b.appendChild(el('p', { class: 'muted' }, 'Loading…')); return; }
+  if (x.error) { b.appendChild(el('div', { class: 'small tw:text-warn' }, x.error, ' ', btn('Retry', loadExperiments))); return; }
+  b.appendChild(sections('mitm', [['overview', 'Overview'], ['networks', 'Networks and certificate'], ['sites', 'Sites'], ['live', 'Live viewer']], function (cur, body) {
+    if (cur !== 'live') liveStop();
+    if (cur === 'networks') add(body, mitmNetworks(x));
+    else if (cur === 'sites') add(body, mitmSites(x));
+    else if (cur === 'live') add(body, x.mitm && x.mitm.ca ? viewLive(x) : el('div', { class: 'card', id: 'live' }, el('b', null, 'Live viewer'), el('div', { class: 'small muted' }, 'Nothing to watch yet: turn interception on under Networks and certificate and save, so the router creates its certificate authority.')));
+    else add(body, mitmOverview(x));
+  }));
 }
 function viewExperiments() {
   var x = state.exp;
@@ -1699,9 +1835,8 @@ function viewExperiments() {
   }
   card.appendChild(el('p', { class: 'small muted' }, 'Unfinished features of this experimental build (' + x.version + '). Each is off until you turn it on here: for the whole router, for the clients of chosen policies, or for chosen networks. Changes apply with "Save & apply".'));
   (x.flags || []).forEach(function (f) { card.appendChild(viewFlag(f, x)); });
-  var sc = state.cfg.experiments.mitm || {};
-  if (sc.router || (sc.policies || []).length || (sc.networks || []).length || (state.cfg.mitm.domains || []).length || (x.mitm && x.mitm.ca)) card.appendChild(viewMITM(x));
-  if (x.mitm && x.mitm.ca) card.appendChild(viewLive(x));
+  card.appendChild(el('div', { class: 'small', id: 'exp-to-mitm' }, 'The sites, networks, certificate and live viewer of TLS interception are on the ',
+    el('button', { type: 'button', class: 'more', onclick: function () { setNav('mitm', 'overview'); render(); window.scrollTo(0, 0); } }, 'Interception tab'), '.'));
   card.appendChild(el('div', { class: 'row' }, btn('Refresh', loadExperiments, 'btn-sm')));
   return card;
 }
@@ -2061,6 +2196,7 @@ function boot() {
     if (!CTX.token) askToken();
   }
   if (CTX.mode === 'asp' && !CTX.token) state.error = 'snake_token missing from custom_settings: is the snake daemon running? (snake start)';
+  takeNavFromURL();
   render();
   load();
   setInterval(refreshStatus, 10000);

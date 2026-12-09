@@ -45,6 +45,13 @@ async function go(page, name) {
   await expect(tab(page, name)).toHaveClass(/\bon\b/);
 }
 
+// Opens one section of the current tab (the chips or the side column).
+async function section(page, key) {
+  const b = page.locator('#snake .subnav .subtab[data-sub=' + key + ']');
+  await b.click();
+  await expect(page.locator('#snake .subnav .subtab[data-sub=' + key + ']')).toHaveClass(/\bon\b/);
+}
+
 let problems;
 test.beforeEach(({ page }) => { problems = watch(page); });
 test.afterEach(() => { expect(problems, problems.join('\n')).toEqual([]); });
@@ -56,7 +63,7 @@ test('loads with the token from the URL and hides it', async ({ page }) => {
   await expect(page.locator('#snake h2')).toContainText('snake: split tunnelling');
   await expect(page.getByRole('button', { name: 'Emergency disable' })).toBeVisible();
   await expect(page.locator('#snake .tabs .tab')).toHaveText([
-    'Status', 'Policies', 'Tunnels', 'Rule lists', 'Devices & groups', 'Learnings', 'Diagnostics', 'Settings', 'Import',
+    'Status', 'Policies', 'Tunnels', 'Rule lists', 'Devices & groups', 'Learnings', 'Diagnostics', 'Interception', 'Settings', 'Import',
   ]);
 });
 
@@ -95,6 +102,10 @@ test('The policy editor edits content rules', async ({ page }) => {
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
   const card = page.locator('#content-card');
   await expect(card).toContainText('No content rules.');
+  // Closed until asked for, with a summary of what is inside.
+  await expect(card.getByRole('button', { name: 'Add content rule' })).toBeHidden();
+  await expect(card.locator('summary')).toContainText('none');
+  await card.locator('summary').click();
   await card.getByRole('button', { name: 'Add content rule' }).click();
   const rule = card.locator('[data-content-rule="0"]');
   await rule.getByLabel('Pattern').fill('tracking-id');
@@ -191,7 +202,24 @@ test('Settings shows health options and the update from the fake releases', asyn
   await open(page);
   await go(page, 'Settings');
   const body = page.locator('#snake');
-  await expect(body).toContainText('Health & failover');
+  // General comes first: closed groups, each with a summary of its values.
+  const health = body.locator('details[data-group=set-health]');
+  await expect(health.locator('summary')).toContainText('Health & failover');
+  await expect(health.locator('summary')).toContainText('check every');
+  await expect(health.getByText('Health check interval (s)')).toBeHidden();
+  await health.locator('summary').click();
+  await expect(health.getByText('Health check interval (s)')).toBeVisible();
+  // A long explanation shows its first sentence until asked for the rest.
+  const help = health.locator('div.muted', { hasText: 'The primary must be healthy this long' });
+  await expect(help).not.toContainText('Automatic selection waits');
+  await help.getByRole('button', { name: 'more' }).click();
+  await expect(help).toContainText('Automatic selection waits');
+  // The section is part of the address and survives a reload.
+  await section(page, 'updates');
+  await expect(page).toHaveURL(/#settings\/updates$/);
+  await page.reload();
+  await expect(page.locator('#snake .subnav .subtab[data-sub=updates]')).toHaveClass(/\bon\b/);
+  await expect(body).not.toContainText('Health & failover');
   await expect(body).toContainText('v1.1.0 update available');
   await expect(page.getByRole('button', { name: 'Install v1.1.0' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Roll back to v0.9.0' })).toBeVisible();
@@ -204,6 +232,7 @@ test('Settings shows health options and the update from the fake releases', asyn
 test('Settings keeps experimental builds apart and never suggests one', async ({ page }) => {
   await open(page);
   await go(page, 'Settings');
+  await section(page, 'updates');
   await page.getByRole('button', { name: 'Install another version…' }).click();
   const sel = page.locator('#rel-pick');
   await expect(sel).toBeVisible();
@@ -220,14 +249,24 @@ test('Settings keeps experimental builds apart and never suggests one', async ({
 test('Settings shows the experiments, their scopes and the certificate authority', async ({ page, request }) => {
   await open(page);
   await go(page, 'Settings');
-  const card = page.locator('#experiments');
+  await section(page, 'experiments');
+  let card = page.locator('#experiments');
   await expect(card).toContainText('TLS interception with Encrypted Client Hello upstream');
   await expect(card).toContainText('Risk:');
   const flag = card.locator('[data-flag=mitm]');
   await expect(flag.getByText('off', { exact: true })).toBeVisible();
   await flag.getByLabel('Whole router').check();
   await expect(flag.getByText('on', { exact: true })).toBeVisible();
+  // Its settings live on the Interception tab, a click away.
+  await card.locator('#exp-to-mitm').getByRole('button', { name: 'Interception tab' }).click();
+  await expect(tab(page, 'Interception')).toHaveClass(/\bon\b/);
+  card = page.locator('#snake .subbody');
+  await expect(card.locator('#mitm-overview')).toContainText('the whole router');
+  await section(page, 'sites');
   await expect(card.locator('#mitm-domains')).toBeVisible();
+  await section(page, 'networks');
+  // The scope can be changed here as well.
+  await expect(card.locator('#mitm-scope [data-flag=mitm]').getByLabel('Whole router')).toBeChecked();
   await expect(card.locator('#mitm-fp')).toHaveText(/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
   await expect(card).toContainText('Certificate Trust Settings');
   // The certificate downloads need no token (a phone's browser has none);
@@ -239,6 +278,7 @@ test('Settings shows the experiments, their scopes and the certificate authority
   expect((await request.get('/mitm/ca.key')).status()).toBe(404);
   expect((await request.get('/api/experiments')).status()).toBe(401);
   expect((await request.post('/api/mitm/regenerate')).status()).toBe(401);
+  await section(page, 'live');
   // The live viewer: watching connects, shows the waiting state, and needs the token.
   const liveCard = card.locator('#live');
   await expect(liveCard).toContainText('Live viewer');
@@ -249,6 +289,7 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(liveCard.locator('#live-toggle')).toHaveText('Watch');
   expect((await request.get('/api/mitm/live')).status()).toBe(401);
   expect((await request.post('/api/mitm/live/content', { data: { on: true } })).status()).toBe(401);
+  await section(page, 'networks');
   // The join page is on unless turned off, and forgetting its devices needs the token.
   await expect(card.locator('#mitm-portal')).toBeChecked();
   expect((await request.post('/api/mitm/portal/forget')).status()).toBe(401);
@@ -263,9 +304,10 @@ test('A network of the interception experiment can require the certificate', asy
     await route.fulfill({ response: res, json: body });
   });
   await open(page);
-  await go(page, 'Settings');
-  const card = page.locator('#experiments');
-  const flag = card.locator('[data-flag=mitm]');
+  await go(page, 'Interception');
+  await section(page, 'networks');
+  const card = page.locator('#snake .subbody');
+  const flag = card.locator('#mitm-scope [data-flag=mitm]');
   // Nothing to require before a network is in the experiment.
   await expect(card.locator('#mitm-strict')).toHaveCount(0);
   await flag.getByLabel(/Guest \(br53/).check();
@@ -286,23 +328,33 @@ test('A network of the interception experiment can require the certificate', asy
   await expect(strict).not.toBeChecked();
 });
 
-test('Settings rows stay inside their cards at every width', async ({ page }) => {
+test('Settings and Interception rows stay inside their cards at every width', async ({ page }) => {
   for (const width of [1300, 820, 360]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page);
-    await go(page, 'Settings');
-    await expect(page.locator('#snake')).toContainText('update available');
-    // Badges and values of the key/value rows must not reach past the
-    // card's padding (a narrow column used to push the badge out).
-    const out = await page.locator('#snake .card').evaluateAll((cards) => cards.flatMap((c) => {
-      const cs = getComputedStyle(c), r = c.getBoundingClientRect();
-      const right = r.right - parseFloat(cs.paddingRight), left = r.left + parseFloat(cs.paddingLeft);
-      return [...c.querySelectorAll('.kv > span, .kv .badge')].filter((e) => {
-        const x = e.getBoundingClientRect();
-        return x.width && (x.right > right + 0.5 || x.left < left - 0.5);
-      }).map((e) => e.textContent.slice(0, 40));
-    }));
-    expect(out, 'at ' + width + 'px').toEqual([]);
+    for (const [name, key, text] of [['Settings', 'general', 'Health & failover'], ['Settings', 'dns', 'DoH'], ['Settings', 'updates', 'update available'], ['Settings', 'experiments', 'Risk:'],
+      ['Interception', 'overview', 'TLS interception'], ['Interception', 'networks', 'Where interception is on'], ['Interception', 'sites', 'Intercepted sites'], ['Interception', 'live', 'Live viewer']]) {
+      await go(page, name);
+      await section(page, key);
+      await expect(page.locator('#snake .subbody')).toContainText(text);
+      // Badges and values of the key/value rows must not reach past the
+      // card's padding (a narrow column used to push the badge out), and
+      // nothing may make the page scroll sideways.
+      const out = await page.locator('#snake .card').evaluateAll((cards) => cards.flatMap((c) => {
+        const cs = getComputedStyle(c), r = c.getBoundingClientRect();
+        const right = r.right - parseFloat(cs.paddingRight), left = r.left + parseFloat(cs.paddingLeft);
+        return [...c.querySelectorAll('.kv > span, .kv .badge')].filter((e) => {
+          const x = e.getBoundingClientRect();
+          return x.width && (x.right > right + 0.5 || x.left < left - 0.5);
+        }).map((e) => e.textContent.slice(0, 40));
+      }));
+      expect(out, name + ' ' + key + ' at ' + width + 'px').toEqual([]);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(wide, name + ' ' + key + ' scrolls sideways at ' + width + 'px').toBeLessThanOrEqual(0);
+      // The sections sit beside the content only when there is room.
+      const dir = await page.locator('#snake .subnav').evaluate((n) => getComputedStyle(n).flexDirection);
+      expect(dir, 'at ' + width + 'px').toBe(width >= 1000 ? 'column' : 'row');
+    }
   }
 });
 

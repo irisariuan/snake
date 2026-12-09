@@ -51,6 +51,30 @@
 #snake .tab { @apply tw:bg-transparent tw:border-0 tw:border-b-2 tw:border-transparent tw:text-muted tw:px-3 tw:py-1.75 tw:cursor-pointer; font: inherit; }
 #snake .tab.on { @apply tw:text-accent tw:border-accent; }
 
+/* sections of a tab: chips above the content, or a column beside it when
+   there is room (not on the router's own narrow page) */
+#snake .subouter { container-type: inline-size; }
+#snake .subnav { @apply tw:flex tw:flex-wrap tw:gap-1.5 tw:mb-3; }
+#snake .subtab { @apply tw:bg-panel tw:border tw:border-line tw:rounded tw:text-muted tw:px-2.5 tw:py-1 tw:cursor-pointer tw:text-left; font: inherit; }
+#snake .subtab.on { @apply tw:text-accent tw:border-accent; }
+#snake .subbody { @apply tw:min-w-0; }
+@container (min-width: 900px) {
+  #snake .subwrap { @apply tw:grid tw:gap-4 tw:items-start; grid-template-columns: 190px minmax(0, 1fr); }
+  #snake .subnav { @apply tw:flex-col tw:flex-nowrap tw:sticky tw:mb-0; top: 8px; }
+}
+
+/* collapsible cards */
+#snake details.grp > summary { @apply tw:cursor-pointer tw:flex tw:flex-wrap tw:gap-x-2 tw:items-baseline; list-style-position: outside; }
+#snake details.grp > summary::before { content: "▸"; @apply tw:text-muted; }
+#snake details.grp[open] > summary::before { content: "▾"; }
+#snake details.grp > summary::-webkit-details-marker { display: none; }
+#snake details.grp > summary { list-style: none; }
+#snake details.grp[open] > summary { @apply tw:mb-1.5; }
+#snake details.grp[open] > summary .grp-sum { display: none; }
+#snake .cols > details.grp { align-self: start; }
+#snake .grp-sum { @apply tw:min-w-0 tw:break-words; }
+#snake button.more { @apply tw:bg-transparent tw:border-0 tw:p-0 tw:text-info tw:cursor-pointer tw:underline; font: inherit; }
+
 /* layout */
 #snake .card { @apply tw:bg-panel tw:border tw:border-line tw:rounded tw:p-2.5 tw:mb-2.5; }
 #snake .grid { @apply tw:grid tw:gap-2.5; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
@@ -111,6 +135,8 @@
 
 /* banners, errors, toasts */
 #snake .banner { @apply tw:border tw:border-warn tw:px-2.5 tw:py-2 tw:rounded tw:mb-2.5 tw:flex tw:justify-between tw:items-center tw:gap-2 tw:flex-wrap; background: #6b4a12; }
+#snake .savebar { @apply tw:sticky tw:z-[50]; bottom: 8px; }
+#snake .savebar .banner { @apply tw:mb-0 tw:mt-2.5; box-shadow: 0 2px 10px rgba(0, 0, 0, .5); }
 #snake .banner.off { @apply tw:border-bad; background: #6d2323; }
 #snake .err { @apply tw:border tw:border-bad tw:px-2.5 tw:py-2 tw:rounded tw:mb-2.5 tw:whitespace-pre-wrap tw:break-words; background: #6d2323; }
 #snake .toast { @apply tw:fixed tw:right-4 tw:bottom-4 tw:bg-panel2 tw:border tw:border-accent tw:px-3 tw:py-2 tw:rounded tw:z-[9999] tw:max-w-[80vw]; }
