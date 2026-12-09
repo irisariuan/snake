@@ -3,19 +3,23 @@
 // ("Guest Network Pro", SDN). A network is identified by its bridge
 // interface, which is what iptables and the kernel see.
 //
-// Firmware facts this relies on (Asuswrt-Merlin main af3b299,
-// release/src/router):
+// Firmware facts this relies on. Checked in Asuswrt-Merlin (main af3b299,
+// release/src/router) and in ASUS stock GPL source for three arm64 models
+// (RT-AX88U Pro 3.0.0.6.102_33340, RT-AX86U Pro 102_37544, RT-BE92U
+// 102_40497, asuswrt/release/src/router), where the parser is the same
+// code:
 //   - nvram subnet_rl holds one entry per extra subnet,
-//     "<idx>ifname>addr>netmask>dhcp_enable>..." (shared/mtlan_utils.c:203-228;
-//     example "<1>br51>192.168.51.1>255.255.255.0>1>..." at httpd/web.c:24094).
+//     "<idx>ifname>addr>netmask>dhcp_enable>..." (shared/mtlan_utils.c:203-229).
+//     The bridge name is whatever the firmware stored there: it is read,
+//     never derived (the web UI and the app number bridges differently).
 //   - nvram sdn_rl holds one entry per network,
 //     "<sdn_idx>name>enable>vlan_idx>subnet_idx>apg_idx>..."
-//     (shared/mtlan_utils.c:418-431; default "<0>DEFAULT>1>0>0>0..." at
-//     shared/defaults.c:5494).
+//     (shared/mtlan_utils.c:417-457). Only the first five fields are read;
+//     the number of fields after them differs between firmware versions.
 //   - A network whose vlan_idx or subnet_idx is 0 has no subnet of its own:
 //     the firmware gives it the default LAN (lan_ifname, lan_ipaddr,
-//     lan_netmask; shared/mtlan_utils.c:440-460 and 301-316). Its clients
-//     cannot be told apart from the main LAN's by address or interface.
+//     lan_netmask; shared/mtlan_utils.c:301-316). Its clients cannot be
+//     told apart from the main LAN's by address or interface.
 //
 // The addresses come from the live interfaces, not from nvram, so a
 // firmware without these variables (the 3004 series) still lists every
