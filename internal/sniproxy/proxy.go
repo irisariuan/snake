@@ -47,6 +47,7 @@ import (
 	"github.com/irisariuan/snake/internal/dnslookup"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/internal/mitm"
 )
 
 // Policy is one policy's view for the proxy.
@@ -126,6 +127,15 @@ type Config struct {
 	MarkMask uint32
 }
 
+// Interceptor is the mitm experiment (package mitm): it may take over a
+// connection after the proxy has decided where it goes and dialed there.
+type Interceptor interface {
+	Wants(client netip.Addr, policies []int, name string) bool
+	ECH(ctx context.Context, d mitm.DNS, name string) []byte
+	Intercept(r mitm.Request) (up net.Conn, done bool, err error)
+	NoteQUICDrop()
+}
+
 // SetAdder adds addresses to ipsets (netfilter.IPSet).
 type SetAdder interface {
 	AddMany(name string, entries []string) error
@@ -178,6 +188,8 @@ type v4CacheEntry struct {
 // Proxy is the running proxy. The zero value is stopped.
 type Proxy struct {
 	Sets SetAdder
+	// MITM is the mitm experiment (nil: not part of this proxy).
+	MITM Interceptor
 
 	// Test hooks.
 	origDst  func(*net.TCPConn) (netip.AddrPort, error)
@@ -731,6 +743,32 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		p.open(pol.ID, 1)
 		defer p.open(pol.ID, -1)
 	}
+	if p.wantsMITM(client, dst, hello) {
+		// The mitm experiment may take the connection over. If it does
+		// not, it hands back a connection to the site with nothing sent
+		// on it, and the relay below goes on as without it.
+		upAddr := dst.String()
+		if ra := up.RemoteAddr(); ra != nil {
+			upAddr = ra.String() // the address that worked (IPv4 after a fallback)
+		}
+		redial := func(ctx context.Context) (net.Conn, error) {
+			if v4Fallback {
+				return p.dialV4(ctx, dial, d, hello.ServerName, dst.Port())
+			}
+			return dial(ctx, mark, upAddr)
+		}
+		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName,
+			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok)})
+		if done {
+			return
+		}
+		if ierr != nil || nup == nil {
+			p.fail("%s (%s): %v", dst, hello.ServerName, ierr)
+			reset(c)
+			return
+		}
+		up = nup
+	}
 	if len(buf) > 0 {
 		if _, err := up.Write(buf); err != nil {
 			_ = up.Close()
@@ -739,6 +777,55 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 	}
 	relay(c, up)
+}
+
+// wantsMITM reports whether a connection is a candidate for the mitm
+// experiment: plain (not ECH) TLS to port 443 with a server name the
+// experiment covers for this client.
+func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello Hello) bool {
+	if p.MITM == nil || hello.ECH || hello.ServerName == "" || dst.Port() != 443 {
+		return false
+	}
+	return p.MITM.Wants(client, p.policyIDs(client), hello.ServerName)
+}
+
+func (p *Proxy) policyIDs(client netip.Addr) []int {
+	var ids []int
+	for _, ap := range p.applicable(client) {
+		ids = append(ids, ap.ID)
+	}
+	return ids
+}
+
+// mitmDNS is the resolver asked for a site's ECH configuration: the
+// policy's resolver through its tunnel for a routed connection (the same
+// one IPv4 fallback uses), otherwise the router's own.
+func (p *Proxy) mitmDNS(pol Policy, routed bool) mitm.DNS {
+	if !routed {
+		nd := &net.Dialer{Timeout: v4LookupTimeout}
+		return mitm.DNS{Dial: nd.DialContext, Server: "127.0.0.1:53"}
+	}
+	dial, server := p.policyDNS(pol)
+	return mitm.DNS{Dial: dial, Server: server}
+}
+
+// policyDNS returns how to reach a policy's resolver: its local DoT/DoH
+// forwarder when one runs, otherwise its dns_server (default 1.1.1.1)
+// with the policy's mark.
+func (p *Proxy) policyDNS(pol Policy) (dnslookup.Dialer, string) {
+	if pol.DNSForwarder != nil {
+		if ep := pol.DNSForwarder(); ep != "" {
+			nd := &net.Dialer{Timeout: v4LookupTimeout}
+			return nd.DialContext, ep
+		}
+	}
+	server := "1.1.1.1:53"
+	if s, err := dnslookup.Server(pol.DNSServer); err == nil {
+		if ap, perr := netip.ParseAddrPort(s); perr == nil && ap.Addr().Is4() {
+			server = s
+		}
+	}
+	return markedDialer(pol.Mark, v4LookupTimeout).DialContext, server
 }
 
 // open adds n to the count of open connections relayed through a policy.
@@ -812,24 +899,7 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 	}
 	p.v4Mu.Unlock()
 
-	var baseDial dnslookup.Dialer
-	var server string
-	if pol.DNSForwarder != nil {
-		if ep := pol.DNSForwarder(); ep != "" {
-			server = ep
-			nd := &net.Dialer{Timeout: v4LookupTimeout}
-			baseDial = nd.DialContext
-		}
-	}
-	if baseDial == nil {
-		server = "1.1.1.1:53"
-		if s, err := dnslookup.Server(pol.DNSServer); err == nil {
-			if ap, perr := netip.ParseAddrPort(s); perr == nil && ap.Addr().Is4() {
-				server = s
-			}
-		}
-		baseDial = markedDialer(pol.Mark, v4LookupTimeout).DialContext
-	}
+	baseDial, server := p.policyDNS(pol)
 	dialDNS := func(dctx context.Context, network, addr string) (net.Conn, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err

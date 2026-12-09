@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/logx"
-	"github.com/irisariuan/snake/internal/update"
 )
 
 func (s *Server) updateRoutes(mux *http.ServeMux) {
@@ -85,7 +84,7 @@ func (s *Server) updateRoutes(mux *http.ServeMux) {
 // pinVersion turns automatic updates off after an older version was
 // installed on purpose: the next check would install the latest again.
 func (s *Server) pinVersion(installed string) {
-	if !update.Newer(s.U.Current, installed) {
+	if !s.U.Pins(installed) {
 		return
 	}
 	if !s.E.Settings().AutoUpdate {

@@ -103,6 +103,8 @@ function fixCfg(c) {
     p.leak = p.leak || {};
   });
   c.groups.forEach(function (g) { g.macs = g.macs || []; });
+  c.experiments = c.experiments || {};
+  c.mitm = c.mitm || {}; c.mitm.domains = c.mitm.domains || [];
   return c;
 }
 function load() {
@@ -127,7 +129,7 @@ function save() {
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast('Finish the policy you are editing first ("' + (state.edit.idx < 0 ? 'Add policy' : 'Update policy') + '" or "Cancel")'); return Promise.resolve(); }
   return api('PUT', '/api/config', state.cfg).then(function (c) {
-    state.cfg = fixCfg(c); state.dirty = false; state.edit = null; toast('Saved and applied');
+    state.cfg = fixCfg(c); state.dirty = false; state.edit = null; state.exp = null; toast('Saved and applied');
     return load();
   }).catch(function (e) { state.error = e.message; render(); });
 }
@@ -1255,7 +1257,8 @@ function viewSettings(b) {
       el('input', { type: 'text', value: '0x' + (s.conn_mark_mask >>> 0).toString(16), onchange: function (e) { s.conn_mark_mask = parseInt(e.target.value, 16) >>> 0; markDirty(); } }),
       el('div', { class: 'small muted' }, 'Where snake keeps the policy of each connection in conntrack. Default 0x3fc00000 is clear of Adaptive QoS (0xc03fffff), which stores its categories in conntrack marks.')),
     viewDNSSettings(num),
-    viewUpdates(bool, txt)));
+    viewUpdates(bool, txt),
+    viewExperiments()));
 }
 
 // ---------- DNS ----------
@@ -1408,7 +1411,11 @@ function loadReleases() {
   state.rels = { loading: true }; render();
   api('GET', '/api/update/releases').then(function (r) {
     state.rels = { list: r || [] };
-    var pick = (r || []).filter(function (x) { return x.installable && !x.running; })[0];
+    // Preselect a release of the running version's channel: an experimental
+    // build is never the suggestion on a stable version.
+    var onExp = state.upd && state.upd.channel === 'experimental';
+    var cands = (r || []).filter(function (x) { return x.installable && !x.running; });
+    var pick = cands.filter(function (x) { return !!x.experimental === !!onExp; })[0] || cands.filter(function (x) { return !x.experimental; })[0] || cands[0];
     state.relPick = pick ? pick.version : '';
   }).catch(function (e) { state.rels = { error: e.message }; })
     .then(function () { if (state.tab === 'settings') render(); });
@@ -1429,20 +1436,28 @@ function viewVersions(u, busy) {
     var tags = [];
     if (x.running) tags.push('running');
     if (x.previous) tags.push('kept for rollback');
-    if (x.prerelease) tags.push('pre-release');
+    if (x.prerelease && !x.experimental) tags.push('pre-release');
     if (!x.installable) tags.push('no binary for this router');
     return x.version + (x.published ? '  ·  ' + new Date(x.published).toLocaleDateString() : '') + (tags.length ? '  (' + tags.join(', ') + ')' : '');
   }
-  var sel = el('select', { onchange: function (e) { state.relPick = e.target.value; render(); } },
-    r.list.map(function (x) { return el('option', { value: x.version, selected: x.version === state.relPick, disabled: !x.installable || x.running }, label(x)); }));
+  function opt(x) { return el('option', { value: x.version, selected: x.version === state.relPick, disabled: !x.installable || x.running }, label(x)); }
+  var stable = r.list.filter(function (x) { return !x.experimental; }), exps = r.list.filter(function (x) { return x.experimental; });
+  var sel = el('select', { id: 'rel-pick', onchange: function (e) { state.relPick = e.target.value; render(); } },
+    exps.length ? [el('optgroup', { label: 'Releases' }, stable.map(opt)), el('optgroup', { label: 'Experimental builds (installed by hand only)' }, exps.map(opt))] : stable.map(opt));
   var pick = r.list.filter(function (x) { return x.version === state.relPick; })[0];
   box.appendChild(el('div', { class: 'row tw:my-1.5' }, sel,
     el('button', { type: 'button', class: 'btn ' + (pick && pick.older ? 'danger' : 'pri'), disabled: busy || !pick, onclick: function () {
       var q = 'Install snake ' + pick.version + ' and restart the daemon?\n\nThe running version (' + u.current + ') is kept for "Roll back"; if ' + pick.version + ' does not start, snake rolls back by itself.';
+      // Leaving the experimental channel for the latest release keeps
+      // automatic updates (Updater.Pins in internal/update).
+      var pins = pick.older && !(u.channel === 'experimental' && !pick.experimental && pick.version === u.stable);
       if (pick.older) q += '\n\n' + pick.version + ' is older than ' + u.current + ': it ignores settings it does not know, and refuses a configuration that uses features it lacks (then snake rolls back).' +
-        (state.cfg.settings.auto_update ? ' Automatic updates are turned off, or the next check would install the latest release again.' : '');
+        (pins && state.cfg.settings.auto_update ? ' Automatic updates are turned off, or the next check would install the latest release again.' : '');
+      if (pick.experimental) q += '\n\nEXPERIMENTAL BUILD. It contains unfinished features and may break routing on this router. ' +
+        (state.cfg.settings.auto_update ? 'While an experimental build runs, automatic updates install newer experimental builds, not releases. ' : '') +
+        'To go back, use "Roll back" or pick a release here.';
       updAction('/api/update?version=' + encodeURIComponent(pick.version), 'Installed', q);
-    } }, pick && pick.older ? 'Downgrade to ' + pick.version : 'Install ' + (pick ? pick.version : '')),
+    } }, pick && pick.experimental ? 'Install experimental ' + pick.version : pick && pick.older ? 'Downgrade to ' + pick.version : 'Install ' + (pick ? pick.version : '')),
     btn('Refresh', loadReleases)));
   if (pick && pick.notes) box.appendChild(el('details', null, el('summary', { class: 'small' }, 'Release notes for ' + pick.version), el('pre', null, pick.notes)));
   return box;
@@ -1453,14 +1468,18 @@ function viewUpdates(bool, txt) {
   var card = el('div', { class: 'card' }, el('b', null, 'Updates'));
   if (!u) { card.appendChild(el('p', { class: 'muted' }, 'Checking…')); return card; }
   var kv = el('div', { class: 'kv tw:my-1.5' },
-    el('span', null, 'Running'), el('span', null, u.current || '?', u.comparable === false ? el('span', { class: 'muted small' }, ' (development build)') : null),
-    el('span', null, 'Latest release'), el('span', null, u.latest ? (u.url ? el('a', { href: u.url, target: '_blank', rel: 'noopener', class: 'tw:text-info' }, u.latest) : u.latest) : '–',
+    el('span', null, 'Running'), el('span', null, u.current || '?', u.comparable === false ? el('span', { class: 'muted small' }, ' (development build)') : null,
+      u.channel === 'experimental' ? [' ', badge('experimental build', 'warn')] : null),
+    el('span', null, u.channel === 'experimental' ? 'Latest experimental build' : 'Latest release'), el('span', null, u.latest ? (u.url ? el('a', { href: u.url, target: '_blank', rel: 'noopener', class: 'tw:text-info' }, u.latest) : u.latest) : '–',
       ' ', u.available ? badge('update available', 'info') : u.latest && u.comparable ? badge('up to date', 'ok') : null),
     el('span', null, 'Checked'), el('span', null, ago(u.checked_at)),
     el('span', null, 'Previous'), el('span', null, u.previous || 'none kept'),
     u.notices ? el('span', null, 'Release notices') : null,
     u.notices ? el('span', null, u.notices === 'connected' ? badge('listening', 'ok') : u.notices === 'off' ? 'off' : badge('connecting…', 'warn')) : null);
   card.appendChild(kv);
+  if (u.channel === 'experimental') card.appendChild(el('div', { class: 'small muted', id: 'exp-channel-note' },
+    'This router runs an experimental build and follows newer experimental builds. ' + (u.stable ? 'The latest release is ' + u.stable + '. ' : '') +
+    'To leave the experimental channel, pick a release under "Install another version".'));
   if (u.error) card.appendChild(el('div', { class: 'small tw:text-warn' }, u.error));
   var busy = !!state.updBusy || u.busy;
   var canInstall = u.latest && (u.available || !u.comparable);
@@ -1475,9 +1494,129 @@ function viewUpdates(bool, txt) {
     state.updBusy ? el('span', { class: 'muted small' }, state.updBusy.replace(/ to$/, '') + '…') : null));
   if (u.available && u.notes) card.appendChild(el('details', null, el('summary', { class: 'small' }, 'Release notes'), el('pre', null, u.notes)));
   card.appendChild(viewVersions(u, busy));
-  card.appendChild(bool('auto_update', 'Install updates automatically', 'Checked twice a day. The daemon restarts after an update and rolls back by itself if the new version does not start.'));
+  card.appendChild(bool('auto_update', 'Install updates automatically', (u.channel === 'experimental' ? 'On an experimental build: newer experimental builds. ' : 'Releases only, never experimental builds. ') + 'Checked twice a day. The daemon restarts after an update and rolls back by itself if the new version does not start.'));
   card.appendChild(txt('update_repo', 'Release repository (GitHub owner/name)'));
   card.appendChild(txt('update_notices', 'Release notices (ntfy topic URL)', 'The daemon keeps a connection to this ntfy topic and checks for an update as soon as a release is announced there, instead of at the next twice-daily check. A notice only starts the normal check. Empty = the project\'s topic; "off" = no connection.'));
+  return card;
+}
+
+// ---------- experiments ----------
+// Feature flags of experimental builds (config.experiments) and the
+// settings of the mitm experiment (config.mitm).
+function loadExperiments() {
+  state.expLoading = true;
+  api('GET', '/api/experiments').then(function (r) { state.exp = r; })
+    .catch(function (e) { state.exp = { error: e.message, flags: [], networks: [] }; })
+    .then(function () { state.expLoading = false; if (state.tab === 'settings') render(); });
+}
+function flagScope(name) {
+  var x = state.cfg.experiments[name] = state.cfg.experiments[name] || {};
+  x.policies = x.policies || []; x.networks = x.networks || [];
+  return x;
+}
+function toggleIn(list, v, on) {
+  var i = list.indexOf(v);
+  if (on && i < 0) list.push(v);
+  if (!on && i >= 0) list.splice(i, 1);
+}
+function viewFlag(f, x) {
+  var sc = flagScope(f.name);
+  var on = sc.router || sc.policies.length || sc.networks.length;
+  var box = el('div', { class: 'tw:my-2.5', 'data-flag': f.name },
+    el('div', null, el('b', { class: 'small' }, f.title), ' ', on ? badge('on', 'warn') : badge('off')),
+    el('div', { class: 'small muted' }, f.description),
+    el('div', { class: 'small tw:text-warn' }, 'Risk: ' + f.risk));
+  function cb(checked, label, fn, disabled, title) {
+    return el('label', { class: 'chk', title: title || '' }, el('input', { type: 'checkbox', checked: !!checked, disabled: !!disabled, onchange: function (e) { fn(e.target.checked); markDirty(); render(); } }), el('span', null, label));
+  }
+  box.appendChild(cb(sc.router, 'Whole router', function (v) { sc.router = v; }));
+  var pols = state.cfg.policies || [];
+  if (pols.length) box.appendChild(el('div', { class: 'small' }, el('div', { class: 'muted' }, 'Clients of these policies:'),
+    el('div', { class: 'row' }, pols.map(function (p) {
+      return cb(sc.router || sc.policies.indexOf(p.id) >= 0, p.name, function (v) { toggleIn(sc.policies, p.id, v); }, sc.router);
+    }))));
+  var nets = (x.networks || []);
+  if (nets.length) box.appendChild(el('div', { class: 'small' }, el('div', { class: 'muted' }, 'Clients of these networks:'),
+    el('div', { class: 'row' }, nets.map(function (n) {
+      if (n.shared) return cb(false, n.name + ' (shares the main network)', function () {}, true, 'This network uses the main network\'s addresses, so the router cannot tell its clients apart. Use a policy with its devices instead.');
+      return cb(sc.router || sc.networks.indexOf(n.ifname) >= 0, n.name + ' (' + n.ifname + (n.subnet ? ', ' + n.subnet : ', not up') + ')', function (v) { toggleIn(sc.networks, n.ifname, v); }, sc.router);
+    }))));
+  return box;
+}
+function mitmAction(path, msg, question) {
+  if (question && !confirm(question)) return;
+  api('POST', path).then(function () { toast(msg); loadExperiments(); }).catch(function (e) { toast(e.message); });
+}
+function viewMITM(x) {
+  var m = state.cfg.mitm, st = x.mitm || {};
+  var base = CTX.apiBase || location.origin;
+  var box = el('div', { class: 'tw:my-2.5', id: 'mitm-settings' }, el('b', { class: 'small' }, 'TLS interception settings'));
+  box.appendChild(el('div', null, el('label', { class: 'f' }, 'Intercepted domains (one per line; each covers its subdomains)'),
+    el('textarea', { class: 'tw:min-h-[50px]', id: 'mitm-domains', onchange: function (e) { m.domains = lines(e.target.value); markDirty(); } }, (m.domains || []).join('\n')),
+    el('div', { class: 'small muted' }, 'Only HTTPS that already passes snake\'s SNI proxy can be intercepted: the device must belong to a policy with "Route by TLS server name (SNI)" on. ' +
+      'A connection is taken only if the site publishes an Encrypted Client Hello configuration and the device is not already using ECH itself; anything else passes through untouched.')));
+  box.appendChild(el('div', null, el('label', { class: 'f' }, 'Intercepted connections at once (0 = 256)'),
+    el('input', { type: 'number', value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));
+  if (st.ca) {
+    box.appendChild(el('div', { class: 'kv tw:my-1.5' },
+      el('span', null, 'Authority'), el('span', null, st.ca.subject),
+      el('span', null, 'SHA-256 fingerprint'), el('span', { class: 'small tw:break-all', id: 'mitm-fp' }, st.ca.fingerprint),
+      el('span', null, 'Valid until'), el('span', null, new Date(st.ca.not_after).toLocaleDateString())));
+    if (st.ca_error) box.appendChild(el('div', { class: 'small tw:text-warn' }, 'Nothing is intercepted: ' + st.ca_error + '.'));
+    box.appendChild(el('div', { class: 'row tw:my-1.5' },
+      el('a', { class: 'btn', href: base + '/mitm/ca.crt' }, 'Certificate (.crt)'),
+      el('a', { class: 'btn', href: base + '/mitm/ca.cer' }, 'Certificate (.cer)'),
+      el('a', { class: 'btn', href: base + '/mitm/ca.mobileconfig' }, 'Apple profile'),
+      btn('New authority…', function () {
+        mitmAction('/api/mitm/regenerate', 'New certificate authority created', 'Create a new certificate authority?\n\nEvery device has to install the new certificate; until then its connections to the listed domains fail once and then pass through untouched. Remove the old certificate from your devices.');
+      }, 'danger')));
+    box.appendChild(el('div', { class: 'small muted' }, 'On the device, open ', el('code', null, base + '/mitm/ca.crt'), ' (Apple: ', el('code', null, base + '/mitm/ca.mobileconfig'),
+      ') in its browser while it is on the main network, and compare the fingerprint above with the one the device shows. The private key never leaves the router.'));
+    box.appendChild(el('details', null, el('summary', { class: 'small' }, 'How to install it on each kind of device'), el('ul', { class: 'small' },
+      el('li', null, el('b', null, 'iPhone, iPad: '), 'open the Apple profile in Safari, then Settings → Profile Downloaded → Install. Then Settings → General → About → Certificate Trust Settings, and turn on full trust for it.'),
+      el('li', null, el('b', null, 'Mac: '), 'open the .crt (Keychain Access), add it to the System keychain, open it there and set "When using this certificate" to Always Trust. Firefox keeps its own list: see Firefox below.'),
+      el('li', null, el('b', null, 'Android: '), 'Settings → Security → Encryption & credentials → Install a certificate → CA certificate (the path differs by maker). Chrome then accepts it. Most other apps do not: apps built for Android 7 or later trust only the built-in authorities unless their developer opted in, so they fail once and are then passed through.'),
+      el('li', null, el('b', null, 'Windows: '), 'open the .cer → Install Certificate → Local Machine → "Trusted Root Certification Authorities".'),
+      el('li', null, el('b', null, 'Linux: '), 'Debian/Ubuntu: copy the .crt to /usr/local/share/ca-certificates/ and run update-ca-certificates. Fedora: copy it to /etc/pki/ca-trust/source/anchors/ and run update-ca-trust. Browsers keep their own lists.'),
+      el('li', null, el('b', null, 'Firefox (any system): '), 'Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import, and tick "Trust this CA to identify websites".'),
+      el('li', null, el('b', null, 'TVs and streaming boxes: '), 'most offer no way to add an authority, and their apps would not use it. Leave them out: do not turn the experiment on for a policy or network they belong to. If one is covered anyway, its connection fails once and is then passed through for 24 hours.'))));
+  } else {
+    box.appendChild(el('div', { class: 'small muted' }, st.ca_error ? 'No certificate authority: ' + st.ca_error + '.' : 'The router creates its certificate authority when the experiment is turned on and saved.'));
+  }
+  if (st.enabled || st.intercepted) {
+    box.appendChild(el('div', { class: 'kv tw:my-1.5' },
+      el('span', null, 'Intercepted (ECH upstream)'), el('span', null, String(st.intercepted || 0), st.active ? ' (' + st.active + ' open)' : ''),
+      el('span', null, 'Passed through: no ECH at the site'), el('span', null, String(st.no_ech || 0)),
+      el('span', null, 'Passed through: site handshake failed'), el('span', null, String(st.upstream_err || 0)),
+      el('span', null, 'Passed through: device refused earlier'), el('span', null, String(st.bypassed || 0)),
+      el('span', null, 'Passed through: connection cap'), el('span', null, String(st.busy || 0)),
+      el('span', null, 'Devices that refused the certificate'), el('span', null, String(st.client_err || 0)),
+      el('span', null, 'QUIC dropped (falls back to TCP)'), el('span', null, String(st.quic_dropped || 0))));
+    if (st.last_error) box.appendChild(el('div', { class: 'small muted' }, 'Last problem (' + ago(st.last_error_at) + '): ' + st.last_error));
+  }
+  if ((st.bypass || []).length) {
+    box.appendChild(el('details', null, el('summary', { class: 'small' }, st.bypass.length + ' device and site pairs passed through untouched'),
+      el('ul', { class: 'small' }, st.bypass.map(function (y) { return el('li', null, y.client + ' → ' + y.name + ': ' + y.reason + ' (until ' + new Date(y.until).toLocaleString() + ')'); })),
+      btn('Try them again', function () { mitmAction('/api/mitm/bypass/clear', 'Cleared'); }, 'btn-sm')));
+  }
+  return box;
+}
+function viewExperiments() {
+  var x = state.exp;
+  if (!x && !state.expLoading) loadExperiments();
+  var card = el('div', { class: 'card', id: 'experiments' }, el('b', null, 'Experiments'));
+  if (!x) { card.appendChild(el('p', { class: 'muted' }, 'Loading…')); return card; }
+  if (x.error) { card.appendChild(el('div', { class: 'small tw:text-warn' }, x.error, ' ', btn('Retry', loadExperiments))); return card; }
+  if (!x.available) {
+    card.appendChild(el('p', { class: 'small muted' }, 'Experiments are unfinished features that only experimental builds contain. This router runs the release ' + x.version +
+      ', which has none. To try them, pick an experimental build under Updates → "Install another version". Experimental builds are never installed automatically on a release.'));
+    return card;
+  }
+  card.appendChild(el('p', { class: 'small muted' }, 'Unfinished features of this experimental build (' + x.version + '). Each is off until you turn it on here: for the whole router, for the clients of chosen policies, or for chosen networks. Changes apply with "Save & apply".'));
+  (x.flags || []).forEach(function (f) { card.appendChild(viewFlag(f, x)); });
+  var sc = state.cfg.experiments.mitm || {};
+  if (sc.router || (sc.policies || []).length || (sc.networks || []).length || (state.cfg.mitm.domains || []).length || (x.mitm && x.mitm.ca)) card.appendChild(viewMITM(x));
+  card.appendChild(el('div', { class: 'row' }, btn('Refresh', loadExperiments, 'btn-sm')));
   return card;
 }
 

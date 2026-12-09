@@ -28,6 +28,7 @@ import (
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/routing"
@@ -123,6 +124,7 @@ type Engine struct {
 	dnsOn       bool
 	fwd         dnsfwd.Manager     // DoT/DoH forwarders for resolve-via-tunnel
 	sni         *sniproxy.Proxy    // transparent SNI proxy (sniff_sni)
+	mitm        *mitm.Proxy        // the mitm experiment, behind the SNI proxy
 	wg          *wireguard.Manager // snake's own WireGuard tunnels (wgx1...)
 	ovpn        *openvpn.Manager   // snake's own OpenVPN clients (ovx1...)
 	sess        sessionStore       // device sessions (session: rules, WebRTC peers)
@@ -159,13 +161,15 @@ type Engine struct {
 
 // New creates an engine.
 func New(p Paths, r system.Runner) *Engine {
+	mp := &mitm.Proxy{Dir: p.Base}
 	e := &Engine{
 		P:           p,
+		mitm:        mp,
 		R:           r,
 		mon:         health.NewMonitor(r),
 		rtc:         webrtc.NewTracker(netfilter.IPSet{R: r}, 0),
 		dns:         &dnsinspect.Inspector{IPSet: netfilter.IPSet{R: r}},
-		sni:         &sniproxy.Proxy{Sets: netfilter.IPSet{R: r}},
+		sni:         &sniproxy.Proxy{Sets: netfilter.IPSet{R: r}, MITM: mp},
 		wg:          NewWireGuard(r),
 		ovpn:        NewOpenVPN(r),
 		active:      map[int]string{},
@@ -1084,6 +1088,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 		// the daemon re-applies within 30 seconds.
 		return 0, 0
 	}
+	e.configureMITM(cfg)
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
 		QUICQueue: uint16(queue), MarkMask: s.MarkMask})
 	e.mu.Lock()

@@ -50,7 +50,52 @@ type Info struct {
 	// Notices is the state of the release notice subscription (off,
 	// connecting, connected); empty when nothing listens (the CLI).
 	Notices string `json:"notices,omitempty"`
+	// Channel is "experimental" when the running version is a build from
+	// the experiment branch (vX.Y.Z-exp.N), otherwise "stable". On the
+	// experimental channel Latest is the newest experimental build, and
+	// Stable is the latest stable release (never installed by itself: the
+	// user leaves the channel by picking a stable release).
+	Channel string `json:"channel"`
+	Stable  string `json:"stable,omitempty"`
 }
+
+// Channels.
+const (
+	ChannelStable       = "stable"
+	ChannelExperimental = "experimental"
+)
+
+// Channel returns the release channel a version belongs to.
+func Channel(v string) string {
+	if pv, ok := parseVersion(v); ok && pv.exp > 0 {
+		return ChannelExperimental
+	}
+	return ChannelStable
+}
+
+// Pins reports whether installing a version on purpose should turn
+// automatic updates off: it is older than the running one, so the next
+// check would replace it again. Leaving the experimental channel for the
+// latest stable release is not such a case (stable versions are numbered
+// below the experimental builds made after them, and nothing newer than
+// the latest stable release would be installed over it).
+func (u *Updater) Pins(installed string) bool {
+	if !Newer(u.Current, installed) {
+		return false
+	}
+	if Channel(u.Current) == ChannelExperimental && Channel(installed) == ChannelStable {
+		u.imu.Lock()
+		stable := u.info.Stable
+		u.imu.Unlock()
+		if stable != "" && !Newer(stable, installed) {
+			return false
+		}
+	}
+	return true
+}
+
+// Experimental reports whether a release tag is an experimental build.
+func Experimental(tag string) bool { return Channel(tag) == ChannelExperimental }
 
 type release struct {
 	TagName     string    `json:"tag_name"`
@@ -124,18 +169,35 @@ func (u *Updater) Info() Info {
 	in.Current = u.Current
 	in.Asset = Asset()
 	_, in.Comparable = parseVersion(u.Current)
+	in.Channel = Channel(u.Current)
 	in.Previous = u.PreviousVersion()
 	return in
 }
 
-// Check asks GitHub for the latest release.
+// Check asks GitHub for the latest release of the running version's
+// channel. A stable version is only ever offered stable releases
+// (GitHub's "latest" is never a pre-release). An experimental build is
+// offered newer experimental builds only.
 func (u *Updater) Check(ctx context.Context) (Info, error) {
 	rel, err := u.latest(ctx)
+	stable := ""
+	if err == nil && Channel(u.Current) == ChannelExperimental {
+		stable = rel.TagName
+		rel, err = u.latestExperimental(ctx)
+	}
 	u.imu.Lock()
 	u.info.CheckedAt = time.Now()
-	if err != nil {
+	u.info.Stable = stable
+	switch {
+	case err != nil:
 		u.info.Error = err.Error()
-	} else {
+	case rel == nil:
+		// Experimental channel with no experimental release published.
+		u.rel = nil
+		u.info.Error = ""
+		u.info.Latest, u.info.Notes, u.info.URL = "", "", ""
+		u.info.Available = false
+	default:
 		u.rel = rel
 		u.info.Error = ""
 		u.info.Latest = rel.TagName
@@ -146,6 +208,26 @@ func (u *Updater) Check(ctx context.Context) (Info, error) {
 	}
 	u.imu.Unlock()
 	return u.Info(), err
+}
+
+// latestExperimental returns the newest experimental build published
+// (nil: none).
+func (u *Updater) latestExperimental(ctx context.Context) (*release, error) {
+	var rels []release
+	if err := u.get(ctx, "/releases?per_page=100", &rels, "repository "+u.repo()+" not found"); err != nil {
+		return nil, fmt.Errorf("check for updates: %w", err)
+	}
+	var best *release
+	for i := range rels {
+		r := &rels[i]
+		if r.Draft || !r.Prerelease || !Experimental(r.TagName) {
+			continue
+		}
+		if best == nil || Newer(r.TagName, best.TagName) {
+			best = r
+		}
+	}
+	return best, nil
 }
 
 func (u *Updater) latest(ctx context.Context) (*release, error) {
@@ -190,8 +272,10 @@ type Release struct {
 	Version    string    `json:"version"`
 	Published  time.Time `json:"published,omitempty"`
 	Prerelease bool      `json:"prerelease,omitempty"`
-	Notes      string    `json:"notes,omitempty"`
-	URL        string    `json:"url,omitempty"`
+	// Experimental: a build from the experiment branch (vX.Y.Z-exp.N).
+	Experimental bool   `json:"experimental,omitempty"`
+	Notes        string `json:"notes,omitempty"`
+	URL          string `json:"url,omitempty"`
 	// Installable: the release has a binary for this router's CPU and a
 	// checksum file (very old or broken releases may not).
 	Installable bool `json:"installable"`
@@ -213,7 +297,7 @@ func (u *Updater) Releases(ctx context.Context) ([]Release, error) {
 			continue
 		}
 		bin, sums := r.assets()
-		out = append(out, Release{Version: r.TagName, Published: r.PublishedAt, Prerelease: r.Prerelease, Notes: r.Body, URL: r.HTMLURL,
+		out = append(out, Release{Version: r.TagName, Published: r.PublishedAt, Prerelease: r.Prerelease, Experimental: Experimental(r.TagName), Notes: r.Body, URL: r.HTMLURL,
 			Installable: bin != "" && sums != "", Running: sameVersion(r.TagName, u.Current), Previous: prev != "" && sameVersion(r.TagName, prev),
 			Older: Newer(u.Current, r.TagName)})
 	}
@@ -263,6 +347,9 @@ func (u *Updater) Install(ctx context.Context) (string, error) {
 	u.imu.Lock()
 	rel := u.rel
 	u.imu.Unlock()
+	if rel == nil {
+		return "", errors.New("no experimental build is published; pick a release under \"Install another version\"")
+	}
 	return u.installRelease(ctx, rel)
 }
 
@@ -453,8 +540,11 @@ var (
 type version struct {
 	n     [3]int
 	ahead bool // git describe suffix: built from commits after the tag
-	pre   bool // pre-release (-rc1, -beta...)
+	pre   bool // pre-release (-rc1, -beta, -exp.N...)
+	exp   int  // N of an experimental build (-exp.N), 0 otherwise
 }
+
+var expRE = regexp.MustCompile(`^-exp\.(\d+)`)
 
 func parseVersion(s string) (version, bool) {
 	m := verRE.FindStringSubmatch(strings.TrimSpace(s))
@@ -470,6 +560,9 @@ func parseVersion(s string) (version, bool) {
 			v.ahead = true
 		} else if suf != "-dirty" {
 			v.pre = true
+			if em := expRE.FindStringSubmatch(suf); em != nil {
+				v.exp, _ = strconv.Atoi(em[1])
+			}
 		}
 	}
 	return v, true
@@ -488,7 +581,11 @@ func Newer(latest, current string) bool {
 			return l.n[i] > c.n[i]
 		}
 	}
-	// Same X.Y.Z: a final release beats its pre-release; a build ahead of
-	// the tag is already newer.
+	// Same X.Y.Z: a later experimental build beats an earlier one; a
+	// final release beats its pre-release; a build ahead of the tag is
+	// already newer.
+	if l.exp > 0 && c.exp > 0 {
+		return l.exp > c.exp
+	}
 	return c.pre && !l.pre && !c.ahead
 }

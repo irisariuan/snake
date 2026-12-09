@@ -1,0 +1,223 @@
+package sniproxy
+
+import (
+	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/internal/mitm"
+)
+
+// helloWithALPN captures the ClientHello crypto/tls sends for a name.
+func helloWithALPN(t *testing.T, name string, protos ...string) []byte {
+	t.Helper()
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go func() { _ = tls.Client(a, &tls.Config{ServerName: name, NextProtos: protos}).Handshake() }()
+	buf := make([]byte, 16384)
+	_ = b.SetReadDeadline(time.Now().Add(3 * time.Second))
+	n, err := b.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf[:n]
+}
+
+type fakeMITM struct {
+	mu     sync.Mutex
+	want   map[string]bool
+	asked  [][]int
+	reqs   []mitm.Request
+	take   bool // take the connection over (answer "TAKEN")
+	redial bool // use a second upstream connection for the relay
+	drops  int
+	ech    []byte
+}
+
+func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, policies)
+	return f.want[name]
+}
+func (f *fakeMITM) ECH(context.Context, mitm.DNS, string) []byte { return f.ech }
+func (f *fakeMITM) NoteQUICDrop() {
+	f.mu.Lock()
+	f.drops++
+	f.mu.Unlock()
+}
+func (f *fakeMITM) Intercept(r mitm.Request) (net.Conn, bool, error) {
+	f.mu.Lock()
+	f.reqs = append(f.reqs, r)
+	f.mu.Unlock()
+	if f.take {
+		_, _ = r.Client.Write([]byte("TAKEN"))
+		_ = r.Client.Close()
+		_ = r.Up.Close()
+		return nil, true, nil
+	}
+	if f.redial {
+		_ = r.Up.Close()
+		up, err := r.Redial(context.Background())
+		return up, false, err
+	}
+	return r.Up, false, nil
+}
+
+func mitmHarness(t *testing.T, f *fakeMITM) (*Proxy, chan uint32) {
+	t.Helper()
+	up, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := up.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(c, c); c.Close() }()
+		}
+	}()
+	marks := make(chan uint32, 10)
+	p := &Proxy{Sets: &fakeSets{}, MITM: f,
+		// HTTPS: the original destination is port 443 somewhere.
+		origDst: func(*net.TCPConn) (netip.AddrPort, error) { return netip.MustParseAddrPort("203.0.113.9:443"), nil },
+		dial: func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
+			marks <- mark
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", up.Addr().String())
+		},
+	}
+	pol := Policy{ID: 7, Name: "p", Set: match.MustCompile([]string{"example.com"}), Mark: 0x70000, Set4: "SNK_7_d4"}
+	if err := p.Configure(Config{Port: 0, Policies: []Policy{pol}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Stop(); up.Close() })
+	return p, marks
+}
+
+func sendTo(t *testing.T, p *Proxy, payload []byte) []byte {
+	t.Helper()
+	c, err := net.Dial("tcp4", p.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = c.Write(payload)
+	_ = c.(*net.TCPConn).CloseWrite()
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	b, _ := io.ReadAll(c)
+	return b
+}
+
+func TestMITMHandover(t *testing.T) {
+	f := &fakeMITM{want: map[string]bool{"www.example.com": true}, take: true}
+	p, marks := mitmHarness(t, f)
+	hello := helloWithALPN(t, "www.example.com", "h2", "http/1.1")
+	if got := string(sendTo(t, p, hello)); got != "TAKEN" {
+		t.Fatalf("got %q", got)
+	}
+	if m := <-marks; m != 0x70000 {
+		t.Fatalf("upstream mark %#x: the intercepted connection must leave through the policy's tunnel", m)
+	}
+	f.mu.Lock()
+	r := f.reqs[0]
+	asked := f.asked[0]
+	f.mu.Unlock()
+	if r.Name != "www.example.com" || len(r.ALPN) != 2 || r.ALPN[0] != "h2" || r.ALPN[1] != "http/1.1" || string(r.Prefix) != string(hello) ||
+		r.ClientAddr.String() != "127.0.0.1" || r.DNS.Server != "1.1.1.1:53" || len(asked) != 1 || asked[0] != 7 {
+		t.Fatalf("request %+v, policies %v", r, asked)
+	}
+
+	// Not taken: the bytes are relayed untouched (the echo server
+	// returns the ClientHello), on the first or a second connection.
+	for _, redial := range []bool{false, true} {
+		f.take, f.redial = false, redial
+		if got := sendTo(t, p, hello); string(got) != string(hello) {
+			t.Fatalf("redial %v: relayed %d bytes, want the %d of the ClientHello", redial, len(got), len(hello))
+		}
+		<-marks
+		if redial {
+			if m := <-marks; m != 0x70000 {
+				t.Fatalf("second connection's mark %#x", m)
+			}
+		}
+	}
+
+	// A name outside the policy's rules goes via WAN and asks the
+	// router's own resolver.
+	f.want["other.test"] = true
+	sendTo(t, p, helloWithALPN(t, "other.test"))
+	if m := <-marks; m != 0 {
+		t.Fatalf("mark %#x for an unrouted connection", m)
+	}
+	f.mu.Lock()
+	last := f.reqs[len(f.reqs)-1]
+	f.mu.Unlock()
+	if last.Name != "other.test" || last.DNS.Server != "127.0.0.1:53" {
+		t.Fatalf("request %+v", last)
+	}
+}
+
+// What the experiment never sees: names it does not want, connections
+// that already use ECH, and anything that is not TLS.
+func TestMITMLeavesOthersAlone(t *testing.T) {
+	f := &fakeMITM{want: map[string]bool{"www.example.com": true, "cloudflare-ech.com": true}, take: true}
+	p, marks := mitmHarness(t, f)
+	plain := helloWithALPN(t, "unlisted.example.com", "h2")
+	if got := sendTo(t, p, plain); string(got) != string(plain) {
+		t.Fatal("an unlisted name was not relayed untouched")
+	}
+	<-marks
+	ech := buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
+	if got := sendTo(t, p, ech); string(got) != string(ech) {
+		t.Fatal("an ECH connection was not relayed untouched")
+	}
+	<-marks
+	if got := sendTo(t, p, []byte("SSH-2.0-test\r\n")); string(got) != "SSH-2.0-test\r\n" {
+		t.Fatal("a non-TLS connection was not relayed untouched")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.reqs) != 0 {
+		t.Fatalf("intercepted %+v", f.reqs)
+	}
+}
+
+// QUIC to a name the experiment intercepts over TCP is dropped (the
+// device falls back to TCP), but only when the site publishes an ECH
+// configuration: otherwise nothing would be intercepted over TCP either.
+func TestMITMDropsQUIC(t *testing.T) {
+	one := func(t *testing.T, p *Proxy, q *quicState, name string) verdict {
+		t.Helper()
+		r := &recVerdicts{}
+		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt(name)))))
+		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, "203.0.113.80", d))
+		return r.wait(t, 1)[0]
+	}
+	f := &fakeMITM{want: map[string]bool{"www.example.tv": true}, ech: []byte{1}}
+	p, q, _ := quicProxy(quicPolicy())
+	p.MITM = f
+	if v := one(t, p, q, "www.example.tv"); v.kind != "drop" || f.drops != 1 {
+		t.Fatalf("%+v, drops %d", v, f.drops)
+	}
+	p, q, _ = quicProxy(quicPolicy()) // a new flow table: the verdict is kept per flow
+	p.MITM = f
+	if v := one(t, p, q, "unlisted.example.tv"); v.kind == "drop" {
+		t.Fatalf("unlisted name: %+v", v)
+	}
+	f.ech = nil
+	p, q, _ = quicProxy(quicPolicy())
+	p.MITM = f
+	if v := one(t, p, q, "www.example.tv"); v.kind == "drop" {
+		t.Fatalf("no ECH configuration: %+v", v)
+	}
+}
