@@ -242,6 +242,26 @@ to open in Safari; a system that tests over IPv6 on a router without IPv6
 NAT is not shown the window; TVs show none. `mitm.portal_off` turns the
 page off.
 
+**Requiring the certificate.** Settings has a tick per network of the
+experiment, "Require the certificate on these networks"
+(`mitm.strict_networks`, bridge names). On such a network a device has no
+internet access until its browser has passed the join page's check: the
+router forwards nothing for it except DNS and local addresses (IPv4 and
+IPv6, chain `SNAKE_STRICT`, connections are rejected, not left to time
+out), and its HTTPS is not handed to the proxy. The join page, the
+router's own pages and DHCP stay reachable, and the page offers no "Not
+now" there. Once a device has passed, all its addresses are let through:
+the router reads the neighbour table every few seconds and adds the IPv4
+and IPv6 addresses of devices it knows by MAC address, and takes an
+address out again when another device has it. Limits: a device is known
+by its MAC address, so copying the MAC address of a device that passed
+gets through; a device that cannot install a certificate (most TVs,
+consoles, smart-home devices) stays offline there; apps that refuse the
+router's certificate on a device that passed are still passed through
+untouched, as everywhere else; DNS is open, so a DNS tunnel works. If the
+daemon stops, the block stops within 15 seconds. It needs the join page
+(`portal_off` must be unset).
+
 **Content rules.** A policy can carry content rules for the HTTPS the
 experiment intercepts from its devices (policy editor, or `content` in the
 policy). They resolve like domain rules: the policies that apply to the

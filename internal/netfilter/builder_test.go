@@ -722,3 +722,71 @@ func TestPortalRules(t *testing.T) {
 		t.Error("join page rules without a join page")
 	}
 }
+
+// A network that requires the certificate: nothing is forwarded for a
+// device that has not passed, in either family, and its HTTPS is not
+// handed to the proxy; other networks are untouched, and everything
+// depends on the heartbeat set (a dead daemon blocks nothing).
+func TestStrictRules(t *testing.T) {
+	c, st := states(t)
+	opt := Options{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br52", "br53"}, PortalPort: 8446, PortalIfaces: []string{"br52", "br53"}, StrictIfaces: []string{"br53"}}
+	plan := Build(c.Settings, st, opt)
+	f4, f6, n4 := plan.Restore["4/filter"], plan.Restore["6/filter"], plan.Restore["4/nat"]
+	mustContain(t, f4,
+		"-A SNAKE_FWD -i br53 -j SNAKE_STRICT",
+		"-A SNAKE_STRICT -m set --match-set SNK_PK4 src -j RETURN",
+		"-A SNAKE_STRICT -m set ! --match-set SNK_UP4 dst -j RETURN",
+		"-A SNAKE_STRICT -p udp --dport 53 -j RETURN",
+		"-A SNAKE_STRICT -p tcp --dport 53 -j RETURN",
+		"-A SNAKE_STRICT -p tcp -j REJECT --reject-with tcp-reset",
+		"-A SNAKE_STRICT -j REJECT --reject-with icmp-port-unreachable",
+	)
+	// IPv6 is filtered although this router cannot redirect it.
+	mustContain(t, f6,
+		"-A SNAKE_FWD -i br53 -j SNAKE_STRICT",
+		"-A SNAKE_STRICT -m set --match-set SNK_PK6 src -j RETURN",
+		"-A SNAKE_STRICT -m set ! --match-set SNK_UP6 dst -j RETURN",
+		"-A SNAKE_STRICT -j REJECT --reject-with icmp6-port-unreachable",
+	)
+	mustContain(t, n4, "-A SNAKE_SNI -i br53 -m set ! --match-set SNK_PK4 src -m set --match-set SNK_UP4 dst -j RETURN")
+	// First in both chains, and in the order: passed, daemon alive, local, DNS, reject.
+	var fwd, sni, strict []string
+	for _, l := range strings.Split(f4, "\n") {
+		if strings.HasPrefix(l, "-A SNAKE_FWD ") {
+			fwd = append(fwd, l)
+		}
+		if strings.HasPrefix(l, "-A SNAKE_STRICT ") {
+			strict = append(strict, l)
+		}
+	}
+	for _, l := range strings.Split(n4, "\n") {
+		if strings.HasPrefix(l, "-A SNAKE_SNI ") {
+			sni = append(sni, l)
+		}
+	}
+	if len(fwd) == 0 || fwd[0] != "-A SNAKE_FWD -i br53 -j SNAKE_STRICT" {
+		t.Errorf("not first in the forward chain: %v", fwd)
+	}
+	if len(sni) == 0 || !strings.Contains(sni[0], "-i br53 -m set ! --match-set SNK_PK4") {
+		t.Errorf("not first in the proxy chain: %v", sni)
+	}
+	if len(strict) != 7 || !strings.Contains(strict[0], "SNK_PK4") || !strings.Contains(strict[1], "SNK_UP4") || !strings.Contains(strict[2], " -d ") {
+		t.Errorf("order: %v", strict)
+	}
+	for _, l := range append(strings.Split(f4, "\n"), strings.Split(f6, "\n")...) {
+		if strings.Contains(l, "-j SNAKE_STRICT") && !strings.Contains(l, "-i br53 ") {
+			t.Errorf("another network is held back: %s", l)
+		}
+	}
+	// Not without the join page, and not for a network it is not shown on.
+	for _, o := range []Options{
+		{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br53"}, StrictIfaces: []string{"br53"}},
+		{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br52"}, PortalPort: 8446, PortalIfaces: []string{"br52"}, StrictIfaces: []string{"br53"}},
+		{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br53"}, PortalPort: 8446, PortalIfaces: []string{"br53"}},
+	} {
+		p := Build(c.Settings, st, o)
+		if strings.Contains(p.Restore["4/filter"]+p.Restore["6/filter"]+p.Restore["4/nat"], "SNAKE_STRICT") || strings.Contains(p.Restore["4/nat"], "! --match-set SNK_PK4 src -m set") {
+			t.Errorf("strict rules with %+v", o)
+		}
+	}
+}

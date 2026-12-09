@@ -116,6 +116,7 @@ const (
 	ChainDNS    = "SNAKE_DNS"
 	ChainSNI    = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
 	ChainPortal = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page
+	ChainStrict = "SNAKE_STRICT" // filter: networks that require the certificate: nothing for devices that have not passed
 	ChainNAT    = "SNAKE_NAT"
 	ChainFwd    = "SNAKE_FWD"
 	ChainIn     = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself

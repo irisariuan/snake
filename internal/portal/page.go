@@ -67,7 +67,7 @@ code{word-break:break-all;font-size:.85em}
 <section id="ok"><b>This device trusts the router's certificate.</b> Nothing else to do; this window will not come back.</section>
 <section id="intro">
 <p>The router of this network opens the HTTPS connections to the sites its owner listed, and connects to them again on your behalf. That only works on a device that trusts the router's certificate. Install it only if this is your router: whoever holds the router can read those connections.</p>
-<p class="small">Without the certificate the internet still works: such a connection fails once and is then left alone.</p>
+{{if .Required}}<p><b>This network requires the certificate.</b> Until this device trusts it, only this page and local addresses are reachable from here: there is no internet access.</p>{{else}}<p class="small">Without the certificate the internet still works: such a connection fails once and is then left alone.</p>{{end}}
 {{if not .CA}}<p><b>The router has no certificate yet.</b> Turn the experiment on in the router's snake page first.</p>{{end}}
 </section>
 {{if .CA}}
@@ -85,7 +85,7 @@ code{word-break:break-all;font-size:.85em}
 {{end}}
 <section id="actions">
 {{if .CA}}<button id="check" type="button">I installed it: check</button>{{end}}
-<button id="skip" class="plain" type="button">Not now</button>
+{{if not .Required}}<button id="skip" class="plain" type="button">Not now</button>{{end}}
 <div id="msg" class="small"></div>
 </section>
 </main>
@@ -100,7 +100,7 @@ function probe(loud){
 }
 var c=document.getElementById("check");
 if(c){c.onclick=function(){msg.textContent="Checking…";probe(true);};probe(false);setInterval(function(){if(!document.hidden)probe(false);},5000);}
-document.getElementById("skip").onclick=function(){
+var sk=document.getElementById("skip");if(sk)sk.onclick=function(){
   fetch("/skip",{method:"POST"}).then(function(){msg.textContent="This window stays away for 24 hours. You can close it. The address above opens this page again.";})
   .catch(function(){msg.textContent="That did not work. Try again.";});
 };
@@ -111,6 +111,7 @@ document.getElementById("skip").onclick=function(){
 
 type pageData struct {
 	CA          bool
+	Required    bool // the network requires the certificate: no "Not now"
 	System      string
 	Steps       []step
 	Own, Check  string
@@ -118,7 +119,7 @@ type pageData struct {
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request, port int) {
-	d := pageData{System: system(r.UserAgent()), Own: s.origin(r, port),
+	d := pageData{System: system(r.UserAgent()), Own: s.origin(r, port), Required: s.strict(clientAddr(r)),
 		Check: net.JoinHostPort(localHost(r), strconv.Itoa(port+1))}
 	if ca := s.ca(); ca != nil {
 		d.CA = true

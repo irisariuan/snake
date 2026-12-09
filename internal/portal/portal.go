@@ -102,6 +102,9 @@ type Server struct {
 	Pass func(ip netip.Addr, ttl time.Duration) error
 	// Reset empties the firewall's set.
 	Reset func() error
+	// Strict reports whether a client is on a network that requires the
+	// certificate: "Not now" does nothing for it.
+	Strict func(netip.Addr) bool
 
 	Now func() time.Time
 
@@ -200,7 +203,7 @@ func (s *Server) set(key string, f func(*device)) {
 
 // passed reports whether a device needs no window, and for how long the
 // firewall may let it through (0 = for good).
-func (s *Server) passed(key string) (ok bool, ttl time.Duration) {
+func (s *Server) passed(key string, strict bool) (ok bool, ttl time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.load()
@@ -210,6 +213,9 @@ func (s *Server) passed(key string) (ok bool, ttl time.Duration) {
 	}
 	if d.Enrolled {
 		return true, 0
+	}
+	if strict {
+		return false, 0 // only the certificate passes
 	}
 	if left := d.SkipUntil.Sub(s.now()); left > 0 {
 		return true, left
@@ -235,8 +241,28 @@ func (s *Server) Trusted(ip netip.Addr) {
 	}
 }
 
-// Skip records "Not now" for a device.
+func (s *Server) strict(ip netip.Addr) bool {
+	return s.Strict != nil && s.Strict(ip.Unmap())
+}
+
+// EnrolledMAC reports whether the device with a MAC address trusts the
+// authority.
+func (s *Server) EnrolledMAC(mac string) bool {
+	if mac == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.load()
+	return s.devices[strings.ToLower(mac)].Enrolled
+}
+
+// Skip records "Not now" for a device. It does nothing on a network that
+// requires the certificate.
 func (s *Server) Skip(ip netip.Addr) {
+	if s.strict(ip) {
+		return
+	}
 	until := s.now().Add(SkipFor)
 	s.set(s.key(ip), func(d *device) { d.SkipUntil = until })
 	if err := s.pass(ip, SkipFor); err != nil {
@@ -425,13 +451,17 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/":
 		s.page(w, r, port)
 	case r.Method == http.MethodGet && r.URL.Path == "/state":
-		ok, ttl := s.passed(s.key(client))
-		writeJSON(w, map[string]any{"enrolled": ok && ttl == 0, "skipped": ok && ttl > 0})
+		ok, ttl := s.passed(s.key(client), s.strict(client))
+		writeJSON(w, map[string]any{"enrolled": ok && ttl == 0, "skipped": ok && ttl > 0, "required": s.strict(client)})
 	case r.Method == http.MethodPost && r.URL.Path == "/skip":
 		// A page of another site cannot post here for the user: the
 		// request must come from the join page itself.
 		if o := r.Header.Get("Origin"); o != "" && !strings.EqualFold(o, "http://"+own) {
 			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if s.strict(client) {
+			http.Error(w, "this network requires the certificate", http.StatusForbidden)
 			return
 		}
 		s.Skip(client)
@@ -448,7 +478,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 // reaches the site; any other gets the join page's address.
 func (s *Server) redirected(w http.ResponseWriter, r *http.Request, own string) {
 	client := clientAddr(r)
-	if ok, ttl := s.passed(s.key(client)); ok && s.Pass != nil && r.Host != "" {
+	if ok, ttl := s.passed(s.key(client), s.strict(client)); ok && s.Pass != nil && r.Host != "" {
 		if err := s.pass(client, ttl); err == nil {
 			w.Header().Set("Location", "http://"+r.Host+r.URL.RequestURI())
 			w.WriteHeader(http.StatusTemporaryRedirect)

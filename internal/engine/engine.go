@@ -146,23 +146,32 @@ type Engine struct {
 	quicNote      string // why QUIC is not read (last logged)
 	sniBeatFailed bool   // the SNI heartbeat sets could not be refreshed (logged once)
 	portalOnce    sync.Once
-	asnCache      *asn.Cache
-	active        map[int]string
-	cands         map[int][]Candidate
-	activeSince   map[int]time.Time // when the active tunnel was chosen
-	events        []Event
-	plan          netfilter.Plan
-	lastApply     time.Time
-	lastError     string
-	asnErrors     map[int]string
-	netHashes     map[string]string
-	rtcKey        string
-	started       time.Time
-	applyCount    int
-	linkKey       string
-	kick          chan struct{}
-	daemon        bool
-	disabled      atomic.Bool // emergency disable: see disable.go
+	// Networks that require the certificate (guarded by mu): their names
+	// and prefixes as of the last apply, and the addresses this process
+	// let through the firewall, with the MAC address they were let
+	// through for.
+	strictKey    string
+	strictNames  []string
+	strictNets   []netip.Prefix
+	strictPassed map[netip.Addr]string
+	neighbors    func() ([]sniproxy.Neighbor, error) // tests replace it
+	asnCache     *asn.Cache
+	active       map[int]string
+	cands        map[int][]Candidate
+	activeSince  map[int]time.Time // when the active tunnel was chosen
+	events       []Event
+	plan         netfilter.Plan
+	lastApply    time.Time
+	lastError    string
+	asnErrors    map[int]string
+	netHashes    map[string]string
+	rtcKey       string
+	started      time.Time
+	applyCount   int
+	linkKey      string
+	kick         chan struct{}
+	daemon       bool
+	disabled     atomic.Bool // emergency disable: see disable.go
 }
 
 // New creates an engine.
@@ -735,6 +744,7 @@ func (e *Engine) Apply(reason string) error {
 	// listen, no redirect is installed (HTTPS would otherwise break).
 	sniPort, quicQueue, sniIfaces := e.configureSNI(cfg, states, caps, quicOK, &errs)
 	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
+	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -754,7 +764,7 @@ func (e *Engine) Apply(reason string) error {
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
 	if err := nf.Apply(plan); err != nil {
@@ -1156,7 +1166,9 @@ func (e *Engine) sniHeartbeat(caps Caps) {
 	}
 	ips := e.ipset()
 	fams := []bool{false}
-	if caps.IPv6 && caps.IPv6NAT {
+	// IPv6 without NAT has no redirect to keep alive, but a network that
+	// requires the certificate filters IPv6 by the same sets.
+	if caps.IPv6 && (caps.IPv6NAT || e.strictOn()) {
 		fams = append(fams, true)
 	}
 	for _, v6 := range fams {
@@ -1187,6 +1199,7 @@ func (e *Engine) sniHeartbeatLoop(ctx context.Context) {
 		case <-t.C:
 			if !e.Disabled() {
 				e.sniHeartbeat(e.Caps())
+				e.strictSync()
 			}
 		}
 	}
