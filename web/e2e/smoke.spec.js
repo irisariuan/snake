@@ -207,6 +207,9 @@ test('Settings shows the experiments, their scopes and the certificate authority
   expect((await request.get('/mitm/ca.key')).status()).toBe(404);
   expect((await request.get('/api/experiments')).status()).toBe(401);
   expect((await request.post('/api/mitm/regenerate')).status()).toBe(401);
+  // The join page is on unless turned off, and forgetting its devices needs the token.
+  await expect(card.locator('#mitm-portal')).toBeChecked();
+  expect((await request.post('/api/mitm/portal/forget')).status()).toBe(401);
 });
 
 test('Settings rows stay inside their cards at every width', async ({ page }) => {

@@ -52,6 +52,9 @@ type Iface struct {
 	Name      string
 	Prefixes  []netip.Prefix
 	Prefixes6 []netip.Prefix
+	// Addrs are the router's own IPv4 addresses on the interface (the
+	// network's gateway address), in the order of Prefixes.
+	Addrs []netip.Addr
 }
 
 // Live returns the system's interfaces that are up and have an IPv4 address.
@@ -77,6 +80,7 @@ func Live() []Iface {
 				case err != nil:
 				case p.Addr().Is4():
 					it.Prefixes = append(it.Prefixes, p.Masked())
+					it.Addrs = append(it.Addrs, p.Addr())
 				case !p.Addr().IsLinkLocalUnicast() && !p.Addr().IsLoopback():
 					it.Prefixes6 = append(it.Prefixes6, p.Masked())
 				}

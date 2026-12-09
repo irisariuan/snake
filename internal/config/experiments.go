@@ -117,6 +117,11 @@ type MITM struct {
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
 	MaxConns int `json:"max_conns,omitempty"`
+	// PortalOff turns the join page off. By default, on the networks the
+	// experiment is on for, a device that does not trust the authority
+	// yet gets its system's "sign in to network" window, offering the
+	// certificate.
+	PortalOff bool `json:"portal_off,omitempty"`
 }
 
 // DefaultMITMMaxConns is the default cap on intercepted connections.

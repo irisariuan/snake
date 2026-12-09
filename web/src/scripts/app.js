@@ -1584,6 +1584,25 @@ function viewMITM(x) {
   } else {
     box.appendChild(el('div', { class: 'small muted' }, st.ca_error ? 'No certificate authority: ' + st.ca_error + '.' : 'The router creates its certificate authority when the experiment is turned on and saved.'));
   }
+  var po = x.portal || {};
+  box.appendChild(el('label', { class: 'chk' },
+    el('input', { type: 'checkbox', id: 'mitm-portal', checked: !m.portal_off, onchange: function (e) { m.portal_off = !e.target.checked; markDirty(); } }),
+    ' Show a sign-in window offering the certificate when a device joins a network ticked above'));
+  box.appendChild(el('div', { class: 'small muted' }, 'A device that does not trust the authority yet gets its system\'s "sign in to network" window with the certificate and the steps for that system; plain HTTP (port 80) of such a device is sent to that page, HTTPS is not touched. ' +
+    'The window stops once the device\'s browser trusts the certificate, or for 24 hours after "Not now". It only appears on networks, not for "Whole router" or policies. No system lets a page install a certificate by itself: the window hands over the file and the steps. TVs show no such window.'));
+  if (po.running || po.enrolled || po.skipped || po.error) {
+    box.appendChild(el('div', { class: 'kv tw:my-1.5', id: 'mitm-portal-state' },
+      el('span', null, 'Join page'), el('span', null, po.running ? 'on' : 'off', po.error ? ' (' + po.error + ')' : ''),
+      el('span', null, 'Devices that trust the certificate'), el('span', null, String(po.enrolled || 0)),
+      el('span', null, 'Devices that chose "Not now"'), el('span', null, String(po.skipped || 0)),
+      el('span', null, 'Times the page was offered'), el('span', null, String(po.shown || 0))));
+    (po.urls || []).forEach(function (u) {
+      box.appendChild(el('div', { class: 'small muted' }, 'On ' + u.network + ', the page is at ', el('code', null, u.url), ' (reachable from that network only).'));
+    });
+    if (po.enrolled || po.skipped) box.appendChild(el('div', { class: 'row' }, btn('Forget these devices', function () {
+      mitmAction('/api/mitm/portal/forget', 'Forgotten', 'Forget the devices that passed the join page?\n\nEach of them gets the sign-in window again the next time it joins.');
+    }, 'btn-sm')));
+  }
   if (st.enabled || st.intercepted) {
     box.appendChild(el('div', { class: 'kv tw:my-1.5' },
       el('span', null, 'Intercepted (ECH upstream)'), el('span', null, String(st.intercepted || 0), st.active ? ' (' + st.active + ' open)' : ''),

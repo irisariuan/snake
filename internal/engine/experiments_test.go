@@ -106,3 +106,48 @@ func TestMITMNetworkRedirect(t *testing.T) {
 		t.Errorf("a release redirected %v", got)
 	}
 }
+
+// The join page is shown on the networks the experiment redirects, unless
+// it is turned off; its set exists whenever it can be shown.
+func TestPortalPlan(t *testing.T) {
+	old := Version
+	defer func() { Version = old }()
+	Version = "v2.0.0-exp.3"
+	cfg := config.Default()
+	cfg.MITM.Domains = []string{"*"}
+	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Networks: []string{"br52"}}}
+	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
+	e.DryRun = true
+	port, ifaces := e.configurePortal(cfg, 5340, []string{"br52"})
+	if port != cfg.Settings.APIPort+2 || len(ifaces) != 1 || ifaces[0] != "br52" {
+		t.Fatalf("join page on port %d for %v", port, ifaces)
+	}
+	has := func(c *config.Config) bool {
+		for _, sp := range setSpecs(c, nil, false) {
+			if sp.Name == netfilter.PortalSet4 {
+				return sp.Type == "hash:ip" && sp.Timeout > 0
+			}
+		}
+		return false
+	}
+	if !has(cfg) {
+		t.Error("no set for the devices that passed the join page")
+	}
+	// No proxy (it could not listen), no redirected network, or turned off.
+	if p, _ := e.configurePortal(cfg, 0, []string{"br52"}); p != 0 {
+		t.Error("join page without the proxy")
+	}
+	if p, _ := e.configurePortal(cfg, 5340, nil); p != 0 {
+		t.Error("join page without a network")
+	}
+	cfg.MITM.PortalOff = true
+	if p, _ := e.configurePortal(cfg, 5340, []string{"br52"}); p != 0 || has(cfg) {
+		t.Error("join page although turned off")
+	}
+	// A one-shot apply (no daemon) has nothing to serve the page.
+	cfg.MITM.PortalOff = false
+	e.DryRun = false
+	if p, _ := e.configurePortal(cfg, 5340, []string{"br52"}); p != 0 {
+		t.Error("join page rules without a daemon")
+	}
+}

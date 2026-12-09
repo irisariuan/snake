@@ -92,6 +92,10 @@ type Proxy struct {
 	clientFail  atomic.Uint64
 	quicDropped atomic.Uint64
 
+	// OnTrust, if set, is told about a device that accepted the router's
+	// certificate and sent data over an intercepted connection.
+	OnTrust func(client netip.Addr)
+
 	now func() time.Time
 }
 
@@ -396,6 +400,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		m.mu.Lock()
 		delete(m.strikes, key)
 		m.mu.Unlock()
+		if m.OnTrust != nil {
+			m.OnTrust(r.ClientAddr)
+		}
 	case m.clock().Sub(start) < silentWithin:
 		m.mu.Lock()
 		if m.strikes == nil {

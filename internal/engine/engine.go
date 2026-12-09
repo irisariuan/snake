@@ -32,6 +32,7 @@ import (
 	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/openvpn"
+	"github.com/irisariuan/snake/internal/portal"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
@@ -126,6 +127,7 @@ type Engine struct {
 	fwd         dnsfwd.Manager       // DoT/DoH forwarders for resolve-via-tunnel
 	sni         *sniproxy.Proxy      // transparent SNI proxy (sniff_sni)
 	mitm        *mitm.Proxy          // the mitm experiment, behind the SNI proxy
+	portal      *portal.Server       // the mitm experiment's join page
 	ifaces      func() []fwnet.Iface // test hook for fwnet.Live
 	wg          *wireguard.Manager   // snake's own WireGuard tunnels (wgx1...)
 	ovpn        *openvpn.Manager     // snake's own OpenVPN clients (ovx1...)
@@ -142,6 +144,7 @@ type Engine struct {
 	sniErr        string // why the SNI proxy is not running
 	quicNote      string // why QUIC is not read (last logged)
 	sniBeatFailed bool   // the SNI heartbeat sets could not be refreshed (logged once)
+	portalOnce    sync.Once
 	asnCache      *asn.Cache
 	active        map[int]string
 	cands         map[int][]Candidate
@@ -167,6 +170,7 @@ func New(p Paths, r system.Runner) *Engine {
 	e := &Engine{
 		P:           p,
 		mitm:        mp,
+		portal:      &portal.Server{Dir: p.Base, CA: mp.CA, MAC: sniproxy.MAC},
 		R:           r,
 		mon:         health.NewMonitor(r),
 		rtc:         webrtc.NewTracker(netfilter.IPSet{R: r}, 0),
@@ -578,6 +582,13 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 			specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet6, Type: "hash:net", V6: true, Timeout: netfilter.SNIAliveTimeout})
 		}
 	}
+	// Join page: the addresses whose plain HTTP is not redirected to it.
+	if mitmOn && len(sc.Networks) > 0 && !cfg.MITM.PortalOff {
+		specs = append(specs, netfilter.SetSpec{Name: netfilter.PortalSet4, Type: "hash:ip", Timeout: netfilter.PortalSetTimeout, MaxElem: 65536})
+		if v6 {
+			specs = append(specs, netfilter.SetSpec{Name: netfilter.PortalSet6, Type: "hash:ip", V6: true, Timeout: netfilter.PortalSetTimeout, MaxElem: 65536})
+		}
+	}
 	// DoH sets always exist (cheap) so dnsmasq never logs missing-set errors.
 	_ = anyDoH
 	specs = append(specs, netfilter.SetSpec{Name: netfilter.DoHSet4, Type: "hash:net"})
@@ -722,6 +733,7 @@ func (e *Engine) Apply(reason string) error {
 	// SNI proxy: started before the rules redirect to it. If it cannot
 	// listen, no redirect is installed (HTTPS would otherwise break).
 	sniPort, quicQueue, sniIfaces := e.configureSNI(cfg, states, caps, quicOK, &errs)
+	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -741,7 +753,7 @@ func (e *Engine) Apply(reason string) error {
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
 	if err := nf.Apply(plan); err != nil {

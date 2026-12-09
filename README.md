@@ -210,6 +210,31 @@ policies already routes by address (its destination is in the policy's
 sets) does not pass the proxy and is not intercepted. If the experiment
 cannot work (no authority, flag off), the network is not redirected.
 
+**The join page.** On such a network, a device that does not trust the
+authority yet gets its system's "sign in to network" window when it
+joins, with the certificate and the steps for that system. Systems open
+that window when a plain-HTTP test address does not give the expected
+answer (Android `connectivitycheck.gstatic.com/generate_204`, Windows
+`www.msftconnecttest.com/connecttest.txt`, Apple
+`captive.apple.com/hotspot-detect.html`, NetworkManager, Firefox and the
+older addresses), so snake redirects TCP port 80 of such a device to a
+page it serves on the network's own gateway address (port `api_port` + 2;
+the firmware does not let a separate network reach the router's main
+address unless "access host services" is on for it). HTTPS is never
+redirected: the internet works before and without the certificate.
+
+The window stops for a device once its browser completed an HTTPS request
+to the router with a certificate of the authority (the page tries by
+itself; `api_port` + 3), or the proxy saw it use an intercepted
+connection; "Not now" silences it for 24 hours. Devices are remembered by
+MAC address in `/jffs/addons/snake/portal.json`; Settings can forget them.
+Limits: no system lets a page install an authority by itself, so the
+window only hands over the file and the steps; the iPhone's sign-in
+window may not offer the profile download, so the page shows its address
+to open in Safari; a system that tests over IPv6 on a router without IPv6
+NAT is not shown the window; TVs show none. `mitm.portal_off` turns the
+page off.
+
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
 the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an
