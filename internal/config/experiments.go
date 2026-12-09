@@ -110,7 +110,9 @@ func (c *Config) Experiment(name string, experimental bool) FlagScope {
 // MITM are the settings of the mitm experiment.
 type MITM struct {
 	// Domains are intercepted: each entry covers the name and its
-	// subdomains ("example.com" covers www.example.com).
+	// subdomains ("example.com" covers www.example.com). "*" covers
+	// every site; "!example.com" excludes a name and its subdomains and
+	// wins over every other entry.
 	Domains []string `json:"domains,omitempty"`
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
@@ -142,9 +144,55 @@ func (c *Config) normalizeExperiments() {
 	if len(c.Experiments) == 0 {
 		c.Experiments = nil
 	}
-	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, func(s string) string {
-		return NormalizeDomain(strings.TrimPrefix(strings.TrimSpace(s), "*."))
-	}))
+	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, normalizeMITMDomain))
+}
+
+// MITMAll is the domain list entry that covers every site.
+const MITMAll = "*"
+
+// normalizeMITMDomain normalizes one entry of mitm.domains: "*" (every
+// site), a domain, or "!domain" (never intercepted; wins over the rest).
+func normalizeMITMDomain(s string) string {
+	s = strings.TrimSpace(s)
+	if s == MITMAll {
+		return s
+	}
+	not := strings.HasPrefix(s, "!")
+	d := NormalizeDomain(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(s, "!")), "*."))
+	if not {
+		return "!" + d
+	}
+	return d
+}
+
+// MITMCovers reports whether name is intercepted by a domain list: under
+// an entry (or the list has "*") and under no "!" exclusion. Every entry
+// covers the name itself and its subdomains.
+func MITMCovers(domains []string, name string) bool {
+	under := func(d string) bool { return name == d || strings.HasSuffix(name, "."+d) }
+	in := false
+	for _, d := range domains {
+		switch {
+		case strings.HasPrefix(d, "!"):
+			if under(d[1:]) {
+				return false
+			}
+		case d == MITMAll || under(d):
+			in = true
+		}
+	}
+	return in
+}
+
+// MITMIncludes reports whether a domain list intercepts anything at all
+// (it has an entry that is not an exclusion).
+func MITMIncludes(domains []string) bool {
+	for _, d := range domains {
+		if !strings.HasPrefix(d, "!") {
+			return true
+		}
+	}
+	return false
 }
 
 // validateExperiments checks what a build of any channel can check: the
@@ -167,8 +215,8 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 		}
 	}
 	for _, d := range c.MITM.Domains {
-		if !validDomain(d) {
-			add("mitm.domains: %q is not a domain name", d)
+		if d != MITMAll && !validDomain(strings.TrimPrefix(d, "!")) {
+			add("mitm.domains: %q is not a domain name (use a name like example.com, !example.com to exclude one, or * for every site)", d)
 		}
 	}
 	if c.MITM.MaxConns < 0 || c.MITM.MaxConns > 4096 {
@@ -205,12 +253,5 @@ func validDomain(s string) bool {
 	return true
 }
 
-// Covers reports whether name is one of the intercepted domains.
-func (m MITM) Covers(name string) bool {
-	for _, d := range m.Domains {
-		if name == d || strings.HasSuffix(name, "."+d) {
-			return true
-		}
-	}
-	return false
-}
+// Covers reports whether name is intercepted.
+func (m MITM) Covers(name string) bool { return MITMCovers(m.Domains, name) }

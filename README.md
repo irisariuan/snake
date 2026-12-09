@@ -167,7 +167,13 @@ A connection is intercepted only when all of this holds; otherwise it is
 relayed untouched, exactly as without the experiment:
 
 - the experiment is on for the client and the server name is under one of
-  `mitm.domains` (each entry covers its subdomains);
+  `mitm.domains`. Each entry covers the name and its subdomains. `*`
+  alone covers every site. An entry starting with `!` (`!mybank.example`)
+  is never intercepted, with its subdomains, and wins over every other
+  entry. With `*`, every app that pins certificates and every device
+  without the authority fails one connection per site before it is passed
+  through, and everything intercepted is readable on the router: exclude
+  banking and other sensitive sites;
 - the connection passes the SNI proxy and its destination port is 443.
   For a **network** the experiment is on for, snake sends all of that
   bridge's HTTPS to the proxy itself (and reads its QUIC), with no policy

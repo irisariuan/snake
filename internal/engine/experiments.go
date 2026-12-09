@@ -46,7 +46,7 @@ func (e *Engine) MITM() *mitm.Proxy { return e.mitm }
 // somewhere, with domains to intercept.
 func mitmScope(cfg *config.Config) (config.FlagScope, bool) {
 	sc := cfg.Experiment(config.FlagMITM, Experimental())
-	return sc, sc.Any() && len(cfg.MITM.Domains) > 0
+	return sc, sc.Any() && config.MITMIncludes(cfg.MITM.Domains)
 }
 
 // mitmIfaces are the networks whose HTTPS must reach the SNI proxy for

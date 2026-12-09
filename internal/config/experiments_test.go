@@ -92,3 +92,44 @@ func TestExperimentsConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestMITMWildcardAndExclusions(t *testing.T) {
+	c := Default()
+	c.MITM.Domains = []string{" * ", "!*.Bank.example", "! https://login.example.org/x", "shop.example", "*"}
+	c.Normalize()
+	if got := strings.Join(c.MITM.Domains, " "); got != "* !bank.example !login.example.org shop.example" {
+		t.Fatalf("normalized %q", got)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"anything.test": true, "shop.example": true, "example.org": true,
+		"bank.example": false, "www.bank.example": false, "login.example.org": false, "a.login.example.org": false,
+		"notbank.example": true,
+	} {
+		if got := c.MITM.Covers(name); got != want {
+			t.Errorf("Covers(%q) = %v, want %v", name, got, want)
+		}
+	}
+	// An exclusion wins wherever it stands, and also over a named domain.
+	if MITMCovers([]string{"!pay.shop.example", "shop.example"}, "pay.shop.example") || !MITMCovers([]string{"!pay.shop.example", "shop.example"}, "www.shop.example") {
+		t.Error("exclusion under a listed domain")
+	}
+	// Without "*" nothing unlisted is covered; exclusions alone intercept nothing.
+	if MITMCovers([]string{"shop.example"}, "other.test") || MITMCovers([]string{"!a.example"}, "b.example") {
+		t.Error("unlisted names covered")
+	}
+	if MITMIncludes([]string{"!a.example"}) || MITMIncludes(nil) || !MITMIncludes([]string{"!a.example", "*"}) {
+		t.Error("MITMIncludes")
+	}
+	// Other wildcard shapes are refused rather than guessed at.
+	for _, bad := range []string{"*.com.*", "ex*ample.com", "!", "!*", "com"} {
+		b := Default()
+		b.MITM.Domains = []string{bad}
+		b.Normalize()
+		if err := b.Validate(); err == nil || !strings.Contains(err.Error(), "mitm.domains") {
+			t.Errorf("%q accepted (%v): %v", bad, b.MITM.Domains, err)
+		}
+	}
+}

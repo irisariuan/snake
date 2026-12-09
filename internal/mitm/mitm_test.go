@@ -593,3 +593,15 @@ func TestLookupECH(t *testing.T) {
 		t.Fatal("the answer was not cached")
 	}
 }
+
+func TestWantsWildcardAndExclusion(t *testing.T) {
+	s := newSite(t)
+	m := newProxy(t, s)
+	if err := m.Configure(Config{Enabled: true, Router: true, Domains: []string{"*", "!bank.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	a := netip.MustParseAddr("192.168.52.7")
+	if !m.Wants(a, nil, "anything.test") || m.Wants(a, nil, "bank.example") || m.Wants(a, nil, "www.bank.example") {
+		t.Fatal("wildcard with an exclusion")
+	}
+}
