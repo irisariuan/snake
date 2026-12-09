@@ -209,6 +209,52 @@ func TestSkip(t *testing.T) {
 	}
 }
 
+// On a network that requires the certificate "Not now" does nothing: the
+// page does not offer it, the request is refused, and an earlier "Not
+// now" no longer lets the device through. The trust check still does.
+func TestStrictNetwork(t *testing.T) {
+	s, fw, _, port := start(t)
+	// An earlier "Not now", from before the network became strict.
+	s.Skip(netip.MustParseAddr("127.0.0.1"))
+	fw.mu.Lock()
+	fw.passed = nil
+	fw.mu.Unlock()
+	s.Strict = func(ip netip.Addr) bool { return ip == netip.MustParseAddr("127.0.0.1") }
+	if r := get(t, port, "captive.apple.com", "/hotspot-detect.html"); r.StatusCode != http.StatusFound {
+		t.Fatalf("a skipped device on a strict network: %d", r.StatusCode)
+	}
+	res, err := http.Post(fmt.Sprintf("http://127.0.0.1:%d/skip", port), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("skip on a strict network: %d", res.StatusCode)
+	}
+	s.Skip(netip.MustParseAddr("127.0.0.1"))
+	if _, ok := fw.has("127.0.0.1"); ok {
+		t.Fatal("let through without the certificate")
+	}
+	b, _ := io.ReadAll(get(t, port, "", "/").Body)
+	if page := string(b); strings.Contains(page, `id="skip"`) || !strings.Contains(page, "requires the certificate") {
+		t.Error("the page offers \"Not now\" or does not say the certificate is required")
+	}
+	b, _ = io.ReadAll(get(t, port, "", "/state").Body)
+	if !strings.Contains(string(b), `"required":true`) || !strings.Contains(string(b), `"skipped":false`) {
+		t.Errorf("state %s", b)
+	}
+	if s.EnrolledMAC("aa:bb:cc:00:00:01") {
+		t.Error("enrolled before the check")
+	}
+	s.Trusted(netip.MustParseAddr("127.0.0.1"))
+	if ttl, ok := fw.has("127.0.0.1"); !ok || ttl != 0 || !s.EnrolledMAC("AA:BB:CC:00:00:01") || s.EnrolledMAC("") {
+		t.Errorf("after the trust check: %v %v", ttl, ok)
+	}
+	if r := get(t, port, "captive.apple.com", "/hotspot-detect.html"); r.StatusCode != http.StatusTemporaryRedirect {
+		t.Errorf("a trusted device: %d", r.StatusCode)
+	}
+}
+
 func TestTrustCheckEnrolsAndIsRemembered(t *testing.T) {
 	s, fw, ca, port := start(t)
 	check := fmt.Sprintf("https://127.0.0.1:%d/enrolled", port+1)
@@ -239,7 +285,7 @@ func TestTrustCheckEnrolsAndIsRemembered(t *testing.T) {
 	if st := s2.Stats(); st.Enrolled != 1 {
 		t.Errorf("after restart: %+v", st)
 	}
-	if ok, ttl := s2.passed("aa:bb:cc:00:00:01"); !ok || ttl != 0 {
+	if ok, ttl := s2.passed("aa:bb:cc:00:00:01", false); !ok || ttl != 0 {
 		t.Error("not found by MAC address")
 	}
 	s.Forget()

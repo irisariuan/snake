@@ -31,6 +31,7 @@ func helloWithALPN(t *testing.T, name string, protos ...string) []byte {
 }
 
 type fakeMITM struct {
+	plain  bool // sites without ECH are intercepted too
 	mu     sync.Mutex
 	want   map[string]bool
 	asked  [][]int
@@ -48,6 +49,8 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
 	return f.want[name]
 }
 func (f *fakeMITM) ECH(context.Context, mitm.DNS, string) []byte { return f.ech }
+func (f *fakeMITM) Plain() bool                                  { return f.plain }
+
 func (f *fakeMITM) NoteQUICDrop() {
 	f.mu.Lock()
 	f.drops++
@@ -219,6 +222,13 @@ func TestMITMDropsQUIC(t *testing.T) {
 	p.MITM = f
 	if v := one(t, p, q, "www.example.tv"); v.kind == "drop" {
 		t.Fatalf("no ECH configuration: %+v", v)
+	}
+	// Sites without ECH are intercepted over TCP too: their QUIC goes as well.
+	f.plain = true
+	p, q, _ = quicProxy(quicPolicy())
+	p.MITM = f
+	if v := one(t, p, q, "www.example.tv"); v.kind != "drop" {
+		t.Fatalf("no ECH configuration, plain interception: %+v", v)
 	}
 }
 

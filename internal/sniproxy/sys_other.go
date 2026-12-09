@@ -54,3 +54,5 @@ func (n *neighbors) mac(ip netip.Addr) string {
 	n.fetched = time.Now()
 	return n.byIP[ip]
 }
+
+func dumpNeighborList() ([]Neighbor, error) { return nil, errors.New("neighbour table requires Linux") }

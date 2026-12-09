@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"net"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -149,5 +152,97 @@ func TestPortalPlan(t *testing.T) {
 	e.DryRun = false
 	if p, _ := e.configurePortal(cfg, 5340, []string{"br52"}); p != 0 {
 		t.Error("join page rules without a daemon")
+	}
+}
+
+// On a network that requires the certificate, every address of a device
+// that trusts the authority is let through, and an address is taken out
+// again when another device has it. Other interfaces are not looked at.
+func TestStrictSync(t *testing.T) {
+	old := Version
+	defer func() { Version = old }()
+	Version = "v2.0.0-exp.4"
+	lo, err := net.InterfaceByName("lo")
+	if err != nil {
+		t.Skip("no loopback interface")
+	}
+	rec := &system.Recorder{}
+	e := New(DefaultPaths(t.TempDir()), rec)
+	e.portal.MAC = func(ip netip.Addr) string {
+		if ip == netip.MustParseAddr("192.168.53.10") {
+			return "AA:BB:CC:00:00:01"
+		}
+		return ""
+	}
+	var port int
+	for i := 0; i < 50 && port == 0; i++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := l.Addr().(*net.TCPAddr).Port
+		_ = l.Close()
+		if e.portal.Start(p) == nil {
+			port = p
+		}
+	}
+	if port == 0 {
+		t.Fatal("no ports for the join page")
+	}
+	defer e.portal.Stop()
+	e.portal.Trusted(netip.MustParseAddr("192.168.53.10"))
+
+	cfg := config.Default()
+	cfg.MITM.Domains = []string{"*"}
+	cfg.MITM.StrictNetworks = []string{"lo"}
+	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Networks: []string{"lo"}}}
+	e.ifaces = func() []fwnet.Iface {
+		return []fwnet.Iface{{Name: "lo", Prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.53.0/24")}, Prefixes6: []netip.Prefix{netip.MustParsePrefix("2001:db8:53::/64")}}}
+	}
+	neigh := []sniproxy.Neighbor{
+		{IP: netip.MustParseAddr("192.168.53.10"), MAC: "aa:bb:cc:00:00:01", Ifindex: lo.Index},
+		{IP: netip.MustParseAddr("2001:db8:53::10"), MAC: "aa:bb:cc:00:00:01", Ifindex: lo.Index},
+		{IP: netip.MustParseAddr("fe80::10"), MAC: "aa:bb:cc:00:00:01", Ifindex: lo.Index},
+		{IP: netip.MustParseAddr("192.168.53.20"), MAC: "aa:bb:cc:00:00:02", Ifindex: lo.Index},
+		{IP: netip.MustParseAddr("192.168.9.10"), MAC: "aa:bb:cc:00:00:01", Ifindex: lo.Index + 1000},
+	}
+	e.neighbors = func() ([]sniproxy.Neighbor, error) { return neigh, nil }
+	if got := e.configureStrict(cfg, []string{"lo"}, Caps{}); len(got) != 1 || got[0] != "lo" {
+		t.Fatalf("strict networks %v", got)
+	}
+	if !e.strictOn() || !e.portalStrict(netip.MustParseAddr("192.168.53.77")) || !e.portalStrict(netip.MustParseAddr("2001:db8:53::1")) || e.portalStrict(netip.MustParseAddr("192.168.1.5")) {
+		t.Error("which clients are on the strict network")
+	}
+	cmds := rec.Joined()
+	for _, want := range []string{"ipset flush SNK_PK4", "ipset -exist add SNK_PK4 192.168.53.10 timeout 0", "ipset -exist add SNK_PK6 2001:db8:53::10 timeout 0"} {
+		if !strings.Contains(cmds, want) {
+			t.Errorf("missing %q in:\n%s", want, cmds)
+		}
+	}
+	for _, not := range []string{"fe80::10", "192.168.53.20", "192.168.9.10"} {
+		if strings.Contains(cmds, not) {
+			t.Errorf("%s was let through:\n%s", not, cmds)
+		}
+	}
+	// Nothing to do the second time.
+	n := len(rec.Commands)
+	e.strictSync()
+	if len(rec.Commands) != n {
+		t.Errorf("repeated commands: %v", rec.Commands[n:])
+	}
+	// Another device takes the address over: out it goes.
+	neigh[0].MAC = "aa:bb:cc:00:00:02"
+	e.strictSync()
+	if got := strings.Join(rec.Commands[n:], "\n"); !strings.Contains(got, "del SNK_PK4 192.168.53.10") {
+		t.Errorf("a taken-over address stays through: %q", got)
+	}
+	// The list of strict networks changes: the set starts empty again.
+	n = len(rec.Commands)
+	cfg.MITM.StrictNetworks = nil
+	if got := e.configureStrict(cfg, []string{"lo"}, Caps{}); len(got) != 0 || e.strictOn() {
+		t.Fatalf("still strict: %v", got)
+	}
+	if got := strings.Join(rec.Commands[n:], "\n"); !strings.Contains(got, "ipset flush SNK_PK4") {
+		t.Errorf("set kept: %q", got)
 	}
 }

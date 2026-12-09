@@ -145,6 +145,8 @@ type Interceptor interface {
 	ECH(ctx context.Context, d mitm.DNS, name string) []byte
 	Intercept(r mitm.Request) (up net.Conn, done bool, err error)
 	NoteQUICDrop()
+	// Plain: sites without ECH are intercepted too.
+	Plain() bool
 }
 
 // SetAdder adds addresses to ipsets (netfilter.IPSet).

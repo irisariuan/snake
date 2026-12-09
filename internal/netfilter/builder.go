@@ -85,6 +85,11 @@ type Options struct {
 	// the daemon is alive. 0: no join page.
 	PortalPort   int
 	PortalIfaces []string
+	// StrictIfaces are the PortalIfaces that require the certificate:
+	// from a source that is not in the join page set, only DNS and local
+	// destinations are forwarded, and its HTTPS is not sent to the proxy,
+	// while the daemon is alive.
+	StrictIfaces []string
 	// Raw and Raw6: iptables / ip6tables have the raw table.
 	Raw, Raw6 bool
 	// QUICQueue > 0 is the queue the SNI proxy reads QUIC ClientHellos
@@ -260,6 +265,41 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	if v6 {
 		private = PrivateV6
 		reject = "icmp6-port-unreachable"
+	}
+
+	// Networks that require the certificate come first: nothing below may
+	// accept a connection of a device that has not passed the join page.
+	// It applies to both families (a device passes with all its
+	// addresses), needs the join page, and stops by itself when the daemon
+	// is gone (the heartbeat sets empty).
+	strict := map[string]bool{}
+	if opt.PortalPort > 0 {
+		for _, ifc := range opt.StrictIfaces {
+			for _, p := range opt.PortalIfaces {
+				strict[ifc] = strict[ifc] || p == ifc
+			}
+		}
+	}
+	strictIfs := make([]string, 0, len(strict))
+	for ifc, ok := range strict {
+		if ok {
+			strictIfs = append(strictIfs, ifc)
+		}
+	}
+	sort.Strings(strictIfs)
+	if len(strictIfs) > 0 {
+		filter.chain(ChainStrict)
+		for _, ifc := range strictIfs {
+			filter.add(ChainFwd, "-i", ifc, "-j", ChainStrict)
+		}
+		filter.add(ChainStrict, "-m set --match-set", PortalSet(v6), "src -j RETURN")
+		filter.add(ChainStrict, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		filter.add(ChainStrict, "-d", strings.Join(private, ","), "-j RETURN")
+		// Names must resolve for the system's sign-in check to run at all.
+		filter.add(ChainStrict, "-p udp --dport 53 -j RETURN")
+		filter.add(ChainStrict, "-p tcp --dport 53 -j RETURN")
+		filter.add(ChainStrict, "-p tcp -j REJECT --reject-with tcp-reset")
+		filter.add(ChainStrict, "-j REJECT --reject-with", reject)
 	}
 
 	// Policy ownership lives in separate conntrack bits, never in the
@@ -686,6 +726,12 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		emit(nat, ChainDNS, "sni", "sni", rules(nat, []string{"-p tcp --dport 443 -j", ChainSNI}))
 		for _, ifc := range sniIfaces {
 			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443 -j", ChainSNI)
+		}
+		// A device that has not passed on a network that requires the
+		// certificate: not to the proxy, which would connect for it. Its
+		// connection goes on to the forward chain, which rejects it.
+		for _, ifc := range strictIfs {
+			nat.add(ChainSNI, "-i", ifc, "-m set ! --match-set", PortalSet(v6), "src -m set --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		}
 		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
 		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")

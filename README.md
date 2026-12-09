@@ -181,17 +181,24 @@ relayed untouched, exactly as without the experiment:
   policy scope, only devices of a policy with "Route HTTPS by TLS server
   name" on pass the proxy;
 - the device is not using ECH itself already;
-- the site publishes an ECH configuration in its HTTPS DNS record (asked
-  through the policy's resolver and tunnel for routed connections,
-  otherwise the router's resolver);
-- the router's own TLS 1.3 handshake with the site succeeded with ECH
-  accepted and a certificate valid for the name under the firmware's CA
-  bundle. This happens before the device gets any answer. If it fails
-  (bad certificate, ECH rejected), the device's connection is relayed
-  untouched and the device judges the site's certificate itself; the
-  router never vouches for a certificate it could not verify. If the site
-  answers the rejection with a fresh ECH configuration, the handshake is
-  repeated once with it;
+- with `mitm.ech_only` on: the site publishes an ECH configuration in its
+  HTTPS DNS record (asked through the policy's resolver and tunnel for
+  routed connections, otherwise the router's resolver). By default every
+  listed site is intercepted: the router uses ECH upstream where the
+  site offers it and ordinary TLS where it does not, in which case the
+  network beyond the router sees the site's name exactly as it would
+  have from the device, and the interception only serves content rules
+  and the live viewer;
+- the router's own handshake with the site succeeded (TLS 1.3 with ECH
+  accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
+  certificate valid for the name under the firmware's CA bundle. This
+  happens before the device gets any answer. If it fails (bad
+  certificate), the device's connection is relayed untouched and the
+  device judges the site's certificate itself; the router never vouches
+  for a certificate it could not verify. If the site answers an ECH
+  rejection with a fresh configuration, the handshake is repeated once
+  with it; if it turns ECH down altogether, the connection is made again
+  with ordinary TLS (with `mitm.ech_only`: relayed untouched);
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
@@ -234,6 +241,26 @@ window may not offer the profile download, so the page shows its address
 to open in Safari; a system that tests over IPv6 on a router without IPv6
 NAT is not shown the window; TVs show none. `mitm.portal_off` turns the
 page off.
+
+**Requiring the certificate.** Settings has a tick per network of the
+experiment, "Require the certificate on these networks"
+(`mitm.strict_networks`, bridge names). On such a network a device has no
+internet access until its browser has passed the join page's check: the
+router forwards nothing for it except DNS and local addresses (IPv4 and
+IPv6, chain `SNAKE_STRICT`, connections are rejected, not left to time
+out), and its HTTPS is not handed to the proxy. The join page, the
+router's own pages and DHCP stay reachable, and the page offers no "Not
+now" there. Once a device has passed, all its addresses are let through:
+the router reads the neighbour table every few seconds and adds the IPv4
+and IPv6 addresses of devices it knows by MAC address, and takes an
+address out again when another device has it. Limits: a device is known
+by its MAC address, so copying the MAC address of a device that passed
+gets through; a device that cannot install a certificate (most TVs,
+consoles, smart-home devices) stays offline there; apps that refuse the
+router's certificate on a device that passed are still passed through
+untouched, as everywhere else; DNS is open, so a DNS tunnel works. If the
+daemon stops, the block stops within 15 seconds. It needs the join page
+(`portal_off` must be unset).
 
 **Content rules.** A policy can carry content rules for the HTTPS the
 experiment intercepts from its devices (policy editor, or `content` in the

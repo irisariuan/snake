@@ -117,11 +117,32 @@ type MITM struct {
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
 	MaxConns int `json:"max_conns,omitempty"`
+	// ECHOnly limits interception to sites that publish an Encrypted
+	// Client Hello configuration, whose name the router then hides
+	// upstream. By default every listed site is intercepted, and the
+	// router connects to a site without ECH with ordinary TLS.
+	ECHOnly bool `json:"ech_only,omitempty"`
 	// PortalOff turns the join page off. By default, on the networks the
 	// experiment is on for, a device that does not trust the authority
 	// yet gets its system's "sign in to network" window, offering the
 	// certificate.
 	PortalOff bool `json:"portal_off,omitempty"`
+	// StrictNetworks are networks (bridge interfaces, a subset of the
+	// experiment's networks) that require the certificate: a device there
+	// reaches nothing beyond the router and local addresses, apart from
+	// DNS, until it has passed the join page's trust check. "Not now" is
+	// not offered there.
+	StrictNetworks []string `json:"strict_networks,omitempty"`
+}
+
+// Strict reports whether a network requires the certificate.
+func (m MITM) Strict(ifname string) bool {
+	for _, n := range m.StrictNetworks {
+		if n == ifname {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultMITMMaxConns is the default cap on intercepted connections.
@@ -150,6 +171,11 @@ func (c *Config) normalizeExperiments() {
 		c.Experiments = nil
 	}
 	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, normalizeMITMDomain))
+	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
+	sort.Strings(c.MITM.StrictNetworks)
+	if len(c.MITM.StrictNetworks) == 0 {
+		c.MITM.StrictNetworks = nil
+	}
 	c.normalizeContent()
 }
 
@@ -224,6 +250,22 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 		if d != MITMAll && !validDomain(strings.TrimPrefix(d, "!")) {
 			add("mitm.domains: %q is not a domain name (use a name like example.com, !example.com to exclude one, or * for every site)", d)
 		}
+	}
+	for _, n := range c.MITM.StrictNetworks {
+		if !validIfname(n) {
+			add("mitm.strict_networks: %q is not a network interface name", n)
+			continue
+		}
+		on := false
+		for _, m := range c.Experiments[FlagMITM].Networks {
+			on = on || m == n
+		}
+		if !on {
+			add("mitm.strict_networks: %q is not one of the networks the mitm experiment is on for (experiments.mitm.networks)", n)
+		}
+	}
+	if len(c.MITM.StrictNetworks) > 0 && c.MITM.PortalOff {
+		add("mitm.strict_networks needs the join page: a device could never pass with mitm.portal_off")
 	}
 	c.validateContent(add)
 	if c.MITM.MaxConns < 0 || c.MITM.MaxConns > 4096 {

@@ -254,6 +254,38 @@ test('Settings shows the experiments, their scopes and the certificate authority
   expect((await request.post('/api/mitm/portal/forget')).status()).toBe(401);
 });
 
+test('A network of the interception experiment can require the certificate', async ({ page }) => {
+  // The harness router has no extra networks: add one to what the API reports.
+  await page.route('**/api/experiments', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.networks = [{ name: 'Guest', ifname: 'br53', subnet: '192.168.53.0/24' }];
+    await route.fulfill({ response: res, json: body });
+  });
+  await open(page);
+  await go(page, 'Settings');
+  const card = page.locator('#experiments');
+  const flag = card.locator('[data-flag=mitm]');
+  // Nothing to require before a network is in the experiment.
+  await expect(card.locator('#mitm-strict')).toHaveCount(0);
+  await flag.getByLabel(/Guest \(br53/).check();
+  const strict = card.locator('#mitm-strict input[data-strict=br53]');
+  await expect(strict).not.toBeChecked();
+  await strict.check();
+  await expect(card).toContainText('no internet access until its browser has passed the check');
+  // Without the sign-in window nothing can be required.
+  await card.locator('#mitm-portal').uncheck();
+  await expect(strict).toBeDisabled();
+  await expect(strict).not.toBeChecked();
+  await card.locator('#mitm-portal').check();
+  await strict.check();
+  // Leaving the experiment drops the requirement with it.
+  await flag.getByLabel(/Guest \(br53/).uncheck();
+  await expect(card.locator('#mitm-strict')).toHaveCount(0);
+  await flag.getByLabel(/Guest \(br53/).check();
+  await expect(strict).not.toBeChecked();
+});
+
 test('Settings rows stay inside their cards at every width', async ({ page }) => {
   for (const width of [1300, 820, 360]) {
     await page.setViewportSize({ width, height: 900 });

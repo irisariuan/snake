@@ -187,3 +187,36 @@ func contentErrors(c *Config) []string {
 	c.validateContent(func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) })
 	return errs
 }
+
+func TestStrictNetworks(t *testing.T) {
+	mk := func() *Config {
+		c := Default()
+		c.Experiments = map[string]FlagScope{FlagMITM: {Networks: []string{"br52", "br53"}}}
+		c.MITM.Domains = []string{"*"}
+		return c
+	}
+	c := mk()
+	c.MITM.StrictNetworks = []string{" br53", "br52", "br53"}
+	c.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.MITM.StrictNetworks, ","); got != "br52,br53" || !c.MITM.Strict("br52") || c.MITM.Strict("br0") {
+		t.Fatalf("strict networks %q", got)
+	}
+	// Only a network the experiment is on for can require the certificate.
+	c = mk()
+	c.MITM.StrictNetworks = []string{"br54"}
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "strict_networks") {
+		t.Fatalf("a network outside the experiment: %v", err)
+	}
+	// Without the join page no device could ever pass.
+	c = mk()
+	c.MITM.StrictNetworks = []string{"br52"}
+	c.MITM.PortalOff = true
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "join page") {
+		t.Fatalf("strict without the join page: %v", err)
+	}
+}

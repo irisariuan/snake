@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"net"
 	"net/netip"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -93,6 +96,7 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 	if c.Enabled {
 		c.Domains = append([]string(nil), cfg.MITM.Domains...)
 		c.MaxConns = cfg.MITM.Max()
+		c.Plain = !cfg.MITM.ECHOnly
 		c.Router = sc.Router
 		c.Policies = map[int]bool{}
 		for _, id := range sc.Policies {
@@ -168,11 +172,8 @@ func (e *Engine) configurePortal(cfg *config.Config, sniPort int, sniIfaces []st
 	}
 	e.portalOnce.Do(func() {
 		e.portal.Pass = e.portalPass
-		e.portal.Reset = func() error {
-			ips := e.ipset()
-			_ = ips.Flush(netfilter.PortalSet6)
-			return ips.Flush(netfilter.PortalSet4)
-		}
+		e.portal.Reset = e.portalReset
+		e.portal.Strict = e.portalStrict
 		// A device seen using an intercepted connection trusts the
 		// authority: no window for it.
 		e.mitm.OnTrust = func(ip netip.Addr) {
@@ -189,13 +190,161 @@ func (e *Engine) configurePortal(cfg *config.Config, sniPort int, sniIfaces []st
 	return port, sniIfaces
 }
 
-// portalPass lets a client address past the join page's redirect.
+// portalPass lets a client address past the join page's redirect (and,
+// on a network that requires the certificate, onto the internet).
 func (e *Engine) portalPass(ip netip.Addr, ttl time.Duration) error {
 	secs := int((ttl + time.Second - 1) / time.Second)
 	if secs < 0 {
 		secs = 0
 	}
-	return e.ipset().AddTimeout(netfilter.PortalSet(ip.Is6()), ip.String(), secs)
+	if err := e.ipset().AddTimeout(netfilter.PortalSet(ip.Is6()), ip.String(), secs); err != nil {
+		return err
+	}
+	if e.portalStrict(ip) {
+		mac := strings.ToLower(sniproxy.MAC(ip))
+		e.mu.Lock()
+		if e.strictPassed == nil {
+			e.strictPassed = map[netip.Addr]string{}
+		}
+		e.strictPassed[ip] = mac
+		e.mu.Unlock()
+	}
+	return nil
+}
+
+// portalReset empties the join page's firewall sets.
+func (e *Engine) portalReset() error {
+	e.mu.Lock()
+	e.strictPassed = nil
+	e.mu.Unlock()
+	ips := e.ipset()
+	_ = ips.Flush(netfilter.PortalSet6)
+	return ips.Flush(netfilter.PortalSet4)
+}
+
+// strictOn reports whether a network requires the certificate.
+func (e *Engine) strictOn() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.strictNames) > 0
+}
+
+// portalStrict reports whether a client address is on a network that
+// requires the certificate.
+func (e *Engine) portalStrict(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, p := range e.strictNets {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// configureStrict works out the networks that require the certificate:
+// those of the join page's networks listed in mitm.strict_networks. The
+// firewall's set is emptied when the list changes (and when the daemon
+// starts), so an address let through under other rules, a "Not now" for
+// example, does not stay through.
+func (e *Engine) configureStrict(cfg *config.Config, portalIfaces []string, caps Caps) []string {
+	var names []string
+	for _, n := range portalIfaces {
+		if cfg.MITM.Strict(n) {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	if e.DryRun {
+		return names
+	}
+	var nets []netip.Prefix
+	for _, i := range e.liveIfaces() {
+		for _, n := range names {
+			if i.Name == n {
+				nets = append(nets, i.Prefixes...)
+				nets = append(nets, i.Prefixes6...)
+			}
+		}
+	}
+	key := strings.Join(names, ",")
+	e.mu.Lock()
+	changed := e.strictKey != "set:"+key
+	e.strictKey = "set:" + key
+	e.strictNames, e.strictNets = names, nets
+	e.mu.Unlock()
+	if changed && len(portalIfaces) > 0 {
+		_ = e.portalReset()
+	}
+	if len(names) > 0 {
+		e.sniHeartbeat(caps) // the IPv6 heartbeat set too, before the rules
+		e.strictSync()
+	}
+	return names
+}
+
+// strictSync keeps the firewall's set in step with the devices on the
+// networks that require the certificate: every address (IPv4 and IPv6) of
+// a device that trusts the authority is let through, and an address this
+// process let through is taken out again when another device has it. The
+// join page itself only ever sees the one address a device talks to it
+// from. It runs with the heartbeat.
+func (e *Engine) strictSync() {
+	e.mu.Lock()
+	names := e.strictNames
+	e.mu.Unlock()
+	if len(names) == 0 || e.DryRun || !e.portal.Running() {
+		return
+	}
+	idx := map[int]bool{}
+	for _, n := range names {
+		if i, err := net.InterfaceByName(n); err == nil {
+			idx[i.Index] = true
+		}
+	}
+	neigh := e.neighbors
+	if neigh == nil {
+		neigh = sniproxy.Neighbors
+	}
+	list, err := neigh()
+	if err != nil {
+		return
+	}
+	var add, del []netip.Addr
+	e.mu.Lock()
+	if e.strictPassed == nil {
+		e.strictPassed = map[netip.Addr]string{}
+	}
+	for _, n := range list {
+		if !idx[n.Ifindex] || n.Stale || n.IP.IsLinkLocalUnicast() || n.IP.IsMulticast() {
+			continue
+		}
+		mac := strings.ToLower(n.MAC)
+		had, in := e.strictPassed[n.IP]
+		switch {
+		case e.portal.EnrolledMAC(mac):
+			if !in || had != mac {
+				add = append(add, n.IP)
+				e.strictPassed[n.IP] = mac
+			}
+		case in:
+			del = append(del, n.IP)
+			delete(e.strictPassed, n.IP)
+		}
+	}
+	e.mu.Unlock()
+	ips := e.ipset()
+	for _, ip := range del {
+		_ = ips.Del(netfilter.PortalSet(ip.Is6()), []string{ip.String()})
+	}
+	for _, ip := range add {
+		if err := ips.AddTimeout(netfilter.PortalSet(ip.Is6()), ip.String(), 0); err != nil {
+			e.mu.Lock()
+			delete(e.strictPassed, ip)
+			e.mu.Unlock()
+		}
+	}
 }
 
 // Hub returns the live viewer's event hub.
