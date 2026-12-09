@@ -366,16 +366,23 @@ do it in the router's place. Interception tab → Helper:
    Linux: `snake-arm64 helper --router <address>:<port> --token <token>`.
    Use the same snake version on both sides.
 
-How it works: the router checks the helper every 3 seconds. While it
-answers "ready", a firewall set (`SNK_HP4`, entries expire after 15 s) is
-kept filled, and a NAT rule sends TCP 443 of the experiment's networks to
-the helper's port (default 5350; the router's checks use the next one).
-After two missed checks the set is emptied and the next connections go to
-the router's own proxy again, as they do without a helper; when the snake
-daemon itself is gone, both sets expire and traffic passes untouched.
-Connections that were open on the helper when it failed are lost, and for
-up to about 6 seconds after it disappears new HTTPS connections of those
-networks fail before the router takes over.
+How it works: the router keeps one connection to the helper open, on
+which the helper writes its state every 300 ms. After ten ready beats in
+a row (3 s) a firewall set (`SNK_HP4`, entries expire after 15 s) is
+filled, and a NAT rule sends TCP 443 of the experiment's networks to the
+helper's port (default 5350; the beat stream uses the next one). The set
+is emptied, and the next connections go to the router's own proxy again
+as they do without a helper, the moment that connection closes (the
+helper stopped, crashed or restarted) or after 1 second without a beat
+(the machine lost power or its link). When the snake daemon itself is
+gone, both sets expire and traffic passes untouched. Connections that
+were open on the helper when it failed are lost, and for up to about a
+second after it falls silent new HTTPS connections of those networks
+fail. The helper has to send steady beats for 3 s again before it gets
+the traffic back, so a shaky Wi-Fi link does not flip the networks back
+and forth every moment; if the tab shows the state changing often, the
+link is too weak for a helper. A helper of an older version without the
+beat stream is asked every 3 s instead and dropped after two misses.
 
 The helper keeps nothing on disk. Every 2 seconds it fetches the
 router's settings (sites, content rules, which devices are known) and the

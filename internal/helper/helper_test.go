@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,6 +198,11 @@ func TestHelperIntercepts(t *testing.T) {
 		t.Errorf("the router was not told the helper's state: %+v", seen)
 	}
 	mu.Unlock()
+	// The agent's own beat stream carries its state.
+	beats := 0
+	if err := Watch(context.Background(), key, ctl, func(h Health) bool { beats++; return beats < 3 && h.Ready && h.Version == "test" }); err != nil || beats != 3 {
+		t.Errorf("beat stream: %d beats, %v", beats, err)
+	}
 	// The link test moves the whole download.
 	if mbps, err := LinkSpeed(context.Background(), key, ctl, SpeedBytes); err != nil || mbps <= 0 {
 		t.Errorf("link speed %v %v", mbps, err)
@@ -214,5 +221,72 @@ func TestHelperIntercepts(t *testing.T) {
 	wait("the new networks to arrive", func() bool { return !a.allow(netip.MustParseAddr("127.0.0.1")) })
 	if _, err := get("example.com", devRoots); err == nil {
 		t.Error("a device of another network was served")
+	}
+}
+
+// The beat stream: beats arrive while the helper lives, a closed
+// connection is noticed at once, silence within about a second, and a
+// helper without the stream is told apart.
+func TestWatch(t *testing.T) {
+	key := KeyOf(strings.Repeat("k", 40))
+	var mode atomic.Value
+	mode.Store("beats")
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != PathWatch || mode.Load() == "old" {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		if _, err := Open(key, PathWatch, b); err != nil {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		rc := http.NewResponseController(w)
+		for i := 0; i < 3; i++ {
+			_ = WriteBeat(w, key, Health{Ready: true, Conns: uint64(i)})
+			_ = rc.Flush()
+			time.Sleep(20 * time.Millisecond)
+		}
+		if mode.Load() == "silent" {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	ctl := strings.TrimPrefix(srv.URL, "http://")
+	run := func() (int, time.Duration, error) {
+		n := 0
+		start := time.Now()
+		err := Watch(context.Background(), key, ctl, func(h Health) bool { n++; return h.Ready })
+		return n, time.Since(start), err
+	}
+	// The helper ends: all its beats were seen, and the end is reported without waiting.
+	n, took, err := run()
+	if n != 3 || err == nil || !strings.Contains(err.Error(), "closed the connection") || took > 800*time.Millisecond {
+		t.Errorf("closed stream: %d beats, %v, %v", n, took, err)
+	}
+	// The machine goes quiet with the connection open: noticed after BeatSilence.
+	mode.Store("silent")
+	n, took, err = run()
+	if n != 3 || err == nil || !strings.Contains(err.Error(), "no beat") || took < BeatSilence || took > BeatSilence+800*time.Millisecond {
+		t.Errorf("silent stream: %d beats, %v, %v", n, took, err)
+	}
+	// An older helper.
+	mode.Store("old")
+	if _, _, err := run(); !errors.Is(err, ErrNoWatch) {
+		t.Errorf("old helper: %v", err)
+	}
+	// Another token.
+	mode.Store("beats")
+	if err := Watch(context.Background(), KeyOf(strings.Repeat("x", 40)), ctl, func(Health) bool { return true }); err == nil || errors.Is(err, ErrNoWatch) {
+		t.Errorf("another token: %v", err)
+	}
+	// Nothing listening.
+	if err := Watch(context.Background(), key, "127.0.0.1:1", func(Health) bool { return true }); err == nil {
+		t.Error("no helper at all")
 	}
 }

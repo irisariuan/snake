@@ -3,13 +3,16 @@ package helper
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -29,7 +32,105 @@ const (
 	PathHealth = "/health"
 	PathBench  = "/bench"
 	PathSpeed  = "/speed"
+	PathWatch  = "/watch"
 )
+
+// The beat stream (PathWatch): the router keeps one connection to the
+// helper open, and the helper writes its state on it every BeatEvery. A
+// closed connection tells the router at once that the helper is gone;
+// BeatSilence without a beat tells it that the machine or the link is.
+const (
+	BeatEvery   = 300 * time.Millisecond
+	BeatSilence = time.Second
+)
+
+// ErrNoWatch: the helper has no beat stream (an older version).
+var ErrNoWatch = errors.New("helper: no beat stream (an older helper version)")
+
+const beatPurpose = PathWatch + " beat"
+
+// WriteBeat writes one beat to the stream.
+func WriteBeat(w io.Writer, k Key, h Health) error {
+	b, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	sealed := Seal(k, beatPurpose, b)
+	frame := make([]byte, 4, 4+len(sealed))
+	binary.BigEndian.PutUint32(frame, uint32(len(sealed)))
+	_, err = w.Write(append(frame, sealed...))
+	return err
+}
+
+// Watch opens the beat stream and calls beat for every beat until beat
+// returns false, the stream ends, or nothing arrives for BeatSilence. It
+// always returns an error saying why it stopped (nil only when beat
+// returned false or ctx ended).
+func Watch(ctx context.Context, k Key, control string, beat func(Health) bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	silent := make(chan struct{})
+	var once sync.Once
+	quiet := func() { once.Do(func() { close(silent) }); cancel() }
+	// Connecting may take longer than a beat.
+	timer := time.AfterFunc(3*time.Second, quiet)
+	defer timer.Stop()
+	why := func(err error) error {
+		select {
+		case <-silent:
+			return fmt.Errorf("no beat from the helper for %s", BeatSilence)
+		default:
+		}
+		if ctx.Err() != nil && err != nil && errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+control+PathWatch, bytes.NewReader(Seal(k, PathWatch, []byte("{}"))))
+	if err != nil {
+		return err
+	}
+	res, err := httpc.Do(req)
+	if err != nil {
+		return why(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return ErrNoWatch
+	}
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("helper: %s%s: HTTP %d", control, PathWatch, res.StatusCode)
+	}
+	var head [4]byte
+	for {
+		if _, err := io.ReadFull(res.Body, head[:]); err != nil {
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				err = errors.New("the helper closed the connection")
+			}
+			return why(err)
+		}
+		n := binary.BigEndian.Uint32(head[:])
+		if n > 1<<20 {
+			return errors.New("helper: beat too large")
+		}
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(res.Body, buf); err != nil {
+			return why(err)
+		}
+		plain, err := Open(k, beatPurpose, buf)
+		if err != nil {
+			return err
+		}
+		var h Health
+		if err := json.Unmarshal(plain, &h); err != nil {
+			return err
+		}
+		timer.Reset(BeatSilence)
+		if !beat(h) {
+			return nil
+		}
+	}
+}
 
 // ContentPolicy is one policy's content rules and the devices it applies
 // to, as the router resolved them.

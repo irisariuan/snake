@@ -24,9 +24,11 @@ import (
 // experiment's networks there while the helper answers its checks, and
 // keeps its own proxy ready for when it does not.
 
-// helperCheckEvery is how often the helper is checked. Two missed checks
-// in a row take it out; the firewall's set would empty by itself after
-// netfilter.SNIAliveTimeout if the daemon were gone.
+// helperCheckEvery is how often the firewall's set is refreshed while the
+// helper is in use (it would empty by itself after
+// netfilter.SNIAliveTimeout if the daemon were gone), and how often a
+// helper without a beat stream is asked; two misses in a row take that
+// one out.
 const helperCheckEvery = 3 * time.Second
 
 type helperState struct {
@@ -41,13 +43,15 @@ type helperState struct {
 	nets    []netip.Prefix
 	content []helper.ContentPolicy
 	// As of the last checks.
-	alive    bool
-	fails    int
-	since    time.Time
-	lastErr  string
-	health   helper.Health
-	linkMbps float64
-	linkAt   time.Time
+	alive     bool
+	good      int       // ready beats in a row
+	refreshed time.Time // when the firewall's set was last refreshed
+	fails     int
+	since     time.Time
+	lastErr   string
+	health    helper.Health
+	linkMbps  float64
+	linkAt    time.Time
 }
 
 // HelperInfo is the helper's state for the UI.
@@ -159,23 +163,120 @@ func onNet(i fwnet.Iface, a netip.Addr) bool {
 	return false
 }
 
-// helperLoop checks the helper until ctx ends.
+// helperSteady is how many beats in a row the helper must send before it
+// is given the traffic (about 3 s): each switch drops the connections
+// open on the side that loses them, so a helper on a shaky link must not
+// flap in and out.
+const helperSteady = 10
+
+// helperLoop follows the helper until ctx ends: over its beat stream
+// (one long-lived connection), or by asking every helperCheckEvery when
+// the helper is too old to have one.
 func (e *Engine) helperLoop(ctx context.Context) {
-	t := time.NewTicker(helperCheckEvery)
-	defer t.Stop()
-	for {
+	wait := func(d time.Duration) bool {
 		select {
 		case <-ctx.Done():
-			return
-		case <-t.C:
-			if !e.Disabled() {
-				e.helperCheck(ctx)
+			return false
+		case <-time.After(d):
+			return true
+		}
+	}
+	for {
+		h := &e.helper
+		h.mu.Lock()
+		on, key, ctl := h.on, h.key, helper.Control(h.addr, h.port)
+		h.mu.Unlock()
+		if !on || e.DryRun || e.Disabled() {
+			if !wait(time.Second) {
+				return
 			}
+			continue
+		}
+		err := helper.Watch(ctx, key, ctl, func(hl helper.Health) bool {
+			h.mu.Lock()
+			same := h.on && h.key == key && helper.Control(h.addr, h.port) == ctl
+			h.mu.Unlock()
+			if !same || e.Disabled() {
+				return false
+			}
+			e.helperBeat(hl, ctl)
+			return true
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, helper.ErrNoWatch) {
+			e.helperCheck(ctx)
+			if !wait(helperCheckEvery) {
+				return
+			}
+			continue
+		}
+		if err == nil {
+			err = errors.New("the helper's settings changed")
+		}
+		e.helperLost(err, ctl)
+		if !wait(500 * time.Millisecond) {
+			return
 		}
 	}
 }
 
-// helperCheck asks the helper whether it is ready and keeps the
+// helperBeat takes one beat: after helperSteady ready beats in a row the
+// helper gets the traffic, and while it has it the firewall's set is
+// kept from timing out.
+func (e *Engine) helperBeat(hl helper.Health, ctl string) {
+	if !hl.Ready {
+		err := errors.New("the helper has not received the router's settings yet")
+		if hl.Error != "" {
+			err = errors.New("the helper reports: " + hl.Error)
+		}
+		e.helperLost(err, ctl)
+		return
+	}
+	h := &e.helper
+	h.mu.Lock()
+	h.good++
+	h.fails, h.lastErr, h.health = 0, "", hl
+	was := h.alive
+	if !was && h.good >= helperSteady {
+		h.alive, h.since = true, time.Now()
+	}
+	now := h.alive
+	refresh := now && (!was || time.Since(h.refreshed) >= helperCheckEvery)
+	if refresh {
+		h.refreshed = time.Now()
+	}
+	h.mu.Unlock()
+	if refresh {
+		if rerr := e.ipset().Refresh(netfilter.HelperAliveSet, netfilter.SNIAliveEntries(false)); rerr != nil && !was {
+			logx.Warnf("helper: %v (the router keeps intercepting itself)", rerr)
+		}
+	}
+	if now && !was {
+		logx.Infof("helper %s is ready: the experiment's networks are intercepted there", ctl)
+	}
+}
+
+// helperLost: the beat stream broke or went quiet. The set is emptied at
+// once, so the router's own proxy takes the next connection.
+func (e *Engine) helperLost(err error, ctl string) {
+	h := &e.helper
+	h.mu.Lock()
+	was := h.alive
+	h.good, h.alive, h.lastErr = 0, false, err.Error()
+	if was {
+		h.since = time.Now()
+	}
+	h.mu.Unlock()
+	if was {
+		_ = e.ipset().Flush(netfilter.HelperAliveSet)
+		logx.Warnf("helper %s lost (%v): the router intercepts itself again", ctl, err)
+	}
+}
+
+// helperCheck is the way of helpers without a beat stream: it asks the
+// helper whether it is ready and keeps the
 // firewall's set in step: filled while it is, emptied at once when it
 // stops answering, so the router's own proxy takes the next connection.
 func (e *Engine) helperCheck(ctx context.Context) {
