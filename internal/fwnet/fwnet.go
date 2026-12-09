@@ -85,6 +85,9 @@ type sdn struct {
 	vlan, subnetIx int
 }
 
+// Like the firmware (shared/mtlan_utils.c:436-437), parseSDN skips an
+// entry whose vlan_idx or subnet_idx is empty.
+
 func fields(entry string) []string { return strings.Split(entry, ">") }
 
 func entries(list string) []string {
@@ -102,7 +105,7 @@ func subnetIfnames(subnetRL string) map[int]string {
 	out := map[int]string{}
 	for _, e := range entries(subnetRL) {
 		f := fields(e)
-		if len(f) < 4 {
+		if len(f) < 13 { // SUBNET_LIST_BASIC_PARAM (shared/mtlan_utils.h:35): the firmware skips shorter entries
 			continue
 		}
 		idx, err := strconv.Atoi(f[0])
@@ -124,6 +127,9 @@ func parseSDN(sdnRL string) []sdn {
 		var s sdn
 		var err error
 		if s.idx, err = strconv.Atoi(f[0]); err != nil {
+			continue
+		}
+		if f[3] == "" || f[4] == "" {
 			continue
 		}
 		s.name = f[1]
@@ -155,7 +161,9 @@ func List(nv func(string) string, live []Iface) []Network {
 		}
 		ifn := ""
 		if s.vlan > 0 && s.subnetIx > 0 {
-			ifn = subs[s.subnetIx]
+			if ifn = subs[s.subnetIx]; ifn == "" {
+				continue // no such subnet: the firmware drops the entry too (mtlan_utils.c:444-445)
+			}
 		}
 		if ifn == "" || ifn == lan {
 			shared = append(shared, Network{Name: s.name, Shared: true, Enabled: s.enabled})

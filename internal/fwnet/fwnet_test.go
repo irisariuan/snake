@@ -9,8 +9,9 @@ func TestList(t *testing.T) {
 	nv := map[string]string{
 		"lan_ifname": "br0",
 		// The format of httpd/web.c:24094 in the firmware source.
-		"subnet_rl": "<1>br51>192.168.51.1>255.255.255.0>1>192.168.51.2>192.168.51.254>86400>>,>>0>><2>br52>192.168.52.1>255.255.255.0>1>192.168.52.2>192.168.52.254>86400>>,>>0>>",
-		"sdn_rl":    "<0>DEFAULT>1>0>0>0>0>0>0>0>0>0>0>0>0>0>0>0>WEB>0>0>0<1>Guest>1>1>1>1>0>0>0>0>0>0>0>0>0>0>0>0>WEB>0>0>0<2>Kids>1>2>2>2>0>0<3>IoT>1>0>0>3>0>0",
+		"subnet_rl": "<1>br51>192.168.51.1>255.255.255.0>1>192.168.51.2>192.168.51.254>86400>>,>>0>><2>br52>192.168.52.1>255.255.255.0>1>192.168.52.2>192.168.52.254>86400>>,>>0>><3>br53>192.168.53.1>255.255.255.0",
+		"sdn_rl":    "<0>DEFAULT>1>0>0>0>0>0>0>0>0>0>0>0>0>0>0>0>WEB>0>0>0<1>Guest>1>1>1>1>0>0>0>0>0>0>0>0>0>0>0>0>WEB>0>0>0<2>Kids>1>2>2>2>0>0<3>IoT>1>0>0>3>0>0<4>NoSubnet>1>4>9>4>0>0<5>Empty>1>>>5>0>0",
+		// Entries the firmware skips: unknown subnet index, empty indexes, and (in subnet_rl) fewer than 13 fields.,
 	}
 	live := []Iface{
 		{Name: "br0", Prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.50.0/24")}},
