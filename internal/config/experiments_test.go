@@ -220,3 +220,66 @@ func TestStrictNetworks(t *testing.T) {
 		t.Fatalf("strict without the join page: %v", err)
 	}
 }
+
+// A content rule's sites may carry a path.
+func TestContentRulePaths(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Content: []ContentRule{{Direction: "upload", Where: "url", Pattern: "x",
+		Sites: []string{" https://WWW.Example.com/HelloWorld/?q=1#top ", "example.org/", "/api", "!shop.example/Private", "*.cdn.example/img*", "plain.example"}}}}}
+	c.Normalize()
+	if err := c.Validate(); err != nil && strings.Contains(err.Error(), "site ") {
+		t.Fatal(err)
+	}
+	got := c.Policies[0].Content[0].Sites
+	want := []string{"www.example.com/HelloWorld", "example.org", "*/api", "!shop.example/Private", "cdn.example/img*", "plain.example"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("normalized %q, want %q", got, want)
+	}
+	r := ContentRule{Sites: []string{"www.example.com/helloworld", "!www.example.com/helloworld/secret", "*/api", "cdn.example/img*"}}
+	for _, tc := range []struct {
+		host, path string
+		want       bool
+	}{
+		{"www.example.com", "/helloworld", true},
+		{"www.example.com", "/helloworld/page", true},
+		{"sub.www.example.com", "/helloworld", true}, // a name covers its subdomains, as everywhere
+		{"www.example.com", "/helloworldwide", false},
+		{"www.example.com", "/HelloWorld", false}, // paths are case-sensitive
+		{"www.example.com", "/", false},
+		{"www.example.com", "/helloworld/secret", false},
+		{"www.example.com", "/helloworld/secret/x", false},
+		{"www.example.com", "/api/v1", true}, // */api: every site
+		{"other.example", "/api", true},
+		{"other.example", "/apis", false},
+		{"cdn.example", "/img", true},
+		{"cdn.example", "/img-large/a.png", true}, // trailing *: every path starting so
+		{"cdn.example", "/css", false},
+	} {
+		if got := r.CoversPath(tc.host, tc.path); got != tc.want {
+			t.Errorf("%s%s: %v, want %v", tc.host, tc.path, got, tc.want)
+		}
+	}
+	// Before decryption only the name is known: the rule may apply.
+	if !r.Covers("www.example.com") || !r.Covers("anything.example") {
+		t.Error("a rule with paths must be considered for its sites")
+	}
+	// Only an exclusion with a path: the rest of that site, and every other site.
+	only := ContentRule{Sites: []string{"!bank.example/login"}}
+	if !only.Covers("bank.example") || only.CoversPath("bank.example", "/login/step2") || !only.CoversPath("bank.example", "/news") || !only.CoversPath("x.example", "/login") {
+		t.Error("an exclusion with a path")
+	}
+	// No path: as before.
+	plain := ContentRule{Sites: []string{"example.com", "!bank.example.com"}}
+	if !plain.CoversPath("a.example.com", "/x") || plain.CoversPath("bank.example.com", "/x") || plain.Covers("bank.example.com") || plain.Covers("other.org") {
+		t.Error("sites without paths changed")
+	}
+	// What is refused.
+	for _, bad := range []string{"exa mple.com/x", "!*", "example.com/a b"} {
+		c := Default()
+		c.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Content: []ContentRule{{Direction: "upload", Where: "url", Pattern: "x", Sites: []string{bad}}}}}
+		c.Normalize()
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "site ") {
+			t.Errorf("%q accepted as %q", bad, c.Policies[0].Content[0].Sites)
+		}
+	}
+}

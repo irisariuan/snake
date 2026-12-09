@@ -118,6 +118,9 @@ test('The policy editor edits content rules', async ({ page }) => {
   // The address belongs to the request: choosing it switches to upload.
   await rule.getByLabel('Where').selectOption('url');
   await expect(card.locator('[data-content-rule="0"]').getByLabel('Direction')).toHaveValue('upload');
+  // A rule can be limited to a path on a site.
+  await card.locator('[data-content-rule="0"]').getByLabel('Sites').fill('www.example.com/helloworld, !www.example.com/helloworld/private');
+  await card.locator('[data-content-rule="0"]').getByLabel('Sites').blur();
   await page.getByRole('button', { name: 'Update policy' }).click();
   await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
@@ -125,6 +128,7 @@ test('The policy editor edits content rules', async ({ page }) => {
   await expect(again.getByLabel('Pattern')).toHaveValue('tracking-id');
   await expect(again.getByLabel('Action')).toHaveValue('replace');
   await expect(again.getByLabel('Replacement')).toHaveValue('none');
+  await expect(again.getByLabel('Sites')).toHaveValue('www.example.com/helloworld, !www.example.com/helloworld/private');
 });
 
 // With unsaved changes pending, "Save & apply" while a policy is open in

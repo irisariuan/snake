@@ -277,13 +277,25 @@ takes the connection, and its rules apply top to bottom. Each rule has
   (each as a line `name: value`, name in lower case) or `body`;
 - a pattern: plain text, matched without regard to case, or a regular
   expression (RE2 syntax);
-- optional `sites`, written as in `mitm.domains`;
+- optional `sites`, written as in `mitm.domains`, each optionally with a
+  path: `example.com/shop` is that path and everything below it (not
+  `/shopping`), `example.com/shop*` every path that starts so, `*/api`
+  the path on every site, and `!example.com/shop/private` leaves a part
+  out. Paths are case-sensitive, compared without the query, and are the
+  path the device asked for (also after a replace rule rewrote the
+  address). A pasted address loses its scheme and query;
 - an action: `record` (counted and shown in the live viewer), `block`
   (an address or header match answers 403 without asking the site; a body
   match cuts the message there), `replace` (every match becomes
   `replace`; `$1` stands for a group) or `route` (the site's address
   joins the policy's learned addresses, so later connections take its
   tunnel; a running connection cannot be moved).
+
+The path only exists inside the decrypted request, so it can limit
+content rules but not what is intercepted or how a connection is routed:
+`mitm.domains` and domain rules go by the server name, which is all the
+router sees before it decides. A connection to a site with a rule for
+any path is relayed as HTTP, and the rule is tried on each request.
 
 With rules for a site (or the live viewer open), the proxy relays that
 connection as HTTP/1.1 or HTTP/2 instead of copying bytes. Bodies are

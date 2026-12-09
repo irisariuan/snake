@@ -33,7 +33,11 @@ type ContentRule struct {
 	Name     string `json:"name,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
 	// Sites limits the rule to these names, written as in mitm.domains
-	// ("example.com" with its subdomains, "*", "!name"). Empty: every
+	// ("example.com" with its subdomains, "*", "!name"), each optionally
+	// with a path: "example.com/shop" is that path and everything below
+	// it, "example.com/shop*" every path starting so, "*/api" the path on
+	// every site, "!example.com/shop/private" leaves that part out. Paths
+	// are case-sensitive and compared without the query. Empty: every
 	// intercepted site.
 	Sites     []string `json:"sites,omitempty"`
 	Direction string   `json:"direction"` // ContentUpload or ContentDownload
@@ -56,15 +60,92 @@ func (r ContentRule) Regexp() (*regexp.Regexp, error) {
 	return regexp.Compile("(?i)" + regexp.QuoteMeta(r.Pattern))
 }
 
-// Covers reports whether the rule applies to a site.
-func (r ContentRule) Covers(name string) bool {
+// Covers reports whether the rule can apply to a site: to some request
+// to it, whatever the path. Known before the connection is decrypted.
+func (r ContentRule) Covers(name string) bool { return r.covers(name, nil) }
+
+// CoversPath reports whether the rule applies to a request to a site
+// with this path (as in the request, without the query).
+func (r ContentRule) CoversPath(name, path string) bool { return r.covers(name, &path) }
+
+func (r ContentRule) covers(name string, path *string) bool {
 	if len(r.Sites) == 0 {
 		return true
 	}
-	if !MITMIncludes(r.Sites) { // only exclusions: every site but those
-		return MITMCovers(append([]string{MITMAll}, r.Sites...), name)
+	under := func(d string) bool { return d == MITMAll || name == d || strings.HasSuffix(name, "."+d) }
+	in, any := false, false
+	for _, s := range r.Sites {
+		not, host, pat := SplitContentSite(s)
+		if not {
+			// An exclusion with a path leaves the rest of the site in.
+			if under(host) && (pat == "" || (path != nil && pathUnder(pat, *path))) {
+				return false
+			}
+			continue
+		}
+		any = true
+		if under(host) && (pat == "" || path == nil || pathUnder(pat, *path)) {
+			in = true
+		}
 	}
-	return MITMCovers(r.Sites, name)
+	return in || !any // only exclusions: everything but those
+}
+
+// SplitContentSite splits an entry of ContentRule.Sites: "example.com",
+// "example.com/shop", "!example.com/shop/private", "*/api", "*".
+func SplitContentSite(s string) (not bool, host, path string) {
+	s, not = strings.CutPrefix(s, "!")
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		return not, s[:i], s[i:]
+	}
+	return not, s, ""
+}
+
+// pathUnder: a path pattern covers the path itself and everything below
+// it ("/shop" covers "/shop" and "/shop/cart", not "/shopping"); ending
+// in "*" it covers every path that starts with it ("/shop*").
+func pathUnder(pat, path string) bool {
+	if p, ok := strings.CutSuffix(pat, "*"); ok {
+		return strings.HasPrefix(path, p)
+	}
+	return path == pat || strings.HasPrefix(path, pat+"/")
+}
+
+// normalizeContentSite normalizes one entry of ContentRule.Sites. The
+// name is lower-cased like an entry of mitm.domains; the path keeps its
+// case. A pasted address loses its scheme, query and fragment, and an
+// entry that is only a path ("/api") stands for every site.
+func normalizeContentSite(s string) string {
+	s = strings.TrimSpace(s)
+	s, not := strings.CutPrefix(s, "!")
+	s = strings.TrimSpace(s)
+	if i := strings.Index(s, "://"); i >= 0 && !strings.Contains(s[:i], "/") {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	host, path := s, ""
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		host, path = s[:i], s[i:]
+	}
+	if host == "" && path != "" {
+		host = MITMAll
+	}
+	host = normalizeMITMDomain(host)
+	for len(path) > 1 && strings.HasSuffix(path, "/") {
+		path = path[:len(path)-1]
+	}
+	if path == "/" || path == "/*" {
+		path = ""
+	}
+	if host == "" {
+		return ""
+	}
+	if not {
+		host = "!" + host
+	}
+	return host + path
 }
 
 // HasContent reports whether the policy has content rules that are on.
@@ -91,7 +172,7 @@ func (c *Config) normalizeContent() {
 			}
 			var sites []string
 			for _, s := range r.Sites {
-				if s = normalizeMITMDomain(s); s != "" {
+				if s = normalizeContentSite(s); s != "" {
 					sites = append(sites, s)
 				}
 			}
@@ -149,8 +230,15 @@ func (c *Config) validateContent(add func(string, ...any)) {
 				at("the replacement is longer than 64 KB")
 			}
 			for _, s := range r.Sites {
-				if s != MITMAll && !validDomain(strings.TrimPrefix(s, "!")) {
-					at("site %q is not a domain name", s)
+				not, host, path := SplitContentSite(s)
+				if host != MITMAll && !validDomain(host) {
+					at("site %q is not a domain name (use example.com, example.com/path, */path, or ! in front to leave one out)", s)
+				}
+				if not && host == MITMAll && path == "" {
+					at("site %q leaves out everything", s)
+				}
+				if len(path) > 512 || strings.ContainsAny(path, " \t\r\n\x00") {
+					at("site %q: the path must not contain spaces and is at most 512 characters", s)
 				}
 			}
 		}
