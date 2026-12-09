@@ -1,11 +1,16 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake/internal/engine"
+	"github.com/irisariuan/snake/internal/inspect"
 )
 
 // publicPath reports whether a request needs no token: downloads of the
@@ -66,6 +71,85 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mitm/portal/forget", func(w http.ResponseWriter, r *http.Request) {
 		s.E.Portal().Forget()
 		writeJSON(w, map[string]string{"result": "forgotten"})
+	})
+	// The live viewer: the kept events, then new ones as they happen, as
+	// server-sent events. Traffic of sites without content rules is only
+	// parsed while a viewer is connected.
+	mux.HandleFunc("GET /api/mitm/live", func(w http.ResponseWriter, r *http.Request) {
+		if !engine.Experimental() {
+			writeErr(w, 400, errors.New("this is not an experimental build"))
+			return
+		}
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			writeErr(w, 500, errors.New("streaming is not supported"))
+			return
+		}
+		past, ch, cancel := s.E.Hub().Subscribe()
+		defer cancel()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Accel-Buffering", "no")
+		send := func(ev inspect.Event) bool {
+			b, err := json.Marshal(ev)
+			if err != nil {
+				return true
+			}
+			_, err = fmt.Fprintf(w, "data: %s\n\n", b)
+			return err == nil
+		}
+		for _, ev := range past {
+			if !send(ev) {
+				return
+			}
+		}
+		fl.Flush()
+		tick := time.NewTicker(20 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case ev := <-ch:
+				if !send(ev) {
+					return
+				}
+				// Whatever else is waiting goes out in the same write.
+				for more := true; more; {
+					select {
+					case ev := <-ch:
+						if !send(ev) {
+							return
+						}
+					default:
+						more = false
+					}
+				}
+				fl.Flush()
+			case <-tick.C:
+				if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil {
+					return
+				}
+				fl.Flush()
+			}
+		}
+	})
+	// Whether the viewer is given headers and bodies (kept in memory
+	// only; off drops what was kept).
+	mux.HandleFunc("POST /api/mitm/live/content", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			On bool `json:"on"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&in); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		s.E.Hub().SetContent(in.On)
+		writeJSON(w, s.E.Hub().Stats())
+	})
+	mux.HandleFunc("POST /api/mitm/live/clear", func(w http.ResponseWriter, r *http.Request) {
+		s.E.Hub().Clear()
+		writeJSON(w, map[string]string{"result": "cleared"})
 	})
 	// Try intercepting again for devices that refused the certificate.
 	mux.HandleFunc("POST /api/mitm/bypass/clear", func(w http.ResponseWriter, r *http.Request) {

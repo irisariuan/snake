@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -132,4 +133,57 @@ func TestMITMWildcardAndExclusions(t *testing.T) {
 			t.Errorf("%q accepted (%v): %v", bad, b.MITM.Domains, err)
 		}
 	}
+}
+
+func TestContentRules(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"example.com"}, Content: []ContentRule{
+		{Sites: []string{" Example.COM ", "!cdn.example.com"}, Direction: "Download", Where: "body", Pattern: "Secret", Action: "replace", Replace: "x"},
+		{Direction: "upload", Where: "url", Pattern: `id=(\d+)`, Regex: true}, // action defaults to record
+		{Direction: "upload", Where: "body", Pattern: "x", Action: "route"},
+	}}}
+	c.Normalize()
+	r := c.Policies[0].Content
+	if r[0].Direction != "download" || r[0].Sites[0] != "example.com" || r[1].Action != ContentRecord {
+		t.Fatalf("normalized: %+v", r)
+	}
+	if !r[0].Covers("www.example.com") || r[0].Covers("cdn.example.com") || r[0].Covers("other.org") || !r[1].Covers("anything.test") {
+		t.Error("site filter")
+	}
+	only := ContentRule{Sites: []string{"!bank.example"}}
+	if !only.Covers("a.test") || only.Covers("www.bank.example") {
+		t.Error("a filter of exclusions covers every other site")
+	}
+	if errs := contentErrors(c); len(errs) != 0 {
+		t.Fatalf("valid rules refused: %v", errs)
+	}
+	bad := map[string]ContentRule{
+		"direction":             {Direction: "both", Where: "body", Pattern: "x", Action: "record"},
+		"where":                 {Direction: "upload", Where: "cookie", Pattern: "x", Action: "record"},
+		"address of a download": {Direction: "download", Where: "url", Pattern: "x", Action: "record"},
+		"action":                {Direction: "upload", Where: "body", Pattern: "x", Action: "delete"},
+		"empty pattern":         {Direction: "upload", Where: "body", Pattern: "", Action: "record"},
+		"bad regex":             {Direction: "upload", Where: "body", Pattern: "(", Regex: true, Action: "record"},
+		"matches nothing":       {Direction: "upload", Where: "body", Pattern: "a*", Regex: true, Action: "record"},
+		"site":                  {Sites: []string{"not a name"}, Direction: "upload", Where: "body", Pattern: "x", Action: "record"},
+	}
+	for name, rule := range bad {
+		c2 := Default()
+		c2.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Content: []ContentRule{rule}}}
+		if errs := contentErrors(c2); len(errs) != 1 {
+			t.Errorf("%s: %v", name, errs)
+		}
+	}
+	// route needs somewhere to route to.
+	c3 := Default()
+	c3.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Content: []ContentRule{{Direction: "upload", Where: "body", Pattern: "x", Action: "route"}}}}
+	if errs := contentErrors(c3); len(errs) != 1 {
+		t.Errorf("route without a tunnel: %v", errs)
+	}
+}
+
+func contentErrors(c *Config) []string {
+	var errs []string
+	c.validateContent(func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) })
+	return errs
 }

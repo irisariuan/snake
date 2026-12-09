@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 )
 
@@ -91,6 +92,9 @@ type Proxy struct {
 	echRetried  atomic.Uint64
 	clientFail  atomic.Uint64
 	quicDropped atomic.Uint64
+
+	// Hub shows the relayed messages to the live viewer (nil: no viewer).
+	Hub *inspect.Hub
 
 	// OnTrust, if set, is told about a device that accepted the router's
 	// certificate and sent data over an intercepted connection.
@@ -277,6 +281,10 @@ type Request struct {
 	Name       string     // TLS server name
 	ALPN       []string   // protocols the device offered
 	Up         net.Conn   // connection to the site, nothing sent yet
+	// Content are the content rules of the policy that takes this
+	// device's connections to this site (nil: none).
+	Content *inspect.Set
+	Dst     netip.Addr // the site's address (learned by a "route" rule)
 	// Redial opens another connection to the site the same way (same
 	// tunnel), for a second handshake.
 	Redial func(ctx context.Context) (net.Conn, error)
@@ -394,7 +402,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	m.intercepted.Add(1)
 	start := m.clock()
-	fromDev := relayTLS(dev, site)
+	// With content rules for this device and site, or the live viewer
+	// open, the connection is relayed as HTTP; otherwise as bytes.
+	var fromDev int64
+	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, r.Content, m.Hub) {
+		fromDev = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, r.Content, m.Hub)
+	} else {
+		fromDev = relayTLS(dev, site)
+	}
 	switch {
 	case fromDev > 0:
 		m.mu.Lock()

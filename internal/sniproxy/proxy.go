@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/dnslookup"
+	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/mitm"
@@ -55,6 +56,9 @@ type Policy struct {
 	ID   int
 	Name string
 	Set  *match.Set
+	// Content are the policy's content rules for intercepted connections
+	// (nil: none).
+	Content *inspect.Set
 	// MACs and Nets limit the policy to these clients (both empty: every
 	// client). VPN server clients have no MAC address at the router and
 	// are matched by address.
@@ -128,6 +132,10 @@ type Config struct {
 	// KeepRunning runs the proxy with no policies too: whole networks are
 	// redirected to it for the mitm experiment.
 	KeepRunning bool
+	// Content are the policies with content rules, in policy order, with
+	// their clients (ID, MACs, Nets, ExcludeMACs, ExcludeNets, Content):
+	// every such policy, sniffing or not.
+	Content []Policy
 }
 
 // Interceptor is the mitm experiment (package mitm): it may take over a
@@ -204,6 +212,8 @@ type Proxy struct {
 	lns   []net.Listener
 	neigh neighbors
 	pol   atomic.Pointer[[]Policy]
+	// content: Config.Content.
+	content atomic.Pointer[[]Policy]
 
 	learnMu sync.Mutex
 	learned map[string]time.Time
@@ -249,6 +259,8 @@ func (p *Proxy) Configure(c Config) error {
 	defer p.mu.Unlock()
 	pols := append([]Policy(nil), c.Policies...)
 	p.pol.Store(&pols)
+	content := append([]Policy(nil), c.Content...)
+	p.content.Store(&content)
 	queue := c.QUICQueue
 	if len(pols) == 0 && !c.KeepRunning {
 		queue = 0
@@ -431,7 +443,24 @@ func matchIn(name string, pols []Policy, v6 bool) (Policy, match.Result, bool) {
 
 // applicable lists, in order, the policies that apply to the client.
 func (p *Proxy) applicable(client netip.Addr) []Policy {
-	pols := p.pol.Load()
+	return p.applicableIn(p.pol.Load(), client)
+}
+
+// contentFor returns the content rules for a client's connection to a
+// site, resolved like domain rules: of the policies that apply to the
+// client, in policy order, the first one with a rule for the site.
+func (p *Proxy) contentFor(client netip.Addr, name string) *inspect.Set {
+	for _, pol := range p.applicableIn(p.content.Load(), client) {
+		if pol.Content.Covers(name) {
+			return pol.Content
+		}
+	}
+	return nil
+}
+
+// applicableIn lists, in order, the policies of pols that apply to the
+// client.
+func (p *Proxy) applicableIn(pols *[]Policy, client netip.Addr) []Policy {
 	if pols == nil {
 		return nil
 	}
@@ -761,7 +790,8 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			return dial(ctx, mark, upAddr)
 		}
 		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName,
-			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok)})
+			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok),
+			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
 		if done {
 			return
 		}

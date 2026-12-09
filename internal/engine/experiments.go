@@ -6,10 +6,12 @@ import (
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwnet"
+	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/portal"
+	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -21,12 +23,13 @@ func Experimental() bool { return config.ExperimentalVersion(Version) }
 type ExperimentsInfo struct {
 	// Available: this build runs experiments. A stable build lists the
 	// flags it knows but ignores how they are set.
-	Available bool            `json:"available"`
-	Version   string          `json:"version"`
-	Flags     []config.Flag   `json:"flags"`
-	Networks  []fwnet.Network `json:"networks"`
-	MITM      *mitm.Stats     `json:"mitm,omitempty"`
-	Portal    *PortalInfo     `json:"portal,omitempty"`
+	Available bool              `json:"available"`
+	Version   string            `json:"version"`
+	Flags     []config.Flag     `json:"flags"`
+	Networks  []fwnet.Network   `json:"networks"`
+	MITM      *mitm.Stats       `json:"mitm,omitempty"`
+	Portal    *PortalInfo       `json:"portal,omitempty"`
+	Content   *inspect.Counters `json:"content,omitempty"`
 }
 
 // Networks lists the router's client networks.
@@ -43,6 +46,8 @@ func (e *Engine) Experiments() ExperimentsInfo {
 		st := e.mitm.Stats()
 		in.MITM = &st
 		in.Portal = e.portalInfo()
+		cs := e.Hub().Stats()
+		in.Content = &cs
 	}
 	return in
 }
@@ -191,4 +196,59 @@ func (e *Engine) portalPass(ip netip.Addr, ttl time.Duration) error {
 		secs = 0
 	}
 	return e.ipset().AddTimeout(netfilter.PortalSet(ip.Is6()), ip.String(), secs)
+}
+
+// Hub returns the live viewer's event hub.
+func (e *Engine) Hub() *inspect.Hub { return e.mitm.Hub }
+
+// contentPolicies returns the policies with content rules, in policy
+// order, with the clients they apply to: what the SNI proxy resolves a
+// device's content rules from, the same way as its domain rules. Content
+// rules act on connections the mitm experiment intercepts, so there are
+// none unless it is in use.
+func (e *Engine) contentPolicies(cfg *config.Config, states []netfilter.PolicyState, caps Caps) []sniproxy.Policy {
+	if _, on := mitmScope(cfg); !on {
+		return nil
+	}
+	var out []sniproxy.Policy
+	for _, st := range states {
+		p := st.Policy
+		if !p.Enabled || !p.HasContent() {
+			continue
+		}
+		set := inspect.Compile(p.ID, p.Name, p.Content)
+		if set == nil {
+			continue
+		}
+		sp := sniproxy.Policy{ID: p.ID, Name: p.Name, Content: set}
+		sp.MACs, sp.Nets = splitClients(st.Clients)
+		sp.ExcludeMACs, sp.ExcludeNets = splitClients(st.Excluded)
+		if len(st.Clients) > 0 && len(sp.MACs)+len(sp.Nets) == 0 {
+			continue // no usable device entry: the policy applies to no one here
+		}
+		// "route": the site's address joins the policy's domain sets, as
+		// when one of its domain rules matches a server name.
+		if len(p.Tunnels) > 0 {
+			set4 := netfilter.SetName(p.ID, netfilter.KindDomain, false)
+			set6 := ""
+			if caps.IPv6 && st.IPv6Mode != netfilter.V6Off {
+				set6 = netfilter.SetName(p.ID, netfilter.KindDomain, true)
+			}
+			set.Learn = func(dst netip.Addr) {
+				dst = dst.Unmap()
+				name := set4
+				if dst.Is6() {
+					name = set6
+				}
+				if name == "" {
+					return
+				}
+				if err := e.ipset().AddMany(name, []string{dst.String()}); err != nil {
+					logx.Debugf("content rule: add %s to %s: %v", dst, name, err)
+				}
+			}
+		}
+		out = append(out, sp)
+	}
+	return out
 }

@@ -101,6 +101,7 @@ function fixCfg(c) {
   c.policies.forEach(function (p) {
     ['tunnels', 'domains', 'asns', 'cidrs', 'devices', 'exclude_devices', 'lists'].forEach(function (k) { p[k] = p[k] || []; });
     p.leak = p.leak || {};
+    p.content = p.content || [];
   });
   c.groups.forEach(function (g) { g.macs = g.macs || []; });
   c.experiments = c.experiments || {};
@@ -896,6 +897,7 @@ function viewEditor(b) {
       el('div', { class: 'small muted tw:mb-1.5' }, 'Include nothing to cover every device. Included devices only (no rules) → those whole devices go through the tunnel; with rules → only the matching destinations, only for them. Excluded devices are never handled by this policy: not routed, not blocked by its drop: rules, not under its leak protection.'),
       devBox));
   b.appendChild(rulesCard);
+  b.appendChild(contentRulesCard(p));
 
   b.appendChild(el('div', { class: 'row tw:mt-2.5' },
     btn('Cancel', function () { state.edit = null; render(); }),
@@ -910,6 +912,46 @@ function viewEditor(b) {
       });
     }, 'pri'),
     el('span', { class: 'muted small' }, 'Changes are applied when you press "Save & apply".')));
+}
+// Content rules of a policy (experimental builds): matched against what
+// the mitm experiment intercepts for the policy's devices.
+function contentRulesCard(p) {
+  p.content = p.content || [];
+  var list = el('div', { id: 'content-rules' });
+  function opt(pairs, cur) { return pairs.map(function (o) { return el('option', { value: o[0], selected: cur === o[0] }, o[1]); }); }
+  function draw() {
+    list.textContent = '';
+    if (!p.content.length) list.appendChild(el('div', { class: 'small muted' }, 'No content rules.'));
+    p.content.forEach(function (r, i) {
+      var repl = el('input', { type: 'text', placeholder: 'Replacement ($1 for a group of a regular expression)', value: r.replace || '', 'aria-label': 'Replacement',
+        style: r.action === 'replace' ? '' : 'display:none', onchange: function (e) { r.replace = e.target.value; } });
+      list.appendChild(el('div', { class: 'card tw:my-1.5', 'data-content-rule': String(i) },
+        el('div', { class: 'row' },
+          el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: !r.disabled, onchange: function (e) { r.disabled = !e.target.checked; } }), ' On'),
+          el('input', { type: 'text', placeholder: 'Name (optional)', value: r.name || '', 'aria-label': 'Rule name', onchange: function (e) { r.name = e.target.value; } }),
+          el('select', { 'aria-label': 'Direction', onchange: function (e) { r.direction = e.target.value; if (r.direction === 'download' && r.where === 'url') { r.where = 'body'; draw(); } } },
+            opt([['upload', 'Upload (device to site)'], ['download', 'Download (site to device)']], r.direction)),
+          el('select', { 'aria-label': 'Where', onchange: function (e) { r.where = e.target.value; if (r.where === 'url') { r.direction = 'upload'; draw(); } } },
+            opt([['body', 'Body'], ['headers', 'Headers'], ['url', 'Address (upload only)']], r.where)),
+          el('select', { 'aria-label': 'Action', onchange: function (e) { r.action = e.target.value; repl.style.display = r.action === 'replace' ? '' : 'none'; } },
+            opt([['record', 'Record'], ['block', 'Block'], ['replace', 'Replace'], ['route', 'Route the site via this policy']], r.action)),
+          btn('Remove', function () { p.content.splice(i, 1); draw(); }, 'btn-sm danger')),
+        el('div', { class: 'row' },
+          el('input', { type: 'text', class: 'tw:grow', placeholder: 'Text to find, or a regular expression', value: r.pattern || '', 'aria-label': 'Pattern', onchange: function (e) { r.pattern = e.target.value; } }),
+          el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: !!r.regex, onchange: function (e) { r.regex = e.target.checked; } }), ' Regular expression')),
+        repl,
+        el('input', { type: 'text', placeholder: 'Sites: example.com, !not.example.com (empty = every intercepted site)', value: (r.sites || []).join(', '), 'aria-label': 'Sites',
+          onchange: function (e) { r.sites = lines(e.target.value); } })));
+    });
+  }
+  draw();
+  return el('div', { class: 'card tw:mt-3', id: 'content-card' },
+    el('b', null, 'Content rules (experimental)'),
+    el('div', { class: 'small muted tw:mb-1.5' }, 'For HTTPS the mitm experiment intercepts (Settings → Experiments) from this policy\'s devices. The policies that apply to a device are tried in order, as for domain rules: the first one with a rule for the site takes the connection, and its rules apply top to bottom. ' +
+      'Upload is what the device sends, download what the site answers. Plain text is matched without regard to case; bodies are matched as text only (pages, JSON, scripts, forms), decompressed, up to the first 1 MB. ' +
+      'Block cuts the message at the match (earlier bytes of a download have already arrived). Replace rewrites it, which breaks anything that verifies its content: scripts with integrity hashes, signed downloads, app updates. "Route" adds the site\'s address to this policy\'s learned addresses, so later connections take its tunnel.'),
+    list,
+    el('div', { class: 'row' }, btn('Add content rule', function () { p.content.push({ direction: 'download', where: 'body', pattern: '', action: 'record' }); draw(); }, 'btn-sm')));
 }
 // Data for the React components.
 function deviceOptions() {
@@ -1636,8 +1678,123 @@ function viewExperiments() {
   (x.flags || []).forEach(function (f) { card.appendChild(viewFlag(f, x)); });
   var sc = state.cfg.experiments.mitm || {};
   if (sc.router || (sc.policies || []).length || (sc.networks || []).length || (state.cfg.mitm.domains || []).length || (x.mitm && x.mitm.ca)) card.appendChild(viewMITM(x));
+  if (x.mitm && x.mitm.ca) card.appendChild(viewLive(x));
   card.appendChild(el('div', { class: 'row' }, btn('Refresh', loadExperiments, 'btn-sm')));
   return card;
+}
+
+// ---------- live viewer ----------
+// The viewer keeps its own state and updates its own table: events can
+// arrive many times a second, and the page must not be redrawn for each.
+var live = { on: false, ctl: null, events: [], byID: {}, open: {}, filter: { device: '', site: '', matched: false }, content: false, body: null, note: null };
+function liveStop() {
+  if (live.ctl) { try { live.ctl.abort(); } catch (e) {} }
+  live.ctl = null; live.on = false;
+}
+function liveStart() {
+  if (live.on || typeof AbortController === 'undefined') return;
+  live.on = true; live.ctl = new AbortController();
+  var headers = {};
+  if (CTX.token) headers['Authorization'] = 'Bearer ' + CTX.token;
+  fetch((CTX.apiBase || '') + '/api/mitm/live', { headers: headers, signal: live.ctl.signal }).then(function (r) {
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    var rd = r.body.getReader(), dec = new TextDecoder(), buf = '';
+    function pump() {
+      return rd.read().then(function (x) {
+        if (x.done) throw new Error('the stream ended');
+        buf += dec.decode(x.value, { stream: true });
+        var i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          var chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+          chunk.split('\n').forEach(function (ln) {
+            if (ln.indexOf('data: ') !== 0) return;
+            try { liveAdd(JSON.parse(ln.slice(6))); } catch (e) {}
+          });
+        }
+        liveDraw();
+        return pump();
+      });
+    }
+    return pump();
+  }).catch(function (e) {
+    var was = live.on; live.on = false; live.ctl = null;
+    if (was && live.note) live.note.textContent = 'Stopped: ' + e.message;
+    liveButtons();
+  });
+}
+function liveAdd(ev) {
+  if (live.byID[ev.id]) { var i = live.events.indexOf(live.byID[ev.id]); if (i >= 0) live.events[i] = ev; }
+  else {
+    live.events.push(ev);
+    if (live.events.length > 200) { var old = live.events.shift(); delete live.byID[old.id]; delete live.open[old.id]; }
+  }
+  live.byID[ev.id] = ev;
+}
+function liveShown() {
+  var f = live.filter, dev = f.device.toLowerCase(), site = f.site.toLowerCase();
+  return live.events.filter(function (e) {
+    return (!dev || e.client.toLowerCase().indexOf(dev) >= 0) && (!site || e.host.toLowerCase().indexOf(site) >= 0) && (!f.matched || (e.matches || []).length);
+  });
+}
+function liveDraw() {
+  if (!live.body || !document.body.contains(live.body)) return;
+  live.body.textContent = '';
+  var rows = liveShown().slice().reverse();
+  if (!rows.length) { live.body.appendChild(el('tr', null, el('td', { colspan: '7', class: 'muted small' }, live.on ? 'Waiting for intercepted requests…' : 'Not watching.'))); return; }
+  rows.forEach(function (e) {
+    var m = (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')'; }).join(', ');
+    var tr = el('tr', { 'data-live': String(e.id), class: 'tw:cursor-pointer', onclick: function () { live.open[e.id] = !live.open[e.id]; liveDraw(); } },
+      el('td', { class: 'small' }, new Date(e.time).toLocaleTimeString()),
+      el('td', { class: 'small' }, e.client),
+      el('td', { class: 'small tw:break-all' }, e.host),
+      el('td', { class: 'small tw:break-all' }, e.method + ' ' + e.path),
+      el('td', { class: 'small' }, e.blocked ? 'blocked (' + e.blocked + ')' : e.error ? 'failed' : e.status ? String(e.status) : '…'),
+      el('td', { class: 'small' }, '↑' + (e.sent || 0) + ' ↓' + (e.received || 0)),
+      el('td', { class: 'small tw:break-all' }, m));
+    live.body.appendChild(tr);
+    if (live.open[e.id]) {
+      var parts = [];
+      if (e.error) parts.push('Error: ' + e.error);
+      parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : 'in progress') + (e.edited ? ', rewritten' : ''));
+      if ((e.req_headers || []).length) parts.push('— Request headers —\n' + e.req_headers.join('\n'));
+      if (e.req_body) parts.push('— Request body —\n' + e.req_body);
+      if ((e.resp_headers || []).length) parts.push('— Response headers —\n' + e.resp_headers.join('\n'));
+      if (e.resp_body) parts.push('— Response body (first 64 KB, text only) —\n' + e.resp_body);
+      if (!e.req_headers && !e.resp_headers) parts.push('Headers and bodies are not kept. Tick "Show content" to keep them for new requests.');
+      live.body.appendChild(el('tr', null, el('td', { colspan: '7' }, el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto' }, parts.join('\n\n')))));
+    }
+  });
+}
+function liveButtons() {
+  var b = document.getElementById('live-toggle');
+  if (b) b.textContent = live.on ? 'Stop watching' : 'Watch';
+}
+function viewLive(x) {
+  var c = x.content || {};
+  live.content = !!c.content || live.content;
+  live.body = el('tbody', { id: 'live-rows' });
+  live.note = el('div', { class: 'small muted' });
+  var box = el('div', { class: 'card tw:my-2', id: 'live' }, el('b', null, 'Live viewer'),
+    el('div', { class: 'small muted' }, 'Requests the mitm experiment intercepts, as they happen, with the content rules that matched. While you watch, every intercepted connection is relayed as HTTP (HTTP/1.1 and HTTP/2), also for sites without rules. Nothing is written to disk; the last 200 requests are kept in memory.'),
+    el('div', { class: 'kv tw:my-1.5' },
+      el('span', null, 'Matches since start'), el('span', null, 'recorded ' + (c.recorded || 0) + ', blocked ' + (c.blocked || 0) + ', replaced ' + (c.replaced || 0) + ', routed ' + (c.routed || 0))),
+    el('div', { class: 'row' },
+      el('button', { type: 'button', class: 'btn btn-sm', id: 'live-toggle', onclick: function () { if (live.on) liveStop(); else liveStart(); liveButtons(); liveDraw(); } }, live.on ? 'Stop watching' : 'Watch'),
+      el('input', { type: 'text', placeholder: 'Device', 'aria-label': 'Filter by device', value: live.filter.device, oninput: function (e) { live.filter.device = e.target.value; liveDraw(); } }),
+      el('input', { type: 'text', placeholder: 'Site', 'aria-label': 'Filter by site', value: live.filter.site, oninput: function (e) { live.filter.site = e.target.value; liveDraw(); } }),
+      el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: live.filter.matched, onchange: function (e) { live.filter.matched = e.target.checked; liveDraw(); } }), ' Matches only'),
+      el('label', { class: 'chk' }, el('input', { type: 'checkbox', id: 'live-content', checked: live.content, onchange: function (e) {
+        var on = e.target.checked;
+        if (on && !confirm('Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router\'s memory only (first 64 KB of text bodies, last 200 requests) and are dropped when you untick this.')) { e.target.checked = false; return; }
+        api('POST', '/api/mitm/live/content', { on: on }).then(function () { live.content = on; }).catch(function (err) { toast(err.message); e.target.checked = !on; });
+      } }), ' Show content'),
+      btn('Clear', function () { api('POST', '/api/mitm/live/clear').catch(function () {}); live.events = []; live.byID = {}; live.open = {}; liveDraw(); }, 'btn-sm')),
+    live.note,
+    el('div', { class: 'tw:overflow-x-auto' }, el('table', { class: 'tw:w-full' },
+      el('thead', null, el('tr', null, ['Time', 'Device', 'Site', 'Request', 'Status', 'Bytes', 'Matches'].map(function (h) { return el('th', { class: 'small tw:text-left' }, h); }))),
+      live.body)));
+  liveDraw();
+  return box;
 }
 
 // ---------- learnings ----------
