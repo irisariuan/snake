@@ -90,6 +90,14 @@ type Options struct {
 	// destinations are forwarded, and its HTTPS is not sent to the proxy,
 	// while the daemon is alive.
 	StrictIfaces []string
+	// HelperAddr and HelperPort are the mitm experiment's helper: HTTPS
+	// from HelperIfaces (a subset of SNIIfaces, IPv4) that would go to
+	// the SNI proxy is forwarded there instead (destination NAT, the
+	// device's address is kept) while HelperAliveSet is filled. When it
+	// empties, the SNI proxy on the router has the traffic again.
+	HelperAddr   string
+	HelperPort   int
+	HelperIfaces []string
 	// Raw and Raw6: iptables / ip6tables have the raw table.
 	Raw, Raw6 bool
 	// QUICQueue > 0 is the queue the SNI proxy reads QUIC ClientHellos
@@ -719,6 +727,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// which routes them by TLS server name. Only families with NAT can be
 	// redirected.
 	sniScope := scopes["sni"] != nil || len(guarded["sni"]) > 0
+	helperIfs := append([]string(nil), opt.HelperIfaces...)
+	sort.Strings(helperIfs)
+	helper := !v6 && opt.HelperAddr != "" && opt.HelperPort > 0 && len(helperIfs) > 0
 	sniIfaces := append([]string(nil), opt.SNIIfaces...)
 	sort.Strings(sniIfaces)
 	if opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT) {
@@ -732,6 +743,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// connection goes on to the forward chain, which rejects it.
 		for _, ifc := range strictIfs {
 			nat.add(ChainSNI, "-i", ifc, "-m set ! --match-set", PortalSet(v6), "src -m set --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		}
+		// The helper's own connections to the sites: never back to itself,
+		// and not through the router's proxy either.
+		if helper {
+			nat.add(ChainSNI, "-s", opt.HelperAddr, "-j RETURN")
 		}
 		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
 		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
@@ -761,6 +777,19 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// started again.
 		for _, lan := range lans {
 			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SNIPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+		}
+		// To the helper while it answers; everything above (local
+		// destinations, policies' own traffic, devices that have not
+		// passed on a strict network) applies to it as well.
+		if helper {
+			for _, ifc := range helperIfs {
+				nat.add(ChainSNI, "-i", ifc, "-m set --match-set", HelperAliveSet, "dst -p tcp -j DNAT --to-destination",
+					net.JoinHostPort(opt.HelperAddr, fmt.Sprint(opt.HelperPort)))
+				// Between the network and the helper, whatever the
+				// firmware's rules say about that network reaching the LAN.
+				filter.add(ChainFwd, "-i", ifc, "-d", opt.HelperAddr, "-p tcp --dport", fmt.Sprint(opt.HelperPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+				filter.add(ChainFwd, "-o", ifc, "-s", opt.HelperAddr, "-p tcp --sport", fmt.Sprint(opt.HelperPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+			}
 		}
 		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))

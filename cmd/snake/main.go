@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,8 +25,10 @@ import (
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsmasq"
 	"github.com/irisariuan/snake/internal/engine"
+	"github.com/irisariuan/snake/internal/helper"
 	"github.com/irisariuan/snake/internal/importdvr"
 	"github.com/irisariuan/snake/internal/logx"
+	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/system"
@@ -48,6 +51,11 @@ func usage() {
 Usage: snake <command> [args]
 
   install                 install hooks, web UI page and start the daemon
+  helper --router IP:PORT --token TOKEN [--port 5350]
+                          on another machine (not the router): intercept for
+                          the router's mitm experiment; "helper bench" only
+                          measures this machine. Also reads SNAKE_ROUTER,
+                          SNAKE_TOKEN and SNAKE_PORT.
   uninstall [--purge]     remove everything (--purge also deletes config)
   start | stop | restart  control the daemon (stop --flush also removes rules)
   disable | enable        emergency switch: remove all rules (traffic uses WAN,
@@ -93,6 +101,8 @@ func main() {
 	switch cmd {
 	case "daemon":
 		err = runDaemon()
+	case "helper":
+		err = runHelper(args)
 	case "start":
 		err = start()
 	case "stop":
@@ -1003,4 +1013,48 @@ func uninstall(purge bool) error {
 	}
 	fmt.Println("snake uninstalled")
 	return nil
+}
+
+// runHelper runs the mitm experiment's helper on a machine that is not
+// the router: no rules, no files, only the two ports.
+func runHelper(args []string) error {
+	if len(args) > 0 && args[0] == "bench" {
+		v, err := mitm.Bench(5 * time.Second)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%.0f MB/s intercepted by one core (%s, %d cores)\n", v, runtime.GOARCH, runtime.NumCPU())
+		return nil
+	}
+	a := &helper.Agent{Router: os.Getenv("SNAKE_ROUTER"), Token: os.Getenv("SNAKE_TOKEN"), Version: engine.Version}
+	if p, err := strconv.Atoi(os.Getenv("SNAKE_PORT")); err == nil {
+		a.Port = p
+	}
+	for i := 0; i < len(args); i++ {
+		val := func() string {
+			if i+1 < len(args) {
+				i++
+				return args[i]
+			}
+			return ""
+		}
+		switch args[i] {
+		case "--router":
+			a.Router = val()
+		case "--token":
+			a.Token = val()
+		case "--port":
+			p, err := strconv.Atoi(val())
+			if err != nil {
+				return fmt.Errorf("--port: %w", err)
+			}
+			a.Port = p
+		default:
+			return fmt.Errorf("helper: unknown argument %q", args[i])
+		}
+	}
+	logx.Init("snake-helper", false, os.Getenv("SNAKE_DEBUG") != "")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return a.Run(ctx)
 }

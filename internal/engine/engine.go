@@ -26,6 +26,7 @@ import (
 	"github.com/irisariuan/snake/internal/dnsmasq"
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/health"
+	"github.com/irisariuan/snake/internal/helper"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
@@ -155,6 +156,9 @@ type Engine struct {
 	strictNets   []netip.Prefix
 	strictPassed map[netip.Addr]string
 	neighbors    func() ([]sniproxy.Neighbor, error) // tests replace it
+	helper       helperState
+	helperHealth func(context.Context, helper.Key, string) (helper.Health, error) // tests replace it
+	routerBench  float64                                                          // this router's interception throughput, MB/s (guarded by mu)
 	asnCache     *asn.Cache
 	active       map[int]string
 	cands        map[int][]Candidate
@@ -592,6 +596,10 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 			specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet6, Type: "hash:net", V6: true, Timeout: netfilter.SNIAliveTimeout})
 		}
 	}
+	// The helper's heartbeat: its forwarding rule matches it.
+	if mitmOn && len(sc.Networks) > 0 && cfg.MITM.Helper.On() {
+		specs = append(specs, netfilter.SetSpec{Name: netfilter.HelperAliveSet, Type: "hash:net", Timeout: netfilter.SNIAliveTimeout})
+	}
 	// Join page: the addresses whose plain HTTP is not redirected to it.
 	if mitmOn && len(sc.Networks) > 0 && !cfg.MITM.PortalOff {
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.PortalSet4, Type: "hash:ip", Timeout: netfilter.PortalSetTimeout, MaxElem: 65536})
@@ -745,6 +753,7 @@ func (e *Engine) Apply(reason string) error {
 	sniPort, quicQueue, sniIfaces := e.configureSNI(cfg, states, caps, quicOK, &errs)
 	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
+	helperAddr, helperPort, helperIfaces := e.configureHelper(cfg, sniPort, sniIfaces, states)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -764,7 +773,7 @@ func (e *Engine) Apply(reason string) error {
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
 	if err := nf.Apply(plan); err != nil {
@@ -1258,7 +1267,7 @@ func (e *Engine) stopSNI() {
 		}
 		_, _ = nf.R.Run(b, "-t", "nat", "-F", netfilter.ChainSNI)
 	}
-	for _, set := range []string{netfilter.SNIAliveSet4, netfilter.SNIAliveSet6} {
+	for _, set := range []string{netfilter.SNIAliveSet4, netfilter.SNIAliveSet6, netfilter.HelperAliveSet} {
 		_ = e.ipset().Flush(set)
 	}
 	e.sni.Stop()

@@ -57,8 +57,12 @@ const (
 // whose plain HTTP is no longer redirected to the mitm experiment's join
 // page (devices that trust the authority, or chose "Not now").
 const (
-	PortalSet4 = "SNK_PK4"
-	PortalSet6 = "SNK_PK6"
+	// HelperAliveSet is filled (like the heartbeat sets, IPv4 only) while
+	// the mitm experiment's helper answers the router's checks: the rule
+	// that forwards HTTPS to the helper matches only then.
+	HelperAliveSet = "SNK_HP4"
+	PortalSet4     = "SNK_PK4"
+	PortalSet6     = "SNK_PK6"
 	// PortalSetTimeout is the sets' default entry lifetime (seconds);
 	// entries are added with their own.
 	PortalSetTimeout = 86400

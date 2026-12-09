@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/irisariuan/snake/internal/engine.Version=$(VERSION)
 BUILD   := CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "$(LDFLAGS)"
 
-.PHONY: all arm64 armv7 web web-deps test ui-test integration ui-dev clean
+.PHONY: all arm64 armv7 web web-deps test ui-test integration ui-dev clean helper-images
 
 all: arm64
 
@@ -31,6 +31,24 @@ arm64: web
 # 32-bit ARM userspace (RT-AC68U, RT-AX58U, ...)
 armv7: web
 	GOARCH=arm GOARM=7 $(BUILD) -o dist/snake-armv7 ./cmd/snake
+
+# The interception helper as Docker images (a Raspberry Pi 4 or 5 with a
+# 64-bit system is arm64; a PC is amd64), saved as files for
+# `docker load`: dist/snake-helper-<arch>.tar.gz, tagged
+# snake-helper:$(VERSION). Needs Docker; nothing runs inside the images.
+CA_BUNDLE ?= /etc/ssl/certs/ca-certificates.crt
+HELPER_ARCHES := arm64 amd64
+
+helper-images: $(HELPER_ARCHES:%=dist/snake-helper-%.tar.gz)
+
+dist/snake-helper-%.tar.gz: web Dockerfile.helper
+	rm -rf dist/helper-$*
+	mkdir -p dist/helper-$*
+	GOARCH=$* $(BUILD) -o dist/helper-$*/snake ./cmd/snake
+	cp $(CA_BUNDLE) dist/helper-$*/ca-certificates.crt
+	docker build --platform linux/$* -t snake-helper:$(VERSION) -f Dockerfile.helper dist/helper-$*
+	docker save snake-helper:$(VERSION) | gzip -9 > $@
+	rm -rf dist/helper-$*
 
 test: web
 	@test -z "$$(gofmt -l .)" || { echo "gofmt needed:"; gofmt -l .; exit 1; }

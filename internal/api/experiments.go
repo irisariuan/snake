@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/engine"
+	"github.com/irisariuan/snake/internal/helper"
 	"github.com/irisariuan/snake/internal/inspect"
 )
 
@@ -19,6 +20,9 @@ import (
 // token; the certificate is public by nature (every intercepted
 // connection shows it). The private key is never served by any route.
 func publicPath(r *http.Request) bool {
+	if r.Method == http.MethodPost && (r.URL.Path == helper.PathBundle || r.URL.Path == helper.PathReport) {
+		return true // the helper's requests: sealed with the pairing token instead
+	}
 	return r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/mitm/ca.")
 }
 
@@ -150,6 +154,29 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mitm/live/clear", func(w http.ResponseWriter, r *http.Request) {
 		s.E.Hub().Clear()
 		writeJSON(w, map[string]string{"result": "cleared"})
+	})
+	// The helper (package helper). Its two requests carry no API token:
+	// they are sealed with the pairing token, and so are the answers (the
+	// first holds the authority's private key).
+	mux.HandleFunc("POST "+helper.PathBundle, helper.Serve(s.E.HelperKey, helper.PathBundle, func(h helper.Health, _ *http.Request) (any, error) {
+		return s.E.HelperBundle(h)
+	}))
+	mux.HandleFunc("POST "+helper.PathReport, helper.Serve(s.E.HelperKey, helper.PathReport, func(rep helper.Report, _ *http.Request) (any, error) {
+		s.E.HelperReport(rep)
+		return struct{}{}, nil
+	}))
+	// Measure the helper, the link to it and this router.
+	mux.HandleFunc("POST /api/mitm/helper/test", func(w http.ResponseWriter, r *http.Request) {
+		if !engine.Experimental() {
+			writeErr(w, 400, errors.New("this is not an experimental build"))
+			return
+		}
+		in, err := s.E.HelperTest(r.Context())
+		out := map[string]any{"helper": in}
+		if err != nil {
+			out["error"] = err.Error()
+		}
+		writeJSON(w, out)
 	})
 	// Try intercepting again for devices that refused the certificate.
 	mux.HandleFunc("POST /api/mitm/bypass/clear", func(w http.ResponseWriter, r *http.Request) {

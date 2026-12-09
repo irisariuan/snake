@@ -213,7 +213,19 @@ type Proxy struct {
 	cfg   Config
 	lns   []net.Listener
 	neigh neighbors
-	pol   atomic.Pointer[[]Policy]
+
+	// The three below are for a proxy that is not on the router (the
+	// helper): connections reach it by the router's address translation,
+	// so their original destination is unknown. Set before Configure.
+	//
+	// Resolve returns the address of a server name; with it set, a
+	// connection goes to its server name's address, port 443.
+	Resolve func(ctx context.Context, name string) (netip.Addr, error)
+	// Allow limits whose connections are served (nil: everyone's).
+	Allow func(client netip.Addr) bool
+	// DNSServer replaces the local resolver for ECH lookups ("ip:53").
+	DNSServer string
+	pol       atomic.Pointer[[]Policy]
 	// content: Config.Content.
 	content atomic.Pointer[[]Policy]
 
@@ -670,9 +682,16 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	if od == nil {
 		od = originalDst
 	}
-	dst, err := od(c)
+	var dst netip.AddrPort
+	var err error
+	late := p.Resolve != nil
+	if !late {
+		dst, err = od(c)
+	}
 	local, _ := c.LocalAddr().(*net.TCPAddr)
-	if err != nil || !dst.IsValid() || (local != nil && local.AddrPort().Addr().Unmap() == dst.Addr().Unmap() && int(dst.Port()) == local.Port) {
+	if late {
+		// The destination comes from the server name, below.
+	} else if err != nil || !dst.IsValid() || (local != nil && local.AddrPort().Addr().Unmap() == dst.Addr().Unmap() && int(dst.Port()) == local.Port) {
 		// Not a redirected connection (someone connected to the port
 		// directly): refuse, or it would loop back to itself.
 		p.refused.Add(1)
@@ -713,6 +732,31 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	}
 	_ = c.SetReadDeadline(time.Time{})
 
+	if late {
+		if p.Allow != nil && !p.Allow(client) {
+			p.refused.Add(1)
+			reset(c)
+			return
+		}
+		// Sent here by another router's address translation: the packet's
+		// own destination is gone, the server name tells where it went.
+		var a netip.Addr
+		if hello.ServerName != "" {
+			rctx, rcancel := context.WithTimeout(context.Background(), v4LookupTimeout)
+			a, err = p.Resolve(rctx, hello.ServerName)
+			rcancel()
+		}
+		if hello.ServerName == "" || err != nil || !a.IsValid() {
+			if hello.ServerName != "" {
+				p.fail("%s: %v", hello.ServerName, err)
+			} else {
+				p.noSNI.Add(1)
+			}
+			reset(c)
+			return
+		}
+		dst = netip.AddrPortFrom(a.Unmap(), 443)
+	}
 	d := p.decide(client, dst, hello, "sni proxy")
 	var mark uint32
 	routed := d.routed
@@ -838,7 +882,11 @@ func (p *Proxy) policyIDs(client netip.Addr) []int {
 func (p *Proxy) mitmDNS(pol Policy, routed bool) mitm.DNS {
 	if !routed {
 		nd := &net.Dialer{Timeout: v4LookupTimeout}
-		return mitm.DNS{Dial: nd.DialContext, Server: "127.0.0.1:53"}
+		server := "127.0.0.1:53"
+		if p.DNSServer != "" {
+			server = p.DNSServer
+		}
+		return mitm.DNS{Dial: nd.DialContext, Server: server}
 	}
 	dial, server := p.policyDNS(pol)
 	return mitm.DNS{Dial: dial, Server: server}

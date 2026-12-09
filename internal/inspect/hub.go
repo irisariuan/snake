@@ -130,6 +130,15 @@ func (h *Hub) publish(ev Event) {
 	}
 }
 
+// remoteIDs keeps events of the helper apart from the router's own.
+const remoteIDs = 1 << 52
+
+// Remote shows an event that another machine (the helper) intercepted.
+func (h *Hub) Remote(ev Event) {
+	ev.ID |= remoteIDs
+	h.publish(ev)
+}
+
 // Subscribe returns the kept events and a channel of new ones. cancel
 // must be called.
 func (h *Hub) Subscribe() (past []Event, ch <-chan Event, cancel func()) {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"sort"
 	"strings"
 )
@@ -138,6 +139,34 @@ type MITM struct {
 	// relay's names, so Apple devices turn it off on this router's
 	// networks: Safari's traffic inside the relay cannot be intercepted.
 	KeepPrivateRelay bool `json:"keep_private_relay,omitempty"`
+	// Helper is a second machine on the LAN that intercepts for the
+	// networks of the experiment in the router's place (package helper).
+	Helper MITMHelper `json:"helper,omitzero"`
+}
+
+// MITMHelper is where the helper is and how the router talks to it.
+type MITMHelper struct {
+	// Addr is the helper's IPv4 address on the LAN ("" = no helper).
+	Addr string `json:"addr,omitempty"`
+	// Port takes the forwarded connections; the helper's control port is
+	// the next one. 0 = DefaultHelperPort.
+	Port int `json:"port,omitempty"`
+	// Token is the pairing secret both sides seal their messages with.
+	Token string `json:"token,omitempty"`
+}
+
+// DefaultHelperPort is the helper's default port.
+const DefaultHelperPort = 5350
+
+// On reports whether a helper is configured.
+func (h MITMHelper) On() bool { return h.Addr != "" && h.Token != "" }
+
+// ListenPort returns the effective port.
+func (h MITMHelper) ListenPort() int {
+	if h.Port > 0 {
+		return h.Port
+	}
+	return DefaultHelperPort
 }
 
 // Strict reports whether a network requires the certificate.
@@ -177,6 +206,8 @@ func (c *Config) normalizeExperiments() {
 	}
 	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, normalizeMITMDomain))
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
+	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
+	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)
 	sort.Strings(c.MITM.StrictNetworks)
 	if len(c.MITM.StrictNetworks) == 0 {
 		c.MITM.StrictNetworks = nil
@@ -271,6 +302,17 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 	}
 	if len(c.MITM.StrictNetworks) > 0 && c.MITM.PortalOff {
 		add("mitm.strict_networks needs the join page: a device could never pass with mitm.portal_off")
+	}
+	if h := c.MITM.Helper; h.Addr != "" || h.Token != "" || h.Port != 0 {
+		if a, err := netip.ParseAddr(h.Addr); h.Addr != "" && (err != nil || !a.Is4() || !a.IsPrivate()) {
+			add("mitm.helper.addr: %q is not a private IPv4 address on the LAN", h.Addr)
+		}
+		if h.Addr != "" && len(h.Token) < 32 {
+			add("mitm.helper.token: the pairing token must have at least 32 characters")
+		}
+		if h.Port != 0 && (h.Port < 1024 || h.Port > 65534) {
+			add("mitm.helper.port must be between 1024 and 65534")
+		}
 	}
 	c.validateContent(add)
 	if c.MITM.MaxConns < 0 || c.MITM.MaxConns > 4096 {

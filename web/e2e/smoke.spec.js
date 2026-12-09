@@ -344,12 +344,66 @@ test('A network of the interception experiment can require the certificate', asy
   await expect(strict).not.toBeChecked();
 });
 
+test('Interception has a helper device with its Docker command and a speed test', async ({ page }) => {
+  let state = 'none';
+  await page.route('**/api/experiments', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (state === 'alive') {
+      body.helper = { configured: true, addr: '192.168.50.9', port: 5350, networks: ['br53'], skipped: ['br0'], alive: true, since: new Date().toISOString(), router_api: '192.168.50.1:8444',
+        health: { version: body.version, arch: 'linux/arm64', cpus: 4, ready: true, conns: 12, active: 2, no_name: 1, mitm: { intercepted: 9 } } };
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.route('**/api/mitm/helper/test', async (route) => {
+    await route.fulfill({ json: { helper: { configured: true, addr: '192.168.50.9', port: 5350, networks: ['br53'], alive: true, router_mbps: 40, link_mbps: 120, router_api: '192.168.50.1:8444',
+      health: { version: 'v1', arch: 'linux/arm64', cpus: 4, ready: true, bench_mbps: 90 } } } });
+  });
+  await open(page);
+  await go(page, 'Interception');
+  await section(page, 'helper');
+  const card = page.locator('#snake .subbody');
+  await expect(card.locator('#mitm-helper')).toContainText('not in use');
+  await expect(card.locator('#helper-speed')).toContainText('crosses the air twice');
+  // No command before there is anything to put into it.
+  await expect(card.locator('#helper-run')).toHaveCount(0);
+  await card.locator('#helper-addr').fill('192.168.50.9');
+  await card.locator('#helper-addr').blur();
+  await card.getByRole('button', { name: 'Generate' }).click();
+  const token = await card.locator('#helper-token').inputValue();
+  expect(token).toMatch(/^[0-9a-f]{48}$/);
+  await card.locator('#helper-run summary').click();
+  const cmd = card.locator('#helper-cmd');
+  await expect(cmd).toContainText('docker load -i snake-helper-arm64.tar.gz');
+  await expect(cmd).toContainText('--network host');
+  await expect(cmd).toContainText('SNAKE_TOKEN=' + token);
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  // The key leaves the router now, and the certificate card says so.
+  await section(page, 'networks');
+  await expect(card.locator('#mitm-ca')).toContainText('sent to the helper');
+  // A helper that answers: its state, its numbers, and the measured link.
+  state = 'alive';
+  await section(page, 'helper');
+  await card.locator('#helper-speed').getByRole('button', { name: 'Refresh' }).click();
+  await expect(card.locator('#mitm-helper')).toContainText('intercepting');
+  await expect(card.locator('#helper-state')).toContainText('br53');
+  await expect(card.locator('#helper-state')).toContainText('linux/arm64, 4 cores');
+  await expect(card.locator('#helper-cmd')).toContainText('SNAKE_ROUTER=192.168.50.1:8444');
+  await card.locator('#helper-test').click();
+  await expect(card.locator('#speed-router')).toContainText('320 Mbit/s');
+  await expect(card.locator('#speed-helper')).toContainText('720 Mbit/s');
+  await expect(card.locator('#speed-link')).toHaveText('120 Mbit/s');
+  // 120 Mbit/s of link carries 60: slower than the router's own 320.
+  await expect(card.locator('#speed-verdict')).toContainText('about 60 Mbit/s');
+  await expect(card.locator('#speed-verdict')).toContainText('the helper is the slower choice');
+});
+
 test('Settings and Interception rows stay inside their cards at every width', async ({ page }) => {
   for (const width of [1300, 820, 360]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page);
     for (const [name, key, text] of [['Settings', 'general', 'Health & failover'], ['Settings', 'dns', 'DoH'], ['Settings', 'updates', 'update available'], ['Settings', 'experiments', 'Risk:'],
-      ['Interception', 'overview', 'TLS interception'], ['Interception', 'networks', 'Where interception is on'], ['Interception', 'sites', 'Intercepted sites'], ['Interception', 'live', 'Live viewer']]) {
+      ['Interception', 'overview', 'TLS interception'], ['Interception', 'networks', 'Where interception is on'], ['Interception', 'sites', 'Intercepted sites'], ['Interception', 'helper', 'Helper device'], ['Interception', 'live', 'Live viewer']]) {
       await go(page, name);
       await section(page, key);
       await expect(page.locator('#snake .subbody')).toContainText(text);

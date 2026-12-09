@@ -203,6 +203,15 @@ func (m *Proxy) Regenerate() (*CA, error) {
 	return ca, nil
 }
 
+// SetCA uses an authority that is kept elsewhere (the helper gets the
+// router's). A different authority than before clears the bypass list.
+func (m *Proxy) SetCA(ca *CA) {
+	old := m.ca.Swap(ca)
+	if old != nil && ca != nil && !old.Cert.Equal(ca.Cert) {
+		m.ClearBypass()
+	}
+}
+
 // ClearBypass forgets which devices refused the certificate.
 func (m *Proxy) ClearBypass() {
 	m.mu.Lock()
