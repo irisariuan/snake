@@ -221,3 +221,33 @@ func TestMITMDropsQUIC(t *testing.T) {
 		t.Fatalf("no ECH configuration: %+v", v)
 	}
 }
+
+// With no policy at all the proxy still runs for a redirected network,
+// relays what the experiment does not take, and hands over what it does.
+func TestMITMNetworkWithoutPolicies(t *testing.T) {
+	f := &fakeMITM{want: map[string]bool{"www.example.com": true}, take: true}
+	p, marks := mitmHarness(t, f)
+	if err := p.Configure(Config{Port: 0, KeepRunning: true}); err != nil || !p.Running() {
+		t.Fatalf("proxy stopped without policies: %v", err)
+	}
+	hello := helloWithALPN(t, "www.example.com", "h2")
+	if got := string(sendTo(t, p, hello)); got != "TAKEN" {
+		t.Fatalf("got %q", got)
+	}
+	if m := <-marks; m != 0 {
+		t.Fatalf("mark %#x: nothing routes this connection, it goes via WAN", m)
+	}
+	f.mu.Lock()
+	asked, dns := f.asked[0], f.reqs[0].DNS.Server
+	f.mu.Unlock()
+	if len(asked) != 0 || dns != "127.0.0.1:53" {
+		t.Fatalf("policies %v, resolver %s", asked, dns)
+	}
+	other := helloWithALPN(t, "other.test", "h2")
+	if got := sendTo(t, p, other); string(got) != string(other) {
+		t.Fatal("an unlisted name was not relayed untouched")
+	}
+	if err := p.Configure(Config{Port: 0}); err != nil || p.Running() {
+		t.Fatal("the proxy keeps running with nothing to do")
+	}
+}

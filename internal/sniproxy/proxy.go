@@ -125,6 +125,9 @@ type Config struct {
 	QUICQueue uint16
 	// MarkMask is the fwmark mask policy marks live in (Settings.MarkMask).
 	MarkMask uint32
+	// KeepRunning runs the proxy with no policies too: whole networks are
+	// redirected to it for the mitm experiment.
+	KeepRunning bool
 }
 
 // Interceptor is the mitm experiment (package mitm): it may take over a
@@ -247,7 +250,7 @@ func (p *Proxy) Configure(c Config) error {
 	pols := append([]Policy(nil), c.Policies...)
 	p.pol.Store(&pols)
 	queue := c.QUICQueue
-	if len(pols) == 0 {
+	if len(pols) == 0 && !c.KeepRunning {
 		queue = 0
 	}
 	qerr := p.configureQUICLocked(queue, c.MarkMask)
@@ -255,7 +258,7 @@ func (p *Proxy) Configure(c Config) error {
 }
 
 func (p *Proxy) configureTCPLocked(c Config, pols []Policy) error {
-	if len(pols) == 0 {
+	if len(pols) == 0 && !c.KeepRunning {
 		p.closeLocked()
 		p.cfg = c
 		return nil

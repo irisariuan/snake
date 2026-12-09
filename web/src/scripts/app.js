@@ -1553,7 +1553,7 @@ function viewMITM(x) {
   var box = el('div', { class: 'tw:my-2.5', id: 'mitm-settings' }, el('b', { class: 'small' }, 'TLS interception settings'));
   box.appendChild(el('div', null, el('label', { class: 'f' }, 'Intercepted domains (one per line; each covers its subdomains)'),
     el('textarea', { class: 'tw:min-h-[50px]', id: 'mitm-domains', onchange: function (e) { m.domains = lines(e.target.value); markDirty(); } }, (m.domains || []).join('\n')),
-    el('div', { class: 'small muted' }, 'Only HTTPS that already passes snake\'s SNI proxy can be intercepted: the device must belong to a policy with "Route by TLS server name (SNI)" on. ' +
+    el('div', { class: 'small muted' }, 'For a network ticked above, all of its devices\' HTTPS passes through the router\'s proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. ' +
       'A connection is taken only if the site publishes an Encrypted Client Hello configuration and the device is not already using ECH itself; anything else passes through untouched.')));
   box.appendChild(el('div', null, el('label', { class: 'f' }, 'Intercepted connections at once (0 = 256)'),
     el('input', { type: 'number', value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));

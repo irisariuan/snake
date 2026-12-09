@@ -42,10 +42,12 @@ type Network struct {
 	Enabled bool `json:"enabled"`
 }
 
-// Iface is a live interface with its IPv4 prefixes.
+// Iface is a live interface with its IPv4 prefixes and its IPv6 prefixes
+// that identify a network (link-local ones are the same everywhere).
 type Iface struct {
-	Name     string
-	Prefixes []netip.Prefix
+	Name      string
+	Prefixes  []netip.Prefix
+	Prefixes6 []netip.Prefix
 }
 
 // Live returns the system's interfaces that are up and have an IPv4 address.
@@ -66,8 +68,13 @@ func Live() []Iface {
 		it := Iface{Name: i.Name}
 		for _, a := range addrs {
 			if n, ok := a.(*net.IPNet); ok {
-				if p, err := netip.ParsePrefix(n.String()); err == nil && p.Addr().Is4() {
+				p, err := netip.ParsePrefix(n.String())
+				switch {
+				case err != nil:
+				case p.Addr().Is4():
 					it.Prefixes = append(it.Prefixes, p.Masked())
+				case !p.Addr().IsLinkLocalUnicast() && !p.Addr().IsLoopback():
+					it.Prefixes6 = append(it.Prefixes6, p.Masked())
 				}
 			}
 		}
@@ -200,13 +207,15 @@ func List(nv func(string) string, live []Iface) []Network {
 	return append(out, shared...)
 }
 
-// Prefixes returns the IPv4 prefixes of the named networks' interfaces.
+// Prefixes returns the prefixes (IPv4, then IPv6) of the named networks'
+// interfaces: the addresses their clients have.
 func Prefixes(ifnames []string, live []Iface) []netip.Prefix {
 	var out []netip.Prefix
 	for _, n := range ifnames {
 		for _, i := range live {
 			if i.Name == n {
 				out = append(out, i.Prefixes...)
+				out = append(out, i.Prefixes6...)
 			}
 		}
 	}

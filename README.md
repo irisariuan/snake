@@ -166,8 +166,12 @@ relayed untouched, exactly as without the experiment:
 
 - the experiment is on for the client and the server name is under one of
   `mitm.domains` (each entry covers its subdomains);
-- the connection passes the SNI proxy: the device belongs to a policy with
-  "Route HTTPS by TLS server name" on, and the destination port is 443;
+- the connection passes the SNI proxy and its destination port is 443.
+  For a **network** the experiment is on for, snake sends all of that
+  bridge's HTTPS to the proxy itself (and reads its QUIC), with no policy
+  involved; no other network gets any new rule. With "whole router" or a
+  policy scope, only devices of a policy with "Route HTTPS by TLS server
+  name" on pass the proxy;
 - the device is not using ECH itself already;
 - the site publishes an ECH configuration in its HTTPS DNS record (asked
   through the policy's resolver and tunnel for routed connections,
@@ -188,6 +192,15 @@ relayed untouched, exactly as without the experiment:
   pairs and can clear them;
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
+
+**A dedicated network.** The simplest setup: create a network (guest /
+IoT / VLAN) in the firmware, switch the experiment on for that network
+only, and list the domains. Devices that join it get interception for the
+listed domains; everything else they do is relayed untouched, and devices
+on every other network behave exactly as before. A connection one of your
+policies already routes by address (its destination is in the policy's
+sets) does not pass the proxy and is not intercepted. If the experiment
+cannot work (no authority, flag off), the network is not redirected.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
