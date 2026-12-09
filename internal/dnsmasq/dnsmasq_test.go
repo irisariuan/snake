@@ -182,3 +182,25 @@ func TestEditedDoHLists(t *testing.T) {
 		t.Errorf("empty lists still render sections:\n%s", out)
 	}
 }
+
+// With the mitm experiment in use, iCloud Private Relay's names are
+// refused even when no DoH is blocked, and never twice.
+func TestNoPrivateRelay(t *testing.T) {
+	c := config.Default()
+	if got := Generate(c, true); strings.Contains(got, "mask.icloud.com") {
+		t.Fatalf("relay names refused without a reason:\n%s", got)
+	}
+	got := GenerateWith(c, true, Options{NoPrivateRelay: true})
+	for _, n := range PrivateRelayNames {
+		if strings.Count(got, "local=/"+n+"/\n") != 1 {
+			t.Errorf("%s: want one line in:\n%s", n, got)
+		}
+	}
+	c.Settings.BlockDoH = "always"
+	got = GenerateWith(c, true, Options{NoPrivateRelay: true})
+	for _, n := range PrivateRelayNames {
+		if strings.Count(got, "local=/"+n+"/\n") != 1 {
+			t.Errorf("%s with DoH blocked: want one line in:\n%s", n, got)
+		}
+	}
+}

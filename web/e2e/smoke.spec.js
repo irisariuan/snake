@@ -264,6 +264,7 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(card.locator('#mitm-overview')).toContainText('the whole router');
   await section(page, 'sites');
   await expect(card.locator('#mitm-domains')).toBeVisible();
+  await expect(card.locator('#mitm-relay')).toBeChecked();
   await section(page, 'networks');
   // The scope can be changed here as well.
   await expect(card.locator('#mitm-scope [data-flag=mitm]').getByLabel('Whole router')).toBeChecked();
@@ -287,6 +288,21 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(liveCard.locator('#live-rows')).toContainText('Waiting for intercepted requests');
   await liveCard.locator('#live-toggle').click();
   await expect(liveCard.locator('#live-toggle')).toHaveText('Watch');
+  // A long address stays on one line in its row; opening the row shows it whole.
+  const long = '/watch/' + 'segment/'.repeat(40) + '?q=' + 'x'.repeat(300);
+  await page.evaluate((path) => {
+    window.dispatchEvent(new CustomEvent('snake-live-test', { detail: { id: 1, time: new Date().toISOString(), client: '192.168.1.20', host: 'a-very-long-subdomain-name.of.some.content-delivery.example.com', method: 'GET', path, status: 200, sent: 10, received: 5 * 1024 * 1024, proto: 'h2', done: true, ms: 12 } }));
+  }, long);
+  const row = liveCard.locator('tr[data-live="1"]');
+  await expect(row).toBeVisible();
+  // Sizes pick their own unit.
+  await expect(row).toContainText('↑10 B');
+  await expect(row).toContainText('↓5.0 MB');
+  const lineHeights = await row.evaluate((tr) => [...tr.children].map((td) => td.getBoundingClientRect().height));
+  expect(Math.max(...lineHeights)).toBeLessThan(40);
+  await expect(liveCard.locator('pre')).toHaveCount(0);
+  await row.click();
+  await expect(liveCard.locator('pre')).toContainText('GET https://a-very-long-subdomain-name.of.some.content-delivery.example.com' + long);
   expect((await request.get('/api/mitm/live')).status()).toBe(401);
   expect((await request.post('/api/mitm/live/content', { data: { on: true } })).status()).toBe(401);
   await section(page, 'networks');
