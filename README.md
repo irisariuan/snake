@@ -299,6 +299,15 @@ across two chunks can be missed; WebSocket frames and other protocols
 after an upgrade are not matched; the site sees Go's HTTP/2 behaviour,
 not the browser's.
 
+**iCloud Private Relay.** With the relay on, Safari sends its traffic
+through Apple's relay in one tunnel the router cannot open, so none of it
+is intercepted. While the experiment is in use, the router's DNS
+therefore answers `mask.icloud.com` and `mask-h2.icloud.com` with NXDOMAIN
+(Apple's documented way for a network to switch the relay off); the
+device reports that Private Relay is unavailable on the network. dnsmasq
+serves every network, so this reaches every Apple device behind the
+router. `mitm.keep_private_relay` leaves the relay alone.
+
 **Live viewer.** The Interception tab shows the intercepted requests as
 they happen (device, site, request, status, sizes, matching rules), with
 filters. "Show content" also keeps headers and the first 64 KB of text

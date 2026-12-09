@@ -133,6 +133,11 @@ type MITM struct {
 	// DNS, until it has passed the join page's trust check. "Not now" is
 	// not offered there.
 	StrictNetworks []string `json:"strict_networks,omitempty"`
+	// KeepPrivateRelay leaves iCloud Private Relay alone. By default,
+	// while the experiment is in use, the router's DNS refuses the
+	// relay's names, so Apple devices turn it off on this router's
+	// networks: Safari's traffic inside the relay cannot be intercepted.
+	KeepPrivateRelay bool `json:"keep_private_relay,omitempty"`
 }
 
 // Strict reports whether a network requires the certificate.

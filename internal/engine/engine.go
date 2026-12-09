@@ -811,7 +811,8 @@ func (e *Engine) Apply(reason string) error {
 	e.dnsOn = dnsOn
 	e.mu.Unlock()
 
-	frag := dnsmasq.Generate(cfg, dnsOn, dnsUpstreams(states, e.fwd.Endpoints()))
+	_, mitmUsed := mitmScope(cfg)
+	frag := dnsmasq.GenerateWith(cfg, dnsOn, dnsmasq.Options{NoPrivateRelay: mitmUsed && !cfg.MITM.KeepPrivateRelay}, dnsUpstreams(states, e.fwd.Endpoints()))
 	if !e.DryRun {
 		changed, err := system.WriteIfChanged(e.P.DNSMasq, []byte(frag), 0o644)
 		if err != nil {

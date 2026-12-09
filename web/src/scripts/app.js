@@ -1738,6 +1738,11 @@ function mitmSites(x) {
     el('input', { type: 'checkbox', id: 'mitm-ech-only', checked: !!m.ech_only, onchange: function (e) { m.ech_only = e.target.checked; markDirty(); } }),
     ' Only intercept sites that publish Encrypted Client Hello'));
   box.appendChild(more('Unticked (the default), every listed site is intercepted for devices that accept the certificate: the router hides the site\'s name upstream with ECH where the site offers it, and connects with ordinary TLS where it does not. Ticked, sites without ECH pass through untouched and are not seen by content rules or the live viewer. Either way, a connection in which the device itself already uses ECH cannot be intercepted.'));
+  box.appendChild(el('label', { class: 'chk' },
+    el('input', { type: 'checkbox', id: 'mitm-relay', checked: !m.keep_private_relay, onchange: function (e) { m.keep_private_relay = !e.target.checked; markDirty(); } }),
+    ' Turn iCloud Private Relay off while interception is in use'));
+  box.appendChild(more('With Private Relay on, Safari sends its traffic through Apple\'s relay inside one encrypted tunnel, which the router cannot open: nothing Safari loads is intercepted, matched or shown in the live viewer. ' +
+    'Ticked (the default), the router\'s DNS answers the relay\'s names (mask.icloud.com, mask-h2.icloud.com) with "no such name", which is how Apple lets a network switch the relay off; the device then says Private Relay is unavailable on this network. The router\'s DNS serves every network, so this reaches every Apple device behind the router, not only those being intercepted.'));
   return box;
 }
 // Networks and certificate: where it is on, the join page, the authority.
@@ -1888,6 +1893,8 @@ function liveAdd(ev) {
   }
   live.byID[ev.id] = ev;
 }
+// Tests feed the viewer an event without a stream.
+window.addEventListener('snake-live-test', function (e) { liveAdd(e.detail); liveDraw(); });
 function liveShown() {
   var f = live.filter, dev = f.device.toLowerCase(), site = f.site.toLowerCase();
   return live.events.filter(function (e) {
@@ -1904,14 +1911,15 @@ function liveDraw() {
     var tr = el('tr', { 'data-live': String(e.id), class: 'tw:cursor-pointer', onclick: function () { live.open[e.id] = !live.open[e.id]; liveDraw(); } },
       el('td', { class: 'small' }, new Date(e.time).toLocaleTimeString()),
       el('td', { class: 'small' }, e.client),
-      el('td', { class: 'small tw:break-all' }, e.host),
-      el('td', { class: 'small tw:break-all' }, e.method + ' ' + e.path),
+      el('td', { class: 'small live-cut', title: e.host }, e.host),
+      el('td', { class: 'small live-cut', title: e.method + ' https://' + e.host + e.path }, e.method + ' ' + e.path),
       el('td', { class: 'small' }, e.blocked ? 'blocked (' + e.blocked + ')' : e.error ? 'failed' : e.status ? String(e.status) : '…'),
-      el('td', { class: 'small' }, '↑' + (e.sent || 0) + ' ↓' + (e.received || 0)),
-      el('td', { class: 'small tw:break-all' }, m));
+      el('td', { class: 'small', title: 'sent ' + (e.sent || 0) + ' bytes, received ' + (e.received || 0) + ' bytes' }, '↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0)),
+      el('td', { class: 'small live-cut', title: m }, m));
     live.body.appendChild(tr);
     if (live.open[e.id]) {
-      var parts = [];
+      var parts = [e.method + ' https://' + e.host + e.path];
+      if (m) parts.push('Matches: ' + m);
       if (e.error) parts.push('Error: ' + e.error);
       parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : 'in progress') + (e.edited ? ', rewritten' : ''));
       if ((e.req_headers || []).length) parts.push('— Request headers —\n' + e.req_headers.join('\n'));
@@ -1948,8 +1956,9 @@ function viewLive(x) {
       } }), ' Show content'),
       btn('Clear', function () { api('POST', '/api/mitm/live/clear').catch(function () {}); live.events = []; live.byID = {}; live.open = {}; liveDraw(); }, 'btn-sm')),
     live.note,
-    el('div', { class: 'tw:overflow-x-auto' }, el('table', { class: 'tw:w-full' },
-      el('thead', null, el('tr', null, ['Time', 'Device', 'Site', 'Request', 'Status', 'Bytes', 'Matches'].map(function (h) { return el('th', { class: 'small tw:text-left' }, h); }))),
+    el('div', { class: 'tw:overflow-x-auto' }, el('table', { class: 'tw:w-full live-table' },
+      el('colgroup', null, ['78px', '118px', '22%', '', '84px', '136px', '18%'].map(function (w) { return el('col', w ? { style: 'width:' + w } : null); })),
+      el('thead', null, el('tr', null, ['Time', 'Device', 'Site', 'Request', 'Status', 'Size', 'Matches'].map(function (h) { return el('th', { class: 'small tw:text-left' }, h); }))),
       live.body)));
   liveDraw();
   return box;
