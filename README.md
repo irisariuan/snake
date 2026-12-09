@@ -517,6 +517,14 @@ For VPN server clients:
   to the SNI proxy) is accepted by snake's own `SNAKE_IN` chain in
   `filter INPUT`, as redirected connections only: the router's ports stay
   closed to those clients otherwise.
+* A VPN provider can hand a tunnel the same private range the router's
+  VPN server uses (10.8.0.0/24 is the customary OpenVPN default on both
+  sides). The router then has two routes for that range and sends the
+  replies for the VPN server's clients into the tunnel: those clients get
+  no Internet at all, while LAN devices and the other VPN server keep
+  working. snake cannot renumber either side; it shows a warning on the
+  Status page and in `snake status` naming the two interfaces. Change the
+  VPN server's subnet (*VPN → VPN Server*), for example to 10.9.0.0.
 
 ### Encrypted DNS through the tunnel
 

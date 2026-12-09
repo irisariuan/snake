@@ -571,6 +571,9 @@ func status() error {
 	if st.LastError != "" {
 		fmt.Println("LAST ERROR:", st.LastError)
 	}
+	for _, w := range st.Warnings {
+		fmt.Println("WARNING:", w)
+	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "\nTUNNEL\tIFACE\tHEALTHY\tEXIT\tCOUNTRY\tRTT\tAVG\tLOSS\tMBIT/S\tIPV6\tREASON")
 	var names []string

@@ -1437,6 +1437,15 @@ func (e *Engine) Warnings() []string {
 	if caps.AdaptiveQoS && cfg.Settings.ConnMarkMask&config.AdaptiveQoSMask != 0 {
 		w = append(w, "connection policy marks overlap Adaptive QoS; use the default connection mark mask")
 	}
+	if ts := usedTunnels(cfg); len(ts) > 0 && !e.DryRun {
+		var ifaces []string
+		for _, t := range ts {
+			ifaces = append(ifaces, config.TunnelInterface(t))
+		}
+		if routes, err := e.R.Run("ip", "-4", "route", "show"); err == nil {
+			w = append(w, routeClashes(routes, ifaces, cfg.Settings.ClientInterfaces())...)
+		}
+	}
 	return w
 }
 
