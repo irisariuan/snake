@@ -1,9 +1,15 @@
 package engine
 
 import (
+	"net/netip"
+	"time"
+
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwnet"
+	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
+	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/portal"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -20,6 +26,7 @@ type ExperimentsInfo struct {
 	Flags     []config.Flag   `json:"flags"`
 	Networks  []fwnet.Network `json:"networks"`
 	MITM      *mitm.Stats     `json:"mitm,omitempty"`
+	Portal    *PortalInfo     `json:"portal,omitempty"`
 }
 
 // Networks lists the router's client networks.
@@ -35,6 +42,7 @@ func (e *Engine) Experiments() ExperimentsInfo {
 		e.mitm.LoadExisting()
 		st := e.mitm.Stats()
 		in.MITM = &st
+		in.Portal = e.portalInfo()
 	}
 	return in
 }
@@ -46,7 +54,7 @@ func (e *Engine) MITM() *mitm.Proxy { return e.mitm }
 // somewhere, with domains to intercept.
 func mitmScope(cfg *config.Config) (config.FlagScope, bool) {
 	sc := cfg.Experiment(config.FlagMITM, Experimental())
-	return sc, sc.Any() && len(cfg.MITM.Domains) > 0
+	return sc, sc.Any() && config.MITMIncludes(cfg.MITM.Domains)
 }
 
 // mitmIfaces are the networks whose HTTPS must reach the SNI proxy for
@@ -98,4 +106,89 @@ func (e *Engine) liveIfaces() []fwnet.Iface {
 		return e.ifaces()
 	}
 	return fwnet.Live()
+}
+
+// PortalInfo is the join page's state for the UI.
+type PortalInfo struct {
+	portal.Stats
+	// URLs are the page's addresses, one per network it is shown on.
+	URLs []PortalURL `json:"urls,omitempty"`
+}
+
+// PortalURL is the join page's address on one network.
+type PortalURL struct {
+	Network string `json:"network"`
+	URL     string `json:"url"`
+}
+
+// Portal returns the mitm experiment's join page.
+func (e *Engine) Portal() *portal.Server { return e.portal }
+
+func (e *Engine) portalInfo() *PortalInfo {
+	in := &PortalInfo{Stats: e.portal.Stats()}
+	cfg := e.Config()
+	port := cfg.Settings.PortalPort()
+	live := e.liveIfaces()
+	for _, n := range mitmIfaces(cfg, live) {
+		for _, i := range live {
+			if i.Name != n || len(i.Addrs) == 0 {
+				continue
+			}
+			in.URLs = append(in.URLs, PortalURL{Network: n, URL: "http://" + netip.AddrPortFrom(i.Addrs[0], uint16(port)).String() + "/"})
+		}
+	}
+	return in
+}
+
+// configurePortal starts or stops the join page and returns what the
+// firewall needs: the page's port and the networks whose plain HTTP goes
+// there. It is shown on the networks the mitm experiment redirects to the
+// proxy (sniIfaces: empty unless the experiment can intercept), unless
+// it is turned off.
+func (e *Engine) configurePortal(cfg *config.Config, sniPort int, sniIfaces []string) (int, []string) {
+	port := cfg.Settings.PortalPort()
+	want := sniPort > 0 && len(sniIfaces) > 0 && !cfg.MITM.PortalOff
+	if e.DryRun {
+		if !want {
+			return 0, nil
+		}
+		return port, sniIfaces // show the rules in plans
+	}
+	if !e.isDaemon() {
+		return 0, nil
+	}
+	if !want {
+		e.portal.Stop()
+		return 0, nil
+	}
+	e.portalOnce.Do(func() {
+		e.portal.Pass = e.portalPass
+		e.portal.Reset = func() error {
+			ips := e.ipset()
+			_ = ips.Flush(netfilter.PortalSet6)
+			return ips.Flush(netfilter.PortalSet4)
+		}
+		// A device seen using an intercepted connection trusts the
+		// authority: no window for it.
+		e.mitm.OnTrust = func(ip netip.Addr) {
+			if e.portal.Running() {
+				e.portal.Trusted(ip)
+			}
+		}
+	})
+	if err := e.portal.Start(port); err != nil {
+		// Without the page nothing may be redirected to it.
+		logx.Warnf("join page: %v (devices are not shown it)", err)
+		return 0, nil
+	}
+	return port, sniIfaces
+}
+
+// portalPass lets a client address past the join page's redirect.
+func (e *Engine) portalPass(ip netip.Addr, ttl time.Duration) error {
+	secs := int((ttl + time.Second - 1) / time.Second)
+	if secs < 0 {
+		secs = 0
+	}
+	return e.ipset().AddTimeout(netfilter.PortalSet(ip.Is6()), ip.String(), secs)
 }

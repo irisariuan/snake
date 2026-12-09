@@ -79,6 +79,12 @@ type Options struct {
 	// policy sniffs for it: the networks the mitm experiment is on for.
 	// No other interface's traffic is touched by them.
 	SNIIfaces []string
+	// PortalPort is the mitm experiment's join page (HTTP; its trust
+	// check is on the next port). Plain HTTP (TCP 80) from PortalIfaces
+	// whose source is not in the join page set is redirected there while
+	// the daemon is alive. 0: no join page.
+	PortalPort   int
+	PortalIfaces []string
 	// Raw and Raw6: iptables / ip6tables have the raw table.
 	Raw, Raw6 bool
 	// QUICQueue > 0 is the queue the SNI proxy reads QUIC ClientHellos
@@ -721,6 +727,23 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				filter.add(ChainFwd, "-i", ifc, "-p udp --dport 443 -m connmark --mark 0/"+cmask, "-j REJECT --reject-with", reject)
 			}
 		}
+	}
+	// Join page: plain HTTP of devices that have not passed it. Local
+	// destinations (printers, the router's own pages) are left alone, and
+	// so is everything when the daemon is gone (the heartbeat sets).
+	if opt.PortalPort > 0 && len(opt.PortalIfaces) > 0 && (!v6 || opt.IPv6NAT) {
+		pifs := append([]string(nil), opt.PortalIfaces...)
+		sort.Strings(pifs)
+		nat.chain(ChainPortal)
+		for _, ifc := range pifs {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 80 -j", ChainPortal)
+			filter.add(ChainIn, "-i", ifc, "-p tcp -m multiport --dports",
+				fmt.Sprintf("%d,%d", opt.PortalPort, opt.PortalPort+1), "-j ACCEPT")
+		}
+		nat.add(ChainPortal, "-d", strings.Join(private, ","), "-j RETURN")
+		nat.add(ChainPortal, "-m set --match-set", PortalSet(v6), "src -j RETURN")
+		nat.add(ChainPortal, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		nat.add(ChainPortal, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.PortalPort))
 	}
 	// QUIC: the first packets of new UDP 443 flows go to the SNI proxy,
 	// which reads the server name from the Initial packets and releases

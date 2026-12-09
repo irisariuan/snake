@@ -302,6 +302,10 @@ const CurrentVersion = 5
 const DefaultLANInterfaces = "br+ wgs+ tun2+"
 
 // ClientInterfaces returns the iptables -i patterns of client traffic.
+// PortalPort is the port of the mitm experiment's join page (its trust
+// check is on the next one): the two after the web interface's.
+func (s Settings) PortalPort() int { return s.APIPort + 2 }
+
 func (s Settings) ClientInterfaces() []string {
 	f := strings.FieldsFunc(s.LANInterfaces, func(r rune) bool { return r == ' ' || r == ',' || r == '\t' })
 	if len(f) == 0 {
@@ -1041,6 +1045,8 @@ func (c *Config) Validate() error {
 		add("sni_proxy_port must be between 1024 and 65535")
 	case p == s.APIPort:
 		add("sni_proxy_port must differ from api_port")
+	case p > s.APIPort && p <= s.APIPort+3:
+		add("sni_proxy_port %d is one of the web interface's ports (%d-%d)", p, s.APIPort, s.APIPort+3)
 	case p > s.DNSForwardPort && p <= s.DNSForwardPort+s.MaxPolicyID():
 		add("sni_proxy_port %d is inside the DoT/DoH forwarder range %d-%d", p, s.DNSForwardPort+1, s.DNSForwardPort+s.MaxPolicyID())
 	}

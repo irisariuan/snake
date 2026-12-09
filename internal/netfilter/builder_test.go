@@ -693,3 +693,32 @@ func TestSNIIfaces(t *testing.T) {
 		t.Error("proxy rules without anything to redirect")
 	}
 }
+
+func TestPortalRules(t *testing.T) {
+	c, st := states(t)
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, SNIIfaces: []string{"br52"}, PortalPort: 8446, PortalIfaces: []string{"br52"}})
+	mustContain(t, plan.Restore["4/nat"],
+		"-A SNAKE_DNS -i br52 -p tcp --dport 80 -j SNAKE_PORTAL",
+		"-A SNAKE_PORTAL -m set --match-set SNK_PK4 src -j RETURN",
+		"-A SNAKE_PORTAL -m set ! --match-set SNK_UP4 dst -j RETURN",
+		"-A SNAKE_PORTAL -p tcp -j REDIRECT --to-ports 8446",
+	)
+	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_PORTAL -m set --match-set SNK_PK6 src -j RETURN")
+	mustContain(t, plan.Restore["4/filter"], "-A SNAKE_IN -i br52 -p tcp -m multiport --dports 8446,8447 -j ACCEPT")
+	// The passed-devices rule and the local-destination rule come before
+	// the redirect.
+	n4 := plan.Restore["4/nat"]
+	if strings.Index(n4, "SNK_PK4 src -j RETURN") > strings.Index(n4, "--to-ports 8446") ||
+		strings.Index(n4, "-A SNAKE_PORTAL -d ") > strings.Index(n4, "--to-ports 8446") || !strings.Contains(n4, "-A SNAKE_PORTAL -d ") {
+		t.Errorf("redirect is not last:\n%s", n4)
+	}
+	for _, line := range strings.Split(n4, "\n") {
+		if strings.Contains(line, "-j SNAKE_PORTAL") && !strings.Contains(line, "-i br52 ") {
+			t.Errorf("another interface is sent to the join page: %s", line)
+		}
+	}
+	off := Build(c.Settings, st, Options{SNIPort: 5340, SNIIfaces: []string{"br52"}})
+	if strings.Contains(off.Restore["4/nat"], "SNAKE_PORTAL") {
+		t.Error("join page rules without a join page")
+	}
+}

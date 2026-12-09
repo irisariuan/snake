@@ -62,6 +62,11 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, ca.Info())
 	})
+	// The join page forgets its devices: all of them get the window again.
+	mux.HandleFunc("POST /api/mitm/portal/forget", func(w http.ResponseWriter, r *http.Request) {
+		s.E.Portal().Forget()
+		writeJSON(w, map[string]string{"result": "forgotten"})
+	})
 	// Try intercepting again for devices that refused the certificate.
 	mux.HandleFunc("POST /api/mitm/bypass/clear", func(w http.ResponseWriter, r *http.Request) {
 		s.E.MITM().ClearBypass()

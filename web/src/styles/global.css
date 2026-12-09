@@ -58,7 +58,12 @@
 #snake .row { @apply tw:flex tw:flex-wrap tw:gap-2 tw:items-center; }
 #snake .row > * { @apply tw:m-0; }
 #snake .scroll { @apply tw:overflow-x-auto; }
-#snake .kv { @apply tw:grid tw:gap-x-2.5 tw:gap-y-0.5; grid-template-columns: max-content 1fr; font-size: 12px; }
+/* The label column takes what it needs up to 45% and wraps beyond; the
+   value column may shrink to the card (minmax(0, ...)), and what is in it
+   wraps instead of pushing out of a narrow card. */
+#snake .kv { @apply tw:grid tw:gap-x-2.5 tw:gap-y-0.5; grid-template-columns: fit-content(45%) minmax(0, 1fr); font-size: 12px; }
+#snake .kv > span { min-width: 0; overflow-wrap: anywhere; }
+#snake .kv .badge { white-space: normal; max-width: 100%; }
 #snake .kv span:nth-child(odd) { @apply tw:text-muted; }
 #snake ol.route { @apply tw:pl-5 tw:my-1; font-size: 12px; }
 #snake ol.route li { @apply tw:my-0.5; }

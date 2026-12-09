@@ -167,7 +167,13 @@ A connection is intercepted only when all of this holds; otherwise it is
 relayed untouched, exactly as without the experiment:
 
 - the experiment is on for the client and the server name is under one of
-  `mitm.domains` (each entry covers its subdomains);
+  `mitm.domains`. Each entry covers the name and its subdomains. `*`
+  alone covers every site. An entry starting with `!` (`!mybank.example`)
+  is never intercepted, with its subdomains, and wins over every other
+  entry. With `*`, every app that pins certificates and every device
+  without the authority fails one connection per site before it is passed
+  through, and everything intercepted is readable on the router: exclude
+  banking and other sensitive sites;
 - the connection passes the SNI proxy and its destination port is 443.
   For a **network** the experiment is on for, snake sends all of that
   bridge's HTTPS to the proxy itself (and reads its QUIC), with no policy
@@ -203,6 +209,31 @@ on every other network behave exactly as before. A connection one of your
 policies already routes by address (its destination is in the policy's
 sets) does not pass the proxy and is not intercepted. If the experiment
 cannot work (no authority, flag off), the network is not redirected.
+
+**The join page.** On such a network, a device that does not trust the
+authority yet gets its system's "sign in to network" window when it
+joins, with the certificate and the steps for that system. Systems open
+that window when a plain-HTTP test address does not give the expected
+answer (Android `connectivitycheck.gstatic.com/generate_204`, Windows
+`www.msftconnecttest.com/connecttest.txt`, Apple
+`captive.apple.com/hotspot-detect.html`, NetworkManager, Firefox and the
+older addresses), so snake redirects TCP port 80 of such a device to a
+page it serves on the network's own gateway address (port `api_port` + 2;
+the firmware does not let a separate network reach the router's main
+address unless "access host services" is on for it). HTTPS is never
+redirected: the internet works before and without the certificate.
+
+The window stops for a device once its browser completed an HTTPS request
+to the router with a certificate of the authority (the page tries by
+itself; `api_port` + 3), or the proxy saw it use an intercepted
+connection; "Not now" silences it for 24 hours. Devices are remembered by
+MAC address in `/jffs/addons/snake/portal.json`; Settings can forget them.
+Limits: no system lets a page install an authority by itself, so the
+window only hands over the file and the steps; the iPhone's sign-in
+window may not offer the profile download, so the page shows its address
+to open in Safari; a system that tests over IPv6 on a router without IPv6
+NAT is not shown the window; TVs show none. `mitm.portal_off` turns the
+page off.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks

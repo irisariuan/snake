@@ -53,6 +53,25 @@ const (
 	SNIAliveTimeout = 15
 )
 
+// Join page sets (global, hash:ip with timeouts): the client addresses
+// whose plain HTTP is no longer redirected to the mitm experiment's join
+// page (devices that trust the authority, or chose "Not now").
+const (
+	PortalSet4 = "SNK_PK4"
+	PortalSet6 = "SNK_PK6"
+	// PortalSetTimeout is the sets' default entry lifetime (seconds);
+	// entries are added with their own.
+	PortalSetTimeout = 86400
+)
+
+// PortalSet returns the join page set of a family.
+func PortalSet(v6 bool) string {
+	if v6 {
+		return PortalSet6
+	}
+	return PortalSet4
+}
+
 // SNIAliveSet returns the SNI proxy heartbeat set of a family.
 func SNIAliveSet(v6 bool) string {
 	if v6 {
@@ -95,7 +114,8 @@ const (
 	ChainRTC    = "SNAKE_RTC"
 	ChainMSS    = "SNAKE_MSS"
 	ChainDNS    = "SNAKE_DNS"
-	ChainSNI    = "SNAKE_SNI" // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
+	ChainSNI    = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
+	ChainPortal = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page
 	ChainNAT    = "SNAKE_NAT"
 	ChainFwd    = "SNAKE_FWD"
 	ChainIn     = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself

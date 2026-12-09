@@ -151,6 +151,14 @@ func (x IPSet) AddMany(name string, entries []string) error {
 	return err
 }
 
+// AddTimeout adds one entry with its own lifetime to a set created with
+// timeouts, or changes the lifetime of one already there. 0 seconds: the
+// entry does not expire.
+func (x IPSet) AddTimeout(name, entry string, seconds int) error {
+	_, err := x.R.Run("ipset", "-exist", "add", name, entry, "timeout", strconv.Itoa(seconds))
+	return err
+}
+
 // Refresh adds networks to a set with a timeout, or starts the timeout of
 // those already in it again. It runs every few seconds (the SNI proxy's
 // heartbeat), so it goes over netlink when it can: no process is started.

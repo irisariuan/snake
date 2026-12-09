@@ -122,7 +122,15 @@ func TestUIHarness(t *testing.T) {
 	bin := filepath.Join(dir, "snake")
 	_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake v1.0.0\n"), 0o755)
 	_ = os.WriteFile(bin+".prev", []byte("#!/bin/sh\necho snake v0.9.0\n"), 0o755)
-	u := &update.Updater{Bin: bin, Current: "v1.0.0", APIBase: "http://" + ghl.Addr().String()}
+	// SNAKE_UI_VERSION shows the page as another version runs it, e.g.
+	// v1.1.1-exp.1 for the experimental channel.
+	cur := "v1.0.0"
+	if v := os.Getenv("SNAKE_UI_VERSION"); v != "" {
+		cur = v
+		engine.Version = v
+		_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake "+v+"\n"), 0o755)
+	}
+	u := &update.Updater{Bin: bin, Current: cur, APIBase: "http://" + ghl.Addr().String()}
 	s := &Server{E: e, Token: "testtoken", U: u}
 	t.Log("listening on 127.0.0.1:18444")
 	_ = http.ListenAndServe("127.0.0.1:18444", s.routes(true))

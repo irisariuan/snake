@@ -40,6 +40,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
 )
 
@@ -57,7 +58,7 @@ const (
 // Config is the proxy's desired state.
 type Config struct {
 	Enabled  bool
-	Domains  []string       // each covers the name and its subdomains
+	Domains  []string       // config.MITM.Domains: names, "*" and "!name" exclusions
 	MaxConns int            // intercepted connections at once
 	Router   bool           // on for every client the SNI proxy sees
 	Policies map[int]bool   // on for these policies' clients
@@ -90,6 +91,10 @@ type Proxy struct {
 	echRetried  atomic.Uint64
 	clientFail  atomic.Uint64
 	quicDropped atomic.Uint64
+
+	// OnTrust, if set, is told about a device that accepted the router's
+	// certificate and sent data over an intercepted connection.
+	OnTrust func(client netip.Addr)
 
 	now func() time.Time
 }
@@ -202,15 +207,6 @@ func (m *Proxy) fail(f string, a ...any) {
 	logx.Debugf("mitm: %s", msg)
 }
 
-func covers(domains []string, name string) bool {
-	for _, d := range domains {
-		if name == d || strings.HasSuffix(name, "."+d) {
-			return true
-		}
-	}
-	return false
-}
-
 func bypassKey(client netip.Addr, name string) string { return client.String() + " " + name }
 
 // Wants reports whether a connection from client (a client of the given
@@ -220,7 +216,7 @@ func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
 		return false
 	}
 	c := m.cfg.Load()
-	if c == nil || !c.Enabled || !covers(c.Domains, name) {
+	if c == nil || !c.Enabled || !config.MITMCovers(c.Domains, name) {
 		return false
 	}
 	on := c.Router
@@ -404,6 +400,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		m.mu.Lock()
 		delete(m.strikes, key)
 		m.mu.Unlock()
+		if m.OnTrust != nil {
+			m.OnTrust(r.ClientAddr)
+		}
 	case m.clock().Sub(start) < silentWithin:
 		m.mu.Lock()
 		if m.strikes == nil {
