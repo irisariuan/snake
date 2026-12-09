@@ -64,10 +64,14 @@ type Config struct {
 	// Plain also intercepts sites that offer no ECH: the router's
 	// connection to them is ordinary TLS, with the server name visible
 	// as it was from the device.
-	Plain    bool
-	Router   bool           // on for every client the SNI proxy sees
-	Policies map[int]bool   // on for these policies' clients
-	Nets     []netip.Prefix // on for clients with an address in these networks
+	Plain bool
+	// BlockRefused drops, for as long as it would otherwise be passed
+	// through, the connections of a device to a site whose certificate
+	// from the router it refused.
+	BlockRefused bool
+	Router       bool           // on for every client the SNI proxy sees
+	Policies     map[int]bool   // on for these policies' clients
+	Nets         []netip.Prefix // on for clients with an address in these networks
 }
 
 // Proxy intercepts connections handed over by the SNI proxy.
@@ -95,6 +99,7 @@ type Proxy struct {
 	passUp           atomic.Uint64
 	passBusy         atomic.Uint64
 	passBypass       atomic.Uint64
+	blocked          atomic.Uint64
 	echRetried       atomic.Uint64
 	clientFail       atomic.Uint64
 	quicDropped      atomic.Uint64
@@ -124,22 +129,24 @@ type Bypass struct {
 
 // Stats are the proxy's counters and state.
 type Stats struct {
-	Enabled     bool     `json:"enabled"`
-	CA          *Info    `json:"ca,omitempty"`
-	CAError     string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
-	Active      int64    `json:"active"`
-	Intercepted uint64   `json:"intercepted"`  // connections terminated and re-originated with ECH
-	Plain       uint64   `json:"plain"`        // of intercepted: sent on as ordinary TLS (the site offers no ECH)
-	NoECH       uint64   `json:"no_ech"`       // passed through: the site publishes no ECH configuration
-	UpstreamErr uint64   `json:"upstream_err"` // passed through: the router's handshake with the site failed or ECH was rejected
-	Busy        uint64   `json:"busy"`         // passed through: connection cap reached
-	Bypassed    uint64   `json:"bypassed"`     // passed through: the device refused the certificate earlier
-	ECHRetried  uint64   `json:"ech_retried"`  // handshakes repeated with the site's fresh ECH configuration
-	ClientErr   uint64   `json:"client_err"`   // devices that refused the router's certificate
-	QUICDropped uint64   `json:"quic_dropped"` // QUIC connections dropped so the device falls back to TCP
-	Bypass      []Bypass `json:"bypass,omitempty"`
-	LastError   string   `json:"last_error,omitempty"`
-	LastErrorAt string   `json:"last_error_at,omitempty"`
+	Enabled      bool     `json:"enabled"`
+	CA           *Info    `json:"ca,omitempty"`
+	CAError      string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
+	Active       int64    `json:"active"`
+	Intercepted  uint64   `json:"intercepted"`  // connections terminated and re-originated with ECH
+	Plain        uint64   `json:"plain"`        // of intercepted: sent on as ordinary TLS (the site offers no ECH)
+	NoECH        uint64   `json:"no_ech"`       // passed through: the site publishes no ECH configuration
+	UpstreamErr  uint64   `json:"upstream_err"` // passed through: the router's handshake with the site failed or ECH was rejected
+	Busy         uint64   `json:"busy"`         // passed through: connection cap reached
+	Bypassed     uint64   `json:"bypassed"`     // passed through: the device refused the certificate earlier
+	Blocked      uint64   `json:"blocked"`      // dropped: the device refused the certificate earlier (Config.BlockRefused)
+	BlockRefused bool     `json:"block_refused,omitempty"`
+	ECHRetried   uint64   `json:"ech_retried"`  // handshakes repeated with the site's fresh ECH configuration
+	ClientErr    uint64   `json:"client_err"`   // devices that refused the router's certificate
+	QUICDropped  uint64   `json:"quic_dropped"` // QUIC connections dropped so the device falls back to TCP
+	Bypass       []Bypass `json:"bypass,omitempty"`
+	LastError    string   `json:"last_error,omitempty"`
+	LastErrorAt  string   `json:"last_error_at,omitempty"`
 }
 
 func (m *Proxy) clock() time.Time {
@@ -260,11 +267,22 @@ func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
 		by = false
 	}
 	m.mu.Unlock()
-	if by {
+	if by && !c.BlockRefused {
 		m.passBypass.Add(1)
 		return false
 	}
+	// With BlockRefused the connection is still taken: Intercept drops it
+	// (and QUIC to the name stays dropped, so there is no way around).
 	return true
+}
+
+// refused reports whether the device refused the certificate for the
+// name earlier and that has not run out.
+func (m *Proxy) refused(client netip.Addr, name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, by := m.bypass[bypassKey(client, name)]
+	return by && m.clock().Before(e.until)
 }
 
 // ECH returns the site's ECHConfigList (nil: it publishes none), from the
@@ -323,6 +341,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	ca := m.ca.Load()
 	if c == nil || !c.Enabled || ca == nil {
 		return r.Up, false, nil
+	}
+	if c.BlockRefused && m.refused(r.ClientAddr, r.Name) {
+		m.blocked.Add(1)
+		if r.Up != nil {
+			_ = r.Up.Close()
+		}
+		_ = r.Client.Close()
+		return nil, true, nil
 	}
 	max := int64(c.MaxConns)
 	if max <= 0 {
@@ -424,7 +450,11 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		// from now on its connections to this name pass through.
 		m.clientFail.Add(1)
 		m.setBypass(key, "refused the router's certificate: "+herr.Error())
-		m.fail("%s refused the certificate for %s: %v; passing its connections through for %s", r.ClientAddr, r.Name, herr, bypassFor)
+		then := "passing its connections through"
+		if c.BlockRefused {
+			then = "dropping its connections to it"
+		}
+		m.fail("%s refused the certificate for %s: %v; %s for %s", r.ClientAddr, r.Name, herr, then, bypassFor)
 		_ = site.Close()
 		_ = r.Client.Close()
 		return nil, true, nil
@@ -519,7 +549,9 @@ func (c *prefixConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 func (m *Proxy) Stats() Stats {
 	s := Stats{Active: m.active.Load(), Intercepted: m.intercepted.Load(), Plain: m.interceptedPlain.Load(), NoECH: m.passNoECH.Load(), UpstreamErr: m.passUp.Load(),
 		Busy: m.passBusy.Load(), Bypassed: m.passBypass.Load(), ECHRetried: m.echRetried.Load(), ClientErr: m.clientFail.Load(), QUICDropped: m.quicDropped.Load()}
+	s.Blocked = m.blocked.Load()
 	if c := m.cfg.Load(); c != nil {
+		s.BlockRefused = c.BlockRefused
 		s.Enabled = c.Enabled
 	}
 	if ca := m.ca.Load(); ca != nil {

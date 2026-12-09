@@ -99,6 +99,7 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 		c.Domains = append([]string(nil), cfg.MITM.Domains...)
 		c.MaxConns = cfg.MITM.Max()
 		c.Plain = !cfg.MITM.ECHOnly
+		c.BlockRefused = cfg.MITM.BlockRefused
 		c.Router = sc.Router
 		c.Policies = map[int]bool{}
 		for _, id := range sc.Policies {

@@ -481,6 +481,55 @@ func TestRefusingDeviceIsBypassed(t *testing.T) {
 	}
 }
 
+// With BlockRefused, a device that refused the certificate does not get
+// to the site untouched: its later connections to that name are dropped,
+// other names and other devices are still intercepted, and clearing the
+// list lets it try again.
+func TestRefusingDeviceIsBlocked(t *testing.T) {
+	key := echKey(t, 1, publicName)
+	s := newSite(t, key)
+	m := newProxy(t, s)
+	c := *m.cfg.Load()
+	c.BlockRefused = true
+	if err := m.Configure(c); err != nil {
+		t.Fatal(err)
+	}
+	m.ech.put(secretName, configList(key), time.Hour, time.Now())
+	f := newFront(t, m, s, secretName)
+	if _, _, _, err := device(t, f, s.roots); err == nil {
+		t.Fatal("a device without the authority accepted the router's certificate")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(m.Stats().Bypass) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	client := netip.MustParseAddr("192.168.50.10")
+	// Still taken (so QUIC to the name stays dropped too), and dropped.
+	if !m.Wants(client, nil, secretName) {
+		t.Fatal("a blocked device's connections must still be taken, to be dropped")
+	}
+	for i := 0; i < 2; i++ {
+		if issuer, echo, _, err := device(t, f, s.roots); err == nil {
+			t.Fatalf("connection %d reached a site: issuer %q, echo %q", i, issuer, echo)
+		}
+	}
+	st := m.Stats()
+	if st.Blocked != 2 || st.Bypassed != 0 || st.ClientErr != 1 || !st.BlockRefused || st.Intercepted != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+	// Turned off again: the same list passes through, as before.
+	c.BlockRefused = false
+	if err := m.Configure(c); err != nil {
+		t.Fatal(err)
+	}
+	if m.Wants(client, nil, secretName) {
+		t.Fatal("without the option the device passes through")
+	}
+	if issuer, echo, _, err := device(t, f, s.roots); err != nil || issuer != "public web CA" || echo != "HELLO" {
+		t.Fatalf("pass-through: issuer %q, echo %q, %v", issuer, echo, err)
+	}
+}
+
 func TestWantsScope(t *testing.T) {
 	s := newSite(t)
 	m := newProxy(t, s)

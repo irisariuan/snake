@@ -265,6 +265,12 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await section(page, 'sites');
   await expect(card.locator('#mitm-domains')).toBeVisible();
   await expect(card.locator('#mitm-relay')).toBeChecked();
+  // Dropping what refuses the certificate is a choice, off by default.
+  await expect(card.locator('#mitm-block-refused')).not.toBeChecked();
+  await card.locator('#mitm-block-refused').check();
+  await section(page, 'overview');
+  await section(page, 'sites');
+  await expect(card.locator('#mitm-block-refused')).toBeChecked();
   await section(page, 'networks');
   // The scope can be changed here as well.
   await expect(card.locator('#mitm-scope [data-flag=mitm]').getByLabel('Whole router')).toBeChecked();

@@ -1710,13 +1710,14 @@ function mitmOverview(x) {
       el('span', null, 'Passed through: no ECH at the site'), el('span', null, String(st.no_ech || 0)),
       el('span', null, 'Passed through: site handshake failed'), el('span', null, String(st.upstream_err || 0)),
       el('span', null, 'Passed through: device refused earlier'), el('span', null, String(st.bypassed || 0)),
+      (m.block_refused || st.blocked) ? el('span', null, 'Dropped: device refused earlier') : null, (m.block_refused || st.blocked) ? el('span', { id: 'mitm-blocked' }, String(st.blocked || 0)) : null,
       el('span', null, 'Passed through: connection cap'), el('span', null, String(st.busy || 0)),
       el('span', null, 'Devices that refused the certificate'), el('span', null, String(st.client_err || 0)),
       el('span', null, 'QUIC dropped (falls back to TCP)'), el('span', null, String(st.quic_dropped || 0))));
     if (st.last_error) box.appendChild(el('div', { class: 'small muted' }, 'Last problem (' + ago(st.last_error_at) + '): ' + st.last_error));
   }
   if ((st.bypass || []).length) {
-    box.appendChild(el('details', null, el('summary', { class: 'small' }, st.bypass.length + ' device and site pairs passed through untouched'),
+    box.appendChild(el('details', null, el('summary', { class: 'small' }, st.bypass.length + (st.block_refused ? ' device and site pairs dropped (the device refused the certificate)' : ' device and site pairs passed through untouched')),
       el('ul', { class: 'small' }, st.bypass.map(function (y) { return el('li', null, y.client + ' → ' + y.name + ': ' + y.reason + ' (until ' + new Date(y.until).toLocaleString() + ')'); })),
       btn('Try them again', function () { mitmAction('/api/mitm/bypass/clear', 'Cleared'); }, 'btn-sm')));
   }
@@ -1738,6 +1739,11 @@ function mitmSites(x) {
     el('input', { type: 'checkbox', id: 'mitm-ech-only', checked: !!m.ech_only, onchange: function (e) { m.ech_only = e.target.checked; markDirty(); } }),
     ' Only intercept sites that publish Encrypted Client Hello'));
   box.appendChild(more('Unticked (the default), every listed site is intercepted for devices that accept the certificate: the router hides the site\'s name upstream with ECH where the site offers it, and connects with ordinary TLS where it does not. Ticked, sites without ECH pass through untouched and are not seen by content rules or the live viewer. Either way, a connection in which the device itself already uses ECH cannot be intercepted.'));
+  box.appendChild(el('label', { class: 'chk' },
+    el('input', { type: 'checkbox', id: 'mitm-block-refused', checked: !!m.block_refused, onchange: function (e) { m.block_refused = e.target.checked; markDirty(); } }),
+    ' Drop the connections of apps that refuse the certificate'));
+  box.appendChild(more('Unticked (the default), a device that refuses the router\'s certificate for a site fails once and then reaches that site untouched for 24 hours, unseen by content rules and the live viewer. Ticked, its connections to that site are dropped for those 24 hours instead (QUIC too), so nothing on the listed sites leaves a device unread. ' +
+    'This breaks every app that pins its certificates or ignores installed authorities, and every device without the authority: banking apps, most Android apps, app stores and system updates, many parts of Apple\'s and Google\'s own services, TVs and consoles. Exclude the sites you still need with !name. "Try them again" on the Overview lifts the block until the next refusal. Connections in which the device itself uses ECH, and anything not on TCP port 443, are not covered.'));
   box.appendChild(el('label', { class: 'chk' },
     el('input', { type: 'checkbox', id: 'mitm-relay', checked: !m.keep_private_relay, onchange: function (e) { m.keep_private_relay = !e.target.checked; markDirty(); } }),
     ' Turn iCloud Private Relay off while interception is in use'));

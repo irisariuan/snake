@@ -151,6 +151,9 @@ type Bundle struct {
 	Domains  []string `json:"domains"`
 	MaxConns int      `json:"max_conns"`
 	Plain    bool     `json:"plain"`
+	// BlockRefused: drop what a device that refused the certificate
+	// sends to that site.
+	BlockRefused bool `json:"block_refused,omitempty"`
 	// Nets are the networks whose HTTPS the router forwards here.
 	Nets    []netip.Prefix  `json:"nets"`
 	Content []ContentPolicy `json:"content,omitempty"`

@@ -299,6 +299,21 @@ across two chunks can be missed; WebSocket frames and other protocols
 after an upgrade are not matched; the site sees Go's HTTP/2 behaviour,
 not the browser's.
 
+**Apps that refuse the certificate.** A device that does not accept the
+router's certificate for a site (the authority is not installed, the app
+ignores installed authorities as most Android apps do, or it pins its
+own) fails that one connection, and its connections to that site then
+pass through untouched for 24 hours: they work, but content rules and
+the live viewer do not see them. With `mitm.block_refused` ("Drop the
+connections of apps that refuse the certificate" under Sites) they are
+dropped for those 24 hours instead, QUIC included, so nothing on the
+listed sites leaves a device unread. That breaks every pinning app
+(banking, app stores, system updates, much of Apple's and Google's own
+services) and every device without the authority; exclude what you still
+need with `!name`. "Try them again" on the Overview lifts the block until
+the next refusal. Connections in which the device itself uses ECH, and
+anything not on TCP port 443, are not covered.
+
 **iCloud Private Relay.** With the relay on, Safari sends its traffic
 through Apple's relay in one tunnel the router cannot open, so none of it
 is intercepted. While the experiment is in use, the router's DNS
