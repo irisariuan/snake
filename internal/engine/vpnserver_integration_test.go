@@ -54,8 +54,8 @@ func clientHello(t *testing.T, name string) []byte {
 }
 
 // TestIntegrationVPNServerClient: with real packets, a client of the
-// router's OpenVPN server (a routed tun21 interface, as the firmware sets
-// it up) reaches HTTPS sites through the SNI proxy like a LAN client does:
+// router's OpenVPN server (a routed tun21 interface behind the firmware's
+// "Internet only" INPUT rules) reaches HTTPS sites through the SNI proxy like a LAN client does:
 // unmatched names via WAN, the policy's names through its tunnel. And
 // when the proxy dies with its redirect in place, HTTPS goes on without
 // it once the heartbeat sets have emptied.
@@ -101,6 +101,11 @@ func TestIntegrationVPNServerClient(t *testing.T) {
 	sh(t, "ip netns exec snakevpn sh -c 'ip link set lo up; ip addr add 10.8.0.2/24 dev tunc; ip link set tunc up; ip route add default dev tunc'")
 	// As the firmware does for its OpenVPN servers.
 	sh(t, "iptables -t mangle -I PREROUTING -i tun21 -j MARK --set-mark 0x1/0x7")
+	// The firmware's INPUT chain with an OpenVPN server set to "Internet
+	// only": the LAN may reach the router, VPN clients may be forwarded
+	// (FORWARD is open here) but reach nothing on the router itself.
+	sh(t, "iptables -N OVPNSI; iptables -A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT; iptables -A INPUT -i br0 -m state --state NEW -j ACCEPT; "+
+		"iptables -A INPUT -i lo -j ACCEPT; iptables -A INPUT -j OVPNSI; iptables -A INPUT -j DROP")
 	// Internet.
 	sh(t, "ip link add wanv type veth peer name wans; ip link set wans netns snakesrv; ip addr add 198.18.0.1/30 dev wanv; ip link set wanv up")
 	sh(t, "ip netns exec snakesrv sh -c 'ip link set lo up; ip addr add 198.18.0.2/30 dev wans; ip addr add 203.0.113.80/32 dev lo; ip addr add 203.0.113.81/32 dev lo; ip link set wans up; ip route add default via 198.18.0.1'")
@@ -185,6 +190,18 @@ except Exception as e:
 			t.Errorf("%s: HTTPS to the policy's site: %s, want the tunnel", ns, g)
 		}
 	}
+	// Without snake's INPUT rule the firmware drops what snake redirects
+	// from the VPN client: this is what "Internet only" did to HTTPS.
+	sh(t, "iptables -F "+netfilter.ChainIn)
+	if g := get("snakevpn", "203.0.113.80", "443", "plain.example"); g != "timeout" {
+		t.Errorf("VPN client without the INPUT rule: %s, want the firmware to drop it (the test no longer shows the fault)", g)
+	}
+	if err := e.Apply("vpn server test (again)"); err != nil {
+		t.Fatal(err)
+	}
+	if g := get("snakevpn", "203.0.113.80", "443", "plain.example"); g != "ok" {
+		t.Errorf("VPN client after the rules were applied again: %s", g)
+	}
 	// The redirect lasts as long as the daemon refreshes the heartbeat
 	// sets: past their timeout with the daemon running, HTTPS still goes
 	// through the proxy.
@@ -217,6 +234,6 @@ except Exception as e:
 	if t.Failed() {
 		st := e.sni.Stats()
 		t.Logf("sni proxy: %+v", st)
-		t.Logf("state:\n%s", sh(t, "iptables -t nat -vnL SNAKE_DNS; iptables -t nat -vnL SNAKE_SNI; ipset list SNK_UP4; conntrack -L 2>&1 | head -20"))
+		t.Logf("state:\n%s", sh(t, "iptables -vnL INPUT; iptables -vnL SNAKE_IN; iptables -t nat -vnL SNAKE_DNS; iptables -t nat -vnL SNAKE_SNI; ipset list SNK_UP4; conntrack -L 2>&1 | head -20"))
 	}
 }

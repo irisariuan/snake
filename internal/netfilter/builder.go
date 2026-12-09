@@ -190,6 +190,7 @@ func Build(s config.Settings, states []PolicyState, opt Options) Plan {
 			Hook{V6: v6, Table: "mangle", Chain: "OUTPUT", Args: []string{"-p", "udp", "--sport", "53", "-j", ChainDNSOut}},
 			Hook{V6: v6, Table: "mangle", Chain: "OUTPUT", Args: []string{"-p", "tcp", "--sport", "53", "-j", ChainDNSOut}},
 			Hook{V6: v6, Table: "filter", Chain: "FORWARD", Args: []string{"-j", ChainFwd}},
+			Hook{V6: v6, Table: "filter", Chain: "INPUT", Args: []string{"-j", ChainIn}},
 		)
 		if !v6 || opt.IPv6NAT {
 			for _, lan := range s.ClientInterfaces() {
@@ -241,6 +242,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	nat.chain(ChainDNS)
 	nat.chain(ChainNAT)
 	filter.chain(ChainFwd)
+	filter.chain(ChainIn)
 
 	private := PrivateV4
 	reject := "icmp-port-unreachable"
@@ -635,6 +637,21 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 		}
 	})
+	// A connection snake redirects is addressed to the router from then
+	// on, so the firmware's INPUT chain judges it, and that chain does not
+	// let every client interface in: for an OpenVPN server set to
+	// "Internet only" it accepts nothing but the DNS servers it advertised,
+	// and the redirected connections were dropped there (no DNS, or no
+	// HTTPS with SNI sniffing, for those VPN clients). Only connections
+	// with a rewritten destination are accepted: the ports themselves stay
+	// as closed as the firmware has them.
+	if (scopes["dns"] != nil || len(guarded["dns"]) > 0) && (!v6 || opt.IPv6NAT) {
+		for _, lan := range lans {
+			for _, proto := range []string{"udp", "tcp"} {
+				filter.add(ChainIn, "-i", lan, "-p", proto, "--dport 53 -m conntrack --ctstate DNAT -j ACCEPT")
+			}
+		}
+	}
 	emit(filter, ChainFwd, "dot", "dot", rules(filter,
 		[]string{"-p tcp --dport 853 -j REJECT --reject-with tcp-reset"},
 		[]string{"-p udp --dport 853 -j REJECT --reject-with", reject}))
@@ -680,6 +697,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// this, a daemon that died left every HTTPS connection of these
 		// clients refused (nothing listens on the port) until it was
 		// started again.
+		for _, lan := range lans {
+			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SNIPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+		}
 		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
 		if !opt.quic(v6) {

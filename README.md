@@ -511,6 +511,12 @@ For VPN server clients:
 * The VPN server must let its clients reach the Internet (*Client access:
   LAN + Internet* / *Internet only*), or the firmware drops their traffic
   before it can be routed into a tunnel.
+* With *Internet only*, the firmware lets an OpenVPN server's clients reach
+  nothing on the router itself except the DNS servers it advertises. What
+  snake redirects to the router for them (hijacked DNS, HTTPS on its way
+  to the SNI proxy) is accepted by snake's own `SNAKE_IN` chain in
+  `filter INPUT`, as redirected connections only: the router's ports stay
+  closed to those clients otherwise.
 
 ### Encrypted DNS through the tunnel
 

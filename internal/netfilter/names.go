@@ -98,6 +98,7 @@ const (
 	ChainSNI    = "SNAKE_SNI" // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
 	ChainNAT    = "SNAKE_NAT"
 	ChainFwd    = "SNAKE_FWD"
+	ChainIn     = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself
 	ChainDNSOut = "SNAKE_DNSO" // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
 	ChainRaw    = "SNAKE_RAW"  // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
 	chainPolicy = "SNAKE_P"

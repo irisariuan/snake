@@ -93,7 +93,7 @@ func TestBuild(t *testing.T) {
 		"-A SNAKE_FWD -i br+ -o wgc1 -m connmark --mark 0x400000/0x3fc00000 -j ACCEPT",
 	)
 	// leak blocks must precede accepts
-	if strings.Index(f4, "--dport 853") > strings.Index(f4, "-j ACCEPT") {
+	if strings.Index(f4, "--dport 853") > strings.Index(f4, "-A SNAKE_FWD -i br+ -o wgc1") {
 		t.Error("blocks after accepts")
 	}
 	m6, f6 := plan.Restore["6/mangle"], plan.Restore["6/filter"]
@@ -105,8 +105,14 @@ func TestBuild(t *testing.T) {
 	if strings.Contains(m4, "NFQUEUE --queue-num 4200") {
 		t.Error("DNS queue rule without DNSQueue option")
 	}
-	// 5 shared hooks + 2 per client interface (br+, wgs+, tun2+), per family.
-	if len(plan.Hooks) != 22 {
+	// Hijacked DNS is addressed to the router: accepted past the firmware's
+	// INPUT rules on every client interface, as a redirected connection only.
+	mustContain(t, f4,
+		"-A SNAKE_IN -i br+ -p udp --dport 53 -m conntrack --ctstate DNAT -j ACCEPT",
+		"-A SNAKE_IN -i tun2+ -p tcp --dport 53 -m conntrack --ctstate DNAT -j ACCEPT",
+	)
+	// 6 shared hooks + 2 per client interface (br+, wgs+, tun2+), per family.
+	if len(plan.Hooks) != 24 {
 		t.Errorf("hooks = %d", len(plan.Hooks))
 	}
 }
@@ -436,6 +442,22 @@ func TestVPNServerClients(t *testing.T) {
 		t.Errorf("heartbeat check missing or after the redirect:\n%s", n4)
 	}
 	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_SNI -m set ! --match-set SNK_UP6 dst -j RETURN")
+	// Connections redirected to the proxy pass the firmware's INPUT rules
+	// (an OpenVPN server set to "Internet only" lets nothing else in).
+	mustContain(t, f4,
+		"-A SNAKE_IN -i tun2+ -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT",
+		"-A SNAKE_IN -i wgs+ -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT",
+	)
+	mustContain(t, plan.Restore["6/filter"], "-A SNAKE_IN -i tun2+ -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT")
+	var inHook bool
+	for _, h := range plan.Hooks {
+		if !h.V6 && h.Table == "filter" && h.Chain == "INPUT" && strings.Join(h.Args, " ") == "-j SNAKE_IN" {
+			inHook = true
+		}
+	}
+	if !inHook {
+		t.Error("no INPUT hook")
+	}
 	if strings.Contains(n4, "-i wgs+ -m mac") || strings.Contains(n4, "-i tun2+ -m mac") {
 		t.Error("MAC match on a routed interface")
 	}

@@ -172,6 +172,7 @@ func (a Applier) Teardown(ipv6 bool, lan string) {
 			{V6: v6, Table: "mangle", Chain: "OUTPUT", Args: []string{"-p", "udp", "--sport", "53", "-j", ChainDNSOut}},
 			{V6: v6, Table: "mangle", Chain: "OUTPUT", Args: []string{"-p", "tcp", "--sport", "53", "-j", ChainDNSOut}},
 			{V6: v6, Table: "filter", Chain: "FORWARD", Args: []string{"-j", ChainFwd}},
+			{V6: v6, Table: "filter", Chain: "INPUT", Args: []string{"-j", ChainIn}},
 			{V6: v6, Table: "nat", Chain: "POSTROUTING", Args: []string{"-j", ChainNAT}},
 			{V6: v6, Table: "raw", Chain: "PREROUTING", Args: []string{"-j", ChainRaw}},
 		}
