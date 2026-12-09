@@ -130,7 +130,9 @@ release the experiments are heading for, from the file
   the channel, pick a release under "Install another version"; picking the
   latest release keeps automatic updates on.
 
-An experimental build has an **Experiments** section in Settings. Every
+An experimental build has an **Experiments** section in Settings, and an
+**Interception** tab for the TLS interception experiment (Overview,
+Networks and certificate, Sites, Live viewer). Every
 experiment is off until it is switched on, and can be on for
 
 - the whole router,
@@ -234,7 +236,7 @@ The window stops for a device once its browser completed an HTTPS request
 to the router with a certificate of the authority (the page tries by
 itself; `api_port` + 3), or the proxy saw it use an intercepted
 connection; "Not now" silences it for 24 hours. Devices are remembered by
-MAC address in `/jffs/addons/snake/portal.json`; Settings can forget them.
+MAC address in `/jffs/addons/snake/portal.json`; the Interception tab can forget them.
 Limits: no system lets a page install an authority by itself, so the
 window only hands over the file and the steps; the iPhone's sign-in
 window may not offer the profile download, so the page shows its address
@@ -242,7 +244,8 @@ to open in Safari; a system that tests over IPv6 on a router without IPv6
 NAT is not shown the window; TVs show none. `mitm.portal_off` turns the
 page off.
 
-**Requiring the certificate.** Settings has a tick per network of the
+**Requiring the certificate.** The Interception tab (Networks and
+certificate) has a tick per network of the
 experiment, "Require the certificate on these networks"
 (`mitm.strict_networks`, bridge names). On such a network a device has no
 internet access until its browser has passed the join page's check: the
@@ -296,7 +299,7 @@ across two chunks can be missed; WebSocket frames and other protocols
 after an upgrade are not matched; the site sees Go's HTTP/2 behaviour,
 not the browser's.
 
-**Live viewer.** Settings → Experiments shows the intercepted requests as
+**Live viewer.** The Interception tab shows the intercepted requests as
 they happen (device, site, request, status, sizes, matching rules), with
 filters. "Show content" also keeps headers and the first 64 KB of text
 bodies. Everything is in the router's memory only (the last 200
