@@ -49,6 +49,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 	go e.refreshASNs(false)
 	go e.PreResolve()
+	go e.sniHeartbeatLoop(ctx)
 
 	healthEvery, saveEvery := e.intervals()
 	healthT := time.NewTicker(healthEvery)

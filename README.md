@@ -543,7 +543,7 @@ and errors per policy.
 
 If the resolver can't be reached, lookups for those domains fail with
 SERVFAIL. They never fall back to plain DNS. While the daemon is stopped,
-those domains don't resolve (the watchdog restarts it within 5 minutes; *Emergency
+those domains don't resolve (the watchdog restarts it within a minute; *Emergency
 disable* removes the dnsmasq lines). Other domains keep using the router's
 normal DNS settings.
 
@@ -646,10 +646,15 @@ What it costs and where it stops:
   Without it, IPv6 HTTPS of devices using encrypted DNS bypasses the domain
   rules (the leak audit says so); IPv6 QUIC is still read.
 * **Daemon down.** The redirect is removed when the daemon stops normally.
-  If it crashes, HTTPS from those devices fails until the watchdog restarts
-  it (within 5 minutes) or a firewall restart re-applies the rules without
-  it. The QUIC queue is fail-open: while the daemon is down, QUIC goes on
-  unread (routed only by the sets).
+  It also depends on a heartbeat: the daemon refreshes the `SNK_UP4/6`
+  sets every few seconds, and HTTPS is redirected only while they are
+  filled. If the daemon dies (a crash, the kernel's out-of-memory killer),
+  HTTPS from those devices is refused for at most 15 seconds, then goes
+  on without the proxy (routed only by the sets) until the watchdog
+  restarts the daemon, within a minute. What the daemon printed as it
+  died is kept in `/tmp/snake-crash.log.1` and logged at the next start.
+  The QUIC queue is fail-open too: while the daemon is down, QUIC goes on
+  unread.
 
 ## Device sessions
 

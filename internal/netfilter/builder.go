@@ -675,6 +675,12 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				}
 			}
 		}
+		// Only while the proxy is alive: the daemon keeps the heartbeat set
+		// filled, and it empties by itself when the daemon is gone. Without
+		// this, a daemon that died left every HTTPS connection of these
+		// clients refused (nothing listens on the port) until it was
+		// started again.
+		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
 		if !opt.quic(v6) {
 			// QUIC cannot be read here: unclaimed QUIC is rejected so

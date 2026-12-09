@@ -38,6 +38,38 @@ const (
 	QUICFlowTimeout = 120
 )
 
+// SNI proxy heartbeat sets (global, hash:net): they hold every address
+// while the daemon's SNI proxy is accepting connections, and empty by
+// themselves soon after it stops refreshing them. HTTPS is redirected to
+// the proxy only while they are filled, so a daemon that died (a crash,
+// the kernel's out-of-memory killer) costs the proxy's routing by server
+// name for a moment instead of every HTTPS connection of its clients
+// until something restarts it.
+const (
+	SNIAliveSet4 = "SNK_UP4"
+	SNIAliveSet6 = "SNK_UP6"
+	// SNIAliveTimeout is how long the sets stay filled after the last
+	// refresh (seconds).
+	SNIAliveTimeout = 15
+)
+
+// SNIAliveSet returns the SNI proxy heartbeat set of a family.
+func SNIAliveSet(v6 bool) string {
+	if v6 {
+		return SNIAliveSet6
+	}
+	return SNIAliveSet4
+}
+
+// SNIAliveEntries are the entries that fill a family's heartbeat set:
+// two halves of the address space (a hash:net set takes no /0).
+func SNIAliveEntries(v6 bool) []string {
+	if v6 {
+		return []string{"::/1", "8000::/1"}
+	}
+	return []string{"0.0.0.0/1", "128.0.0.0/1"}
+}
+
 // QUICFlowSet returns the QUIC flow set of a family.
 func QUICFlowSet(v6 bool) string {
 	if v6 {

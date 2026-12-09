@@ -201,6 +201,45 @@ func fixCACerts() {
 	}
 }
 
+// watchdogCron starts the daemon if it is not running, every minute (the
+// check is a pid lookup). It was every five minutes: after a crash the
+// policies' routing stayed half applied for that long.
+var watchdogCron = "* * * * * " + binPath + " start >/dev/null 2>&1"
+
+// crashLog receives the daemon's standard error: what the Go runtime
+// prints when the daemon dies of a panic or a fatal error, which syslog
+// never sees. The next start reports it. In /tmp (memory): nothing here is
+// worth a write to flash.
+var crashLog = "/tmp/snake-crash.log"
+
+// reportCrash logs what the previous daemon left in the crash log and
+// moves it aside, so each crash is reported once.
+func reportCrash(path string) {
+	b, err := os.ReadFile(path)
+	if err != nil || len(strings.TrimSpace(string(b))) == 0 {
+		return
+	}
+	_ = os.Rename(path, path+".1")
+	// The daemon's own log lines land here too when syslog is not
+	// reachable: only a runtime report counts.
+	i := strings.Index(string(b), "panic: ")
+	if j := strings.Index(string(b), "fatal error: "); j >= 0 && (i < 0 || j < i) {
+		i = j
+	}
+	if i < 0 {
+		return
+	}
+	b = b[i:]
+	const max = 3000
+	if len(b) > max {
+		b = b[:max]
+	}
+	logx.Errorf("the previous daemon ended with an error (kept in %s.1):", path)
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		logx.Errorf("  %s", l)
+	}
+}
+
 func paths() engine.Paths { return engine.DefaultPaths(baseDir) }
 
 // ---------- daemon ----------
@@ -261,6 +300,12 @@ func runDaemon() error {
 		}
 	}()
 	logx.Infof("snake %s starting", engine.Version)
+	reportCrash(crashLog)
+	// Installs from before the watchdog ran every minute keep their old
+	// cron line until the next boot otherwise.
+	if _, err := exec.LookPath("cru"); err == nil {
+		_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron)
+	}
 	return e.Run(ctx)
 }
 
@@ -304,6 +349,13 @@ func start() error {
 	devnull, _ := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	cmd := exec.Command(self, "daemon")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
+	if fi, err := os.Stat(crashLog); err == nil && fi.Size() > 1<<20 {
+		_ = os.Remove(crashLog)
+	}
+	if f, err := os.OpenFile(crashLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
+		defer f.Close()
+		cmd.Stderr = f
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -729,7 +781,7 @@ func hook(args []string) error {
 	switch args[0] {
 	case "services-start":
 		_ = webuiMount()
-		_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", "*/5 * * * * "+binPath+" start >/dev/null 2>&1")
+		_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron)
 		return start()
 	case "services-stop":
 		return stop(false)
@@ -896,7 +948,7 @@ func install() error {
 	if err := webuiMount(); err != nil {
 		fmt.Println("warning: web UI page:", err)
 	}
-	_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", "*/5 * * * * "+binPath+" start >/dev/null 2>&1")
+	_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron)
 	if pidAlive() {
 		_ = stop(false)
 	}

@@ -26,6 +26,7 @@ const (
 	ipsetAttrSetname  = 2
 	ipsetAttrData     = 7
 	ipsetAttrIP       = 1
+	ipsetAttrCIDR     = 3
 	ipsetAttrIPv4     = 1
 	ipsetAttrIPv6     = 2
 
@@ -87,6 +88,12 @@ func (n *NL) execFlags(cmd uint16, family uint8, ae *netlink.AttributeEncoder, f
 }
 
 func adtMessage(set string, ip net.IP) (*netlink.AttributeEncoder, uint8) {
+	return adtNetMessage(set, ip, -1)
+}
+
+// adtNetMessage is adtMessage for a network of bits prefix bits (-1: a
+// plain address).
+func adtNetMessage(set string, ip net.IP, bits int) (*netlink.AttributeEncoder, uint8) {
 	family, typ, raw := uint8(unix.AF_INET), uint16(ipsetAttrIPv4), []byte(ip.To4())
 	if raw == nil {
 		family, typ, raw = unix.AF_INET6, ipsetAttrIPv6, []byte(ip.To16())
@@ -99,6 +106,9 @@ func adtMessage(set string, ip net.IP) (*netlink.AttributeEncoder, uint8) {
 			a.Bytes(typ|netlink.NetByteOrder, raw)
 			return nil
 		})
+		if bits >= 0 {
+			d.Uint8(ipsetAttrCIDR, uint8(bits))
+		}
 		return nil
 	})
 	return ae, family
@@ -121,6 +131,19 @@ func (n *NL) Add(set string, ips []net.IP) error {
 		ae, fam := adtMessage(set, ip)
 		if _, err := n.exec(ipsetCmdAdd, fam, ae); err != nil {
 			return fmt.Errorf("ipset add %s %s: %w", set, ip, err)
+		}
+	}
+	return nil
+}
+
+// AddNets adds networks to a hash:net set (existing entries are refreshed:
+// their timeout starts again).
+func (n *NL) AddNets(set string, nets []*net.IPNet) error {
+	for _, nw := range nets {
+		bits, _ := nw.Mask.Size()
+		ae, fam := adtNetMessage(set, nw.IP, bits)
+		if _, err := n.exec(ipsetCmdAdd, fam, ae); err != nil {
+			return fmt.Errorf("ipset add %s %s: %w", set, nw, err)
 		}
 	}
 	return nil

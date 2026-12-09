@@ -47,6 +47,7 @@ func TestIntegrationQUICRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.sni.Stop()
+	defer e.dns.Stop() // or the next test's inspector cannot bind the queue
 	if err := e.Apply("quic test (idempotent)"); err != nil {
 		t.Fatal(err)
 	}

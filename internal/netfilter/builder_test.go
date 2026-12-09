@@ -429,6 +429,13 @@ func TestVPNServerClients(t *testing.T) {
 		"-A SNAKE_DNS -i wgs+ -s 10.6.0.2 -p tcp --dport 443 -j SNAKE_SNI",
 		"-A SNAKE_DNS -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p tcp --dport 443 -j SNAKE_SNI",
 	)
+	// The redirect applies only while the proxy's heartbeat set is filled,
+	// and that check comes right before it.
+	alive, redir := strings.Index(n4, "-A SNAKE_SNI -m set ! --match-set SNK_UP4 dst -j RETURN"), strings.Index(n4, "-A SNAKE_SNI -p tcp -j REDIRECT --to-ports 5340")
+	if alive < 0 || redir < alive {
+		t.Errorf("heartbeat check missing or after the redirect:\n%s", n4)
+	}
+	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_SNI -m set ! --match-set SNK_UP6 dst -j RETURN")
 	if strings.Contains(n4, "-i wgs+ -m mac") || strings.Contains(n4, "-i tun2+ -m mac") {
 		t.Error("MAC match on a routed interface")
 	}

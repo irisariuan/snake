@@ -151,6 +151,31 @@ func (x IPSet) AddMany(name string, entries []string) error {
 	return err
 }
 
+// Refresh adds networks to a set with a timeout, or starts the timeout of
+// those already in it again. It runs every few seconds (the SNI proxy's
+// heartbeat), so it goes over netlink when it can: no process is started.
+func (x IPSet) Refresh(name string, cidrs []string) error {
+	if x.NL.Usable() {
+		nets := make([]*net.IPNet, 0, len(cidrs))
+		for _, c := range cidrs {
+			_, nw, err := net.ParseCIDR(c)
+			if err != nil {
+				return err
+			}
+			nets = append(nets, nw)
+		}
+		if x.NL.AddNets(name, nets) == nil {
+			return nil
+		}
+	}
+	var b strings.Builder
+	for _, c := range cidrs {
+		b.WriteString("add " + name + " " + c + "\n")
+	}
+	_, err := x.R.RunInput(b.String(), "ipset", "-exist", "restore")
+	return err
+}
+
 // Del removes entries (missing ones are ignored) in one call.
 func (x IPSet) Del(name string, entries []string) error {
 	if len(entries) == 0 {

@@ -137,6 +137,7 @@ type Engine struct {
 	conntrackPath string
 	sniErr        string // why the SNI proxy is not running
 	quicNote      string // why QUIC is not read (last logged)
+	sniBeatFailed bool   // the SNI heartbeat sets could not be refreshed (logged once)
 	asnCache      *asn.Cache
 	active        map[int]string
 	cands         map[int][]Candidate
@@ -555,6 +556,16 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 				// expiry is managed by the learning store, not the kernel.
 				specs = append(specs, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindServer, f), Type: "hash:ip", V6: f, MaxElem: 65536})
 			}
+		}
+	}
+	// SNI proxy heartbeat sets: the redirect to the proxy matches them.
+	for _, st := range states {
+		if st.Policy.Sniffs() {
+			specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet4, Type: "hash:net", Timeout: netfilter.SNIAliveTimeout})
+			if v6 {
+				specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet6, Type: "hash:net", V6: true, Timeout: netfilter.SNIAliveTimeout})
+			}
+			break
 		}
 	}
 	// DoH sets always exist (cheap) so dnsmasq never logs missing-set errors.
@@ -1093,7 +1104,59 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if !e.sni.QUICRunning() {
 		queue = 0
 	}
+	if port > 0 {
+		e.sniHeartbeat(caps) // before the rules redirect to the proxy
+	}
 	return port, queue
+}
+
+// sniHeartbeatEvery is how often the daemon refreshes the SNI proxy's
+// heartbeat sets (well inside netfilter.SNIAliveTimeout).
+const sniHeartbeatEvery = 4 * time.Second
+
+// sniHeartbeat fills the heartbeat sets for another SNIAliveTimeout while
+// the proxy is listening. The redirect to the proxy only applies while
+// they are filled.
+func (e *Engine) sniHeartbeat(caps Caps) {
+	if e.DryRun || !e.sni.Running() {
+		return
+	}
+	ips := e.ipset()
+	fams := []bool{false}
+	if caps.IPv6 && caps.IPv6NAT {
+		fams = append(fams, true)
+	}
+	for _, v6 := range fams {
+		if err := ips.Refresh(netfilter.SNIAliveSet(v6), netfilter.SNIAliveEntries(v6)); err != nil {
+			e.mu.Lock()
+			first := !e.sniBeatFailed
+			e.sniBeatFailed = true
+			e.mu.Unlock()
+			if first {
+				logx.Warnf("sni proxy heartbeat: %v (HTTPS is not sent to the proxy meanwhile)", err)
+			}
+			return
+		}
+	}
+	e.mu.Lock()
+	e.sniBeatFailed = false
+	e.mu.Unlock()
+}
+
+// sniHeartbeatLoop keeps the heartbeat sets filled until ctx ends.
+func (e *Engine) sniHeartbeatLoop(ctx context.Context) {
+	t := time.NewTicker(sniHeartbeatEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if !e.Disabled() {
+				e.sniHeartbeat(e.Caps())
+			}
+		}
+	}
 }
 
 // quicPossible reports whether QUIC can be read for the sniffing policies:
@@ -1145,6 +1208,9 @@ func (e *Engine) stopSNI() {
 			b = "ip6tables"
 		}
 		_, _ = nf.R.Run(b, "-t", "nat", "-F", netfilter.ChainSNI)
+	}
+	for _, set := range []string{netfilter.SNIAliveSet4, netfilter.SNIAliveSet6} {
+		_ = e.ipset().Flush(set)
 	}
 	e.sni.Stop()
 }
