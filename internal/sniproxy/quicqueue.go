@@ -387,14 +387,15 @@ func (q *quicState) sweepLocked(now time.Time) {
 
 // quicMITM reports whether a QUIC connection must be dropped because the
 // mitm experiment would intercept the same connection over TCP: the name
-// is covered for the client and the site publishes an ECH configuration.
+// is covered for the client and the site publishes an ECH configuration
+// (or sites without one are intercepted too).
 func (p *Proxy) quicMITM(client netip.Addr, dst netip.AddrPort, hello Hello, d decision) bool {
 	if !p.wantsMITM(client, dst, hello) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if p.MITM.ECH(ctx, p.mitmDNS(d.pol, d.routed), hello.ServerName) == nil {
+	if !p.MITM.Plain() && p.MITM.ECH(ctx, p.mitmDNS(d.pol, d.routed), hello.ServerName) == nil {
 		return false
 	}
 	p.MITM.NoteQUICDrop()

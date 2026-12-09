@@ -1597,7 +1597,7 @@ function viewMITM(x) {
     el('textarea', { class: 'tw:min-h-[50px]', id: 'mitm-domains', onchange: function (e) { m.domains = lines(e.target.value); markDirty(); } }, (m.domains || []).join('\n')),
     el('div', { class: 'small muted' }, 'For a network ticked above, all of its devices\' HTTPS passes through the router\'s proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. ' +
       'A line with only * covers every site; a line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites. ' +
-      'A connection is taken only if the site publishes an Encrypted Client Hello configuration and the device is not already using ECH itself; anything else passes through untouched.')));
+      'A connection is taken only if the device is not already using ECH itself; see the option below for sites that do not publish ECH.')));
   box.appendChild(el('div', null, el('label', { class: 'f' }, 'Intercepted connections at once (0 = 256)'),
     el('input', { type: 'number', value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));
   if (st.ca) {
@@ -1626,6 +1626,10 @@ function viewMITM(x) {
   } else {
     box.appendChild(el('div', { class: 'small muted' }, st.ca_error ? 'No certificate authority: ' + st.ca_error + '.' : 'The router creates its certificate authority when the experiment is turned on and saved.'));
   }
+  box.appendChild(el('label', { class: 'chk' },
+    el('input', { type: 'checkbox', id: 'mitm-ech-only', checked: !!m.ech_only, onchange: function (e) { m.ech_only = e.target.checked; markDirty(); } }),
+    ' Only intercept sites that publish Encrypted Client Hello'));
+  box.appendChild(el('div', { class: 'small muted' }, 'Unticked (the default), every listed site is intercepted for devices that accept the certificate: the router hides the site\'s name upstream with ECH where the site offers it, and connects with ordinary TLS where it does not. Ticked, sites without ECH pass through untouched and are not seen by content rules or the live viewer. Either way, a connection in which the device itself already uses ECH cannot be intercepted.'));
   var po = x.portal || {};
   box.appendChild(el('label', { class: 'chk' },
     el('input', { type: 'checkbox', id: 'mitm-portal', checked: !m.portal_off, onchange: function (e) { m.portal_off = !e.target.checked; markDirty(); } }),
@@ -1647,7 +1651,8 @@ function viewMITM(x) {
   }
   if (st.enabled || st.intercepted) {
     box.appendChild(el('div', { class: 'kv tw:my-1.5' },
-      el('span', null, 'Intercepted (ECH upstream)'), el('span', null, String(st.intercepted || 0), st.active ? ' (' + st.active + ' open)' : ''),
+      el('span', null, 'Intercepted'), el('span', null, String(st.intercepted || 0), st.active ? ' (' + st.active + ' open)' : ''),
+      el('span', null, 'Of those: ECH upstream / ordinary TLS'), el('span', null, String((st.intercepted || 0) - (st.plain || 0)) + ' / ' + String(st.plain || 0)),
       el('span', null, 'Passed through: no ECH at the site'), el('span', null, String(st.no_ech || 0)),
       el('span', null, 'Passed through: site handshake failed'), el('span', null, String(st.upstream_err || 0)),
       el('span', null, 'Passed through: device refused earlier'), el('span', null, String(st.bypassed || 0)),

@@ -181,17 +181,24 @@ relayed untouched, exactly as without the experiment:
   policy scope, only devices of a policy with "Route HTTPS by TLS server
   name" on pass the proxy;
 - the device is not using ECH itself already;
-- the site publishes an ECH configuration in its HTTPS DNS record (asked
-  through the policy's resolver and tunnel for routed connections,
-  otherwise the router's resolver);
-- the router's own TLS 1.3 handshake with the site succeeded with ECH
-  accepted and a certificate valid for the name under the firmware's CA
-  bundle. This happens before the device gets any answer. If it fails
-  (bad certificate, ECH rejected), the device's connection is relayed
-  untouched and the device judges the site's certificate itself; the
-  router never vouches for a certificate it could not verify. If the site
-  answers the rejection with a fresh ECH configuration, the handshake is
-  repeated once with it;
+- with `mitm.ech_only` on: the site publishes an ECH configuration in its
+  HTTPS DNS record (asked through the policy's resolver and tunnel for
+  routed connections, otherwise the router's resolver). By default every
+  listed site is intercepted: the router uses ECH upstream where the
+  site offers it and ordinary TLS where it does not, in which case the
+  network beyond the router sees the site's name exactly as it would
+  have from the device, and the interception only serves content rules
+  and the live viewer;
+- the router's own handshake with the site succeeded (TLS 1.3 with ECH
+  accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
+  certificate valid for the name under the firmware's CA bundle. This
+  happens before the device gets any answer. If it fails (bad
+  certificate), the device's connection is relayed untouched and the
+  device judges the site's certificate itself; the router never vouches
+  for a certificate it could not verify. If the site answers an ECH
+  rejection with a fresh configuration, the handshake is repeated once
+  with it; if it turns ECH down altogether, the connection is made again
+  with ordinary TLS (with `mitm.ech_only`: relayed untouched);
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that

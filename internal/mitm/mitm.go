@@ -59,8 +59,12 @@ const (
 // Config is the proxy's desired state.
 type Config struct {
 	Enabled  bool
-	Domains  []string       // config.MITM.Domains: names, "*" and "!name" exclusions
-	MaxConns int            // intercepted connections at once
+	Domains  []string // config.MITM.Domains: names, "*" and "!name" exclusions
+	MaxConns int      // intercepted connections at once
+	// Plain also intercepts sites that offer no ECH: the router's
+	// connection to them is ordinary TLS, with the server name visible
+	// as it was from the device.
+	Plain    bool
 	Router   bool           // on for every client the SNI proxy sees
 	Policies map[int]bool   // on for these policies' clients
 	Nets     []netip.Prefix // on for clients with an address in these networks
@@ -85,13 +89,15 @@ type Proxy struct {
 	lastAt  time.Time
 
 	intercepted atomic.Uint64
-	passNoECH   atomic.Uint64
-	passUp      atomic.Uint64
-	passBusy    atomic.Uint64
-	passBypass  atomic.Uint64
-	echRetried  atomic.Uint64
-	clientFail  atomic.Uint64
-	quicDropped atomic.Uint64
+	// interceptedPlain: of intercepted, those sent on as ordinary TLS.
+	interceptedPlain atomic.Uint64
+	passNoECH        atomic.Uint64
+	passUp           atomic.Uint64
+	passBusy         atomic.Uint64
+	passBypass       atomic.Uint64
+	echRetried       atomic.Uint64
+	clientFail       atomic.Uint64
+	quicDropped      atomic.Uint64
 
 	// Hub shows the relayed messages to the live viewer (nil: no viewer).
 	Hub *inspect.Hub
@@ -123,6 +129,7 @@ type Stats struct {
 	CAError     string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
 	Active      int64    `json:"active"`
 	Intercepted uint64   `json:"intercepted"`  // connections terminated and re-originated with ECH
+	Plain       uint64   `json:"plain"`        // of intercepted: sent on as ordinary TLS (the site offers no ECH)
 	NoECH       uint64   `json:"no_ech"`       // passed through: the site publishes no ECH configuration
 	UpstreamErr uint64   `json:"upstream_err"` // passed through: the router's handshake with the site failed or ECH was rejected
 	Busy        uint64   `json:"busy"`         // passed through: connection cap reached
@@ -270,6 +277,12 @@ func (m *Proxy) ECH(ctx context.Context, d DNS, name string) []byte {
 	return cfg
 }
 
+// Plain reports whether sites without ECH are intercepted too.
+func (m *Proxy) Plain() bool {
+	c := m.cfg.Load()
+	return c != nil && c.Enabled && c.Plain
+}
+
 // NoteQUICDrop counts a QUIC connection dropped for interception.
 func (m *Proxy) NoteQUICDrop() { m.quicDropped.Add(1) }
 
@@ -316,7 +329,10 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
 	ech := m.ECH(ctx, r.DNS, r.Name)
-	if ech == nil {
+	// plain: the router's connection to the site is ordinary TLS, because
+	// the site offers no ECH (only with Config.Plain).
+	plain := ech == nil
+	if plain && !c.Plain {
 		m.passNoECH.Add(1)
 		return r.Up, false, nil
 	}
@@ -328,13 +344,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	raw := r.Up
 	var site *tls.Conn
 	for attempt := 0; ; attempt++ {
-		site = tls.Client(raw, &tls.Config{
-			ServerName:                     r.Name,
-			NextProtos:                     r.ALPN,
-			RootCAs:                        m.Roots,
-			MinVersion:                     tls.VersionTLS13, // ECH needs TLS 1.3
-			EncryptedClientHelloConfigList: ech,
-		})
+		tc := &tls.Config{ServerName: r.Name, NextProtos: r.ALPN, RootCAs: m.Roots, MinVersion: tls.VersionTLS12}
+		if !plain {
+			tc.MinVersion = tls.VersionTLS13 // ECH needs TLS 1.3
+			tc.EncryptedClientHelloConfigList = ech
+		}
+		site = tls.Client(raw, tc)
 		herr := site.HandshakeContext(ctx)
 		if herr == nil {
 			break
@@ -348,12 +363,17 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			ech = rej.RetryConfigList
 			m.ech.put(r.Name, ech, echMinTTL, m.clock())
 			m.echRetried.Add(1)
-		} else {
+		} else if errors.As(herr, &rej) {
+			m.ech.put(r.Name, nil, echRejectedTTL, m.clock()) // ECH is off at the site
+			if c.Plain {
+				// The site authenticated itself and turned ECH down:
+				// once more, as ordinary TLS.
+				plain, retry = true, true
+			}
+		}
+		if !retry {
 			m.passUp.Add(1)
 			m.fail("%s: handshake with the site: %v; passing through", r.Name, herr)
-			if errors.As(herr, &rej) {
-				m.ech.put(r.Name, nil, echRejectedTTL, m.clock()) // ECH is off at the site
-			}
 		}
 		raw, err = r.Redial(ctx)
 		if err != nil {
@@ -363,7 +383,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			return raw, false, nil
 		}
 	}
-	if !site.ConnectionState().ECHAccepted {
+	if !plain && !site.ConnectionState().ECHAccepted {
 		// Cannot happen with a configuration list set (the handshake
 		// fails instead), but nothing is intercepted without ECH.
 		_ = site.Close()
@@ -401,6 +421,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return nil, true, nil
 	}
 	m.intercepted.Add(1)
+	if plain {
+		m.interceptedPlain.Add(1)
+	}
 	start := m.clock()
 	// With content rules for this device and site, or the live viewer
 	// open, the connection is relayed as HTTP; otherwise as bytes.
@@ -485,7 +508,7 @@ func (c *prefixConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
 // Stats returns a snapshot.
 func (m *Proxy) Stats() Stats {
-	s := Stats{Active: m.active.Load(), Intercepted: m.intercepted.Load(), NoECH: m.passNoECH.Load(), UpstreamErr: m.passUp.Load(),
+	s := Stats{Active: m.active.Load(), Intercepted: m.intercepted.Load(), Plain: m.interceptedPlain.Load(), NoECH: m.passNoECH.Load(), UpstreamErr: m.passUp.Load(),
 		Busy: m.passBusy.Load(), Bypassed: m.passBypass.Load(), ECHRetried: m.echRetried.Load(), ClientErr: m.clientFail.Load(), QUICDropped: m.quicDropped.Load()}
 	if c := m.cfg.Load(); c != nil {
 		s.Enabled = c.Enabled

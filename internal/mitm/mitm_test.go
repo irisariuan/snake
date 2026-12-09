@@ -363,6 +363,67 @@ func TestECHRejectedPassesThrough(t *testing.T) {
 	}
 }
 
+// With Plain, a site without ECH is intercepted too: the router connects
+// to it with ordinary TLS, and the site sees the name as it would have
+// from the device.
+func TestPlainInterceptsWithoutECH(t *testing.T) {
+	s := newSite(t) // no ECH keys
+	m := newProxy(t, s)
+	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Plain() {
+		t.Fatal("Plain not reported")
+	}
+	m.ech.put(secretName, nil, time.Hour, time.Now())
+	f := newFront(t, m, s, secretName)
+	issuer, echo, proto, err := device(t, f, deviceRoots(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(issuer, "snake router CA") || echo != "HELLO" || proto != "h2" {
+		t.Fatalf("issuer %q, echo %q, protocol %q", issuer, echo, proto)
+	}
+	if st := s.states(); len(st) != 1 || st[0].ECHAccepted || st[0].ServerName != secretName {
+		t.Fatalf("the site saw %+v", st)
+	}
+	for end := time.Now().Add(5 * time.Second); m.Stats().Active != 0 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := m.Stats(); got.Intercepted != 1 || got.Plain != 1 || got.NoECH != 0 {
+		t.Fatalf("stats %+v", got)
+	}
+}
+
+// With Plain, a site that turns ECH down (a stale configuration in DNS)
+// is intercepted with ordinary TLS on a second connection.
+func TestPlainAfterECHRejected(t *testing.T) {
+	stale := echKey(t, 1, publicName)
+	s := newSite(t) // no ECH keys
+	m := newProxy(t, s)
+	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true}); err != nil {
+		t.Fatal(err)
+	}
+	m.ech.put(secretName, configList(stale), time.Hour, time.Now())
+	f := newFront(t, m, s, secretName)
+	issuer, echo, _, err := device(t, f, deviceRoots(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(issuer, "snake router CA") || echo != "HELLO" {
+		t.Fatalf("issuer %q, echo %q", issuer, echo)
+	}
+	for end := time.Now().Add(5 * time.Second); m.Stats().Active != 0 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := m.Stats(); got.Intercepted != 1 || got.Plain != 1 || got.UpstreamErr != 0 {
+		t.Fatalf("stats %+v", got)
+	}
+	if e, ok := m.ech.get(secretName, time.Now()); !ok || e.cfg != nil {
+		t.Fatal("the rejection was not remembered")
+	}
+}
+
 // The router does not trust the site's certificate: it must not vouch for
 // it. The device gets the site's certificate and judges it itself.
 func TestBadUpstreamCertificateIsNotHidden(t *testing.T) {
