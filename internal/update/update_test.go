@@ -248,6 +248,11 @@ func TestExperimentalVersions(t *testing.T) {
 		{"v1.3.24", "v1.3.25-exp.3", false}, // the latest stable release is older than the experimental build
 		{"v1.3.25", "v1.3.25-exp.3", true},
 		{"v1.3.25-exp.3", "v1.3.25", false},
+		// The experiment line has a major version of its own.
+		{"v2.0.0-exp.2", "v2.0.0-exp.1", true},
+		{"v2.0.0-exp.1", "v1.3.30", true},
+		{"v1.3.30", "v2.0.0-exp.1", false}, // no later 1.x release replaces an experimental 2.0 build
+		{"v2.0.0", "v2.0.0-exp.9", true},
 	}
 	for _, c := range cases {
 		if got := Newer(c.latest, c.current); got != c.want {

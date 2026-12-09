@@ -111,8 +111,10 @@ the page; add `--purge` to delete the config too.
 ## Experimental builds and experiments
 
 Unfinished features are developed on the `experiment` branch. Every push
-there is published as an experimental build, `v<next release>-exp.<n>`
-(for example `v1.3.25-exp.1`), as a GitHub pre-release.
+there is published as an experimental build, `v<version>-exp.<n>` (for
+example `v2.0.0-exp.1`), as a GitHub pre-release. `<version>` is the
+release the experiments are heading for, from the file
+`.experiment-version`.
 
 - **A release never installs an experimental build by itself.** The
   update check of a release asks GitHub for the "latest release", which
@@ -121,7 +123,7 @@ there is published as an experimental build, `v<next release>-exp.<n>`
   notice topic.
 - To try one, open Settings → Updates → "Install another version" and pick
   it from the group "Experimental builds" (or `snake update --version
-  v1.3.25-exp.1`). The running version is kept for "Roll back".
+  v2.0.0-exp.1`). The running version is kept for "Roll back".
 - A router that runs an experimental build follows newer experimental
   builds with its normal update check (when "Install updates
   automatically" is on). It is not moved to a release by itself. To leave

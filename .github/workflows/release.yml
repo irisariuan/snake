@@ -14,8 +14,9 @@ name: Release
 
 #
 # Every push to the experiment branch is released the same way as an
-# experimental build: v<next stable patch>-exp.<n> (v1.3.25-exp.1, -exp.2,
-# ...), published as a GitHub pre-release and not announced on ntfy. No
+# experimental build: v<version in .experiment-version>-exp.<n>
+# (v2.0.0-exp.1, -exp.2, ...), published as a GitHub pre-release and not
+# announced on ntfy. No
 # router installs one by itself from a stable version: GitHub's "latest
 # release", which is all a stable version asks for, is never a
 # pre-release. A user picks it in the web UI (Settings -> Updates ->
@@ -74,8 +75,15 @@ jobs:
             IFS=. read -r major minor patch <<< "${last#v}"
             tag="v$major.$minor.$((patch + 1))"
             if [ "$GITHUB_REF_NAME" = experiment ]; then
-              # An experimental build of what the next stable release
-              # will be: vX.Y.Z-exp.N, N counting up per X.Y.Z.
+              # An experimental build: vX.Y.Z-exp.N, N counting up per
+              # X.Y.Z. X.Y.Z is the version the experiment is heading
+              # for, from the file .experiment-version (e.g. 2.0.0); without
+              # that file it is the next stable patch version.
+              if [ -f .experiment-version ]; then
+                base=$(tr -d ' \t\r\n' < .experiment-version)
+                echo "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "bad .experiment-version: $base"; exit 1; }
+                tag="v$base"
+              fi
               if have=$(git tag --points-at "$GITHUB_SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-exp\.[0-9]+$' | head -1) && [ -n "$have" ]; then
                 echo "$GITHUB_SHA is already released as $have"
                 echo "skip=true" >> "$GITHUB_OUTPUT"
