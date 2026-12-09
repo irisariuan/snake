@@ -212,6 +212,9 @@ var watchdogCron = "* * * * * " + binPath + " start >/dev/null 2>&1"
 // worth a write to flash.
 var crashLog = "/tmp/snake-crash.log"
 
+// crashLogEnv tells the daemon that its standard error is the crash log.
+const crashLogEnv = "SNAKE_CRASH_LOG"
+
 // reportCrash logs what the previous daemon left in the crash log and
 // moves it aside, so each crash is reported once.
 func reportCrash(path string) {
@@ -250,6 +253,12 @@ func runDaemon() error {
 		isTTY = true
 	}
 	logx.Init("snake", !isTTY, os.Getenv("SNAKE_DEBUG") != "")
+	if os.Getenv(crashLogEnv) != "" {
+		// Standard error is the crash log, in memory (/tmp): without
+		// syslog every log line would land there for as long as the
+		// daemon runs.
+		logx.NoStderr()
+	}
 	p := paths()
 	if pidAlive() {
 		return fmt.Errorf("daemon already running")
@@ -355,6 +364,7 @@ func start() error {
 	if f, err := os.OpenFile(crashLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
 		defer f.Close()
 		cmd.Stderr = f
+		cmd.Env = append(os.Environ(), crashLogEnv+"=1")
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

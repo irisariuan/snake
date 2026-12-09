@@ -68,7 +68,7 @@ func TestIntegrationVPNServerClient(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_ = exec.Command("sh", "-c", "ip netns del snakevpn; ip netns del snakelan; ip netns del snakesrv; ip link del lanv; ip link del wanv; ip link del br0; ip link del wgc1; "+
-			"iptables -t nat -D POSTROUTING -o wanv -j MASQUERADE; iptables -t mangle -D PREROUTING -i tun21 -j MARK --set-mark 0x1/0x7").Run()
+			"iptables -t nat -D POSTROUTING -o wanv -j MASQUERADE").Run()
 	})
 	for _, ns := range []string{"snakevpn", "snakelan", "snakesrv"} {
 		if exec.Command("ip", "netns", "add", ns).Run() != nil {
@@ -99,8 +99,6 @@ func TestIntegrationVPNServerClient(t *testing.T) {
 	go relay(cliTun, srvTun)
 	sh(t, "ip addr add 10.8.0.1/24 dev tun21; ip link set tun21 up; ip link set tunc netns snakevpn")
 	sh(t, "ip netns exec snakevpn sh -c 'ip link set lo up; ip addr add 10.8.0.2/24 dev tunc; ip link set tunc up; ip route add default dev tunc'")
-	// As the firmware does for its OpenVPN servers.
-	sh(t, "iptables -t mangle -I PREROUTING -i tun21 -j MARK --set-mark 0x1/0x7")
 	// The firmware's INPUT chain with an OpenVPN server set to "Internet
 	// only": the LAN may reach the router, VPN clients may be forwarded
 	// (FORWARD is open here) but reach nothing on the router itself.

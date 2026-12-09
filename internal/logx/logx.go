@@ -40,6 +40,15 @@ func Init(tag string, toSyslog, dbg bool) {
 	}
 }
 
+// NoStderr stops log lines going to standard error when syslog is not
+// connected. For a daemon whose standard error is a file that must hold
+// only what the Go runtime prints when it dies.
+func NoStderr() {
+	mu.Lock()
+	defer mu.Unlock()
+	out = io.Discard
+}
+
 func emit(level, format string, a ...any) {
 	msg := fmt.Sprintf(format, a...)
 	mu.Lock()
