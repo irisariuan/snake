@@ -106,6 +106,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		return a.health(), nil
 	}))
 	mux.HandleFunc("POST "+PathSpeed, a.speed)
+	mux.HandleFunc("POST "+PathWatch, a.beats)
 	ctl := &http.Server{Addr: ":" + strconv.Itoa(a.Port+1), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	ln, err := net.Listen("tcp", ctl.Addr)
 	if err != nil {
@@ -338,6 +339,40 @@ func (a *Agent) resolve(ctx context.Context, name string) (netip.Addr, error) {
 		return netip.Addr{}, errors.New("no address")
 	}
 	return ips[0].Unmap(), nil
+}
+
+// beats is the beat stream: this machine's state every BeatEvery for as
+// long as the router keeps the connection. When this process ends the
+// connection closes, and the router knows at once.
+func (a *Agent) beats(w http.ResponseWriter, r *http.Request) {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10))
+	if err != nil {
+		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if _, err := Open(a.key, PathWatch, b); err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	rc := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	t := time.NewTicker(BeatEvery)
+	defer t.Stop()
+	for {
+		_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if err := WriteBeat(w, a.key, a.health()); err != nil {
+			return
+		}
+		if err := rc.Flush(); err != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // speed sends noise for the router's link test.

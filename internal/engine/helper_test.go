@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
@@ -101,6 +103,51 @@ func TestHelperForwardAndFallback(t *testing.T) {
 		t.Errorf("the helper did not come back: %q", since(n))
 	}
 
+	// Over the beat stream: the helper gets the traffic only after a run of
+	// ready beats, loses it at the first sign of trouble, and has to earn
+	// it again.
+	e.helperLost(errors.New("reset"), "192.168.50.9:5351")
+	n = len(rec.Commands)
+	for i := 1; i < helperSteady; i++ {
+		e.helperBeat(answer, "192.168.50.9:5351")
+	}
+	if e.helperInfo().Alive || strings.Contains(since(n), "SNK_HP4") {
+		t.Errorf("used before %d steady beats: %q", helperSteady, since(n))
+	}
+	e.helperBeat(answer, "192.168.50.9:5351")
+	if !e.helperInfo().Alive || !strings.Contains(since(n), "SNK_HP4") {
+		t.Errorf("not used after steady beats: %q", since(n))
+	}
+	// Beats do not start a command each: the set is refreshed every few seconds.
+	n = len(rec.Commands)
+	for i := 0; i < 5; i++ {
+		e.helperBeat(answer, "192.168.50.9:5351")
+	}
+	if strings.Contains(since(n), "SNK_HP4") {
+		t.Errorf("every beat refreshes the set: %q", since(n))
+	}
+	n = len(rec.Commands)
+	e.helperLost(errors.New("no beat from the helper for 1s"), "192.168.50.9:5351")
+	if in := e.helperInfo(); in.Alive || !strings.Contains(in.Error, "no beat") || !strings.Contains(since(n), "ipset flush SNK_HP4") {
+		t.Errorf("a lost stream: %+v %q", in, since(n))
+	}
+	e.helperBeat(answer, "192.168.50.9:5351")
+	if e.helperInfo().Alive {
+		t.Error("back after a single beat")
+	}
+	for i := 0; i < helperSteady; i++ {
+		e.helperBeat(answer, "192.168.50.9:5351")
+	}
+	// A beat that says "not ready" counts as trouble.
+	n = len(rec.Commands)
+	e.helperBeat(helper.Health{Version: "v2.0.0-exp.8"}, "192.168.50.9:5351")
+	if e.helperInfo().Alive || !strings.Contains(since(n), "ipset flush SNK_HP4") {
+		t.Errorf("a helper that is not ready keeps the traffic: %q", since(n))
+	}
+	for i := 0; i < helperSteady; i++ {
+		e.helperBeat(answer, "192.168.50.9:5351")
+	}
+
 	// What the helper is given: the authority with its key, the sites and
 	// the networks it may serve, and nothing before there is an authority.
 	e.mu.Lock()
@@ -185,4 +232,61 @@ func TestHelperSettings(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+// The loop itself against a helper's beat stream: steady beats bring the
+// helper in, and when its process dies the set is emptied within the
+// second, not at the next check.
+func TestHelperLoopFollowsTheStream(t *testing.T) {
+	key := helper.KeyOf(strings.Repeat("k", 40))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != helper.PathWatch {
+			http.NotFound(w, r)
+			return
+		}
+		rc := http.NewResponseController(w)
+		for r.Context().Err() == nil {
+			if helper.WriteBeat(w, key, helper.Health{Version: "t", Ready: true}) != nil || rc.Flush() != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+	ap := netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://"))
+	rec := &system.Recorder{}
+	e := New(DefaultPaths(t.TempDir()), rec)
+	e.helper.addr, e.helper.port, e.helper.key, e.helper.on = ap.Addr(), int(ap.Port())-1, key, true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.helperLoop(ctx)
+	until := func(what string, d time.Duration, ok func() bool) time.Duration {
+		t.Helper()
+		start := time.Now()
+		for time.Since(start) < d {
+			if ok() {
+				return time.Since(start)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+		return 0
+	}
+	alive := func() bool {
+		e.helper.mu.Lock()
+		defer e.helper.mu.Unlock()
+		return e.helper.alive
+	}
+	until("the helper to be used", 5*time.Second, alive)
+	if !strings.Contains(rec.Joined(), "SNK_HP4") {
+		t.Errorf("the set was not filled: %s", rec.Joined())
+	}
+	// The helper's process dies: its connections close.
+	srv.CloseClientConnections()
+	srv.Listener.Close()
+	took := until("the router to take over", 3*time.Second, func() bool { return !alive() })
+	if took > 500*time.Millisecond {
+		t.Errorf("takeover after a closed stream took %v", took)
+	}
+	until("the set to be emptied", time.Second, func() bool { return strings.Contains(rec.Joined(), "ipset flush SNK_HP4") })
 }
