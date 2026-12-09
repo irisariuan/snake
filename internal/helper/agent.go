@@ -180,7 +180,7 @@ func (a *Agent) apply(b Bundle) error {
 		}
 		a.mitm.SetCA(ca)
 	}
-	if err := a.mitm.Configure(mitm.Config{Enabled: true, Domains: b.Domains, MaxConns: b.MaxConns, Plain: b.Plain, Nets: b.Nets}); err != nil {
+	if err := a.mitm.Configure(mitm.Config{Enabled: true, Domains: b.Domains, MaxConns: b.MaxConns, Plain: b.Plain, BlockRefused: b.BlockRefused, Nets: b.Nets}); err != nil {
 		return err
 	}
 	var pols []sniproxy.Policy

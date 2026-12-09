@@ -134,6 +134,11 @@ type MITM struct {
 	// DNS, until it has passed the join page's trust check. "Not now" is
 	// not offered there.
 	StrictNetworks []string `json:"strict_networks,omitempty"`
+	// BlockRefused drops the connections of a device to a site for which
+	// it refused the router's certificate (an app that pins, or does not
+	// use the installed authority), for the 24 hours they would otherwise
+	// pass through untouched.
+	BlockRefused bool `json:"block_refused,omitempty"`
 	// KeepPrivateRelay leaves iCloud Private Relay alone. By default,
 	// while the experiment is in use, the router's DNS refuses the
 	// relay's names, so Apple devices turn it off on this router's
