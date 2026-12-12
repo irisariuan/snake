@@ -225,3 +225,20 @@ func TestDropTypeSets(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateSnakeyRouterDNS(t *testing.T) {
+	c := config.Default()
+	want := "interface=sks1\nno-dhcp-interface=sks1\n"
+	if strings.Contains(Generate(c, false), "sks1") {
+		t.Fatal("a server that is off changed dnsmasq")
+	}
+	c.SnakeyServer.Enabled = true
+	c.Normalize()
+	if got := Generate(c, false); !strings.Contains(got, want) {
+		t.Fatalf("no interface lines:\n%s", got)
+	}
+	c.SnakeyServer.DNSMode = config.SnakeyDNSNone
+	if strings.Contains(Generate(c, false), "sks1") {
+		t.Fatal("dnsmasq answers in the tunnel without the option")
+	}
+}

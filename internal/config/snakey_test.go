@@ -122,11 +122,34 @@ func TestSnakeyServerConfig(t *testing.T) {
 		t.Fatalf("%v %+v", err, conf)
 	}
 
+	// Devices use the router's DNS unless told otherwise; a list from
+	// before the option existed keeps its meaning.
+	if sv.DNSMode != SnakeyDNSRouter || len(conf.DNS) != 1 || conf.DNS[0].String() != "10.99.0.1" || !sv.RouterDNS() {
+		t.Fatalf("DNS: %q %v", sv.DNSMode, conf.DNS)
+	}
+	old := SnakeyServer{Enabled: true, DNS: []string{"9.9.9.9"}}
+	oc := Config{SnakeyServer: old}
+	oc.Normalize()
+	if oconf, err := oc.SnakeyServer.Conf(nil); err != nil || oc.SnakeyServer.DNSMode != SnakeyDNSCustom || len(oconf.DNS) != 1 || oconf.DNS[0].String() != "9.9.9.9" || oc.SnakeyServer.RouterDNS() {
+		t.Fatalf("an old list: %+v %v", oc.SnakeyServer, err)
+	}
+	// A new invite: the knock key and the fallback's path are made again
+	// when they are cleared; the server's key and the devices stay.
+	re := *c
+	re.SnakeyServer.KnockKey, re.SnakeyServer.WSPath = "", ""
+	re.Normalize()
+	if re.SnakeyServer.KnockKey == "" || re.SnakeyServer.KnockKey == sv.KnockKey || re.SnakeyServer.WSPath == sv.WSPath ||
+		re.SnakeyServer.Cert != sv.Cert || len(re.SnakeyServer.Devices) != 2 {
+		t.Fatal("a new invite was not made as expected")
+	}
+
 	for name, breakIt := range map[string]func(s *SnakeyServer){
 		"reach":        func(s *SnakeyServer) { s.Reach = "some" },
 		"host":         func(s *SnakeyServer) { s.Host = "home.example.net:443" },
 		"network":      func(s *SnakeyServer) { s.Network = "10.99.0.1" },
-		"dns":          func(s *SnakeyServer) { s.DNS = []string{"resolver.example"} },
+		"dns":          func(s *SnakeyServer) { s.DNSMode = SnakeyDNSCustom; s.DNS = []string{"resolver.example"} },
+		"no dns":       func(s *SnakeyServer) { s.DNSMode = SnakeyDNSCustom },
+		"dns option":   func(s *SnakeyServer) { s.DNSMode = "auto" },
 		"device name":  func(s *SnakeyServer) { s.Devices[0].Name = "bad/name" },
 		"device pin":   func(s *SnakeyServer) { s.Devices[0].Pin = "1234" },
 		"same address": func(s *SnakeyServer) { s.Devices[0].Address = "10.99.0.2" },

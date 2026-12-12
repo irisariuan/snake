@@ -654,7 +654,14 @@ listens on UDP port 4443 (and the same TCP port with **TCP fallback**),
 gives each allowed device an address in `10.99.0.1/24`, and lets it
 reach the home network and, with **Devices send: everything**, the
 internet through the router. Add a device by its name and pin, then
-**Show the invite** and give that line to the device. The router needs
+**Show the invite** and give that line to the device. **DNS for
+devices** is **Use router DNS** by default: devices are told to ask the
+router at its tunnel address, and the router's dnsmasq answers on the
+tunnel interface, so home names work and the DNS rules of your policies
+apply (other choices: your own list of servers, or none). **Regenerate
+the invite** makes a new one: the old invite stops working, and every
+device that joined with it must be set up again with the new invite
+(the devices in the list stay allowed). The router needs
 a name or address that reaches it from outside (the DDNS name is used
 when there is one). Connected devices show as `snakey: <name>` in the
 device picker, so policies apply to them.
