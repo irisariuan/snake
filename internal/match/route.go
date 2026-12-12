@@ -349,6 +349,9 @@ func ParseRoute(text string) (*Route, error) {
 	if err != nil {
 		return nil, fmt.Errorf("route[...]: %v", err)
 	}
+	if o.Type != "" {
+		return nil, fmt.Errorf("route[...]: type= is for drop rules and drop actions")
+	}
 	p := &exprParser{s: rest}
 	r.Then = &Action{Kind: ActRoute, Opts: o}
 	if r.Then.Expr, err = p.expr(); err != nil {
@@ -374,6 +377,9 @@ func (p *exprParser) action(part string) (*Action, error) {
 		o, err := parseOpts(opts)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %s[...]: %v", part, kind, err)
+		}
+		if o.Type != "" && kind != ActDrop {
+			return nil, fmt.Errorf("%s: %s[...]: type= is for drop actions", part, kind)
 		}
 		p.i = len(p.s) - len(after)
 		x, err := p.expr()

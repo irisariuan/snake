@@ -532,6 +532,7 @@ var SYNTAX = [
   ['!rule', 'exclusion: vetoes matches of the rules (drop: rules too)'],
   ['drop:rule', 'block: connections to what any domain rule after drop: matches are rejected; beats include rules'],
   ['drop:asn:1234 / drop:cidr:1.2.3.0/24', 'block an autonomous system or address range'],
+  ['drop[type=pretend]:rule / drop[type=reject]:rule', 'what the device sees of the blocked connection, for this rule: pretend = it opens and is never answered, reject = refused at once. Without type= the policy\'s "Blocked connections" setting applies. Also for drop:asn:/drop:cidr:, and with the other drop options (drop[ttl=10m;type=pretend]:rule).'],
   ['drop[ttl=10m;share=kids]:rule', 'drop session: blocked only for the device that looked the name up (and share= devices), until the TTL after its last blocked attempt (onlookup=1: after the lookup); plain drop: blocks for every device'],
   ['session:rule', 'device session: what any domain rule after session: matches is routed only for the device that looked it up, until the session TTL after its last connection; not added to the policy\'s sets. Beats include rules; drop: and ! beat it'],
   ['session[ttl=10m;onlookup=1]:rule', 'options: ttl (seconds or 90s, 10m, 1h) overrides the session TTL; onlookup=1 counts it from the lookup (lookups renew it, connections do not)'],
@@ -1069,7 +1070,7 @@ function dropMode(p) {
   }
   describe();
   return el('div', null,
-    el('label', { class: 'f' }, 'Blocked connections (drop: rules)'),
+    el('label', { class: 'f' }, 'Blocked connections (drop: rules without type=)'),
     select({ 'aria-label': 'Blocked connections', onchange: function (e) { p.drop_mode = e.target.value; describe(); } },
       DROP_MODES.map(function (m) { return el('option', { value: m[0], selected: (p.drop_mode || '') === m[0] }, m[1]); })),
     help);
@@ -2133,6 +2134,7 @@ function viewLearnedAddrs(b) {
   var kindSel = select({ 'aria-label': 'What was learned', onchange: function (e) { la.kind = e.target.value; la.data = null; loadLA(); } },
     el('option', { value: 'dns', selected: la.kind === 'dns' ? 'selected' : null }, 'DNS answers'),
     el('option', { value: 'drop', selected: la.kind === 'drop' ? 'selected' : null }, 'Blocked (drop: rules)'),
+    el('option', { value: 'hold', selected: la.kind === 'hold' ? 'selected' : null }, 'Blocked, pretending to connect (drop: rules)'),
     el('option', { value: 'session', selected: la.kind === 'session' ? 'selected' : null }, 'Sessions (session: rules)'),
     el('option', { value: 'peer', selected: la.kind === 'peer' ? 'selected' : null }, 'WebRTC peers (sessions)'));
   var qIn = textInput({ placeholder: 'filter: address, name, rule, device', size: 30, value: la.q,
@@ -2154,7 +2156,7 @@ function viewLearnedAddrs(b) {
   var v = la.data;
   if (!v || v.policy_id !== la.policy || v.kind !== la.kind) { out.appendChild(el('p', { class: 'muted' }, 'Loading...')); if (!la.loading) { la.loading = true; setTimeout(function () { la.loading = false; loadLA(); }, 0); } return; }
   var info = v.total + ' in the kernel set' + (v.matching !== v.total ? ' · ' + v.matching + ' match the filter' : '');
-  var dnsKind = v.kind === 'dns' || v.kind === 'drop';
+  var dnsKind = v.kind === 'dns' || v.kind === 'drop' || v.kind === 'hold';
   if (dnsKind) {
     if (v.unknown) info += ' · ' + v.unknown + ' without DNS details (added by dnsmasq, or before details were recorded)';
     if (!v.inspector) info += ' · DNS inspector off: new answers are added by dnsmasq without details';

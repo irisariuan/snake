@@ -15,6 +15,8 @@ const (
 	KindServer  = "t" // STUN/TURN servers of learning groups routed via the policy; routed outside sessions too
 	KindDrop    = "x" // addresses answered for drop: domain rules (connections rejected)
 	KindDropNet = "z" // drop:asn: and drop:cidr: ranges (connections rejected)
+	KindHold    = "h" // like KindDrop, for drop: rules that pretend (connections opened and left unanswered)
+	KindHoldNet = "k" // like KindDropNet, for drop: rules that pretend
 )
 
 // SetPrefix is shared by every ipset snake owns.

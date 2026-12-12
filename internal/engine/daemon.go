@@ -368,7 +368,7 @@ func (e *Engine) Status() Status {
 			ps.Candidates = cands[p.ID]
 			s := stByID[p.ID]
 			ps.IPv6Mode, ps.WebRTCMode = s.IPv6Mode, s.WebRTCMode
-			for _, kind := range []string{netfilter.KindDomain, netfilter.KindNet, netfilter.KindSession, netfilter.KindServer, netfilter.KindDrop, netfilter.KindDropNet} {
+			for _, kind := range []string{netfilter.KindDomain, netfilter.KindNet, netfilter.KindSession, netfilter.KindServer, netfilter.KindDrop, netfilter.KindDropNet, netfilter.KindHold, netfilter.KindHoldNet} {
 				for _, v6 := range []bool{false, true} {
 					if v6 && !caps.IPv6 {
 						continue
@@ -496,7 +496,7 @@ func (e *Engine) TestDomain(name string) DomainTest {
 				continue
 			}
 			if pol.HasDrops() {
-				for _, k := range []string{netfilter.KindDrop, netfilter.KindDropNet} {
+				for _, k := range []string{netfilter.KindDrop, netfilter.KindDropNet, netfilter.KindHold, netfilter.KindHoldNet} {
 					if n := netfilter.SetName(pol.ID, k, v6); ar.Blocked == "" && ips.Test(n, ar.IP) {
 						ar.Blocked = n
 						res.Blocked = true
@@ -519,7 +519,11 @@ func (e *Engine) TestDomain(name string) DomainTest {
 	}
 	if ok && mr.Drop {
 		res.Policy, res.PolicyID, res.Matched, res.Via, res.Blocked = p.Name, p.ID, mr.Rule, mr.Name, true
-		res.Notes = append(res.Notes, "blocked by a drop: rule: connections to these addresses are rejected for the policy's devices")
+		if match.Pretends(mr.DropType, p.Pretends()) {
+			res.Notes = append(res.Notes, "blocked by a drop: rule that pretends: connections to these addresses open and are never answered for the policy's devices")
+		} else {
+			res.Notes = append(res.Notes, "blocked by a drop: rule: connections to these addresses are rejected for the policy's devices")
+		}
 		for _, a := range res.Addrs {
 			if a.Blocked == "" {
 				res.Notes = append(res.Notes, a.IP+" is not in the drop set yet: is the router's dnsmasq the resolver? (check DNS hijack / DoH blocking)")
@@ -611,7 +615,7 @@ func (e *Engine) SetMembers(name string, limit int) ([]string, error) {
 func (e *Engine) FlushLearned(id int) {
 	ips := e.ipset()
 	e.clearSessions(id)
-	for _, k := range []string{netfilter.KindDomain, netfilter.KindDrop, netfilter.KindSession} {
+	for _, k := range []string{netfilter.KindDomain, netfilter.KindDrop, netfilter.KindHold, netfilter.KindSession} {
 		for _, v6 := range []bool{false, true} {
 			set := netfilter.SetName(id, k, v6)
 			_ = ips.Flush(set)

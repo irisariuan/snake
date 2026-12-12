@@ -74,10 +74,16 @@ type Policy struct {
 	Set4, Set6 string
 	// DropSet4/6 learn destinations of connections that match drop: rules.
 	DropSet4, DropSet6 string
-	// DropHold: the policy's drop mode is "pretend". A connection its
-	// drop: rules block is handed to Config.Hold (kept open, never
-	// answered) instead of being reset.
+	// HoldSet4/6 learn them instead for drop: rules that pretend (their
+	// type= option, or without one DropHold).
+	HoldSet4, HoldSet6 string
+	// DropHold: the policy's drop mode is "pretend". A connection blocked
+	// by a drop: rule that pretends is handed to Config.Hold (kept open,
+	// never answered) instead of being reset.
 	DropHold bool
+	// SessionHold reports whether the client's drop session for a
+	// destination pretends (nil: DropHold decides).
+	SessionHold func(client, dst netip.Addr) bool
 	// Session4/6 are the policy's WebRTC session sets: a matched
 	// connection opens the client's session window, like a connection to a
 	// learned destination does.
@@ -644,9 +650,20 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 		p.dropped.Add(1)
 		// A drop session was started by Route above; otherwise learn
 		// the destination into the drop set.
-		d.dropKernel = routeDrop || p.learnNow(dst.Addr(), d.pol.DropSet4, d.pol.DropSet6)
+		hold := match.Pretends(d.res.DropType, d.pol.DropHold)
+		switch {
+		case routeDrop:
+			d.dropKernel = true
+			if d.pol.SessionHold != nil {
+				hold = d.pol.SessionHold(client, dst.Addr())
+			}
+		case hold:
+			d.dropKernel = p.learnNow(dst.Addr(), d.pol.HoldSet4, d.pol.HoldSet6)
+		default:
+			d.dropKernel = p.learnNow(dst.Addr(), d.pol.DropSet4, d.pol.DropSet6)
+		}
 		logx.Debugf("%s: %s -> %s (%s) blocked by %s rule %s", who, client, dst, hello.ServerName, d.pol.Name, d.res.Rule)
-		d.reset, d.hold = true, d.pol.DropHold
+		d.reset, d.hold = true, hold
 	case ok && v6 && d.pol.V6Off:
 		// Policy leaves IPv6 alone: sent via WAN unmarked.
 	case ok:

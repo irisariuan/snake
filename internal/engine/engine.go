@@ -531,7 +531,8 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		default:
 			st.IPv6Mode = netfilter.V6Block
 		}
-		st.Drops = p.HasDrops()
+		rs := e.domainSet(p)
+		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
 		st.WebRTCMode = netfilter.RTCOff
 		if p.Leak.WebRTC == config.WebRTCTrack && p.HasDestinations() {
 			if caps.NFQueue {
@@ -542,7 +543,8 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		}
 		// session: rules, and WebRTC peers learned from STUN, are sessions.
 		st.Sessions = p.HasSessions() || st.WebRTCMode == netfilter.RTCQueue
-		st.DropSessions = e.domainSet(p).HasDropSessions()
+		st.DropSessions = rs.HasDropSessions()
+		st.HoldSessions = st.DropSessions && rs.SessionsPretend(p.Pretends())
 		out = append(out, st)
 	}
 	return out
@@ -573,10 +575,10 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 					netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindSession, f), Type: "hash:ip", V6: f, Timeout: s.SessionTimeout},
 				)
 			}
-			if st.Drops {
+			for _, k := range dropKinds(st) {
 				specs = append(specs,
-					netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDrop, f), Type: "hash:net", V6: f, Timeout: s.DomainSetTimeout, MaxElem: 131072},
-					netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, f), Type: "hash:net", V6: f, MaxElem: 262144})
+					netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[0], f), Type: "hash:net", V6: f, Timeout: s.DomainSetTimeout, MaxElem: 131072},
+					netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], f), Type: "hash:net", V6: f, MaxElem: 262144})
 			}
 			if st.WebRTCMode != netfilter.RTCOff {
 				// Filled from the learning groups routed via this policy;
@@ -686,12 +688,13 @@ func (e *Engine) Apply(reason string) error {
 	}
 	for _, st := range states {
 		p := st.Policy
-		if st.Drops {
-			rs := e.domainSet(p)
-			d4, d6 := netfilter.SplitFamilies(e.netEntriesOf(rs.DropASNs, rs.DropCIDRs))
-			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
+		for _, k := range dropKinds(st) {
+			// The ranges of the rules that refuse, then of those that pretend.
+			asns, cidrs := e.domainSet(p).DropNets(k[1] == netfilter.KindHoldNet, p.Pretends())
+			d4, d6 := netfilter.SplitFamilies(e.netEntriesOf(asns, cidrs))
+			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
 			if caps.IPv6 {
-				e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
+				e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
 			}
 		}
 		if len(p.ASNs)+len(p.CIDRs) == 0 {
@@ -770,7 +773,7 @@ func (e *Engine) Apply(reason string) error {
 		}
 		if st.DropSessions {
 			ch.Drop = [2]bool{true, caps.IPv6}
-			if ch.Pretend = st.Policy.Pretends(); ch.Pretend && sinkPort > 0 {
+			if st.HoldSessions && sinkPort > 0 {
 				ch.Sink[0] = sinkPort
 				if caps.IPv6 && caps.IPv6NAT {
 					ch.Sink[1] = sinkPort
@@ -1035,14 +1038,29 @@ func dnsUpstreams(states []netfilter.PolicyState, ready map[int]string) map[int]
 	return out
 }
 
+// dropKinds lists the kinds of the drop sets a policy has: [domain set
+// kind, range set kind] for the rules that refuse, and for those that
+// pretend.
+func dropKinds(st netfilter.PolicyState) [][2]string {
+	var out [][2]string
+	if st.Drops {
+		out = append(out, [2]string{netfilter.KindDrop, netfilter.KindDropNet})
+	}
+	if st.Holds {
+		out = append(out, [2]string{netfilter.KindHold, netfilter.KindHoldNet})
+	}
+	return out
+}
+
 // configureSink starts or stops the drop sink, which holds the blocked
-// connections of policies whose drop mode is "pretend", and returns the
+// connections of drop rules that pretend (type=pretend, or the drop mode
+// of their policy), and returns the
 // port the rules may redirect them to (0: none; they are then discarded
 // unanswered).
 func (e *Engine) configureSink(cfg *config.Config, states []netfilter.PolicyState, caps Caps, errs *[]string) int {
 	want := false
 	for _, st := range states {
-		want = want || (st.Policy.Enabled && st.Policy.Pretends() && (st.Drops || st.DropSessions))
+		want = want || (st.Policy.Enabled && (st.Holds || st.HoldSessions))
 	}
 	port := cfg.Settings.SinkPort()
 	if e.DryRun {
@@ -1096,6 +1114,18 @@ func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState,
 			sp.DropSet4 = netfilter.SetName(p.ID, netfilter.KindDrop, false)
 			if caps.IPv6 {
 				sp.DropSet6 = netfilter.SetName(p.ID, netfilter.KindDrop, true)
+			}
+		}
+		if st.Holds {
+			sp.HoldSet4 = netfilter.SetName(p.ID, netfilter.KindHold, false)
+			if caps.IPv6 {
+				sp.HoldSet6 = netfilter.SetName(p.ID, netfilter.KindHold, true)
+			}
+		}
+		if st.DropSessions {
+			id := p.ID
+			sp.SessionHold = func(client, dst netip.Addr) bool {
+				return e.sessionPretends(id, client.Unmap().String(), dst.Unmap().String())
 			}
 		}
 		if st.WebRTCMode != netfilter.RTCOff {
@@ -1320,10 +1350,10 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 	var out []dnsinspect.Rules
 	for _, st := range states {
 		p := st.Policy
-		if !p.HasDomains() && !st.Drops {
+		if !p.HasDomains() && !p.HasDrops() {
 			continue
 		}
-		r := dnsinspect.Rules{ID: p.ID, Name: p.Name, Set: e.domainSet(p), FollowCNAME: !p.IgnoreCNAME}
+		r := dnsinspect.Rules{ID: p.ID, Name: p.Name, Set: e.domainSet(p), FollowCNAME: !p.IgnoreCNAME, DropPretend: p.Pretends()}
 		if p.HasDomains() {
 			r.Set4 = netfilter.SetName(p.ID, netfilter.KindDomain, false)
 			if caps.IPv6 {
@@ -1334,6 +1364,12 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 			r.DropSet4 = netfilter.SetName(p.ID, netfilter.KindDrop, false)
 			if caps.IPv6 {
 				r.DropSet6 = netfilter.SetName(p.ID, netfilter.KindDrop, true)
+			}
+		}
+		if st.Holds {
+			r.HoldSet4 = netfilter.SetName(p.ID, netfilter.KindHold, false)
+			if caps.IPv6 {
+				r.HoldSet6 = netfilter.SetName(p.ID, netfilter.KindHold, true)
 			}
 		}
 		if st.Sessions {

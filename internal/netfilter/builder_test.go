@@ -597,53 +597,60 @@ func TestSessionChain(t *testing.T) {
 
 // Drop sessions: a filter chain per policy, reached for its devices after
 // excluded ones, rejecting each device + address pair.
-// Drop mode "pretend": blocked TCP is redirected to the drop sink before it
-// is forwarded, and what is forwarded anyway is discarded unanswered.
+// Drop rules that pretend (type=pretend, or the policy's drop mode) have
+// their own sets: TCP to them is redirected to the drop sink before it is
+// forwarded, and what is forwarded anyway is discarded unanswered. Rules
+// that refuse keep the drop sets, in the same policy too.
 func TestBuildDropPretend(t *testing.T) {
 	c, st := states(t)
-	for i := range st[:3] {
-		st[i].Drops = true
-	}
-	st[0].Policy.DropMode = config.DropPretend // destination-only policy
-	st[1].Policy.DropMode = config.DropPretend // device policy, with a drop session chain and an excluded device
-	st[1].DropSessions = true
+	st[0].Drops, st[0].Holds = true, true // destination-only policy with both kinds of rule
+	st[1].Holds = true                    // device policy: pretends only, drop sessions, an excluded device
+	st[1].DropSessions, st[1].HoldSessions = true, true
 	st[1].Excluded = []string{"192.168.50.77"}
-	pairs := func(id int, v6 bool) [][2]string {
+	st[2].Drops = true // refuses only
+	pairs := func(id int, v6 bool) []DropPair {
 		if v6 || id != 2 {
 			return nil
 		}
-		return [][2]string{{"-s 192.168.50.23", "203.0.113.9"}}
+		return []DropPair{{Src: "-s 192.168.50.23", Addr: "203.0.113.9", Pretend: true}, {Src: "-s 192.168.50.24", Addr: "203.0.113.10"}}
 	}
 	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, SinkPort: 5341, DropPairs: pairs})
 	f4, n4, n6 := plan.Restore["4/filter"], plan.Restore["4/nat"], plan.Restore["6/nat"]
 	mustContain(t, n4,
 		":SNAKE_K1 - [0:0]",
 		"-A SNAKE_DNS -i br+ -p tcp -j SNAKE_K1",
-		"-A SNAKE_K1 -p tcp -m set --match-set SNK_1_x4 dst -j REDIRECT --to-ports 5341",
-		"-A SNAKE_K1 -p tcp -m set --match-set SNK_1_z4 dst -j REDIRECT --to-ports 5341",
+		"-A SNAKE_K1 -p tcp -m set --match-set SNK_1_h4 dst -j REDIRECT --to-ports 5341",
+		"-A SNAKE_K1 -p tcp -m set --match-set SNK_1_k4 dst -j REDIRECT --to-ports 5341",
 		"-A SNAKE_DNS -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p tcp -j SNAKE_K2",
 		"-A SNAKE_K2 -s 192.168.50.77 -j RETURN",
 		"-A SNAKE_K2 -j SNAKE_D2",
 		"-A SNAKE_D2 -s 192.168.50.23 -d 203.0.113.9 -p tcp -j REDIRECT --to-ports 5341",
 	)
-	mustContain(t, n6, "-A SNAKE_K1 -p tcp -m set --match-set SNK_1_x6 dst -j REDIRECT --to-ports 5341")
+	mustContain(t, n6, "-A SNAKE_K1 -p tcp -m set --match-set SNK_1_h6 dst -j REDIRECT --to-ports 5341")
 	if strings.Index(n4, "-A SNAKE_K2 -s 192.168.50.77 -j RETURN") > strings.Index(n4, "-A SNAKE_K2 -p tcp -m set") {
 		t.Error("excluded device returns after the redirect")
 	}
 	mustContain(t, f4,
-		"-A SNAKE_FWD -i br+ -m set --match-set SNK_1_x4 dst -j DROP",
+		// Policy 1: its refusing rules refuse, its pretending ones are silent.
+		"-A SNAKE_FWD -i br+ -p tcp -m set --match-set SNK_1_x4 dst -j REJECT --reject-with tcp-reset",
+		"-A SNAKE_FWD -i br+ -m set --match-set SNK_1_z4 dst -j REJECT --reject-with icmp-port-unreachable",
+		"-A SNAKE_FWD -i br+ -m set --match-set SNK_1_h4 dst -j DROP",
+		"-A SNAKE_FWD -i br+ -m set --match-set SNK_1_k4 dst -j DROP",
+		// Drop sessions: each as its rule says.
 		"-A SNAKE_D2 -s 192.168.50.23 -d 203.0.113.9 -j DROP",
+		"-A SNAKE_D2 -s 192.168.50.24 -d 203.0.113.10 -p tcp -j REJECT --reject-with tcp-reset",
 		"-A SNAKE_IN -i br+ -p tcp --dport 5341 -m conntrack --ctstate DNAT -j ACCEPT",
-		// The third policy still refuses.
 		"-m set --match-set SNK_3_x4 dst -j REJECT --reject-with tcp-reset",
 	)
-	for _, bad := range []string{"SNK_1_x4 dst -j REJECT", "SNK_2_x4 dst -j REJECT", "-d 203.0.113.9 -p tcp -j REJECT"} {
+	for _, bad := range []string{"SNK_1_h4 dst -j REJECT", "SNK_2_x4", "SNK_3_h4", "-d 203.0.113.9 -p tcp -j REJECT", "-d 203.0.113.10 -j DROP"} {
 		if strings.Contains(f4, bad) {
-			t.Errorf("pretend policy still refuses: %s", bad)
+			t.Errorf("unexpected filter rule: %s", bad)
 		}
 	}
-	if strings.Contains(n4, "SNAKE_K3") {
-		t.Error("a policy that refuses got a sink chain")
+	for _, bad := range []string{"SNAKE_K3", "SNK_1_x4 dst -j REDIRECT", "-d 203.0.113.10 -p tcp -j REDIRECT"} {
+		if strings.Contains(n4, bad) {
+			t.Errorf("unexpected nat rule: %s", bad)
+		}
 	}
 
 	// No sink (one-shot apply, or it could not listen) and IPv6 without
@@ -652,23 +659,23 @@ func TestBuildDropPretend(t *testing.T) {
 	if n := plan.Restore["4/nat"]; strings.Contains(n, "SNAKE_K") || strings.Contains(n, "REDIRECT --to-ports 5341") {
 		t.Errorf("redirect without a sink:\n%s", n)
 	}
-	mustContain(t, plan.Restore["4/filter"], "-A SNAKE_FWD -i br+ -m set --match-set SNK_1_x4 dst -j DROP")
+	mustContain(t, plan.Restore["4/filter"], "-A SNAKE_FWD -i br+ -m set --match-set SNK_1_h4 dst -j DROP")
 	plan = Build(c.Settings, st, Options{IPv6: true, SinkPort: 5341, DropPairs: pairs})
 	if strings.Contains(plan.Restore["6/nat"], "SNAKE_K") {
 		t.Error("IPv6 redirect without IPv6 NAT")
 	}
-	mustContain(t, plan.Restore["6/filter"], "-m set --match-set SNK_1_x6 dst -j DROP")
+	mustContain(t, plan.Restore["6/filter"], "-m set --match-set SNK_1_h6 dst -j DROP")
 }
 
 func TestDropSessionChain(t *testing.T) {
 	c, st := states(t)
 	st[0].DropSessions = true
 	st[0].Excluded = []string{"192.168.50.77"}
-	pairs := func(id int, v6 bool) [][2]string {
+	pairs := func(id int, v6 bool) []DropPair {
 		if v6 {
 			return nil
 		}
-		return [][2]string{{"-s 192.168.50.23", "203.0.113.9"}, {"", "203.0.113.10"}}
+		return []DropPair{{Src: "-s 192.168.50.23", Addr: "203.0.113.9"}, {Addr: "203.0.113.10"}}
 	}
 	f4 := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, DropPairs: pairs}).Restore["4/filter"]
 	mustContain(t, f4,

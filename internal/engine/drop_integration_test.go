@@ -148,7 +148,7 @@ func TestIntegrationDropPretend(t *testing.T) {
 	dir := t.TempDir()
 	c := config.Default()
 	c.Policies = []config.Policy{{Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: false, DropMode: config.DropPretend,
-		Domains: []string{"example.com", "drop:ads.example.com", "drop:cidr:203.0.113.50"},
+		Domains: []string{"example.com", "drop:ads.example.com", "drop:cidr:203.0.113.50", "drop[type=reject]:cidr:203.0.113.60"},
 		Leak:    config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
 	c.Normalize()
@@ -179,11 +179,11 @@ func TestIntegrationDropPretend(t *testing.T) {
 			t.Fatalf("query %s: %v", q, err)
 		}
 	}
-	if drop := sh(t, "ipset list SNK_1_x4"); !strings.Contains(drop, "203.0.113.20") {
+	if drop := sh(t, "ipset list SNK_1_h4"); !strings.Contains(drop, "203.0.113.20") {
 		t.Fatalf("drop set not filled:\n%s", drop)
 	}
 	nat := sh(t, "iptables-save -t nat")
-	for _, want := range []string{"-A SNAKE_DNS -i br+ -p tcp -j SNAKE_K1", "-A SNAKE_K1 -p tcp -m set --match-set SNK_1_x4 dst -j REDIRECT --to-ports 5341"} {
+	for _, want := range []string{"-A SNAKE_DNS -i br+ -p tcp -j SNAKE_K1", "-A SNAKE_K1 -p tcp -m set --match-set SNK_1_h4 dst -j REDIRECT --to-ports 5341"} {
 		if !strings.Contains(nat, want) {
 			t.Fatalf("nat table lacks %q:\n%s", want, nat)
 		}
@@ -219,6 +219,11 @@ func TestIntegrationDropPretend(t *testing.T) {
 	if st := e.Status(); st.DropSink == nil || st.DropSink.Total != 3 {
 		t.Errorf("Status.DropSink = %+v, want 3 held in total", st.DropSink)
 	}
+	// A type=reject rule in the same policy still refuses at once.
+	start := time.Now()
+	if out := connect("203.0.113.60", "80"); !strings.Contains(out, "refused") || time.Since(start) > time.Second {
+		t.Errorf("connect to a type=reject address: want a fast refusal, got %q after %v", out, time.Since(start))
+	}
 	// Not dropped: the SYN goes out to "WAN", where nothing answers.
 	if out := connect("203.0.113.40", "80"); strings.Contains(out, "open") || strings.Contains(out, "refused") {
 		t.Errorf("connect 203.0.113.40: %q", out)
@@ -233,14 +238,14 @@ func TestIntegrationDropPretend(t *testing.T) {
 	if out := udp("203.0.113.50"); out != "sent" {
 		t.Errorf("udp to a dropped address: %q, want no error", out)
 	}
-	if save := sh(t, "iptables-save -c -t filter"); !strings.Contains(save, "SNK_1_z4 dst -j DROP") || strings.Contains(save, "[0:0] -A SNAKE_FWD -i br+ -m set --match-set SNK_1_z4 dst -j DROP") {
+	if save := sh(t, "iptables-save -c -t filter"); !strings.Contains(save, "SNK_1_k4 dst -j DROP") || strings.Contains(save, "[0:0] -A SNAKE_FWD -i br+ -m set --match-set SNK_1_k4 dst -j DROP") {
 		t.Errorf("the filter DROP rule did not count the UDP packets:\n%s", save)
 	}
 
 	// The sink gone while its rules remain (a daemon that died): the
 	// port is closed, so the router itself refuses. Still blocked.
 	e.sink.Stop()
-	start := time.Now()
+	start = time.Now()
 	if out := connect("203.0.113.20", "80"); !strings.Contains(out, "refused") || time.Since(start) > time.Second {
 		t.Errorf("connect with the sink gone: want a fast refusal, got %q after %v", out, time.Since(start))
 	}
