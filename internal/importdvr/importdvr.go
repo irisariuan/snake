@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // DefaultDir is where domain_vpn_routing keeps its configuration.

@@ -860,3 +860,50 @@ func TestStrictRules(t *testing.T) {
 		}
 	}
 }
+
+// Client tags: a tagged or registered connection goes to the policy before
+// any policy's own matches, and the tag is cleared.
+func TestBuildClientTag(t *testing.T) {
+	c, st := states(t)
+	st[0].Policy.ClientTag = 27 // every device
+	st[1].Policy.ClientTag = 5  // the policy's devices only
+	st[2].Policy.ClientTag = 7  // IPv6 off for this one
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, ClientFlows: true})
+	m4, m6 := plan.Restore["4/mangle"], plan.Restore["6/mangle"]
+	mustContain(t, m4,
+		":SNAKE_TAG - [0:0]",
+		"-A SNAKE -j SNAKE_TAG",
+		"-A SNAKE_TAG -m dscp --dscp 27 -g SNAKE_T1",
+		"-A SNAKE_TAG -m set --match-set SNK_1_c4 src,src,dst -g SNAKE_T1",
+		"-A SNAKE_T1 -j DSCP --set-dscp 0",
+		"-A SNAKE -m dscp --dscp 27 -m conntrack ! --ctstate NEW -j DSCP --set-dscp 0",
+		"-A SNAKE_T1 -g SNAKE_M1",
+		"-A SNAKE_T3 -g SNAKE_M3",
+	)
+	for _, m := range clientMatches(st[1].Clients, false) {
+		mustContain(t, m4, "-A SNAKE_TAG "+m+" -m dscp --dscp 5 -g SNAKE_T2")
+	}
+	if strings.Contains(m4, "-A SNAKE_TAG -m dscp --dscp 5") {
+		t.Error("a tag of a policy with devices must only match those devices")
+	}
+	// After the rule that leaves established connections alone, before
+	// the first policy chain.
+	i, j, k := strings.Index(m4, "-A SNAKE -m conntrack ! --ctstate NEW -j RETURN"), strings.Index(m4, "-A SNAKE -j SNAKE_TAG"), strings.Index(m4, "-A SNAKE -j SNAKE_P1")
+	if !(i >= 0 && i < j && j < k) {
+		t.Errorf("tag chain at the wrong place: new-only %d, tag %d, first policy %d", i, j, k)
+	}
+	mustContain(t, m6, "-A SNAKE_TAG -m dscp --dscp 27 -g SNAKE_T1", "-A SNAKE_TAG -m set --match-set SNK_1_c6 src,src,dst -g SNAKE_T1")
+	if strings.Contains(m6, "SNAKE_T3") {
+		t.Error("no tag rule in IPv6 for a policy with IPv6 off")
+	}
+	// No flow sets: only the packet tag.
+	plan = Build(c.Settings, st, Options{})
+	if m := plan.Restore["4/mangle"]; strings.Contains(m, "_c4") || !strings.Contains(m, "--dscp 27") {
+		t.Errorf("without flow sets only the tag rules are expected:\n%s", m)
+	}
+	// No tags: nothing of this exists.
+	_, st = states(t)
+	if m := Build(c.Settings, st, Options{ClientFlows: true}).Restore["4/mangle"]; strings.Contains(m, "SNAKE_T") {
+		t.Error("tag chains without a tagged policy")
+	}
+}

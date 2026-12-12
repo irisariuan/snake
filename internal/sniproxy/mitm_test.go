@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/mitm"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // helloWithALPN captures the ClientHello crypto/tls sends for a name.

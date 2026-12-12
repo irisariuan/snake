@@ -27,7 +27,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Header is the first line written on export.
