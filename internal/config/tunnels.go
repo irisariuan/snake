@@ -152,6 +152,17 @@ func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 	default:
 		return nil, errString("unknown DNS option " + s.DNSMode)
 	}
+	// A DNS server devices are told to use must be reachable through the
+	// tunnel: the server only carries what its routes cover.
+	for _, a := range c.DNS {
+		covered := false
+		for _, r := range c.Routes {
+			covered = covered || r.Contains(a)
+		}
+		if !covered {
+			c.Routes = append(c.Routes, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
 	for _, d := range s.Devices {
 		a, err := netip.ParseAddr(d.Address)
 		if err != nil {

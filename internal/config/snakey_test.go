@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -132,6 +134,14 @@ func TestSnakeyServerConfig(t *testing.T) {
 	oc.Normalize()
 	if oconf, err := oc.SnakeyServer.Conf(nil); err != nil || oc.SnakeyServer.DNSMode != SnakeyDNSCustom || len(oconf.DNS) != 1 || oconf.DNS[0].String() != "9.9.9.9" || oc.SnakeyServer.RouterDNS() {
 		t.Fatalf("an old list: %+v %v", oc.SnakeyServer, err)
+	}
+	// With only the home network in the tunnel, a DNS server outside it
+	// gets its own route; one inside does not.
+	oc.SnakeyServer.Reach = SnakeyReachLAN
+	oc.SnakeyServer.DNS = []string{"9.9.9.9", "192.168.50.2", "10.99.0.1"}
+	if oconf, err := oc.SnakeyServer.Conf([]netip.Prefix{netip.MustParsePrefix("192.168.50.0/24")}); err != nil ||
+		fmt.Sprint(oconf.Routes) != "[10.99.0.0/24 192.168.50.0/24 9.9.9.9/32]" {
+		t.Fatalf("routes for DNS servers: %v %v", oconf, err)
 	}
 	// A new invite: the knock key and the fallback's path are made again
 	// when they are cleared; the server's key and the devices stay.
