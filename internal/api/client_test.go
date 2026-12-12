@@ -1,0 +1,229 @@
+package api
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/engine"
+	"github.com/irisariuan/snake/internal/system"
+)
+
+// The client endpoints need no token, give only the tagged policies, and
+// hello is signed with a key that stays the same across restarts.
+func TestClientEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	c := config.Default()
+	leak := config.Leak{IPv6: "off", WebRTC: "off"}
+	c.Policies = []config.Policy{
+		{Name: "Tokyo apps", Enabled: true, Tunnels: []string{"wgc1"}, ClientTag: 27, Leak: leak},
+		{Name: "Plain", Enabled: true, Tunnels: []string{"wgc2"}, CIDRs: []string{"203.0.113.0/24"}, Leak: leak},
+		{Name: "Off", Tunnels: []string{"wgc2"}, ClientTag: 5, Leak: leak},
+	}
+	c.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	rec := &system.Recorder{}
+	e := engine.New(engine.DefaultPaths(dir), rec)
+	e.DryRun = true
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	e.DetectCaps()
+	e.Decide()
+	if err := e.Apply("test"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := LoadClientKey(filepath.Join(dir, "client.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := LoadClientKey(filepath.Join(dir, "client.key"))
+	if !key.Equal(again) {
+		t.Fatal("the client key changed on the second load")
+	}
+	h := (&Server{E: e, Token: strings.Repeat("t", 48), ClientKey: key}).routes(true)
+	do := func(method, path, body string, hdr ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.RemoteAddr = "192.168.50.23:51000"
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+	if rr := do("GET", "/api/status", ""); rr.Code != 401 {
+		t.Fatalf("status without a token: %d, want 401", rr.Code)
+	}
+	if rr := do("GET", "/api/client/hello?nonce=abcd", ""); rr.Code != 400 {
+		t.Fatalf("short nonce: %d, want 400", rr.Code)
+	}
+	nonce := strings.Repeat("ab", 16)
+	rr := do("GET", "/api/client/hello?nonce="+nonce, "")
+	if rr.Code != 200 {
+		t.Fatalf("hello: %d %s", rr.Code, rr.Body)
+	}
+	var hello Hello
+	if err := json.Unmarshal(rr.Body.Bytes(), &hello); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := VerifyHello(hello, nonce)
+	if err != nil || !pub.Equal(key.Public()) {
+		t.Fatalf("hello does not verify: %v", err)
+	}
+	if _, err := VerifyHello(hello, strings.Repeat("cd", 16)); err == nil {
+		t.Error("hello verified against another nonce")
+	}
+	forged := hello
+	forged.Info = strings.Replace(hello.Info, "Tokyo", "Osaka", 1)
+	if _, err := VerifyHello(forged, nonce); err == nil {
+		t.Error("changed hello verified")
+	}
+	if hello.SeenDSCP != -1 {
+		t.Errorf("seen DSCP without a connection: %d", hello.SeenDSCP)
+	}
+	forged = hello
+	forged.SeenDSCP = 27
+	if _, err := VerifyHello(forged, nonce); err == nil {
+		t.Error("hello with another seen DSCP verified")
+	}
+	var info engine.ClientInfo
+	if err := json.Unmarshal([]byte(hello.Info), &info); err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Policies) != 1 || info.Policies[0].Name != "Tokyo apps" || info.Policies[0].Tag != 27 || info.Policies[0].Restricted {
+		t.Fatalf("offered policies: %+v", info.Policies)
+	}
+	for _, secret := range []string{"private", "PrivateKey", "token", "endpoint"} {
+		if strings.Contains(strings.ToLower(hello.Info), strings.ToLower(secret)) {
+			t.Errorf("hello mentions %q", secret)
+		}
+	}
+
+	flow := `{"flows":[{"policy":1,"proto":"tcp","port":51234,"dst":"203.0.113.9"}]}`
+	if rr := do("POST", "/api/client/flows", flow); rr.Code != 403 {
+		t.Fatalf("flows without the header: %d, want 403", rr.Code)
+	}
+	if info.Flows {
+		if rr := do("POST", "/api/client/flows", flow, "X-Snake-Client", "1"); rr.Code != 200 {
+			t.Fatalf("flows: %d %s", rr.Code, rr.Body)
+		}
+		found := false
+		for _, cmd := range strings.Split(rec.Joined(), "\n") {
+			if strings.Contains(cmd, "SNK_1_c4") && strings.Contains(cmd, "192.168.50.23,tcp:51234,203.0.113.9") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the connection was not added to the policy's set; commands:\n%s", strings.Join(strings.Split(rec.Joined(), "\n"), "\n"))
+		}
+	}
+	for _, bad := range []string{
+		`{"flows":[{"policy":2,"proto":"tcp","port":51234,"dst":"203.0.113.9"}]}`, // no tag
+		`{"flows":[{"policy":3,"proto":"tcp","port":51234,"dst":"203.0.113.9"}]}`, // off
+		`{"flows":[{"policy":1,"proto":"icmp","port":51234,"dst":"203.0.113.9"}]}`,
+		`{"flows":[{"policy":1,"proto":"tcp","port":0,"dst":"203.0.113.9"}]}`,
+		`{"flows":[{"policy":1,"proto":"tcp","port":51234,"dst":"2001:db8::1"}]}`, // other family than the caller
+		`{"flows":[]}`,
+	} {
+		if rr := do("POST", "/api/client/flows", bad, "X-Snake-Client", "1"); rr.Code != 400 {
+			t.Errorf("%s: %d, want 400", bad, rr.Code)
+		}
+	}
+}
+
+func TestHeaderDSCP(t *testing.T) {
+	for _, tc := range []struct {
+		b    []byte
+		want int
+	}{
+		{[]byte{0x45, 27 << 2, 0, 60}, 27},
+		{[]byte{0x45, 27<<2 | 1}, 27}, // ECN bits are not part of it
+		{[]byte{0x45}, 0},             // cut at the zero TOS byte
+		{[]byte{0x60 | 27>>2, (27 & 3) << 6}, 27},
+		{[]byte{0x60}, 0},
+		{[]byte{0x61, 0x40}, 5},
+		{nil, -1},
+	} {
+		if got := headerDSCP(tc.b); got != tc.want {
+			t.Errorf("%x: %d, want %d", tc.b, got, tc.want)
+		}
+	}
+}
+
+// Over a real connection the router tells which DSCP value the request's
+// first packet carried (Linux only).
+func TestHelloSeesTheTag(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs TCP_SAVE_SYN")
+	}
+	dir := t.TempDir()
+	e := engine.New(engine.DefaultPaths(dir), &system.Recorder{})
+	e.DryRun = true
+	key, _ := LoadClientKey(filepath.Join(dir, "client.key"))
+	l, err := listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: (&Server{E: e, ClientKey: key}).routes(true), ConnContext: connDSCP}
+	go srv.Serve(l)
+	defer srv.Close()
+	for _, tag := range []int{0, 27, 5} {
+		d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+			return c.Control(func(fd uintptr) { _ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TOS, tag<<2) })
+		}}
+		cl := &http.Client{Transport: &http.Transport{DialContext: d.DialContext, DisableKeepAlives: true}}
+		nonce := strings.Repeat("ab", 16)
+		resp, err := cl.Get("http://" + l.Addr().String() + "/api/client/hello?nonce=" + nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hello Hello
+		err = json.NewDecoder(resp.Body).Decode(&hello)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyHello(hello, nonce); err != nil {
+			t.Fatal(err)
+		}
+		if hello.SeenDSCP != tag {
+			t.Errorf("sent DSCP %d, the router saw %d", tag, hello.SeenDSCP)
+		}
+	}
+}
+
+// The signed form of hello is shared with the client app (snake-core,
+// package router, has the same vector): a change here breaks every app
+// that is already installed.
+func TestHelloWireFormat(t *testing.T) {
+	h := Hello{
+		Info:     `{"version":"v1.4.0","policies":[{"id":4,"name":"Tokyo apps","tag":27,"tunnels":["wgc1"],"restricted":false}],"flows":true,"flow_seconds":30}`,
+		SeenDSCP: 27,
+		Key:      "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=",
+		Sig:      "DQc6ClGlGR4NZXFbVxmn0zlu3RuARKrZsuybou8HrEN6NmcPJcfkSlqEkgC5Orue3diMC6kxwbsBatn8qOMjBA==",
+	}
+	if _, err := VerifyHello(h, "abababababababababababababababab"); err != nil {
+		t.Fatal(err)
+	}
+	var info engine.ClientInfo
+	if err := json.Unmarshal([]byte(h.Info), &info); err != nil || len(info.Policies) != 1 || info.Policies[0].Tag != 27 || !info.Flows {
+		t.Fatalf("info: %+v %v", info, err)
+	}
+	b, _ := json.Marshal(info)
+	if string(b) != h.Info {
+		t.Errorf("the fields of the info changed:\n%s\nwant\n%s", b, h.Info)
+	}
+}

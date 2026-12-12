@@ -84,6 +84,26 @@ test('Policies lists policies and opens the editor', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
 });
 
+// A policy can be offered to the snake app on devices: turning it on gives
+// the policy a free tag, saved with the configuration.
+test('A policy can be offered to the snake app on devices', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const row = page.locator('#snake #client-tag');
+  await expect(row).toContainText('Offer to the snake app on devices');
+  await expect(row).not.toContainText('Tag ');
+  await row.locator('input').check();
+  await expect(row).toContainText('Tag 3.');
+  await expect(row.locator('#client-key')).toContainText(/fingerprint: [0-9a-f]{4}( [0-9a-f]{4}){3}\./);
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  const saved = page.waitForRequest((r) => r.url().endsWith('/api/config') && r.method() === 'PUT');
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  const sent = (await saved).postDataJSON();
+  expect(sent.policies[0].client_tag).toBe(3);
+  await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
+});
+
 // With unsaved changes pending, "Save & apply" while a policy is open in
 // the editor must not close the editor and lose what was typed there.
 test('Save & apply keeps an open policy editor and its rule text', async ({ page }) => {

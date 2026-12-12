@@ -108,6 +108,35 @@ SSH: `snake update [--check]`, `snake update --list`,
 Uninstall with `snake uninstall`. This removes rules, routes, sets, hooks and
 the page; add `--purge` to delete the config too.
 
+## The snake app on devices (connected mode)
+
+The snake app on a computer or phone can see what the router cannot: which
+application opens a connection. At home it leaves routing to the router and
+only tells it, per connection, which policy the connection belongs to.
+
+Turn on **Offer to the snake app on devices** in a policy. The policy gets a
+tag (a DSCP value, one of 3, 5, 7, 25, 27, 29, 31, so at most seven policies).
+A policy can be offered and have no rules of its own: then only connections
+an app chose go through it.
+
+* The app puts the tag on the packets of a connection it picked. The router
+  matches the first packet, routes the connection by the policy and clears
+  the tag, so it never leaves the router.
+* Where a network strips the tag, the app registers the connection instead
+  (its own address and port, the destination) just before it connects:
+  `POST /api/client/flows`.
+* The app finds the router with `GET /api/client/hello`. The answer is signed
+  with a key of the router, so the app can tell its home network from another
+  one. It lists the offered policies by name. It holds no tunnel settings or
+  keys. It also says which DSCP value the request arrived with, so an app
+  that sends the request tagged learns whether tags survive on this network
+  (kernels from 4.2 on; older ones answer -1 and the app registers instead).
+
+These two endpoints need no token, and "pairing" is nothing more than the
+app's first request. What a device gains is limited to its own traffic: any
+device on the network can send its own connections through an offered
+policy. To limit that, list devices in the policy: then only they can.
+
 ## More than ten VPNs: saved tunnels
 
 The firmware has five WireGuard and five OpenVPN clients. For more, save the

@@ -127,8 +127,9 @@ function save() {
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast('Finish the policy you are editing first ("' + (state.edit.idx < 0 ? 'Add policy' : 'Update policy') + '" or "Cancel")'); return Promise.resolve(); }
   return api('PUT', '/api/config', state.cfg).then(function (c) {
-    state.cfg = fixCfg(c); state.dirty = false; state.edit = null; toast('Saved and applied');
-    return load();
+    state.cfg = fixCfg(c); state.dirty = false; state.edit = null;
+    // The redraw in load() empties the page, a toast shown before it included.
+    return load().then(function () { toast('Saved and applied'); });
   }).catch(function (e) { state.error = e.message; render(); });
 }
 // Redraw only on the first change: a text field's change event fires on
@@ -785,6 +786,7 @@ function viewPolicies(b) {
       var prot = [];
       if (p.kill_switch) prot.push('kill');
       if (p.stop_idle) prot.push('idle-stop');
+      if (p.client_tag) prot.push('app');
       if (p.leak.hijack_dns) prot.push('dns53');
       if (p.leak.dns_via_tunnel) prot.push('dns→vpn' + (p.leak.dns_protocol && p.leak.dns_protocol !== 'udp' ? ' (' + p.leak.dns_protocol + ')' : ''));
       var gs = state.cfg.settings;
@@ -813,6 +815,66 @@ function viewPolicies(b) {
 function chk(obj, key, label, help) {
   return el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: obj[key], onchange: function (e) { obj[key] = e.target.checked; } }),
     el('span', null, label, help ? el('div', { class: 'small muted' }, help) : null));
+}
+// Client tags: the values a policy can carry so the snake app on a device
+// can choose it per connection (config.ClientTags in the daemon).
+var CLIENT_TAGS = [3, 5, 7, 25, 27, 29, 31];
+function freeClientTag(p) {
+  var used = {};
+  state.cfg.policies.forEach(function (q) { if (q.id !== p.id && q.client_tag) used[q.client_tag] = true; });
+  for (var i = 0; i < CLIENT_TAGS.length; i++) if (!used[CLIENT_TAGS[i]]) return CLIENT_TAGS[i];
+  return 0;
+}
+// The short form of the key this router signs its answers to the snake
+// app with: the first 8 bytes in hex, as the app shows it. The person
+// compares the two before choosing this router as home in the app.
+var keyPrint = null;
+function routerKeyPrint() {
+  if (!keyPrint) {
+    var nonce = '';
+    var rnd = crypto.getRandomValues(new Uint8Array(16));
+    for (var i = 0; i < rnd.length; i++) nonce += ('0' + rnd[i].toString(16)).slice(-2);
+    keyPrint = api('GET', '/api/client/hello?nonce=' + nonce).then(function (h) {
+      var raw = atob(h.key), hex = '';
+      for (var j = 0; j < 8; j++) hex += ('0' + raw.charCodeAt(j).toString(16)).slice(-2) + (j % 2 && j < 7 ? ' ' : '');
+      return hex;
+    });
+    keyPrint.catch(function () { keyPrint = null; });
+  }
+  return keyPrint;
+}
+function clientTagRow(p) {
+  var note = el('div', { class: 'small muted' });
+  var print = el('div', { class: 'small muted', id: 'client-key' });
+  function showPrint() {
+    print.textContent = '';
+    if (!p.client_tag) return;
+    routerKeyPrint().then(function (hex) {
+      if (p.client_tag) print.textContent = 'This router\'s key fingerprint: ' + hex + '. The app shows the same one when it finds this router.';
+    }, function () {});
+  }
+  function text() {
+    note.textContent = p.client_tag
+      ? 'The snake app on a device can send connections it picks (by app, for instance) through this policy. With devices listed below, only those devices can. The app never receives the tunnel\'s keys. Tag ' + p.client_tag + '.'
+      : 'Lets the snake app on a device send connections it picks (by app, for instance) through this policy. The app never receives the tunnel\'s keys.';
+  }
+  text();
+  showPrint();
+  var box = el('input', { type: 'checkbox', checked: !!p.client_tag, onchange: function (e) {
+    if (e.target.checked) {
+      p.client_tag = freeClientTag(p);
+      if (!p.client_tag) {
+        e.target.checked = false;
+        note.textContent = 'All ' + CLIENT_TAGS.length + ' tags are in use by other policies. Turn this off in one of them first.';
+        return;
+      }
+    } else {
+      delete p.client_tag;
+    }
+    text();
+    showPrint();
+  } });
+  return el('label', { class: 'chk', id: 'client-tag' }, box, el('span', null, 'Offer to the snake app on devices', note, print));
 }
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
@@ -867,6 +929,7 @@ function viewEditor(b) {
       el('div', { class: 'small muted' }, 'Need more than the router\'s ten VPN clients? Save WireGuard or OpenVPN configurations in the Tunnels tab; they run only while a policy uses them, unless "Always start saved tunnels" is on there.'),
       chk(p, 'kill_switch', 'Kill switch', 'When no tunnel is healthy, block this traffic instead of sending it via WAN.'),
       chk(p, 'stop_idle', 'Disconnect when idle', 'After ' + (state.cfg.settings.idle_stop_after || 300) + ' seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware\'s clients stay connected.'),
+      clientTagRow(p),
       el('label', { class: 'f' }, 'Expected exit country (ISO code, optional)'),
       el('input', { type: 'text', value: p.expected_country, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
       el('div', { class: 'small muted' }, 'A tunnel whose exit country differs is treated as failed for this policy.')),

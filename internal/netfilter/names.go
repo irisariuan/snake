@@ -14,6 +14,7 @@ const (
 	KindPeer    = "r" // former WebRTC peer set (peers are sessions now); removed when found
 	KindServer  = "t" // STUN/TURN servers of learning groups routed via the policy; routed outside sessions too
 	KindDrop    = "x" // addresses answered for drop: domain rules (connections rejected)
+	KindFlow    = "c" // connections a client app registered for the policy (hash:ip,port,ip: client, its port, destination)
 	KindDropNet = "z" // drop:asn: and drop:cidr: ranges (connections rejected)
 )
 
@@ -122,6 +123,18 @@ func SessionChain(id int) string { return fmt.Sprintf("SNAKE_Q%d", id) }
 func GuardChain(id int, feature string) string {
 	return fmt.Sprintf("SNAKE_X%d_%s", id, strings.ToUpper(feature))
 }
+
+// ChainTag (mangle) holds the matches of client tags: connections an app
+// on a device chose a policy for.
+const ChainTag = "SNAKE_TAG"
+
+// ClientFlowTimeout is how long a connection registered by a client app
+// waits for its first packet, in seconds.
+const ClientFlowTimeout = 30
+
+// TagChain is where a policy's tagged connections go: the tag is cleared,
+// then the connection is marked for the policy.
+func TagChain(id int) string { return fmt.Sprintf("SNAKE_T%d", id) }
 
 // MarkChain is the per-policy mark chain.
 func MarkChain(id int) string { return fmt.Sprintf("%s%d", chainMark, id) }
