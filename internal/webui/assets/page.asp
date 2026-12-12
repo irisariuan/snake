@@ -25,6 +25,7 @@ window.SNAKE_CTX = (function () {
   var https = location.protocol === 'https:';
   return {
     mode: 'asp',
+    ui: {{VERSION}},
     token: (custom_settings && custom_settings.snake_token) || '',
     apiBase: location.protocol + '//' + location.hostname + ':' + (https ? port + 1 : port)
   };

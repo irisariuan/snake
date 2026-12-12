@@ -2,6 +2,7 @@ package webui
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -42,7 +43,7 @@ func TestBuiltSite(t *testing.T) {
 		}
 		t.Skip(s.Err)
 	}
-	asp := string(ASP(8444))
+	asp := string(ASP(8444, "v9.9.9"))
 	for _, c := range []struct{ name, text string }{{"standalone", s.HTML}, {"asp", asp}} {
 		if strings.Contains(c.text, "/_astro/") {
 			t.Errorf("%s page references an external asset", c.name)
@@ -59,6 +60,11 @@ func TestBuiltSite(t *testing.T) {
 	}
 	if strings.Contains(strings.ReplaceAll(asp, "{{PAGE}}", ""), "{{") || !strings.Contains(asp, "window.SNAKE_CTX = (function") || strings.Contains(asp, "mode: 'standalone'") {
 		t.Error("asp template not filled correctly")
+	}
+	// The open page looks for exactly this text after an update
+	// (pageIsVersion in app.js).
+	if !strings.Contains(asp, `ui: "v9.9.9",`) || !regexp.MustCompile("[\"'`]ui: [\"'`]\\s*\\+\\s*JSON\\.stringify").MatchString(s.JS) {
+		t.Error("asp page does not carry its version the way the page script looks for it")
 	}
 	if !strings.Contains(s.HTML, "mode: 'standalone'") || !strings.Contains(s.CSS, "#snake .card") || !strings.Contains(s.JS, "snake_token") {
 		t.Error("standalone page incomplete")
