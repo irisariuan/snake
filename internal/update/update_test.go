@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -340,5 +342,49 @@ func TestExperimentalChannelFollowsExperimentalBuilds(t *testing.T) {
 	rels, err := u.Releases(context.Background())
 	if err != nil || len(rels) != 5 || !rels[0].Experimental || rels[0].Version != "v1.3.25-exp.2" || rels[1].Experimental != (rels[1].Version != "v1.3.25-rc1") {
 		t.Fatalf("releases %+v %v", rels, err)
+	}
+}
+
+// The newest experimental build is found although GitHub lists it after
+// the first hundred releases (its list is not in version order).
+func TestReleaseListIsReadPastTheFirstPage(t *testing.T) {
+	var tags []string
+	for i := 1; i <= 230; i++ {
+		tags = append(tags, fmt.Sprintf("v1.0.%d", i))
+	}
+	tags = append(tags, "v2.0.0-exp.10") // last entry of the third page
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.0.230"})
+		case "/repos/o/r/releases":
+			queries = append(queries, r.URL.RawQuery)
+			per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			if per != 100 || page < 1 {
+				t.Errorf("query %q", r.URL.RawQuery)
+			}
+			out := []map[string]any{}
+			for i := (page - 1) * per; i < page*per && i < len(tags); i++ {
+				out = append(out, map[string]any{"tag_name": tags[i], "prerelease": Experimental(tags[i])})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	u := &Updater{Current: "v2.0.0-exp.9", Repo: func() string { return "o/r" }, APIBase: srv.URL}
+	in, err := u.Check(context.Background())
+	if err != nil || in.Latest != "v2.0.0-exp.10" || !in.Available {
+		t.Fatalf("%+v %v", in, err)
+	}
+	if got := strings.Join(queries, " "); got != "per_page=100&page=1 per_page=100&page=2 per_page=100&page=3" {
+		t.Fatalf("requests: %s", got)
+	}
+	rels, err := u.Releases(context.Background())
+	if err != nil || len(rels) != 231 || rels[0].Version != "v2.0.0-exp.10" {
+		t.Fatalf("%d releases, first %+v, %v", len(rels), rels[0], err)
 	}
 }

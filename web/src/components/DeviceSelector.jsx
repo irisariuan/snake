@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Button, FilterChips, SearchBox, SelectionToolbar, TriState } from './controls/index.js';
+import { Button, FilterChips, SearchBox, SelectionToolbar, TextInput, TriState } from './controls/index.js';
 import { parseDevice, summary } from './device.js';
 
 /**
@@ -155,13 +155,15 @@ export default function DeviceSelector({
         })}
       </div>
       <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-1.5 tw:mt-1.5">
-        <input
-          type="text"
+        <TextInput
           className="tw:flex-1 tw:min-w-[180px]"
           value={manual}
           placeholder="Other device: aa:bb:cc:dd:ee:ff, 10.6.0.2 or 10.8.0.0/24"
           aria-label="Add a device by MAC, IP address or subnet"
-          onChange={(e) => { setManual(e.target.value); setManualErr(''); }}
+          aria-invalid={manualErr ? 'true' : undefined}
+          spellCheck={false}
+          autoCapitalize="off"
+          onChange={(v) => { setManual(v); setManualErr(''); }}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addManual('include'); } }}
         />
         <Button small onClick={() => addManual('include')} disabled={!manual.trim()}>Include</Button>

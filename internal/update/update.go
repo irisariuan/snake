@@ -213,8 +213,8 @@ func (u *Updater) Check(ctx context.Context) (Info, error) {
 // latestExperimental returns the newest experimental build published
 // (nil: none).
 func (u *Updater) latestExperimental(ctx context.Context) (*release, error) {
-	var rels []release
-	if err := u.get(ctx, "/releases?per_page=100", &rels, "repository "+u.repo()+" not found"); err != nil {
+	rels, err := u.list(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("check for updates: %w", err)
 	}
 	var best *release
@@ -228,6 +228,31 @@ func (u *Updater) latestExperimental(ctx context.Context) (*release, error) {
 		}
 	}
 	return best, nil
+}
+
+// GitHub returns at most releasePage releases per request, and not in
+// version order (v2.0.0-exp.10 was listed between exp.2 and exp.1), so the
+// newest build can be on any page: list reads them all. maxReleasePages
+// bounds the requests a check can make.
+const (
+	releasePage     = 100
+	maxReleasePages = 20
+)
+
+// list returns every published release and draft of the repository.
+func (u *Updater) list(ctx context.Context) ([]release, error) {
+	var all []release
+	for page := 1; page <= maxReleasePages; page++ {
+		var rels []release
+		if err := u.get(ctx, fmt.Sprintf("/releases?per_page=%d&page=%d", releasePage, page), &rels, "repository "+u.repo()+" not found"); err != nil {
+			return nil, err
+		}
+		all = append(all, rels...)
+		if len(rels) < releasePage {
+			break
+		}
+	}
+	return all, nil
 }
 
 func (u *Updater) latest(ctx context.Context) (*release, error) {
@@ -286,8 +311,8 @@ type Release struct {
 
 // Releases lists the published releases, newest first (drafts excluded).
 func (u *Updater) Releases(ctx context.Context) ([]Release, error) {
-	var rels []release
-	if err := u.get(ctx, "/releases?per_page=100", &rels, "repository "+u.repo()+" not found"); err != nil {
+	rels, err := u.list(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("list releases: %w", err)
 	}
 	prev := u.PreviousVersion()
