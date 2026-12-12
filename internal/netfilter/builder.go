@@ -55,8 +55,11 @@ type PolicyState struct {
 
 // Options describe router capabilities and existing state.
 type Options struct {
-	IPv6    bool
-	IPv6NAT bool
+	// ClientFlows: the per-policy sets of connections registered by
+	// client apps exist (the kernel has the hash:ip,port,ip set type).
+	ClientFlows bool
+	IPv6        bool
+	IPv6NAT     bool
 	// DNSQueue > 0 sends dnsmasq's UDP answers to LAN clients (and to the
 	// router itself) through the DNS inspector queue.
 	DNSQueue int
@@ -269,6 +272,16 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		mangle.add(ChainDNSOut, "-o lo -j NFQUEUE --queue-num", q, "--queue-bypass")
 	}
+	// Client tags (see ChainTag below): the device's app can only tag
+	// whole sockets, so later packets of a tagged connection carry the
+	// value too. Clear it on them here, first in SNAKE, before the rules
+	// that send packets of known connections on their way; the first
+	// packet is cleared where it is matched.
+	for _, st := range states {
+		if p := st.Policy; p.Enabled && p.ClientTag != 0 && !(v6 && st.IPv6Mode == V6Off) {
+			mangle.add(ChainMain, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-m conntrack ! --ctstate NEW -j DSCP --set-dscp 0")
+		}
+	}
 	// QUIC flows that had a reply are remembered, so their packets skip
 	// the queue in the raw table (which has no conntrack state to tell).
 	// First in SNAKE: later rules jump away.
@@ -457,6 +470,39 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	}
 
 	sinks := false // a policy redirects to the drop sink in this family
+	// Client tags: a connection whose first packet carries a policy's DSCP
+	// value, or that the device's app registered over the API, belongs to
+	// that policy. Checked before any policy's own matches: the app's
+	// choice is the more specific one. The tag is cleared on the way, so
+	// it never leaves the router.
+	for _, st := range states {
+		p := st.Policy
+		if !p.Enabled || p.ClientTag == 0 || (v6 && st.IPv6Mode == V6Off) {
+			continue
+		}
+		if !mangle.seen[ChainTag] {
+			mangle.chain(ChainTag)
+			mangle.add(ChainMain, "-j", ChainTag)
+		}
+		tc := TagChain(p.ID)
+		guard(mangle, tc, st.Excluded)
+		mangle.add(tc, "-j DSCP --set-dscp 0")
+		mangle.add(tc, "-g", MarkChain(p.ID))
+		from := [][]string{nil} // every device
+		if len(st.Clients) > 0 {
+			from = nil
+			for _, m := range clientMatches(st.Clients, v6) {
+				from = append(from, []string{m})
+			}
+		}
+		for _, m := range from {
+			mangle.add(ChainTag, append(m, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-g", tc)...)
+			if opt.ClientFlows {
+				mangle.add(ChainTag, append(m, "-m set --match-set", SetName(p.ID, KindFlow, v6), "src,src,dst -g", tc)...)
+			}
+		}
+	}
+
 	for _, st := range states {
 		p := st.Policy
 		if !p.Enabled {
@@ -671,6 +717,12 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			filter.add(ChainFwd, "-m connmark --mark", hex(s.ConnMark(id))+"/"+cmask, "-j REJECT --reject-with icmp6-adm-prohibited")
 		}
 
+		// A policy that only takes connections chosen by client apps has
+		// no devices or destinations of its own to protect: its leak
+		// settings must not spread to the whole network.
+		if p.TagOnly() {
+			continue
+		}
 		l := p.Leak
 		if l.HijackDNS {
 			addScope("dns", st)

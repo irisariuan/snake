@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/irisariuan/snake/internal/asn"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -30,7 +29,6 @@ import (
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/openvpn"
@@ -41,6 +39,8 @@ import (
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
 	"github.com/irisariuan/snake/internal/wireguard"
+	"github.com/irisariuan/snake/pkg/asn"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Version is set at build time.
@@ -147,6 +147,8 @@ type Engine struct {
 	conntrackPath string
 	sniErr        string // why the SNI proxy is not running
 	quicNote      string // why QUIC is not read (last logged)
+	clientFlows   bool   // the client connection sets exist (see client.go)
+	clientNote    string // why connections cannot be registered (last logged)
 	sniBeatFailed bool   // the SNI heartbeat sets could not be refreshed (logged once)
 	portalOnce    sync.Once
 	// Networks that require the certificate (guarded by mu): their names
@@ -678,6 +680,21 @@ func (e *Engine) Apply(reason string) error {
 			want[sp.Name] = true
 		}
 	}
+	// Sets of connections registered by client apps, for policies with a
+	// client tag. A kernel without the set type keeps the packet tag only.
+	flowsOK := false
+	for _, sp := range clientFlowSpecs(states, caps.IPv6) {
+		if err := ips.Ensure(sp); err != nil {
+			e.noteClientFlows(err.Error())
+			flowsOK = false
+			break
+		}
+		want[sp.Name] = true
+		flowsOK = true
+	}
+	e.mu.Lock()
+	e.clientFlows = flowsOK
+	e.mu.Unlock()
 	v4, v6 := netfilter.SplitFamilies(config.Active(cfg.Settings.DoHAddresses))
 	// Replace, not add: the DoH sets hold exactly the dedicated resolver
 	// addresses. (Older versions also added DNS answers for DoH hostnames,
@@ -788,7 +805,7 @@ func (e *Engine) Apply(reason string) error {
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
-		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
+		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
 	} else if len(sessIDs) > 0 {

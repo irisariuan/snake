@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
@@ -22,9 +23,9 @@ import (
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/importdvr"
 	"github.com/irisariuan/snake/internal/logx"
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/update"
 	"github.com/irisariuan/snake/internal/webui"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Server is the API server.
@@ -36,6 +37,8 @@ type Server struct {
 	// Restart restarts the daemon after U changed the binary. It must
 	// return before the daemon stops so the response reaches the client.
 	Restart func() error
+	// ClientKey signs the answers to client apps (see client.go).
+	ClientKey ed25519.PrivateKey
 }
 
 // LoadToken reads or creates the API token.
@@ -76,6 +79,7 @@ func (s *Server) Handler() http.Handler { return s.routes(false) }
 
 func (s *Server) routes(authed bool) http.Handler {
 	mux := http.NewServeMux()
+	s.clientRoutes(mux)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Status()) })
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Config()) })
 	mux.HandleFunc("PUT /api/config", s.putConfig)
@@ -260,7 +264,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			w.WriteHeader(204)
 			return
 		}
-		if r.URL.Path == "/" || publicPath(r) {
+		if r.URL.Path == "/" || publicPath(r) || strings.HasPrefix(r.URL.Path, "/api/client/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -369,10 +373,14 @@ func (s *Server) Serve(ctx context.Context, socket, lanIP string, port int) erro
 		lanIP = "127.0.0.1"
 	}
 	addr := net.JoinHostPort(lanIP, strconv.Itoa(port))
-	hs := &http.Server{Addr: addr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Addr: addr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second, ConnContext: connDSCP}
 	servers = append(servers, hs)
 	go func() {
-		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		l, err := listen(addr)
+		if err == nil {
+			err = hs.Serve(l)
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logx.Errorf("api http %s: %v", addr, err)
 		}
 	}()
@@ -383,11 +391,15 @@ func (s *Server) Serve(ctx context.Context, socket, lanIP string, port int) erro
 	cert, key := "/etc/cert.pem", "/etc/key.pem"
 	if _, err := os.Stat(cert); err == nil {
 		taddr := net.JoinHostPort(lanIP, strconv.Itoa(port+1))
-		ts := &http.Server{Addr: taddr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second,
+		ts := &http.Server{Addr: taddr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second, ConnContext: connDSCP,
 			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 		servers = append(servers, ts)
 		go func() {
-			if err := ts.ListenAndServeTLS(cert, key); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			l, err := listen(taddr)
+			if err == nil {
+				err = ts.ServeTLS(l, cert, key)
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logx.Errorf("api https %s: %v", taddr, err)
 			}
 		}()

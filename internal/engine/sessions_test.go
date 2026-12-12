@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 func sessionEngine(t *testing.T) (*Engine, *system.Recorder) {

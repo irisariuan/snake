@@ -3,6 +3,8 @@
 package api
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -131,7 +133,7 @@ func TestUIHarness(t *testing.T) {
 		_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake "+v+"\n"), 0o755)
 	}
 	u := &update.Updater{Bin: bin, Current: cur, APIBase: "http://" + ghl.Addr().String()}
-	s := &Server{E: e, Token: "testtoken", U: u}
+	s := &Server{E: e, Token: "testtoken", U: u, ClientKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
 	t.Log("listening on 127.0.0.1:18444")
 	_ = http.ListenAndServe("127.0.0.1:18444", s.routes(true))
 }
