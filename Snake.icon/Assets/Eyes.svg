@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <g transform="translate(6.4 8) scale(.9)">
+    <g id="eyes" fill="#e2f590">
+    <path d="M52 73 Q51 93 29 96 Q30 79 52 73Z"/>
+    <path d="M76 73 Q77 93 99 96 Q98 79 76 73Z"/>
+  </g>
+  </g>
+</svg>

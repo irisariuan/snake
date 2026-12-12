@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <g transform="translate(6.4 8) scale(.9)">
+    <path id="tongue" fill="#f04435" d="
+    M59 44 V32
+    C59 24 51 19 48 10
+    Q58 15 64 22
+    Q69 13 80 4
+    C77 16 69 23 69 32
+    V44Z"/>
+  </g>
+</svg>
