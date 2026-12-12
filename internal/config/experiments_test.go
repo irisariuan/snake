@@ -54,10 +54,20 @@ func TestExperimentsConfig(t *testing.T) {
 		t.Fatal("router scope covers everything")
 	}
 
-	// A stable build ignores every flag; an experimental build ignores
+	// A stable build runs the experiments that were released and ignores
+	// the flags of those that were not; an experimental build ignores
 	// flags it does not know.
-	if c.Experiment(FlagMITM, false).Any() {
-		t.Fatal("a stable build ran an experiment")
+	if !c.Experiment(FlagMITM, false).Any() || !FlagAvailable(FlagMITM, false) {
+		t.Fatal("a stable build does not run a released experiment")
+	}
+	was := Flags[0].Stable
+	Flags[0].Stable = ""
+	if c.Experiment(FlagMITM, false).Any() || FlagAvailable(FlagMITM, false) || !FlagAvailable(FlagMITM, true) {
+		t.Fatal("a stable build ran an experiment that is not released")
+	}
+	Flags[0].Stable = was
+	if FlagAvailable("unknown", false) || FlagAvailable("unknown", true) {
+		t.Fatal("an unknown flag is available")
 	}
 	if !c.Experiment(FlagMITM, true).Any() || c.Experiment("unknown", true).Any() {
 		t.Fatal("experimental build")

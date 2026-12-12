@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/helper"
 	"github.com/irisariuan/snake/internal/inspect"
@@ -60,8 +61,8 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 	})
 	// A new authority: every device has to install the new certificate.
 	mux.HandleFunc("POST /api/mitm/regenerate", func(w http.ResponseWriter, r *http.Request) {
-		if !engine.Experimental() {
-			writeErr(w, 400, errors.New("this is not an experimental build"))
+		if !engine.Available(config.FlagMITM) {
+			writeErr(w, 400, errors.New("this version does not have TLS interception"))
 			return
 		}
 		ca, err := s.E.MITM().Regenerate()
@@ -80,8 +81,8 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 	// server-sent events. Traffic of sites without content rules is only
 	// parsed while a viewer is connected.
 	mux.HandleFunc("GET /api/mitm/live", func(w http.ResponseWriter, r *http.Request) {
-		if !engine.Experimental() {
-			writeErr(w, 400, errors.New("this is not an experimental build"))
+		if !engine.Available(config.FlagMITM) {
+			writeErr(w, 400, errors.New("this version does not have TLS interception"))
 			return
 		}
 		fl, ok := w.(http.Flusher)
@@ -167,8 +168,8 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 	}))
 	// Measure the helper, the link to it and this router.
 	mux.HandleFunc("POST /api/mitm/helper/test", func(w http.ResponseWriter, r *http.Request) {
-		if !engine.Experimental() {
-			writeErr(w, 400, errors.New("this is not an experimental build"))
+		if !engine.Available(config.FlagMITM) {
+			writeErr(w, 400, errors.New("this version does not have TLS interception"))
 			return
 		}
 		in, err := s.E.HelperTest(r.Context())

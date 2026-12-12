@@ -376,7 +376,7 @@ func (e *Engine) HelperBundle(hl helper.Health) (helper.Bundle, error) {
 // HelperKey returns the pairing key, if a helper is configured.
 func (e *Engine) HelperKey() (helper.Key, bool) {
 	hc := e.Config().MITM.Helper
-	if !hc.On() || !Experimental() {
+	if !hc.On() || !Available(config.FlagMITM) {
 		return helper.Key{}, false
 	}
 	return helper.KeyOf(hc.Token), true

@@ -110,6 +110,11 @@ the page; add `--purge` to delete the config too.
 
 ## Experimental builds and experiments
 
+TLS interception (below) was developed as an experiment and is part of
+releases since 2.0.0. It is off until you turn it on in Settings →
+Experiments or on the Interception tab, and a release behaves as before
+without it.
+
 Unfinished features are developed on the `experiment` branch. Every push
 there is published as an experimental build, `v<version>-exp.<n>` (for
 example `v2.0.0-exp.1`), as a GitHub pre-release. `<version>` is the
@@ -126,11 +131,14 @@ release the experiments are heading for, from the file
   v2.0.0-exp.1`). The running version is kept for "Roll back".
 - A router that runs an experimental build follows newer experimental
   builds with its normal update check (when "Install updates
-  automatically" is on). It is not moved to a release by itself. To leave
-  the channel, pick a release under "Install another version"; picking the
-  latest release keeps automatic updates on.
+  automatically" is on). When the release those builds were heading for
+  is out (`v2.0.0` after `v2.0.0-exp.N`), it is newer than all of them,
+  and the router moves on to it and follows releases from then on. It is
+  not moved to an older release by itself. To leave the channel earlier,
+  pick a release under "Install another version"; picking the latest
+  release keeps automatic updates on.
 
-An experimental build has an **Experiments** section in Settings, and an
+Settings has an **Experiments** section, and there is an
 **Interception** tab for the TLS interception experiment (Overview,
 Networks and certificate, Sites, Live viewer). Every
 experiment is off until it is switched on, and can be on for
@@ -142,9 +150,14 @@ experiment is off until it is switched on, and can be on for
   bridge and addresses cannot be switched separately; use a policy with
   its devices.
 
-The flags live in the configuration (`experiments`). A release keeps them
-and ignores them, so going back to a release and forward again loses
-nothing.
+The flags live in the configuration (`experiments`). A release keeps the
+flag of an experiment it does not have yet and ignores it, so going back
+to a release and forward again loses nothing.
+
+A bigger version step than the next patch version is made with the file
+`.release-version` on `main` (for example `2.0.0`): the next push to
+`main` is released as that version while it is ahead of the last
+release.
 
 ```json
 "experiments": { "mitm": { "policies": [2], "networks": ["br52"] } },
