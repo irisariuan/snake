@@ -204,3 +204,26 @@ func TestHelloSeesTheTag(t *testing.T) {
 		}
 	}
 }
+
+// The signed form of hello is shared with the client app (snake-core,
+// package router, has the same vector): a change here breaks every app
+// that is already installed.
+func TestHelloWireFormat(t *testing.T) {
+	h := Hello{
+		Info:     `{"version":"v1.4.0","policies":[{"id":4,"name":"Tokyo apps","tag":27,"tunnels":["wgc1"],"restricted":false}],"flows":true,"flow_seconds":30}`,
+		SeenDSCP: 27,
+		Key:      "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=",
+		Sig:      "DQc6ClGlGR4NZXFbVxmn0zlu3RuARKrZsuybou8HrEN6NmcPJcfkSlqEkgC5Orue3diMC6kxwbsBatn8qOMjBA==",
+	}
+	if _, err := VerifyHello(h, "abababababababababababababababab"); err != nil {
+		t.Fatal(err)
+	}
+	var info engine.ClientInfo
+	if err := json.Unmarshal([]byte(h.Info), &info); err != nil || len(info.Policies) != 1 || info.Policies[0].Tag != 27 || !info.Flows {
+		t.Fatalf("info: %+v %v", info, err)
+	}
+	b, _ := json.Marshal(info)
+	if string(b) != h.Info {
+		t.Errorf("the fields of the info changed:\n%s\nwant\n%s", b, h.Info)
+	}
+}
