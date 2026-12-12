@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/update"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Tunnel names supported by Asuswrt-Merlin.

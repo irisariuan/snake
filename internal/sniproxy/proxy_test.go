@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // realHello captures the ClientHello crypto/tls sends for serverName.

@@ -46,7 +46,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/dnslookup"
 	"github.com/irisariuan/snake/internal/logx"
-	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Policy is one policy's view for the proxy.

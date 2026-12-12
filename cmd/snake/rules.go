@@ -11,7 +11,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/api"
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/internal/rulefile"
+	"github.com/irisariuan/snake/pkg/rulefile"
 )
 
 const rulesUsage = `usage:

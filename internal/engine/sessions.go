@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/logx"
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/webrtc"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Sessions are device + address pairs a policy routes for that device only:

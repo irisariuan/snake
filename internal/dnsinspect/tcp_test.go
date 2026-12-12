@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/packet"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 const isn = 0xfffffff0 // close to wrapping, to exercise sequence arithmetic
