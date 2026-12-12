@@ -128,7 +128,9 @@ an app chose go through it.
 * The app finds the router with `GET /api/client/hello`. The answer is signed
   with a key of the router, so the app can tell its home network from another
   one. It lists the offered policies by name. It holds no tunnel settings or
-  keys.
+  keys. It also says which DSCP value the request arrived with, so an app
+  that sends the request tagged learns whether tags survive on this network
+  (kernels from 4.2 on; older ones answer -1 and the app registers instead).
 
 These two endpoints need no token, and "pairing" is nothing more than the
 app's first request. What a device gains is limited to its own traffic: any

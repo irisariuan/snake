@@ -1,15 +1,19 @@
 package api
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -49,11 +53,49 @@ func LoadClientKey(path string) (ed25519.PrivateKey, error) {
 
 // Hello is the answer to /api/client/hello. Info is JSON text (an
 // engine.ClientInfo) kept as text so the signature covers its exact
-// bytes: Sig signs helloPrefix + nonce + "\n" + Info.
+// bytes: Sig signs helloPrefix + nonce + "\n" + SeenDSCP + "\n" + Info.
 type Hello struct {
 	Info string `json:"info"`
-	Key  string `json:"key"` // router's public key, base64
-	Sig  string `json:"sig"` // base64
+	// SeenDSCP is the DSCP value the first packet of this request's
+	// connection arrived with, -1 when the router cannot tell. An app
+	// that opens the connection with a policy's tag learns from it
+	// whether tags survive the way to the router.
+	SeenDSCP int    `json:"seen_dscp"`
+	Key      string `json:"key"` // router's public key, base64
+	Sig      string `json:"sig"` // base64
+}
+
+func helloMessage(nonce string, seen int, info string) []byte {
+	return []byte(helloPrefix + nonce + "\n" + strconv.Itoa(seen) + "\n" + info)
+}
+
+type dscpKey struct{}
+
+// connDSCP remembers, for the requests of a connection, the DSCP value its
+// first packet carried (http.Server.ConnContext).
+func connDSCP(ctx context.Context, c net.Conn) context.Context {
+	if t, ok := c.(*tls.Conn); ok {
+		c = t.NetConn()
+	}
+	return context.WithValue(ctx, dscpKey{}, synDSCP(c))
+}
+
+// headerDSCP reads the DSCP value from the start of an IP header. Bytes
+// cut off the end count as zero (the header was read as a C string).
+func headerDSCP(b []byte) int {
+	at := func(i int) int {
+		if i < len(b) {
+			return int(b[i])
+		}
+		return 0
+	}
+	switch at(0) >> 4 {
+	case 4:
+		return at(1) >> 2
+	case 6:
+		return ((at(0)&0x0f)<<4 | at(1)>>4) >> 2
+	}
+	return -1
 }
 
 // VerifyHello checks a Hello against the nonce that was sent and returns
@@ -64,7 +106,7 @@ func VerifyHello(h Hello, nonce string) (ed25519.PublicKey, error) {
 		return nil, errors.New("bad key")
 	}
 	sig, err := base64.StdEncoding.DecodeString(h.Sig)
-	if err != nil || !ed25519.Verify(key, []byte(helloPrefix+nonce+"\n"+h.Info), sig) {
+	if err != nil || !ed25519.Verify(key, helloMessage(nonce, h.SeenDSCP, h.Info), sig) {
 		return nil, errors.New("bad signature")
 	}
 	return key, nil
@@ -82,10 +124,15 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			return
 		}
 		info, _ := json.Marshal(s.E.ClientInfo())
+		seen, ok := r.Context().Value(dscpKey{}).(int)
+		if !ok {
+			seen = -1
+		}
 		writeJSON(w, Hello{
-			Info: string(info),
-			Key:  base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
-			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, []byte(helloPrefix+nonce+"\n"+string(info)))),
+			Info:     string(info),
+			SeenDSCP: seen,
+			Key:      base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
+			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, helloMessage(nonce, seen, string(info)))),
 		})
 	})
 	mux.HandleFunc("POST /api/client/flows", func(w http.ResponseWriter, r *http.Request) {

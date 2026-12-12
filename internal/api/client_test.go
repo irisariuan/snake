@@ -2,9 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -87,6 +91,14 @@ func TestClientEndpoints(t *testing.T) {
 	if _, err := VerifyHello(forged, nonce); err == nil {
 		t.Error("changed hello verified")
 	}
+	if hello.SeenDSCP != -1 {
+		t.Errorf("seen DSCP without a connection: %d", hello.SeenDSCP)
+	}
+	forged = hello
+	forged.SeenDSCP = 27
+	if _, err := VerifyHello(forged, nonce); err == nil {
+		t.Error("hello with another seen DSCP verified")
+	}
 	var info engine.ClientInfo
 	if err := json.Unmarshal([]byte(hello.Info), &info); err != nil {
 		t.Fatal(err)
@@ -128,6 +140,67 @@ func TestClientEndpoints(t *testing.T) {
 	} {
 		if rr := do("POST", "/api/client/flows", bad, "X-Snake-Client", "1"); rr.Code != 400 {
 			t.Errorf("%s: %d, want 400", bad, rr.Code)
+		}
+	}
+}
+
+func TestHeaderDSCP(t *testing.T) {
+	for _, tc := range []struct {
+		b    []byte
+		want int
+	}{
+		{[]byte{0x45, 27 << 2, 0, 60}, 27},
+		{[]byte{0x45, 27<<2 | 1}, 27}, // ECN bits are not part of it
+		{[]byte{0x45}, 0},             // cut at the zero TOS byte
+		{[]byte{0x60 | 27>>2, (27 & 3) << 6}, 27},
+		{[]byte{0x60}, 0},
+		{[]byte{0x61, 0x40}, 5},
+		{nil, -1},
+	} {
+		if got := headerDSCP(tc.b); got != tc.want {
+			t.Errorf("%x: %d, want %d", tc.b, got, tc.want)
+		}
+	}
+}
+
+// Over a real connection the router tells which DSCP value the request's
+// first packet carried (Linux only).
+func TestHelloSeesTheTag(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs TCP_SAVE_SYN")
+	}
+	dir := t.TempDir()
+	e := engine.New(engine.DefaultPaths(dir), &system.Recorder{})
+	e.DryRun = true
+	key, _ := LoadClientKey(filepath.Join(dir, "client.key"))
+	l, err := listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: (&Server{E: e, ClientKey: key}).routes(true), ConnContext: connDSCP}
+	go srv.Serve(l)
+	defer srv.Close()
+	for _, tag := range []int{0, 27, 5} {
+		d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+			return c.Control(func(fd uintptr) { _ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TOS, tag<<2) })
+		}}
+		cl := &http.Client{Transport: &http.Transport{DialContext: d.DialContext, DisableKeepAlives: true}}
+		nonce := strings.Repeat("ab", 16)
+		resp, err := cl.Get("http://" + l.Addr().String() + "/api/client/hello?nonce=" + nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hello Hello
+		err = json.NewDecoder(resp.Body).Decode(&hello)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyHello(hello, nonce); err != nil {
+			t.Fatal(err)
+		}
+		if hello.SeenDSCP != tag {
+			t.Errorf("sent DSCP %d, the router saw %d", tag, hello.SeenDSCP)
 		}
 	}
 }

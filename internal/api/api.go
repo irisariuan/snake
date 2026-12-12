@@ -372,10 +372,14 @@ func (s *Server) Serve(ctx context.Context, socket, lanIP string, port int) erro
 		lanIP = "127.0.0.1"
 	}
 	addr := net.JoinHostPort(lanIP, strconv.Itoa(port))
-	hs := &http.Server{Addr: addr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Addr: addr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second, ConnContext: connDSCP}
 	servers = append(servers, hs)
 	go func() {
-		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		l, err := listen(addr)
+		if err == nil {
+			err = hs.Serve(l)
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logx.Errorf("api http %s: %v", addr, err)
 		}
 	}()
@@ -386,11 +390,15 @@ func (s *Server) Serve(ctx context.Context, socket, lanIP string, port int) erro
 	cert, key := "/etc/cert.pem", "/etc/key.pem"
 	if _, err := os.Stat(cert); err == nil {
 		taddr := net.JoinHostPort(lanIP, strconv.Itoa(port+1))
-		ts := &http.Server{Addr: taddr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second,
+		ts := &http.Server{Addr: taddr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second, ConnContext: connDSCP,
 			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 		servers = append(servers, ts)
 		go func() {
-			if err := ts.ListenAndServeTLS(cert, key); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			l, err := listen(taddr)
+			if err == nil {
+				err = ts.ServeTLS(l, cert, key)
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logx.Errorf("api https %s: %v", taddr, err)
 			}
 		}()
