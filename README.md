@@ -674,6 +674,24 @@ One rule per line:
     allowed one is blocked for both.
   * Plain `drop:` domains are also handled by dnsmasq; wildcards, keywords,
     regexes and CNAME matches need the DNS inspector.
+  * **Drop mode** (per policy, "Blocked connections" under Rules, `drop_mode`
+    in the configuration): what the device sees of a blocked connection.
+    * `reject` (the default): refused at once, as described above.
+    * `pretend`: the connection is **created and then stays silent**. New TCP
+      connections to the policy's drop sets and drop sessions are redirected
+      (nat `SNAKE_K<id>`) to the daemon's drop sink, a listener on the port
+      after `sni_proxy_port` (5341). It completes the handshake, reads and
+      discards what the device sends, and never answers, so the app waits
+      for its own timeout instead of learning that it is blocked. A
+      connection the SNI proxy blocks by server name is held the same way.
+      Everything else (UDP, QUIC, ICMP) is discarded without an ICMP error.
+    * The sink holds at most 512 connections, each for at most 10 minutes;
+      beyond 512 the oldest is closed. Status shows how many are held.
+    * The block never depends on the sink: without the daemon the port is
+      closed and the router refuses the connection itself; on IPv6 without
+      NAT, and during one-shot applies (firewall restarts, until the daemon
+      applies again within 30 seconds), blocked connections are discarded
+      without any answer.
 * **CNAME chains**: when on (the default, per-policy toggle), a rule also
   matches when any name in the answer's CNAME chain matches. For example,
   `play.partner.tv → x1.cdn.nflxvideo.net` is caught by `**.nflxvideo.net`, and

@@ -36,6 +36,7 @@ import (
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/portal"
 	"github.com/irisariuan/snake/internal/routing"
+	"github.com/irisariuan/snake/internal/sink"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
@@ -128,6 +129,7 @@ type Engine struct {
 	dnsOn       bool
 	fwd         dnsfwd.Manager       // DoT/DoH forwarders for resolve-via-tunnel
 	sni         *sniproxy.Proxy      // transparent SNI proxy (sniff_sni)
+	sink        *sink.Sink           // holds blocked connections (drop mode "pretend")
 	mitm        *mitm.Proxy          // the mitm experiment, behind the SNI proxy
 	portal      *portal.Server       // the mitm experiment's join page
 	ifaces      func() []fwnet.Iface // test hook for fwnet.Live
@@ -190,6 +192,7 @@ func New(p Paths, r system.Runner) *Engine {
 		rtc:         webrtc.NewTracker(netfilter.IPSet{R: r}, 0),
 		dns:         &dnsinspect.Inspector{IPSet: netfilter.IPSet{R: r}},
 		sni:         &sniproxy.Proxy{Sets: netfilter.IPSet{R: r}, MITM: mp},
+		sink:        &sink.Sink{},
 		wg:          NewWireGuard(r),
 		ovpn:        NewOpenVPN(r),
 		active:      map[int]string{},
@@ -754,6 +757,7 @@ func (e *Engine) Apply(reason string) error {
 	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
 	helperAddr, helperPort, helperIfaces := e.configureHelper(cfg, sniPort, sniIfaces, states)
+	sinkPort := e.configureSink(cfg, states, caps, &errs)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -766,6 +770,12 @@ func (e *Engine) Apply(reason string) error {
 		}
 		if st.DropSessions {
 			ch.Drop = [2]bool{true, caps.IPv6}
+			if ch.Pretend = st.Policy.Pretends(); ch.Pretend && sinkPort > 0 {
+				ch.Sink[0] = sinkPort
+				if caps.IPv6 && caps.IPv6NAT {
+					ch.Sink[1] = sinkPort
+				}
+			}
 		}
 		sessActive[st.Policy.ID] = ch
 		sessIDs = append(sessIDs, st.Policy.ID)
@@ -773,7 +783,7 @@ func (e *Engine) Apply(reason string) error {
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
 	if err := nf.Apply(plan); err != nil {
@@ -1025,6 +1035,38 @@ func dnsUpstreams(states []netfilter.PolicyState, ready map[int]string) map[int]
 	return out
 }
 
+// configureSink starts or stops the drop sink, which holds the blocked
+// connections of policies whose drop mode is "pretend", and returns the
+// port the rules may redirect them to (0: none; they are then discarded
+// unanswered).
+func (e *Engine) configureSink(cfg *config.Config, states []netfilter.PolicyState, caps Caps, errs *[]string) int {
+	want := false
+	for _, st := range states {
+		want = want || (st.Policy.Enabled && st.Policy.Pretends() && (st.Drops || st.DropSessions))
+	}
+	port := cfg.Settings.SinkPort()
+	if e.DryRun {
+		if !want {
+			return 0
+		}
+		return port // show the rules in plans
+	}
+	if !e.isDaemon() {
+		// One-shot applies (firewall hooks) have no sink to redirect to;
+		// the daemon re-applies within 30 seconds.
+		return 0
+	}
+	if !want {
+		e.sink.Stop()
+		return 0
+	}
+	if err := e.sink.Listen(port, caps.IPv6 && caps.IPv6NAT); err != nil {
+		*errs = append(*errs, err.Error())
+		return 0
+	}
+	return port
+}
+
 // sniPolicies is the SNI proxy's view of the sniffing policies.
 func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState, caps Caps) []sniproxy.Policy {
 	s := cfg.Settings
@@ -1034,7 +1076,7 @@ func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState,
 		if !p.Sniffs() {
 			continue
 		}
-		sp := sniproxy.Policy{ID: p.ID, Name: p.Name, Set: e.domainSet(p), Mark: s.PolicyMark(p.ID),
+		sp := sniproxy.Policy{ID: p.ID, Name: p.Name, Set: e.domainSet(p), Mark: s.PolicyMark(p.ID), DropHold: p.Pretends(),
 			Set4: netfilter.SetName(p.ID, netfilter.KindDomain, false), ECH: p.Leak.ECH,
 			DNSServer: p.Leak.DNSServer}
 		switch st.IPv6Mode {
@@ -1137,7 +1179,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 		ifaces = nil // nothing would be intercepted: do not redirect whole networks for it
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
-		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0,
+		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0, Hold: e.sink.Hold,
 		Content: e.contentPolicies(cfg, states, caps)})
 	e.mu.Lock()
 	e.sniErr = ""

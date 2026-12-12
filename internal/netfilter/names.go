@@ -138,6 +138,11 @@ func PolicyChain(id int) string { return fmt.Sprintf("%s%d", chainPolicy, id) }
 // the devices the rule shares with) are rejected.
 func DropSessionChain(id int) string { return fmt.Sprintf("SNAKE_D%d", id) }
 
+// SinkChain is a policy's drop sink chain (nat), for the "pretend" drop
+// mode: new TCP connections of the policy's devices to what its drop:
+// rules block are redirected to the daemon's drop sink, which holds them.
+func SinkChain(id int) string { return fmt.Sprintf("SNAKE_K%d", id) }
+
 // SessionChain is a policy's session chain: one rule per device + address
 // routed for that device only (session: rules, WebRTC peers).
 func SessionChain(id int) string { return fmt.Sprintf("SNAKE_Q%d", id) }

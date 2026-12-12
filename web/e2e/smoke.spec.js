@@ -119,6 +119,8 @@ test('Policies lists policies and opens the editor', async ({ page }) => {
   await expect(body).toContainText('Disconnect when idle');
   await expect(body).toContainText('Kill switch');
   expect(await labels(page.getByLabel('Tunnel to add'))).toContain('wgx1 (Tokyo)');
+  // What a blocked connection looks like to the device is a policy's choice.
+  expect(await labels(page.getByLabel('Blocked connections'))).toEqual(['Refuse (default)', 'Pretend to connect']);
   // Opening the editor changes nothing until a field is edited.
   await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
 });

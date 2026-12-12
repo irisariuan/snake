@@ -113,6 +113,11 @@ type Options struct {
 	// DropPairs returns the policy's drop sessions in a family, in the
 	// same form: connections from the device to the address are rejected.
 	DropPairs func(id int, v6 bool) [][2]string
+	// SinkPort > 0 is the port of the running drop sink: blocked TCP
+	// connections of policies whose drop mode is "pretend" are redirected
+	// to it (families with NAT), so they open and then stay silent. 0, or
+	// a family without NAT: those connections are discarded unanswered.
+	SinkPort int
 	// LANAddr is the router's LAN IPv4 address. DNS hijacking on routed
 	// client interfaces (VPN servers) DNATs to it: dnsmasq may not listen
 	// on those interfaces' own addresses.
@@ -442,6 +447,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
+	sinks := false // a policy redirects to the drop sink in this family
 	for _, st := range states {
 		p := st.Policy
 		if !p.Enabled {
@@ -450,6 +456,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// drop: rules reject connections from the policy's devices (the
 		// whole LAN for destination-only policies) to the drop sets. They
 		// apply on IPv6 too, whatever the policy does with IPv6 traffic.
+		//
+		// A policy whose drop mode is "pretend" discards them unanswered
+		// instead, and its TCP connections do not get this far while the
+		// drop sink runs: the nat table redirected them to it.
+		pretend := p.Pretends()
 		if st.Drops {
 			into := ChainFwd
 			if len(st.Excluded) > 0 {
@@ -459,6 +470,10 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 			for _, set := range []string{SetName(p.ID, KindDrop, v6), SetName(p.ID, KindDropNet, v6)} {
 				for _, w := range who(st.Clients) {
+					if pretend {
+						filter.add(into, append(w, "-m set --match-set", set, "dst -j DROP")...)
+						continue
+					}
 					filter.add(into, append(w, "-p tcp -m set --match-set", set, "dst -j REJECT --reject-with tcp-reset")...)
 					filter.add(into, append(w, "-m set --match-set", set, "dst -j REJECT --reject-with", reject)...)
 				}
@@ -467,18 +482,50 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// Drop sessions: rejected for the device (and share= devices) only.
 		// Reached for the policy's devices, after excluded ones; on IPv6
 		// too, whatever the policy does with IPv6 traffic.
+		var dropPairs [][2]string
 		if st.DropSessions {
 			dc := DropSessionChain(p.ID)
 			filter.chain(dc)
-			var pairs [][2]string
 			if opt.DropPairs != nil {
-				pairs = opt.DropPairs(p.ID, v6)
+				dropPairs = opt.DropPairs(p.ID, v6)
 			}
-			for _, r := range DropSessionRules(st.Excluded, pairs, v6) {
+			for _, r := range DropSessionRules(st.Excluded, dropPairs, v6, pretend) {
 				filter.add(dc, r)
 			}
 			for _, w := range who(st.Clients) {
 				filter.add(ChainFwd, append(w, "-j", dc)...)
+			}
+		}
+		// The drop sink: what the rules above block is redirected to it
+		// before it is forwarded. Nothing but the sink's absence undoes the
+		// block: with the daemon gone the port is closed and the router
+		// refuses the connection itself.
+		if pretend && opt.SinkPort > 0 && (st.Drops || st.DropSessions) && (!v6 || opt.IPv6NAT) {
+			kc := SinkChain(p.ID)
+			nat.chain(kc)
+			sinks = true
+			for _, c := range st.Excluded {
+				if m, ok := clientMatch(c, v6, true); ok {
+					nat.add(kc, m, "-j RETURN")
+				}
+			}
+			// REDIRECT takes a port only in a rule that names the protocol.
+			to := "-j REDIRECT --to-ports " + fmt.Sprint(opt.SinkPort)
+			if st.Drops {
+				for _, set := range []string{SetName(p.ID, KindDrop, v6), SetName(p.ID, KindDropNet, v6)} {
+					nat.add(kc, "-p tcp -m set --match-set", set, "dst", to)
+				}
+			}
+			if st.DropSessions {
+				dc := DropSessionChain(p.ID)
+				nat.chain(dc)
+				for _, r := range SinkSessionRules(dropPairs, opt.SinkPort) {
+					nat.add(dc, r)
+				}
+				nat.add(kc, "-j", dc)
+			}
+			for _, w := range who(st.Clients) {
+				nat.add(ChainDNS, append(w, "-p tcp -j", kc)...)
 			}
 		}
 		if v6 && st.IPv6Mode == V6Off {
@@ -711,6 +758,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 		}
 	}
+	if sinks {
+		for _, lan := range lans {
+			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SinkPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+		}
+	}
 	emit(filter, ChainFwd, "dot", "dot", rules(filter,
 		[]string{"-p tcp --dport 853 -j REJECT --reject-with tcp-reset"},
 		[]string{"-p udp --dport 853 -j REJECT --reject-with", reject}))
@@ -912,8 +964,9 @@ func clientMatches(clients []string, v6 bool) []string {
 
 // DropSessionRules is the content of a drop session chain: a RETURN for
 // each excluded device, then two REJECT rules (TCP reset, ICMP for the
-// rest) per [source match, address] pair.
-func DropSessionRules(excluded []string, pairs [][2]string, v6 bool) []string {
+// rest) per [source match, address] pair. With pretend (the policy's drop
+// mode) it is one DROP rule per pair: nothing is answered.
+func DropSessionRules(excluded []string, pairs [][2]string, v6, pretend bool) []string {
 	reject := "icmp-port-unreachable"
 	if v6 {
 		reject = "icmp6-port-unreachable"
@@ -929,7 +982,27 @@ func DropSessionRules(excluded []string, pairs [][2]string, v6 bool) []string {
 		if pr[0] != "" {
 			src = pr[0] + " "
 		}
+		if pretend {
+			out = append(out, src+"-d "+pr[1]+" -j DROP")
+			continue
+		}
 		out = append(out, src+"-d "+pr[1]+" -p tcp -j REJECT --reject-with tcp-reset", src+"-d "+pr[1]+" -j REJECT --reject-with "+reject)
+	}
+	return out
+}
+
+// SinkSessionRules is the content of a drop session chain in the nat
+// table, for a policy whose drop mode is "pretend": the TCP connections of
+// each [source match, address] pair are redirected to the drop sink.
+// Excluded devices returned before the chain is reached.
+func SinkSessionRules(pairs [][2]string, port int) []string {
+	var out []string
+	for _, pr := range pairs {
+		src := ""
+		if pr[0] != "" {
+			src = pr[0] + " "
+		}
+		out = append(out, src+"-d "+pr[1]+" -p tcp -j REDIRECT --to-ports "+fmt.Sprint(port))
 	}
 	return out
 }

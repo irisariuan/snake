@@ -465,6 +465,8 @@ function viewStatus(b) {
       (s.dns_inspector ? ' · DNS inspector: ' + s.dns_inspector.answers + ' answers' + (s.dns_inspector.tcp ? ' (' + s.dns_inspector.tcp + ' over TCP)' : '') + ', ' + s.dns_inspector.matched + ' matched' + (s.dns_inspector.dropped ? ' (' + s.dns_inspector.dropped + ' blocked)' : '') + ', ' + s.dns_inspector.added + ' IPs added' : '') +
       (s.sni_proxy ? ' · SNI proxy ' + (s.sni_proxy.listen ? s.sni_proxy.listen : 'not running') + ': ' + s.sni_proxy.conns + ' conns' + (s.sni_proxy.quic_queue ? ' + ' + (s.sni_proxy.quic || 0) + ' QUIC' : '') + ', ' + s.sni_proxy.matched + ' matched, ' + s.sni_proxy.active + ' open' +
         (s.sni_proxy.ech ? ', ' + s.sni_proxy.ech + ' ECH' + ([s.sni_proxy.ech_refused ? s.sni_proxy.ech_refused + ' dropped' : '', s.sni_proxy.ech_routed ? s.sni_proxy.ech_routed + ' routed' : '', s.sni_proxy.ech_passed ? s.sni_proxy.ech_passed + ' passed through' : ''].filter(Boolean).map(function (x) { return ' (' + x + ')'; }).join('')) : '') + (s.sni_proxy.dropped ? ', ' + s.sni_proxy.dropped + ' blocked' : '') + (s.sni_proxy.errors ? ', ' + s.sni_proxy.errors + ' failed' : '') : ''))));
+  if (s.drop_sink)
+    b.appendChild(el('div', { class: 'small muted tw:mb-2' }, 'Blocked connections held open (drop mode "pretend"): ' + s.drop_sink.open + ' now, ' + s.drop_sink.total + ' in total' + (s.drop_sink.evicted ? ', ' + s.drop_sink.evicted + ' closed early to make room' : '')));
   if (s.sni_proxy && s.sni_proxy.last_error && (!s.sni_proxy.listen || (Date.now() - new Date(s.sni_proxy.last_error_at).getTime()) < 600000))
     b.appendChild(el('div', { class: 'small tw:text-warn tw:mb-2' }, 'SNI proxy: ' + s.sni_proxy.last_error));
 
@@ -934,6 +936,7 @@ function viewEditor(b) {
     syntaxHelp(), rulesEd.el,
     el('label', { class: 'chk' }, checkbox({ checked: !p.ignore_cname, onchange: function (e) { p.ignore_cname = !e.target.checked; } }),
       el('span', null, 'Match CNAME chains', el('div', { class: 'small muted' }, 'Also match when the queried name is an alias (CNAME) of a matching name.'))),
+    dropMode(p),
     el('label', { class: 'f' }, 'Include rule lists'), listBox], true);
   var L = p.leak;
 
@@ -1053,6 +1056,23 @@ function tunnelOptions() {
     });
   });
   return opts;
+}
+// What a device sees of a connection that a policy's drop: rules block.
+var DROP_MODES = [
+  ['', 'Refuse (default)', 'The router refuses the connection at once (TCP reset, ICMP error for the rest), so apps fail immediately instead of waiting.'],
+  ['pretend', 'Pretend to connect', 'The connection opens and then stays silent: the router accepts it itself, reads what the device sends and never answers. Apps wait until their own timeout instead of seeing a refusal. Other traffic (UDP, QUIC) is discarded without an error. The router holds up to 512 such connections for 10 minutes each; beyond that the oldest are closed. IPv6 needs IPv6 NAT on the router, otherwise its blocked connections get no answer at all.'],
+];
+function dropMode(p) {
+  var help = el('div', { class: 'small muted' });
+  function describe() {
+    help.textContent = (DROP_MODES.filter(function (m) { return m[0] === (p.drop_mode || ''); })[0] || DROP_MODES[0])[2];
+  }
+  describe();
+  return el('div', null,
+    el('label', { class: 'f' }, 'Blocked connections (drop: rules)'),
+    select({ 'aria-label': 'Blocked connections', onchange: function (e) { p.drop_mode = e.target.value; describe(); } },
+      DROP_MODES.map(function (m) { return el('option', { value: m[0], selected: (p.drop_mode || '') === m[0] }, m[1]); })),
+    help);
 }
 // How a policy picks its active tunnel among the usable ones.
 var SELECTION_MODES = [

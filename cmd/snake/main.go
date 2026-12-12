@@ -622,6 +622,9 @@ func status() error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%v\t%s\t%s\t%s\t%s\t%.0f%%\t%s\t%s\t%s\n", n, t.Iface, t.Healthy, t.ExitIP, t.Country, t.ProbeRTT, avg, t.Loss*100, mbps, v6, t.Reason)
 	}
+	if x := st.DropSink; x != nil {
+		fmt.Printf("\nDrop sink %s (drop mode \"pretend\"): %d held now, %d in total, %d closed early\n", x.Listen, x.Open, x.Total, x.Evicted)
+	}
 	if x := st.SNI; x != nil {
 		_ = tw.Flush()
 		fmt.Printf("\nSNI proxy %s: %d conns + %d QUIC, %d matched, %d open, %d ECH (%d routed, %d dropped, %d passed), %d blocked, %d failed, %d refused\n",
