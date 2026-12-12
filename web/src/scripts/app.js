@@ -505,8 +505,17 @@ function snakeyServerSection(b) {
     'For what the router sends to devices on the fast path. None behaves like WireGuard. A tunnel to another server sets its own with "congestion": "bbr" in its configuration.'));
   box.appendChild(row('Tunnel network', ipInput({ value: sv.network || '10.99.0.1/24', size: 18, 'aria-label': 'Tunnel network', onchange: function (e) { sv.network = e.target.value.trim(); markDirty(); } }, { v4: true, cidr: true }),
     'The router\'s address in the tunnel and the network devices get theirs from. It must not overlap your home network or a VPN\'s.'));
-  box.appendChild(row('DNS for devices', ipInput({ value: (sv.dns || []).join(', '), size: 30, placeholder: 'none: devices keep their own', 'aria-label': 'DNS for devices', onchange: function (e) { sv.dns = e.target.value.split(/[\s,]+/).filter(Boolean); markDirty(); } }, { v4: true, list: true }),
-    'Resolvers connected devices are told to use.'));
+  var dnsMode = sv.dns_mode || ((sv.dns || []).length ? 'custom' : 'router');
+  box.appendChild(row('DNS for devices', select({ 'aria-label': 'DNS for devices', onchange: function (e) { sv.dns_mode = e.target.value; markDirty(); render(); } },
+    el('option', { value: 'router', selected: dnsMode === 'router' ? true : null }, 'Use router DNS'),
+    el('option', { value: 'custom', selected: dnsMode === 'custom' ? true : null }, 'Other DNS servers'),
+    el('option', { value: 'none', selected: dnsMode === 'none' ? true : null }, 'None: devices keep their own')),
+    dnsMode === 'router' ? 'Devices ask the router, like devices at home: names of home devices work and DNS rules of your policies apply.'
+      : dnsMode === 'none' ? 'Devices keep the DNS server of the network they are on, which can see the names they look up.' : ''));
+  if (dnsMode === 'custom') {
+    box.appendChild(row('DNS servers', ipInput({ value: (sv.dns || []).join(', '), size: 30, placeholder: '1.1.1.1, 9.9.9.9', 'aria-label': 'DNS servers', onchange: function (e) { sv.dns = e.target.value.split(/[\s,]+/).filter(Boolean); markDirty(); } }, { v4: true, list: true }),
+      'Resolvers connected devices are told to use.'));
+  }
 
   box.appendChild(el('h4', { class: 'tw:mt-3' }, 'Devices (' + sv.devices.length + ')'));
   box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key and shows its pin. 1. Give the device the invite below. 2. Add the device here with the pin it shows. 3. Save & apply.'));
@@ -540,7 +549,14 @@ function snakeyServerSection(b) {
       out.appendChild(textArea({ readonly: true, class: 'tw:min-h-[90px]', 'aria-label': 'Invite', spellcheck: 'false' }, r.invite));
       out.appendChild(el('div', { class: 'row tw:mt-1' }, copyBtn(r.invite, 'Copy the invite')));
     }).catch(function (e) { out.textContent = e.message; });
-  })));
+  }), sv.knock_key ? btn('Regenerate the invite', function () {
+    ask('Make a new invite? The old invite stops working. Every device that joined with it, also the ones connected now, stops connecting until you set it up again with the new invite. The devices in the list stay allowed.', function () {
+      delete sv.knock_key; delete sv.ws_path; out.innerHTML = '';
+      markDirty(); render();
+      toast('Save & apply, then show the new invite');
+    }, { ok: 'Regenerate' });
+  }) : null));
+  if (sv.enabled && !sv.knock_key) box.appendChild(el('p', { class: 'small muted' }, 'A new invite is made when you save.'));
   box.appendChild(out);
 }
 

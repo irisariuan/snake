@@ -4,8 +4,10 @@ package engine
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -84,6 +86,19 @@ func snakeyFarEnd(path string) int {
 				res = "FAIL"
 			}
 			fmt.Println(res, strings.ReplaceAll(strings.TrimSpace(string(out)), "\n", " | "))
+		case len(f) == 3 && f[0] == "dns":
+			// dns <server> <name>: one lookup at that resolver.
+			r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(f[1], "53"))
+			}}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ips, err := r.LookupIP(ctx, "ip4", f[2])
+			cancel()
+			if err != nil || len(ips) == 0 {
+				fmt.Println("FAIL", strings.ReplaceAll(fmt.Sprint(err), "\n", " "))
+				continue
+			}
+			fmt.Println("OK", ips[0])
 		case len(f) == 1 && f[0] == "sessions":
 			var names []string
 			for _, s := range srv.Status().Sessions {
@@ -339,6 +354,58 @@ func TestIntegrationSnakey(t *testing.T) {
 	if !found {
 		t.Errorf("the device picker does not list the connected device: %+v", e.VPNClients())
 	}
+
+	// "Use router DNS": the device is told to ask the router at its
+	// tunnel address. A dnsmasq set up like the firmware's (bind-dynamic,
+	// the home bridge only) answers there because of snake's fragment.
+	if homeConf, err := e.Config().SnakeyServer.Conf(nil); err != nil || len(homeConf.DNS) != 1 || homeConf.DNS[0].String() != "10.99.0.1" {
+		t.Fatalf("DNS for devices: %+v %v", homeConf, err)
+	}
+	startDNS := func() *exec.Cmd {
+		t.Helper()
+		path := filepath.Join(dir, "dnsmasq-main.conf")
+		conf := "port=53\nbind-dynamic\ninterface=br0\nno-resolv\nno-hosts\nuser=root\naddress=/nas.home.test/192.168.77.10\nconf-file=" + e.P.DNSMasq + "\n"
+		if err := os.WriteFile(path, []byte(conf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d := exec.Command("dnsmasq", "--no-daemon", "--conf-file="+path, "--pid-file="+filepath.Join(dir, "dnsmasq-main.pid"))
+		if err := d.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return d
+	}
+	if _, err := exec.LookPath("dnsmasq"); err != nil {
+		t.Fatal("dnsmasq is required")
+	}
+	if frag, _ := os.ReadFile(e.P.DNSMasq); !strings.Contains(string(frag), "interface=sks1\nno-dhcp-interface=sks1\n") {
+		t.Fatalf("dnsmasq fragment:\n%s", frag)
+	}
+	d := startDNS()
+	if got := ask("dns 10.99.0.1 nas.home.test"); got != "OK 192.168.77.10" {
+		t.Errorf("the device did not get an answer from the router's DNS: %s", got)
+	}
+	_ = d.Process.Kill()
+	_ = d.Wait()
+	// Without the option the router's DNS does not answer in the tunnel.
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.SnakeyServer.DNSMode = config.SnakeyDNSNone; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("snakey test: no DNS for devices"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask("wait"); !strings.HasPrefix(got, "OK") {
+		t.Fatalf("the device did not come back after the server's restart: %s", got)
+	}
+	d = startDNS()
+	if got := ask("sh ping -c 1 -W 2 10.99.0.1"); !strings.HasPrefix(got, "OK") {
+		t.Fatalf("the device did not reach the router: %s", got)
+	}
+	if got := ask("dns 10.99.0.1 nas.home.test"); strings.HasPrefix(got, "OK") {
+		t.Errorf("the router's DNS answered in the tunnel with the option off: %s", got)
+	}
+	_ = d.Process.Kill()
+	_ = d.Wait()
 
 	// Removing the device ends its access: the server restarts without it.
 	if _, err := e.UpdateConfig(func(c *config.Config) error { c.SnakeyServer.Devices = nil; return nil }); err != nil {

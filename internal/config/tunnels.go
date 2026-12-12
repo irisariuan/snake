@@ -56,6 +56,10 @@ type SnakeyDevice struct {
 
 // What devices of the inbound snakey server send through the tunnel.
 const (
+	SnakeyDNSRouter = "router"
+	SnakeyDNSCustom = "custom"
+	SnakeyDNSNone   = "none"
+
 	SnakeyReachAll = "all" // everything: the device's Internet traffic leaves from home
 	SnakeyReachLAN = "lan" // only the home network
 )
@@ -82,7 +86,11 @@ type SnakeyServer struct {
 	// network's prefix length.
 	Network string `json:"network"`
 	Reach   string `json:"reach"`
-	// DNS are resolvers connected devices are told to use (may be empty).
+	// DNSMode says which resolver connected devices are told to use:
+	// "router" (the router itself, at its tunnel address; the default),
+	// "custom" (the DNS list) or "none" (devices keep their own).
+	DNSMode string `json:"dns_mode"`
+	// DNS are the resolvers for DNSMode "custom".
 	DNS []string `json:"dns"`
 	MTU int      `json:"mtu,omitempty"`
 	// Congestion is the congestion control for what the router sends to
@@ -96,6 +104,12 @@ type SnakeyServer struct {
 	KnockKey string         `json:"knock_key,omitempty"`
 	WSPath   string         `json:"ws_path,omitempty"`
 	Devices  []SnakeyDevice `json:"devices"`
+}
+
+// RouterDNS tells whether the router's own DNS server must answer on the
+// server's tunnel interface.
+func (s SnakeyServer) RouterDNS() bool {
+	return s.Enabled && s.DNSMode == SnakeyDNSRouter
 }
 
 // Prefix returns the server's tunnel address and network.
@@ -120,12 +134,23 @@ func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 	} else {
 		c.Routes = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	}
-	for _, d := range s.DNS {
-		a, err := netip.ParseAddr(d)
-		if err != nil || !a.Is4() {
-			return nil, errString("DNS server " + d + " is not an IPv4 address")
+	switch s.DNSMode {
+	case SnakeyDNSRouter:
+		c.DNS = []netip.Addr{c.Address.Addr()}
+	case SnakeyDNSCustom:
+		for _, d := range s.DNS {
+			a, err := netip.ParseAddr(d)
+			if err != nil || !a.Is4() {
+				return nil, errString("DNS server " + d + " is not an IPv4 address")
+			}
+			c.DNS = append(c.DNS, a)
 		}
-		c.DNS = append(c.DNS, a)
+		if len(c.DNS) == 0 {
+			return nil, errString("enter at least one DNS server for devices, or choose another DNS option")
+		}
+	case SnakeyDNSNone:
+	default:
+		return nil, errString("unknown DNS option " + s.DNSMode)
 	}
 	for _, d := range s.Devices {
 		a, err := netip.ParseAddr(d.Address)
@@ -246,6 +271,13 @@ func (c *Config) normalizeSnakeyServer() {
 		s.DNS = []string{}
 	}
 	s.DNS = dedup(mapStr(s.DNS, strings.TrimSpace))
+	if s.DNSMode == "" {
+		// A list from before the option existed keeps its meaning.
+		s.DNSMode = SnakeyDNSRouter
+		if len(s.DNS) > 0 {
+			s.DNSMode = SnakeyDNSCustom
+		}
+	}
 	for i := range s.Devices {
 		d := &s.Devices[i]
 		d.Name, d.Pin, d.Address = strings.TrimSpace(d.Name), strings.TrimSpace(d.Pin), strings.TrimSpace(d.Address)

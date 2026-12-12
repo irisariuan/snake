@@ -254,8 +254,36 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: 'Show the invite' }).click();
   await expect(page.locator('#snake .toast')).toContainText('Save or discard');
 
-  // The saved tunnel can be picked in a policy.
   await page.getByRole('button', { name: 'Discard' }).click();
+
+  // Devices use the router's DNS unless another choice is made.
+  const dns = page.getByLabel('DNS for devices');
+  await expect(dns).toHaveAttribute('data-value', 'router');
+  expect(await labels(dns)).toEqual(['Use router DNS', 'Other DNS servers', 'None: devices keep their own']);
+  await expect(page.getByLabel('DNS servers')).toHaveCount(0);
+  await choose(dns, 'custom');
+  await expect(page.getByLabel('DNS servers')).toBeVisible();
+  await page.getByRole('button', { name: 'Discard' }).click();
+
+  // A new invite: asked first, saying what happens to joined devices.
+  await page.getByRole('button', { name: 'Show the invite' }).click();
+  const before = await page.getByLabel('Invite', { exact: true }).inputValue();
+  await page.getByRole('button', { name: 'Regenerate the invite' }).click();
+  const dlg = page.getByRole('alertdialog');
+  await expect(dlg).toContainText('stops connecting until you set it up again with the new invite');
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Regenerate the invite' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Regenerate' }).click();
+  await expect(card).toContainText('A new invite is made when you save.');
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show the invite' }).click();
+  await expect(page.getByLabel('Invite', { exact: true })).toHaveValue(/^snakey-invite:[A-Za-z0-9_-]{100,}$/);
+  expect(await page.getByLabel('Invite', { exact: true }).inputValue()).not.toBe(before);
+  await expect(card.locator('table')).toContainText('phone');
+
+  // The saved tunnel can be picked in a policy.
   await go(page, 'Policies');
   await page.getByRole('button', { name: 'Edit' }).first().click();
   expect(await labels(page.getByLabel('Tunnel to add'))).toContain('skx1 (Office)');
