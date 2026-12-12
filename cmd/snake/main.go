@@ -917,7 +917,7 @@ func webuiMount() error {
 	if err != nil {
 		cfg = config.Default()
 	}
-	if err := os.WriteFile(aspPath, webui.ASP(cfg.Settings.APIPort), 0o644); err != nil {
+	if err := os.WriteFile(aspPath, webui.ASP(cfg.Settings.APIPort, engine.Version), 0o644); err != nil {
 		return err
 	}
 	out, err := system.Exec{}.RunInput(webui.MountScript(), "sh", "-s", aspPath)

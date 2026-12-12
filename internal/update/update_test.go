@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewer(t *testing.T) {
@@ -442,5 +443,116 @@ func TestExperimentalChannelMovesToItsRelease(t *testing.T) {
 	latest = "v2.0.1"
 	if in := check("v2.1.0-exp.1"); in.Latest == "v2.0.1" {
 		t.Fatalf("an experimental build of the next version went back to %s", in.Latest)
+	}
+}
+
+// An install reports where it is: the step, the version and the bytes of
+// the download, readable while it runs.
+func TestInstallProgress(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "snake")
+	fakeBin(t, bin, "v1.0.0")
+	newBin := []byte("#!/bin/sh\necho snake v1.1.0\n#" + strings.Repeat("x", 64<<10) + "\n")
+	sum := sha256.Sum256(newBin)
+	half := make(chan struct{}) // closed when half the binary is sent
+	goOn := make(chan struct{}) // closed to send the rest
+	corrupt := false
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.1.0",
+				"assets": []map[string]string{
+					{"name": Asset(), "browser_download_url": srv.URL + "/dl/bin"},
+					{"name": SumsAsset, "browser_download_url": srv.URL + "/dl/sums"},
+				},
+			})
+		case "/dl/bin":
+			if corrupt {
+				_, _ = w.Write([]byte("garbage"))
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(newBin)))
+			_, _ = w.Write(newBin[:len(newBin)/2])
+			w.(http.Flusher).Flush()
+			close(half)
+			<-goOn
+			_, _ = w.Write(newBin[len(newBin)/2:])
+		case "/dl/sums":
+			_, _ = w.Write([]byte(hex.EncodeToString(sum[:]) + "  " + Asset() + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := &Updater{Bin: bin, Current: "v1.0.0", Repo: func() string { return "o/r" }, APIBase: srv.URL}
+	if u.Progress() != nil || u.Info().Progress != nil {
+		t.Fatal("progress before any install")
+	}
+	type result struct {
+		v   string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, err := u.Install(context.Background())
+		done <- result{v, err}
+	}()
+	<-half
+	// The bytes sent so far arrive shortly after the server flushed them.
+	var p *Progress
+	for i := 0; i < 200; i++ {
+		if p = u.Progress(); p != nil && p.Step == StepDownloading && p.Done >= int64(len(newBin)/2) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p == nil || p.Step != StepDownloading || p.Version != "v1.1.0" || p.Total != int64(len(newBin)) || p.Done != int64(len(newBin)/2) || p.Rollback {
+		t.Fatalf("half-way progress: %+v", p)
+	}
+	if in := u.Info(); !in.Busy || in.Progress == nil || in.Progress.Step != StepDownloading {
+		t.Fatalf("info while downloading: %+v", in)
+	}
+	if _, err := u.Rollback(); err == nil {
+		t.Fatal("a second install must be refused while one runs")
+	}
+	if p := u.Progress(); p == nil || p.Step != StepDownloading {
+		t.Fatalf("the refused install changed the progress: %+v", p)
+	}
+	close(goOn)
+	if r := <-done; r.err != nil || r.v != "v1.1.0" {
+		t.Fatalf("install: %+v", r)
+	}
+	// In place: the progress stays for the page until the daemon restarts.
+	if p := u.Progress(); p == nil || p.Step != StepRestarting || p.Version != "v1.1.0" || p.Done != p.Total {
+		t.Fatalf("after install: %+v", p)
+	}
+	if u.Info().Busy {
+		t.Fatal("still busy after the install")
+	}
+	// The restart could not be started: nothing is running any more.
+	u.ClearProgress()
+	if u.Progress() != nil {
+		t.Fatal("progress not cleared")
+	}
+
+	// A failed install leaves no progress behind.
+	corrupt = true
+	if _, err := u.Install(context.Background()); err == nil {
+		t.Fatal("corrupt download installed")
+	}
+	if p := u.Progress(); p != nil {
+		t.Fatalf("progress after a failed install: %+v", p)
+	}
+
+	// A rollback has no download.
+	if v, err := u.Rollback(); err != nil || v != "v1.0.0" {
+		t.Fatalf("rollback: %v %v", v, err)
+	}
+	if p := u.Progress(); p == nil || p.Step != StepRestarting || !p.Rollback || p.Version != "v1.0.0" || p.Total != 0 {
+		t.Fatalf("after rollback: %+v", p)
 	}
 }

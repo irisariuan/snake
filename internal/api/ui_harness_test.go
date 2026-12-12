@@ -5,12 +5,16 @@ package api
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,9 +100,27 @@ func TestUIHarness(t *testing.T) {
 	})
 	// Fake GitHub releases: v1.1.0 is available, v0.9.0 is the rollback copy.
 	gh := http.NewServeMux()
+	// v1.1.0 can really be installed: its "binary" is a script that
+	// answers with its version, sent slowly so the page shows the download.
+	newBin := []byte("#!/bin/sh\necho snake v1.1.0\n#" + strings.Repeat("x", 3<<20) + "\n")
+	newSum := sha256.Sum256(newBin)
+	var ghAddr string
 	gh.HandleFunc("/repos/irisariuan/snake/releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.1.0", "html_url": "https://github.com/irisariuan/snake/releases/tag/v1.1.0",
-			"body": "## What's changed\n* Emergency disable switch\n* Self-update and rollback", "published_at": time.Now().Add(-26 * time.Hour)})
+			"body": "## What's changed\n* Emergency disable switch\n* Self-update and rollback", "published_at": time.Now().Add(-26 * time.Hour),
+			"assets": []map[string]string{{"name": update.Asset(), "browser_download_url": "http://" + ghAddr + "/dl/bin"}, {"name": update.SumsAsset, "browser_download_url": "http://" + ghAddr + "/dl/sums"}}})
+	})
+	gh.HandleFunc("/dl/sums", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(hex.EncodeToString(newSum[:]) + "  " + update.Asset() + "\n"))
+	})
+	gh.HandleFunc("/dl/bin", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(newBin)))
+		const parts = 12 // about 2.5 s
+		for i := 0; i < parts; i++ {
+			_, _ = w.Write(newBin[i*len(newBin)/parts : (i+1)*len(newBin)/parts])
+			w.(http.Flusher).Flush()
+			time.Sleep(200 * time.Millisecond)
+		}
 	})
 	gh.HandleFunc("/repos/irisariuan/snake/releases", func(w http.ResponseWriter, r *http.Request) {
 		var rels []map[string]any
@@ -120,20 +142,54 @@ func TestUIHarness(t *testing.T) {
 	}
 	_ = e.MITM().Configure(mitm.Config{})
 	ghl, _ := net.Listen("tcp", "127.0.0.1:0")
+	ghAddr = ghl.Addr().String()
 	go func() { _ = http.Serve(ghl, gh) }()
 	bin := filepath.Join(dir, "snake")
-	_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake v1.0.0\n"), 0o755)
-	_ = os.WriteFile(bin+".prev", []byte("#!/bin/sh\necho snake v0.9.0\n"), 0o755)
 	// SNAKE_UI_VERSION shows the page as another version runs it, e.g.
 	// v1.1.1-exp.1 for the experimental channel.
-	cur := "v1.0.0"
+	// Without it the status says the build's own version ("dev", which
+	// has every experiment) while the updater counts as v1.0.0.
+	cur, base := "v1.0.0", engine.Version
 	if v := os.Getenv("SNAKE_UI_VERSION"); v != "" {
-		cur = v
-		engine.Version = v
-		_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake "+v+"\n"), 0o755)
+		cur, base = v, v
 	}
 	u := &update.Updater{Bin: bin, Current: cur, APIBase: "http://" + ghl.Addr().String()}
+	// The state before any install: cur runs, v0.9.0 is the rollback copy.
+	var vmu sync.Mutex
+	var restartAt *time.Timer
+	reset := func() {
+		vmu.Lock()
+		defer vmu.Unlock()
+		if restartAt != nil {
+			restartAt.Stop()
+		}
+		engine.Version, u.Current = base, cur
+		_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake "+cur+"\n"), 0o755)
+		_ = os.WriteFile(bin+".prev", []byte("#!/bin/sh\necho snake v0.9.0\n"), 0o755)
+		u.ClearProgress()
+	}
+	reset()
 	s := &Server{E: e, Token: "testtoken", U: u, ClientKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
+	// "Restart": a moment later the installed binary's version is the one
+	// that answers, as if the daemon had come back.
+	s.Restart = func() error {
+		vmu.Lock()
+		defer vmu.Unlock()
+		restartAt = time.AfterFunc(1500*time.Millisecond, func() {
+			vmu.Lock()
+			defer vmu.Unlock()
+			if v, err := update.BinaryVersion(bin); err == nil {
+				engine.Version, u.Current = v, v
+				u.ClearProgress()
+			}
+		})
+		return nil
+	}
+	api := s.routes(true)
+	top := http.NewServeMux()
+	// Test-only: back to the state before any install.
+	top.HandleFunc("POST /harness/reset", func(w http.ResponseWriter, r *http.Request) { reset(); w.WriteHeader(204) })
+	top.Handle("/", api)
 	t.Log("listening on 127.0.0.1:18444")
-	_ = http.ListenAndServe("127.0.0.1:18444", s.routes(true))
+	_ = http.ListenAndServe("127.0.0.1:18444", top)
 }
