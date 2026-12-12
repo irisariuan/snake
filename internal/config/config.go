@@ -40,10 +40,24 @@ const OpenVPNPrefix = "ovx"
 // MaxOpenVPN is the number of OpenVPN clients snake can run itself.
 const MaxOpenVPN = 20
 
+// SnakeyPrefix names the outbound snakey tunnels snake runs itself: skx1
+// ... skx<MaxSnakey>, also the interface name.
+const SnakeyPrefix = "skx"
+
+// MaxSnakey is the number of outbound snakey tunnels snake can run. Their
+// probe marks are the last free values between the policy ids (up to 200)
+// and the other tunnels' probe marks with the default mark mask.
+const MaxSnakey = 4
+
+// SnakeyServerIface is the interface of the inbound snakey server: the
+// devices connected to it are clients like those of the router's VPN
+// servers.
+const SnakeyServerIface = "sks1"
+
 // MaxTunnels is the number of tunnel slots (firmware clients + snake's
-// own WireGuard and OpenVPN tunnels): probe marks, probe tables and rule
-// priorities are reserved for each.
-var MaxTunnels = len(TunnelNames) + MaxWireGuard + MaxOpenVPN
+// own WireGuard, OpenVPN and snakey tunnels): probe marks, probe tables
+// and rule priorities are reserved for each.
+var MaxTunnels = len(TunnelNames) + MaxWireGuard + MaxOpenVPN + MaxSnakey
 
 // WireGuardName returns the tunnel name of snake's own WireGuard slot n.
 func WireGuardName(n int) string { return WireGuardPrefix + strconv.Itoa(n) }
@@ -57,8 +71,16 @@ func OpenVPNName(n int) string { return OpenVPNPrefix + strconv.Itoa(n) }
 // OpenVPNSlot returns n for "ovx<n>", or 0.
 func OpenVPNSlot(name string) int { return slot(name, OpenVPNPrefix, MaxOpenVPN) }
 
-// SnakeTunnel reports whether snake runs the tunnel itself (wgx, ovx).
-func SnakeTunnel(name string) bool { return WireGuardSlot(name) > 0 || OpenVPNSlot(name) > 0 }
+// SnakeyName returns the tunnel name of snake's outbound snakey slot n.
+func SnakeyName(n int) string { return SnakeyPrefix + strconv.Itoa(n) }
+
+// SnakeySlot returns n for "skx<n>", or 0.
+func SnakeySlot(name string) int { return slot(name, SnakeyPrefix, MaxSnakey) }
+
+// SnakeTunnel reports whether snake runs the tunnel itself (wgx, ovx, skx).
+func SnakeTunnel(name string) bool {
+	return WireGuardSlot(name) > 0 || OpenVPNSlot(name) > 0 || SnakeySlot(name) > 0
+}
 
 func slot(name, prefix string, max int) int {
 	if !strings.HasPrefix(name, prefix) {
@@ -79,7 +101,7 @@ func IsWireGuard(name string) bool {
 
 // TunnelIndex returns a stable 1-based index for a tunnel name, or 0.
 // Firmware clients are 1-10, snake's WireGuard tunnels 11-30, its
-// OpenVPN clients 31-50.
+// OpenVPN clients 31-50, its snakey tunnels 51-54.
 func TunnelIndex(name string) int {
 	for i, n := range TunnelNames {
 		if n == name {
@@ -91,6 +113,9 @@ func TunnelIndex(name string) int {
 	}
 	if n := OpenVPNSlot(name); n > 0 {
 		return len(TunnelNames) + MaxWireGuard + n
+	}
+	if n := SnakeySlot(name); n > 0 {
+		return len(TunnelNames) + MaxWireGuard + MaxOpenVPN + n
 	}
 	return 0
 }
@@ -381,7 +406,7 @@ func (s Settings) ClientInterfaces() []string {
 // headers, where clients can be matched by MAC address. Routed tunnels
 // (VPN servers) carry IP packets only.
 func L2Interface(pattern string) bool {
-	for _, p := range []string{"wg", "tun", "ppp", "ipsec", "vti"} {
+	for _, p := range []string{"wg", "tun", "ppp", "ipsec", "vti", "sk"} {
 		if strings.HasPrefix(pattern, p) {
 			return false
 		}
@@ -607,6 +632,10 @@ type Config struct {
 	WireGuard []WireGuard `json:"wireguard"`
 	// OpenVPN are OpenVPN clients snake runs itself (ovx1...).
 	OpenVPN []OpenVPN `json:"openvpn"`
+	// Snakey are outbound snakey tunnels snake runs itself (skx1...);
+	// SnakeyServer is the inbound server devices connect to.
+	Snakey       []Snakey     `json:"snakey"`
+	SnakeyServer SnakeyServer `json:"snakey_server,omitzero"`
 	// Experiments are the feature flags of experimental builds, by flag
 	// name (experiments.go); MITM are the settings of the mitm experiment.
 	// Stable builds keep both and ignore them.

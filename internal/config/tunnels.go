@@ -1,9 +1,11 @@
 package config
 
 import (
+	"net/netip"
 	"strings"
 
 	"github.com/irisariuan/snake/internal/openvpn"
+	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/wireguard"
 )
 
@@ -28,6 +30,121 @@ type OpenVPN struct {
 	Conf     string `json:"conf"`
 	Username string `json:"username"` // for servers that use auth-user-pass
 	Password string `json:"password"`
+}
+
+// Snakey is an outbound snakey tunnel snake runs itself: the router is a
+// device of someone's snakey server.
+type Snakey struct {
+	ID      string `json:"id"`   // skx1 ... skx4, also the interface name
+	Name    string `json:"name"` // label shown in the web UI
+	Enabled bool   `json:"enabled"`
+	// Conf is the tunnel's configuration (JSON, see snakey.Conf). A
+	// server's invite line entered here is turned into one when saved:
+	// the router makes its own key pair, whose pin the server's owner
+	// must allow.
+	Conf string `json:"conf"`
+}
+
+// SnakeyDevice is a device allowed to connect to the inbound server.
+type SnakeyDevice struct {
+	Name string `json:"name"`
+	// Pin is the pin of the device's key, as the device shows it.
+	Pin string `json:"pin"`
+	// Address is the device's tunnel address; empty takes the next free one.
+	Address string `json:"address"`
+}
+
+// What devices of the inbound snakey server send through the tunnel.
+const (
+	SnakeyReachAll = "all" // everything: the device's Internet traffic leaves from home
+	SnakeyReachLAN = "lan" // only the home network
+)
+
+// Defaults of the inbound snakey server.
+const (
+	DefaultSnakeyPort    = 4443
+	DefaultSnakeyNetwork = "10.99.0.1/24"
+)
+
+// SnakeyServer is the inbound snakey server: devices outside connect to
+// the router with it and are then clients of the router, like those of
+// its VPN servers.
+type SnakeyServer struct {
+	Enabled bool `json:"enabled"`
+	// Host is the name or address devices dial, written into invites.
+	// Empty uses the router's DDNS name.
+	Host string `json:"host"`
+	// Port is the UDP port of the fast path and, with WS, also the TCP
+	// port of the WebSocket fallback.
+	Port int  `json:"port"`
+	WS   bool `json:"ws"`
+	// Network is the router's own tunnel address with the tunnel
+	// network's prefix length.
+	Network string `json:"network"`
+	Reach   string `json:"reach"`
+	// DNS are resolvers connected devices are told to use (may be empty).
+	DNS []string `json:"dns"`
+	MTU int      `json:"mtu,omitempty"`
+	// Congestion is the congestion control for what the router sends to
+	// devices on the fast path: "" (none, the default) or "bbr".
+	Congestion string `json:"congestion,omitempty"`
+	// Cert, Key, KnockKey and WSPath are made when the server is first
+	// enabled. Changing them cuts every device off until it gets a new
+	// invite.
+	Cert     string         `json:"cert,omitempty"`
+	Key      string         `json:"key,omitempty"`
+	KnockKey string         `json:"knock_key,omitempty"`
+	WSPath   string         `json:"ws_path,omitempty"`
+	Devices  []SnakeyDevice `json:"devices"`
+}
+
+// Prefix returns the server's tunnel address and network.
+func (s SnakeyServer) Prefix() (netip.Prefix, bool) {
+	p, err := netip.ParsePrefix(s.Network)
+	return p, err == nil
+}
+
+// Conf returns what the server runs with. lan are the home networks
+// devices reach when Reach is "lan".
+func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
+	c := &snakey.ServerConf{
+		Iface: SnakeyServerIface, Cert: s.Cert, Key: s.Key, KnockKey: s.KnockKey,
+		Port: s.Port, WS: s.WS, WSPath: s.WSPath, MTU: s.MTU, Congestion: s.Congestion,
+	}
+	var err error
+	if c.Address, err = netip.ParsePrefix(s.Network); err != nil {
+		return nil, errString("the tunnel network must look like " + DefaultSnakeyNetwork)
+	}
+	if s.Reach == SnakeyReachLAN {
+		c.Routes = append([]netip.Prefix{c.Address.Masked()}, lan...)
+	} else {
+		c.Routes = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	}
+	for _, d := range s.DNS {
+		a, err := netip.ParseAddr(d)
+		if err != nil || !a.Is4() {
+			return nil, errString("DNS server " + d + " is not an IPv4 address")
+		}
+		c.DNS = append(c.DNS, a)
+	}
+	for _, d := range s.Devices {
+		a, err := netip.ParseAddr(d.Address)
+		if err != nil {
+			return nil, errString("device " + d.Name + ": no valid address")
+		}
+		c.Devices = append(c.Devices, snakey.ServerDevice{Name: d.Name, Pin: d.Pin, Address: a})
+	}
+	return c, nil
+}
+
+// SnakeyTunnel returns snake's outbound snakey tunnel with this id.
+func (c *Config) SnakeyTunnel(id string) (Snakey, bool) {
+	for _, k := range c.Snakey {
+		if k.ID == id {
+			return k, true
+		}
+	}
+	return Snakey{}, false
 }
 
 // WireGuardTunnel returns snake's own WireGuard tunnel with this id.
@@ -58,6 +175,8 @@ func (c *Config) TunnelLabel(t string) string {
 		name = w.Name
 	} else if o, ok := c.OpenVPNTunnel(t); ok {
 		name = o.Name
+	} else if k, ok := c.SnakeyTunnel(t); ok {
+		name = k.Name
 	}
 	if name != "" {
 		return t + " (" + name + ")"
@@ -90,6 +209,100 @@ func (c *Config) normalizeSnakeTunnels() {
 		ov[i] = &o.ID
 	}
 	assignSlots(ov, OpenVPNName, MaxOpenVPN)
+	if c.Snakey == nil {
+		c.Snakey = []Snakey{}
+	}
+	sk := make([]*string, len(c.Snakey))
+	for i := range c.Snakey {
+		k := &c.Snakey[i]
+		k.Name = strings.TrimSpace(k.Name)
+		k.Conf = strings.TrimSpace(k.Conf) + "\n"
+		if snakey.IsInvite(k.Conf) {
+			// The router's key pair is made here, once: what is saved
+			// is the configuration, not the invite. A bad invite stays
+			// as typed and Validate reports it.
+			label := k.Name
+			if label == "" || !nameRe.MatchString(label) {
+				label = "router"
+			}
+			if conf, err := snakey.Import(k.Conf, label); err == nil {
+				k.Conf = conf.Text()
+			}
+		}
+		sk[i] = &k.ID
+	}
+	assignSlots(sk, SnakeyName, MaxSnakey)
+	c.normalizeSnakeyServer()
+}
+
+func (c *Config) normalizeSnakeyServer() {
+	s := &c.SnakeyServer
+	s.Host = strings.TrimSpace(s.Host)
+	s.Network = strings.TrimSpace(s.Network)
+	if s.Devices == nil {
+		s.Devices = []SnakeyDevice{}
+	}
+	if s.DNS == nil {
+		s.DNS = []string{}
+	}
+	s.DNS = dedup(mapStr(s.DNS, strings.TrimSpace))
+	for i := range s.Devices {
+		d := &s.Devices[i]
+		d.Name, d.Pin, d.Address = strings.TrimSpace(d.Name), strings.TrimSpace(d.Pin), strings.TrimSpace(d.Address)
+	}
+	if !s.Enabled {
+		return
+	}
+	if s.Port == 0 {
+		s.Port = DefaultSnakeyPort
+	}
+	if s.Network == "" {
+		s.Network = DefaultSnakeyNetwork
+	}
+	if s.Reach == "" {
+		s.Reach = SnakeyReachAll
+	}
+	if s.Cert == "" || s.Key == "" {
+		if cert, key, _, err := snakey.NewIdentity("router"); err == nil {
+			s.Cert, s.Key = cert, key
+		}
+	}
+	if s.KnockKey == "" {
+		s.KnockKey, _ = snakey.NewKnockKey()
+	}
+	if s.WSPath == "" {
+		s.WSPath, _ = snakey.NewWSPath()
+	}
+	if gw, ok := s.Prefix(); ok {
+		var used []netip.Addr
+		for _, d := range s.Devices {
+			if a, err := netip.ParseAddr(d.Address); err == nil {
+				used = append(used, a)
+			}
+		}
+		for i := range s.Devices {
+			if s.Devices[i].Address != "" {
+				continue
+			}
+			if a, err := snakey.NextAddress(gw, used); err == nil {
+				s.Devices[i].Address = a.String()
+				used = append(used, a)
+			}
+		}
+	}
+	// Connected devices are clients of the router: policies select them
+	// by address on the server's interface.
+	covered := false
+	for _, p := range c.Settings.ClientInterfaces() {
+		covered = covered || p == SnakeyServerIface || (strings.HasSuffix(p, "+") && strings.HasPrefix(SnakeyServerIface, strings.TrimSuffix(p, "+")))
+	}
+	if !covered {
+		base := strings.TrimSpace(c.Settings.LANInterfaces)
+		if base == "" {
+			base = DefaultLANInterfaces
+		}
+		c.Settings.LANInterfaces = base + " " + SnakeyServerIface
+	}
 }
 
 func tidyConf(s string) string {
@@ -163,6 +376,32 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 			}
 			return err
 		})
+	}
+	for _, k := range c.Snakey {
+		check("snakey", k.ID, k.Name, MaxSnakey, SnakeySlot, func() error { _, err := snakey.Parse(k.Conf); return err })
+	}
+	if sv := c.SnakeyServer; sv.Enabled {
+		if sv.Reach != SnakeyReachAll && sv.Reach != SnakeyReachLAN {
+			add("snakey server: reach must be %q or %q", SnakeyReachAll, SnakeyReachLAN)
+		}
+		if sv.Host != "" && strings.ContainsAny(sv.Host, " /:@") && !strings.Contains(sv.Host, "::") {
+			add("snakey server: host %q must be a plain name or address, without a port", sv.Host)
+		}
+		for _, d := range sv.Devices {
+			if !nameRe.MatchString(d.Name) {
+				add("snakey server: device name %q invalid (1-40 chars: letters, digits, space, _.-+)", d.Name)
+			}
+		}
+		for _, p := range []int{s.APIPort, s.APIPort + 1, s.SNIProxyPort, s.SinkPort(), s.PortalPort(), s.PortalPort() + 1} {
+			if sv.WS && sv.Port == p {
+				add("snakey server: port %d is used by snake itself", sv.Port)
+			}
+		}
+		if conf, err := sv.Conf(nil); err != nil {
+			add("snakey server: %v", err)
+		} else if err := conf.Check(); err != nil {
+			add("snakey server: %v", err)
+		}
 	}
 	return ids
 }

@@ -127,6 +127,8 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.rtc.Stop()
 	e.dns.Stop()
 	e.fwd.Stop()
+	e.sks.Stop()
+	e.sk.StopAll()
 	logx.Infof("daemon stopped")
 	return nil
 }
@@ -278,11 +280,14 @@ type Status struct {
 	Tunnels    map[string]health.Status `json:"tunnels"`
 	// IdleTunnels are disconnected until their policies have traffic
 	// again (stop_idle); their status in Tunnels is from before.
-	IdleTunnels []string          `json:"idle_tunnels"`
-	Policies    []PolicyStatus    `json:"policies"`
-	Events      []Event           `json:"events"`
-	DNS         *dnsinspect.Stats `json:"dns_inspector,omitempty"`
-	SNI         *sniproxy.Stats   `json:"sni_proxy,omitempty"`
+	IdleTunnels []string `json:"idle_tunnels"`
+	// Snakey: the connections of the snakey tunnels and the devices
+	// connected to the snakey server (nil: none is set up).
+	Snakey   *SnakeyStatus     `json:"snakey,omitempty"`
+	Policies []PolicyStatus    `json:"policies"`
+	Events   []Event           `json:"events"`
+	DNS      *dnsinspect.Stats `json:"dns_inspector,omitempty"`
+	SNI      *sniproxy.Stats   `json:"sni_proxy,omitempty"`
 	// DropSink: the connections held for policies whose drop mode is
 	// "pretend" (nil: none has it, or the sink is not running).
 	DropSink *sink.Stats `json:"drop_sink,omitempty"`
@@ -320,6 +325,7 @@ func (e *Engine) Status() Status {
 	sniErr := e.sniErr
 	e.mu.Unlock()
 	st.Warnings = e.Warnings()
+	st.Snakey = e.snakeyStatus(cfg)
 	var sniStats sniproxy.Stats
 	if e.sni.Running() || sniErr != "" {
 		sniStats = e.sni.Stats()

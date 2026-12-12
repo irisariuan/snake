@@ -34,6 +34,9 @@ func TestWireGuardSlots(t *testing.T) {
 	for n := 1; n <= MaxOpenVPN; n++ {
 		all = append(all, OpenVPNName(n))
 	}
+	for n := 1; n <= MaxSnakey; n++ {
+		all = append(all, SnakeyName(n))
+	}
 	idx := map[int]bool{}
 	for _, tn := range all {
 		m := s.ProbeMark(tn)

@@ -130,6 +130,8 @@ type Options struct {
 	// to it (families with NAT), so they open and then stay silent. 0, or
 	// a family without NAT: those connections are discarded unanswered.
 	SinkPort int
+	// Snakey is the running inbound snakey server (nil: none).
+	Snakey *SnakeyServer
 	// LANAddr is the router's LAN IPv4 address. DNS hijacking on routed
 	// client interfaces (VPN servers) DNATs to it: dnsmasq may not listen
 	// on those interfaces' own addresses.
@@ -241,6 +243,17 @@ func Build(s config.Settings, states []PolicyState, opt Options) Plan {
 		}
 	}
 	return plan
+}
+
+// SnakeyServer describes the inbound snakey server to the firewall: its
+// port is opened, and its devices (IPv4 only) are let through to the home
+// network and the Internet.
+type SnakeyServer struct {
+	Iface string // sks1
+	Port  int    // UDP, and TCP with WS
+	WS    bool
+	Net   string // the tunnel network, e.g. 10.99.0.0/24
+	MTU   int
 }
 
 // raw reports whether the family has the raw table.
@@ -1000,6 +1013,40 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		for _, lan := range lans {
 			filter.add(ChainFwd, "-i", ifc, "-o", lan, "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT")
+		}
+	}
+	if k := opt.Snakey; k != nil && k.Iface != "" && k.Port > 0 {
+		// The server's port, from anywhere (the firmware's INPUT chain
+		// drops what it does not know from WAN). Both families: the
+		// listener takes IPv6 too, although the tunnel carries IPv4.
+		filter.add(ChainIn, "-p udp --dport", fmt.Sprint(k.Port), "-j ACCEPT")
+		if k.WS {
+			filter.add(ChainIn, "-p tcp --dport", fmt.Sprint(k.Port), "-j ACCEPT")
+		}
+		if !v6 && k.Net != "" {
+			// Connected devices are trusted like the home network's:
+			// they reach the router, the home network and the
+			// Internet. Nothing reaches them unasked from outside.
+			filter.add(ChainIn, "-i", k.Iface, "-s", k.Net, "-j ACCEPT")
+			filter.add(ChainFwd, "-i", k.Iface, "-s", k.Net, "-j ACCEPT")
+			filter.add(ChainFwd, "-o", k.Iface, "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT")
+			for _, lan := range lans {
+				if lan != k.Iface {
+					filter.add(ChainFwd, "-i", lan, "-o", k.Iface, "-j ACCEPT")
+				}
+			}
+			// Leaving for the Internet they need the router's address
+			// (the firmware's own rule covers its WAN interface only
+			// in some setups). Towards the home network they keep
+			// their own, so devices there see who is talking.
+			for _, lan := range lans {
+				nat.add(ChainNAT, "-s", k.Net, "-o", lan, "-j RETURN")
+			}
+			nat.add(ChainNAT, "-s", k.Net, "-j MASQUERADE")
+			mangle.add(ChainMSS, "-o", k.Iface, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu")
+			if mss := k.MTU - 40; mss >= 536 {
+				mangle.add(ChainMSS, "-i", k.Iface, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss", fmt.Sprint(mss))
+			}
 		}
 	}
 	return raw, mangle, nat, filter

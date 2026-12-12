@@ -633,6 +633,38 @@ configuration the firmware wrote when it last started the client
 inline; a client that was never started since boot must be started once
 first. A client taken over twice is not copied twice.
 
+## snakey tunnels (experimental)
+
+[snakey](https://github.com/irisariuan/snakey-protocol) is a tunnel that
+looks like ordinary HTTPS: QUIC on UDP first, a WebSocket over TLS on TCP
+as the fallback. snake carries it inside the daemon, in both directions,
+on the Tunnels tab.
+
+**Out: the router connects to a snakey server.** Up to 4 saved tunnels
+(`skx1`–`skx4`). Paste the server's invite line (`snakey-invite:...`) as
+the configuration and save: the router makes its own key pair and shows
+its **pin**, which the server's owner must allow (`snakey device add
+-name <name>` there, then paste the pin). A policy then uses the tunnel like any saved
+tunnel. While it is not connected its health is "down", so a policy's
+fallbacks take over. Add `"congestion": "bbr"` to the configuration for
+BBR on what the router sends; the default is none, like WireGuard.
+
+**In: devices connect back to the router** (`snakey_server`). The router
+listens on UDP port 4443 (and the same TCP port with **TCP fallback**),
+gives each allowed device an address in `10.99.0.1/24`, and lets it
+reach the home network and, with **Devices send: everything**, the
+internet through the router. Add a device by its name and pin, then
+**Show the invite** and give that line to the device. The router needs
+a name or address that reaches it from outside (the DDNS name is used
+when there is one). Connected devices show as `snakey: <name>` in the
+device picker, so policies apply to them.
+
+Limits: tunnels live inside the daemon, so they reconnect when it
+restarts or updates, and a one-shot `snake apply` does not run them.
+The server is IPv4 only inside the tunnel. snakey runs in userspace and
+costs far more CPU per megabit than kernel WireGuard.
+
+
 ## Policies
 
 A policy is:

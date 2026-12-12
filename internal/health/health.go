@@ -91,6 +91,10 @@ func (s Status) IPv6Usable() bool { return s.HasIPv6 && !s.IPv6Broken }
 // Monitor tracks tunnel health.
 type Monitor struct {
 	R system.Runner
+	// Snakey reports whether an outbound snakey tunnel (skx) is
+	// connected, and if not, why. Its interface stays up while it
+	// reconnects, so the interface alone does not tell.
+	Snakey func(tunnel string) (up bool, reason string)
 
 	mu     sync.Mutex
 	status map[string]*Status
@@ -175,6 +179,11 @@ func (m *Monitor) Link(s config.Settings, tunnel string) Status {
 		st.ClientState = system.NVRAM{R: m.R}.Get("vpn_client" + unit + "_state")
 		if st.ClientState != "" && st.ClientState != "2" {
 			st.Reason = "OpenVPN client state " + st.ClientState
+			return st
+		}
+	} else if config.SnakeySlot(tunnel) > 0 && m.Snakey != nil {
+		if up, reason := m.Snakey(tunnel); !up {
+			st.Reason = reason
 			return st
 		}
 	}

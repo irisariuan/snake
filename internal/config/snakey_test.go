@@ -1,0 +1,148 @@
+package config
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake/internal/snakey"
+)
+
+// An invite pasted as a tunnel's configuration becomes a configuration
+// with this router's own key when the config is normalized, once.
+func TestSnakeyTunnelConfig(t *testing.T) {
+	far := SnakeyServer{Enabled: true, Host: "far.example.net"}
+	fc := Default()
+	fc.SnakeyServer = far
+	fc.Normalize()
+	if err := fc.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	conf, err := fc.SnakeyServer.Conf(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, err := conf.Invite("far.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := load(t)
+	c.Snakey = []Snakey{{Name: " Office ", Enabled: true, Conf: "  " + invite + "\r\n"}}
+	c.Policies[0].Tunnels = []string{"skx1", "wgc1"}
+	c.Normalize()
+	k := c.Snakey[0]
+	if k.ID != "skx1" || k.Name != "Office" {
+		t.Fatalf("%+v", k)
+	}
+	parsed, err := snakey.Parse(k.Conf)
+	if err != nil {
+		t.Fatalf("saved conf: %v\n%s", err, k.Conf)
+	}
+	if parsed.Name != "Office" || parsed.QUIC.Addr != "far.example.net:4443" || !snakey.ValidPin(parsed.Pin) {
+		t.Fatalf("%+v", parsed)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// Normalizing again must not make a new key: the server knows the pin.
+	c.Normalize()
+	if again, _ := snakey.Parse(c.Snakey[0].Conf); again == nil || again.Pin != parsed.Pin {
+		t.Fatal("the key changed on a second normalize")
+	}
+	if c.TunnelLabel("skx1") != "skx1 (Office)" || !SnakeTunnel("skx1") || SnakeTunnel("skx5") || IsWireGuard("skx1") {
+		t.Fatal("naming")
+	}
+	if TunnelInterface("skx1") != "skx1" || L2Interface("sks1") || L2Interface("skx1") {
+		t.Fatal("interfaces")
+	}
+	// The probe marks of all four tunnels are above every policy id.
+	s := c.Settings
+	for n := 1; n <= MaxSnakey; n++ {
+		if v := s.probeValue(TunnelIndex(SnakeyName(n))); v <= uint32(s.MaxPolicyID()) {
+			t.Fatalf("probe value %d of %s is a policy id (max %d)", v, SnakeyName(n), s.MaxPolicyID())
+		}
+	}
+
+	// A damaged invite stays as typed and is reported.
+	c.Snakey = append(c.Snakey, Snakey{Enabled: true, Conf: "snakey-invite:xxxx"})
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "snakey skx2") {
+		t.Fatalf("damaged invite: %v", err)
+	}
+	c.Snakey = c.Snakey[:1]
+	// A policy cannot use a tunnel that is not set up.
+	c.Policies[0].Tunnels = []string{"skx3"}
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "skx3") {
+		t.Fatalf("unknown tunnel: %v", err)
+	}
+	// More than the slots there are.
+	c.Policies[0].Tunnels = []string{"skx1"}
+	for i := 0; i < MaxSnakey; i++ {
+		c.Snakey = append(c.Snakey, Snakey{Enabled: true, Conf: invite})
+	}
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "at most 4 snakey tunnels") {
+		t.Fatalf("too many: %v", err)
+	}
+}
+
+func TestSnakeyServerConfig(t *testing.T) {
+	c := load(t)
+	c.Normalize()
+	if c.SnakeyServer.Cert != "" || strings.Contains(c.Settings.LANInterfaces, "sks") {
+		t.Fatal("a server that is off was set up")
+	}
+	_, _, pin1, _ := snakey.NewIdentity("a")
+	_, _, pin2, _ := snakey.NewIdentity("b")
+	c.SnakeyServer = SnakeyServer{Enabled: true, Devices: []SnakeyDevice{{Name: " phone ", Pin: pin1 + " "}, {Name: "tv", Pin: pin2, Address: "10.99.0.2"}}}
+	c.Normalize()
+	sv := c.SnakeyServer
+	if sv.Port != DefaultSnakeyPort || sv.Network != DefaultSnakeyNetwork || sv.Reach != SnakeyReachAll || sv.Cert == "" || sv.Key == "" || sv.KnockKey == "" || len(sv.WSPath) < 20 {
+		t.Fatalf("defaults: %+v", sv)
+	}
+	// The address taken by hand is skipped for the other device.
+	if sv.Devices[0].Name != "phone" || sv.Devices[0].Pin != pin1 || sv.Devices[0].Address != "10.99.0.3" || sv.Devices[1].Address != "10.99.0.2" {
+		t.Fatalf("devices: %+v", sv.Devices)
+	}
+	if !strings.HasSuffix(c.Settings.LANInterfaces, " sks1") {
+		t.Fatalf("client interfaces: %q", c.Settings.LANInterfaces)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// Normalizing again keeps the keys and adds the interface once.
+	before := sv
+	c.Normalize()
+	if c.SnakeyServer.Cert != before.Cert || c.SnakeyServer.KnockKey != before.KnockKey || strings.Count(c.Settings.LANInterfaces, "sks1") != 1 {
+		t.Fatal("not stable")
+	}
+	conf, err := c.SnakeyServer.Conf(nil)
+	if err != nil || len(conf.Routes) != 1 || conf.Routes[0].String() != "0.0.0.0/0" {
+		t.Fatalf("%v %+v", err, conf)
+	}
+
+	for name, breakIt := range map[string]func(s *SnakeyServer){
+		"reach":        func(s *SnakeyServer) { s.Reach = "some" },
+		"host":         func(s *SnakeyServer) { s.Host = "home.example.net:443" },
+		"network":      func(s *SnakeyServer) { s.Network = "10.99.0.1" },
+		"dns":          func(s *SnakeyServer) { s.DNS = []string{"resolver.example"} },
+		"device name":  func(s *SnakeyServer) { s.Devices[0].Name = "bad/name" },
+		"device pin":   func(s *SnakeyServer) { s.Devices[0].Pin = "1234" },
+		"same address": func(s *SnakeyServer) { s.Devices[0].Address = "10.99.0.2" },
+		"own port":     func(s *SnakeyServer) { s.WS = true; s.Port = c.Settings.APIPort },
+	} {
+		bad := *c
+		bad.SnakeyServer.Devices = append([]SnakeyDevice(nil), c.SnakeyServer.Devices...)
+		breakIt(&bad.SnakeyServer)
+		if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "snakey server") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Only the home network: the tunnel network and the networks given.
+	c.SnakeyServer.Reach = SnakeyReachLAN
+	conf, _ = c.SnakeyServer.Conf(nil)
+	if len(conf.Routes) != 1 || conf.Routes[0].String() != "10.99.0.0/24" {
+		t.Fatalf("%+v", conf.Routes)
+	}
+}

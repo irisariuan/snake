@@ -209,11 +209,56 @@ test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Restart saved tunnels' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(1); // ovx1: a policy uses it; wgx1 is stopped
   await body.getByText('Always start saved tunnels').click();
-  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(3); // wgx1 and the snakey tunnel too
   await expect(body).toContainText('kept running: no enabled policy uses it');
   // Names are in text inputs (set as .value, so not matchable by attribute).
   const names = await body.locator('input[type="text"]').evaluateAll((els) => els.map((e) => e.value));
   expect(names).toEqual(expect.arrayContaining(['Tokyo', 'Paris']));
+});
+
+test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const body = page.locator('#snake');
+  await expect(body).toContainText('snakey (1 of 4)');
+  // A saved tunnel shows where it connects to and the router's pin, not
+  // the configuration with the private key.
+  await expect(body).toContainText('office.example.net:4443');
+  const pin = (await body.locator('[data-snakey-pin="skx1"]').textContent()).trim();
+  expect(pin.length).toBeGreaterThan(20);
+  await expect(page.getByLabel('snakey configuration of skx1')).toBeHidden();
+
+  // The server: its settings, the device, and the invite for devices.
+  const card = body.locator('[data-snakey-server]');
+  await expect(card).toContainText('Run the snakey server');
+  await expect(page.getByLabel('Name of this router')).toHaveValue('home.example.net');
+  await expect(card.locator('table')).toContainText('phone');
+  await expect(card.locator('table')).toContainText('10.99.0.2');
+  await expect(card.locator('table')).toContainText('not connected');
+  await page.getByRole('button', { name: 'Show the invite' }).click();
+  await expect(page.getByLabel('Invite', { exact: true })).toHaveValue(/^snakey-invite:[A-Za-z0-9_-]{100,}$/);
+  await expect(card).toContainText('For home.example.net');
+
+  // A new tunnel asks for an invite; a new device is added to the list.
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
+  await expect(body).toContainText('snakey (2 of 4)');
+  await expect(page.getByLabel('snakey configuration of skx2')).toBeVisible();
+  await expect(body).toContainText('Paste the server\'s invite line');
+  await page.getByLabel('New device name').fill('laptop');
+  await page.getByLabel('New device pin').fill('not-checked-until-saved');
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(card.locator('table')).toContainText('laptop');
+  await expect(card.locator('table')).toContainText('assigned on save');
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  // With unsaved changes the invite is not shown: it could be out of date.
+  await page.getByRole('button', { name: 'Show the invite' }).click();
+  await expect(page.locator('#snake .toast')).toContainText('Save or discard');
+
+  // The saved tunnel can be picked in a policy.
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  expect(await labels(page.getByLabel('Tunnel to add'))).toContain('skx1 (Office)');
 });
 
 test('Rule lists shows the empty state', async ({ page }) => {
