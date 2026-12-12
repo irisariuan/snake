@@ -4,7 +4,7 @@ export default function SearchBox({ value, onChange, placeholder = 'Search', lab
     <span className="tw:relative tw:inline-flex tw:items-center tw:flex-1 tw:min-w-[160px]">
       <input
         type="text"
-        className="tw:w-full tw:pr-6"
+        className="in tw:w-full tw:pr-6"
         value={value}
         placeholder={placeholder}
         aria-label={label}

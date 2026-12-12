@@ -18,6 +18,7 @@ import (
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/learn"
+	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 )
@@ -101,9 +102,10 @@ func TestUIHarness(t *testing.T) {
 	})
 	gh.HandleFunc("/repos/irisariuan/snake/releases", func(w http.ResponseWriter, r *http.Request) {
 		var rels []map[string]any
-		for i, v := range []string{"v1.1.0", "v1.0.0", "v0.9.0", "v0.8.0-rc1", "v0.7.0"} {
+		// Two experimental builds (pre-releases from the experiment branch).
+		for i, v := range []string{"v1.1.1-exp.2", "v1.1.1-exp.1", "v1.1.0", "v1.0.0", "v0.9.0", "v0.8.0-rc1", "v0.7.0"} {
 			rel := map[string]any{"tag_name": v, "html_url": "https://github.com/irisariuan/snake/releases/tag/" + v, "body": "Changes in " + v,
-				"published_at": time.Now().Add(-time.Duration(i*20+1) * 24 * time.Hour), "prerelease": strings.Contains(v, "-rc")}
+				"published_at": time.Now().Add(-time.Duration(i*20+1) * 24 * time.Hour), "prerelease": strings.Contains(v, "-rc") || strings.Contains(v, "-exp.")}
 			if v != "v0.7.0" { // too old: no binary for this CPU
 				rel["assets"] = []map[string]string{{"name": update.Asset(), "browser_download_url": "x"}, {"name": update.SumsAsset, "browser_download_url": "x"}}
 			}
@@ -111,12 +113,26 @@ func TestUIHarness(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(rels)
 	})
+	// The mitm experiment's authority exists (a dry-run engine never
+	// creates it), so the page shows its fingerprint and downloads.
+	if err := e.MITM().Configure(mitm.Config{Enabled: true, Domains: []string{"example.com"}, Router: true}); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.MITM().Configure(mitm.Config{})
 	ghl, _ := net.Listen("tcp", "127.0.0.1:0")
 	go func() { _ = http.Serve(ghl, gh) }()
 	bin := filepath.Join(dir, "snake")
 	_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake v1.0.0\n"), 0o755)
 	_ = os.WriteFile(bin+".prev", []byte("#!/bin/sh\necho snake v0.9.0\n"), 0o755)
-	u := &update.Updater{Bin: bin, Current: "v1.0.0", APIBase: "http://" + ghl.Addr().String()}
+	// SNAKE_UI_VERSION shows the page as another version runs it, e.g.
+	// v1.1.1-exp.1 for the experimental channel.
+	cur := "v1.0.0"
+	if v := os.Getenv("SNAKE_UI_VERSION"); v != "" {
+		cur = v
+		engine.Version = v
+		_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake "+v+"\n"), 0o755)
+	}
+	u := &update.Updater{Bin: bin, Current: cur, APIBase: "http://" + ghl.Addr().String()}
 	s := &Server{E: e, Token: "testtoken", U: u, ClientKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
 	t.Log("listening on 127.0.0.1:18444")
 	_ = http.ListenAndServe("127.0.0.1:18444", s.routes(true))

@@ -182,3 +182,46 @@ func TestEditedDoHLists(t *testing.T) {
 		t.Errorf("empty lists still render sections:\n%s", out)
 	}
 }
+
+// With the mitm experiment in use, iCloud Private Relay's names are
+// refused even when no DoH is blocked, and never twice.
+func TestNoPrivateRelay(t *testing.T) {
+	c := config.Default()
+	if got := Generate(c, true); strings.Contains(got, "mask.icloud.com") {
+		t.Fatalf("relay names refused without a reason:\n%s", got)
+	}
+	got := GenerateWith(c, true, Options{NoPrivateRelay: true})
+	for _, n := range PrivateRelayNames {
+		if strings.Count(got, "local=/"+n+"/\n") != 1 {
+			t.Errorf("%s: want one line in:\n%s", n, got)
+		}
+	}
+	c.Settings.BlockDoH = "always"
+	got = GenerateWith(c, true, Options{NoPrivateRelay: true})
+	for _, n := range PrivateRelayNames {
+		if strings.Count(got, "local=/"+n+"/\n") != 1 {
+			t.Errorf("%s with DoH blocked: want one line in:\n%s", n, got)
+		}
+	}
+}
+
+// Plain drop: suffixes go to the drop set or, when they pretend (type= or
+// the policy's drop mode), to the hold set.
+func TestDropTypeSets(t *testing.T) {
+	c := config.Default()
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "a", Enabled: true, Domains: []string{"drop:ads.example", "drop[type=pretend]:spy.example"}},
+		{ID: 2, Name: "b", Enabled: true, DropMode: config.DropPretend, Domains: []string{"drop:ads.example", "drop[type=reject]:loud.example"}},
+	}
+	out := GenerateWith(c, true, Options{})
+	for _, want := range []string{
+		"ipset=/ads.example/SNK_1_x4,SNK_1_x6\n",
+		"ipset=/spy.example/SNK_1_h4,SNK_1_h6\n",
+		"ipset=/ads.example/SNK_2_h4,SNK_2_h6\n",
+		"ipset=/loud.example/SNK_2_x4,SNK_2_x6\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}

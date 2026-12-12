@@ -25,6 +25,7 @@ const (
 	LearnedPeer = "peer"    // WebRTC peers: sessions learned from STUN
 	LearnedSess = "session" // sessions started by session: rules
 	LearnedDrop = "drop"    // answers to drop: domain rules (SNK_<id>_x)
+	LearnedHold = "hold"    // answers to drop: domain rules that pretend (SNK_<id>_h)
 )
 
 func learnedKind(kind string) (string, error) {
@@ -35,8 +36,10 @@ func learnedKind(kind string) (string, error) {
 		return kind, nil // sessions, not a set
 	case LearnedDrop:
 		return netfilter.KindDrop, nil
+	case LearnedHold:
+		return netfilter.KindHold, nil
 	}
-	return "", fmt.Errorf("kind must be %q, %q, %q or %q", LearnedDNS, LearnedDrop, LearnedSess, LearnedPeer)
+	return "", fmt.Errorf("kind must be %q, %q, %q, %q or %q", LearnedDNS, LearnedDrop, LearnedHold, LearnedSess, LearnedPeer)
 }
 
 // LearnedAddr is one address a policy learned, with what is known about it.
@@ -345,7 +348,9 @@ func (e *Engine) saveDNSRecords() {
 
 // isDNSKind reports whether a set kind is filled from DNS answers (and so
 // has inspector records).
-func isDNSKind(k string) bool { return k == netfilter.KindDomain || k == netfilter.KindDrop }
+func isDNSKind(k string) bool {
+	return k == netfilter.KindDomain || k == netfilter.KindDrop || k == netfilter.KindHold
+}
 
 // sessionView lists a policy's sessions (session: rules or WebRTC peers)
 // like learned addresses: one row per device + address.

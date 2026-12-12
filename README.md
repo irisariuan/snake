@@ -108,6 +108,360 @@ SSH: `snake update [--check]`, `snake update --list`,
 Uninstall with `snake uninstall`. This removes rules, routes, sets, hooks and
 the page; add `--purge` to delete the config too.
 
+## Experimental builds and experiments
+
+TLS interception (below) was developed as an experiment and is part of
+releases since 2.0.0. It is off until you turn it on in Settings →
+Experiments or on the Interception tab, and a release behaves as before
+without it.
+
+Unfinished features are developed on the `experiment` branch. Every push
+there is published as an experimental build, `v<version>-exp.<n>` (for
+example `v2.0.0-exp.1`), as a GitHub pre-release. `<version>` is the
+release the experiments are heading for, from the file
+`.experiment-version`.
+
+- **A release never installs an experimental build by itself.** The
+  update check of a release asks GitHub for the "latest release", which
+  GitHub defines as the most recent release that is neither a pre-release
+  nor a draft, and experimental builds are not announced on the release
+  notice topic.
+- To try one, open Settings → Updates → "Install another version" and pick
+  it from the group "Experimental builds" (or `snake update --version
+  v2.0.0-exp.1`). The running version is kept for "Roll back".
+- A router that runs an experimental build follows newer experimental
+  builds with its normal update check (when "Install updates
+  automatically" is on). When the release those builds were heading for
+  is out (`v2.0.0` after `v2.0.0-exp.N`), it is newer than all of them,
+  and the router moves on to it and follows releases from then on. It is
+  not moved to an older release by itself. To leave the channel earlier,
+  pick a release under "Install another version"; picking the latest
+  release keeps automatic updates on.
+
+Settings has an **Experiments** section, and there is an
+**Interception** tab for the TLS interception experiment (Overview,
+Networks and certificate, Sites, Live viewer). Every
+experiment is off until it is switched on, and can be on for
+
+- the whole router,
+- the clients of chosen policies, and/or
+- chosen networks: the bridges the firmware creates for guest, IoT or VLAN
+  Wi-Fi networks (`br52` ...). A network that shares the main LAN's
+  bridge and addresses cannot be switched separately; use a policy with
+  its devices.
+
+The flags live in the configuration (`experiments`). A release keeps the
+flag of an experiment it does not have yet and ignores it, so going back
+to a release and forward again loses nothing.
+
+A bigger version step than the next patch version is made with the file
+`.release-version` on `main` (for example `2.0.0`): the next push to
+`main` is released as that version while it is ahead of the last
+release.
+
+```json
+"experiments": { "mitm": { "policies": [2], "networks": ["br52"] } },
+"mitm": { "domains": ["example.com"] }
+```
+
+### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
+
+A device that sends the site name in clear (plain SNI) cannot be given
+ECH from outside: the name is part of the handshake the device signs. The
+only way is for the router to end the device's TLS connection itself and
+open its own connection to the site, this time with ECH. That is what
+this experiment does, for the domains you list.
+
+**What this means.** The router decrypts and re-encrypts that traffic.
+Whoever controls the router can read it. Devices must trust a certificate
+authority that lives on the router. Use it only on your own devices and
+for domains where hiding the site name from the network beyond the router
+is worth that.
+
+A connection is intercepted only when all of this holds; otherwise it is
+relayed untouched, exactly as without the experiment:
+
+- the experiment is on for the client and the server name is under one of
+  `mitm.domains`. Each entry covers the name and its subdomains. `*`
+  alone covers every site. An entry starting with `!` (`!mybank.example`)
+  is never intercepted, with its subdomains, and wins over every other
+  entry. With `*`, every app that pins certificates and every device
+  without the authority fails one connection per site before it is passed
+  through, and everything intercepted is readable on the router: exclude
+  banking and other sensitive sites;
+- the connection passes the SNI proxy and its destination port is 443.
+  For a **network** the experiment is on for, snake sends all of that
+  bridge's HTTPS to the proxy itself (and reads its QUIC), with no policy
+  involved; no other network gets any new rule. With "whole router" or a
+  policy scope, only devices of a policy with "Route HTTPS by TLS server
+  name" on pass the proxy;
+- the device is not using ECH itself already;
+- with `mitm.ech_only` on: the site publishes an ECH configuration in its
+  HTTPS DNS record (asked through the policy's resolver and tunnel for
+  routed connections, otherwise the router's resolver). By default every
+  listed site is intercepted: the router uses ECH upstream where the
+  site offers it and ordinary TLS where it does not, in which case the
+  network beyond the router sees the site's name exactly as it would
+  have from the device, and the interception only serves content rules
+  and the live viewer;
+- the router's own handshake with the site succeeded (TLS 1.3 with ECH
+  accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
+  certificate valid for the name under the firmware's CA bundle. This
+  happens before the device gets any answer. If it fails (bad
+  certificate), the device's connection is relayed untouched and the
+  device judges the site's certificate itself; the router never vouches
+  for a certificate it could not verify. If the site answers an ECH
+  rejection with a fresh configuration, the handshake is repeated once
+  with it; if it turns ECH down altogether, the connection is made again
+  with ordinary TLS (with `mitm.ech_only`: relayed untouched);
+- the device has not refused the router's certificate for this name in
+  the last 24 hours. A device without the authority, or an app that pins
+  the site's certificate, fails once; after that its connections to that
+  name pass through. Apps that complete the handshake and hang up at once
+  three times in a row are treated the same way. Settings lists these
+  pairs and can clear them;
+- fewer than `mitm.max_conns` (default 256) connections are being
+  intercepted, and the router's clock is set.
+
+**A dedicated network.** The simplest setup: create a network (guest /
+IoT / VLAN) in the firmware, switch the experiment on for that network
+only, and list the domains. Devices that join it get interception for the
+listed domains; everything else they do is relayed untouched, and devices
+on every other network behave exactly as before. A connection one of your
+policies already routes by address (its destination is in the policy's
+sets) does not pass the proxy and is not intercepted. If the experiment
+cannot work (no authority, flag off), the network is not redirected.
+
+**The join page.** On such a network, a device that does not trust the
+authority yet gets its system's "sign in to network" window when it
+joins, with the certificate and the steps for that system. Systems open
+that window when a plain-HTTP test address does not give the expected
+answer (Android `connectivitycheck.gstatic.com/generate_204`, Windows
+`www.msftconnecttest.com/connecttest.txt`, Apple
+`captive.apple.com/hotspot-detect.html`, NetworkManager, Firefox and the
+older addresses), so snake redirects TCP port 80 of such a device to a
+page it serves on the network's own gateway address (port `api_port` + 2;
+the firmware does not let a separate network reach the router's main
+address unless "access host services" is on for it). HTTPS is never
+redirected: the internet works before and without the certificate.
+
+The window stops for a device once its browser completed an HTTPS request
+to the router with a certificate of the authority (the page tries by
+itself; `api_port` + 3), or the proxy saw it use an intercepted
+connection; "Not now" silences it for 24 hours. Devices are remembered by
+MAC address in `/jffs/addons/snake/portal.json`; the Interception tab can forget them.
+Limits: no system lets a page install an authority by itself, so the
+window only hands over the file and the steps; the iPhone's sign-in
+window may not offer the profile download, so the page shows its address
+to open in Safari; a system that tests over IPv6 on a router without IPv6
+NAT is not shown the window; TVs show none. `mitm.portal_off` turns the
+page off.
+
+**Requiring the certificate.** The Interception tab (Networks and
+certificate) has a tick per network of the
+experiment, "Require the certificate on these networks"
+(`mitm.strict_networks`, bridge names). On such a network a device has no
+internet access until its browser has passed the join page's check: the
+router forwards nothing for it except DNS and local addresses (IPv4 and
+IPv6, chain `SNAKE_STRICT`, connections are rejected, not left to time
+out), and its HTTPS is not handed to the proxy. The join page, the
+router's own pages and DHCP stay reachable, and the page offers no "Not
+now" there. Once a device has passed, all its addresses are let through:
+the router reads the neighbour table every few seconds and adds the IPv4
+and IPv6 addresses of devices it knows by MAC address, and takes an
+address out again when another device has it. Limits: a device is known
+by its MAC address, so copying the MAC address of a device that passed
+gets through; a device that cannot install a certificate (most TVs,
+consoles, smart-home devices) stays offline there; apps that refuse the
+router's certificate on a device that passed are still passed through
+untouched, as everywhere else; DNS is open, so a DNS tunnel works. If the
+daemon stops, the block stops within 15 seconds. It needs the join page
+(`portal_off` must be unset).
+
+**Content rules.** A policy can carry content rules for the HTTPS the
+experiment intercepts from its devices (policy editor, or `content` in the
+policy). They resolve like domain rules: the policies that apply to the
+device are tried in policy order, the first one with a rule for the site
+takes the connection, and its rules apply top to bottom. Each rule has
+
+- a direction: `upload` (what the device sends) or `download` (what the
+  site answers);
+- a place: `url` (`https://host/path?query`, upload only), `headers`
+  (each as a line `name: value`, name in lower case) or `body`;
+- a pattern: plain text, matched without regard to case, or a regular
+  expression (RE2 syntax);
+- optional `sites`, written as in `mitm.domains`, each optionally with a
+  path: `example.com/shop` is that path and everything below it (not
+  `/shopping`), `example.com/shop*` every path that starts so, `*/api`
+  the path on every site, and `!example.com/shop/private` leaves a part
+  out. Paths are case-sensitive, compared without the query, and are the
+  path the device asked for (also after a replace rule rewrote the
+  address). A pasted address loses its scheme and query;
+- an action: `record` (counted and shown in the live viewer), `block`
+  (an address or header match answers 403 without asking the site; a body
+  match cuts the message there), `replace` (every match becomes
+  `replace`; `$1` stands for a group) or `route` (the site's address
+  joins the policy's learned addresses, so later connections take its
+  tunnel; a running connection cannot be moved).
+
+The path only exists inside the decrypted request, so it can limit
+content rules but not what is intercepted or how a connection is routed:
+`mitm.domains` and domain rules go by the server name, which is all the
+router sees before it decides. A connection to a site with a rule for
+any path is relayed as HTTP, and the rule is tried on each request.
+
+With rules for a site (or the live viewer open), the proxy relays that
+connection as HTTP/1.1 or HTTP/2 instead of copying bytes. Bodies are
+matched as a stream, so a match across two chunks is found; they are
+matched only when they are text (pages, JSON, XML, scripts, forms), after
+decompression (gzip, deflate, brotli, zstd), up to the first 1 MB. A body
+a replace rule applies to is sent on decompressed, without
+`Content-Length`. Limits: a block in a download cannot take back bytes
+that already arrived; replace breaks whatever verifies its content
+(scripts with integrity hashes, signed downloads, app updates, request
+signatures); a match of a regular expression longer than 4 KB that lies
+across two chunks can be missed; WebSocket frames and other protocols
+after an upgrade are not matched; the site sees Go's HTTP/2 behaviour,
+not the browser's.
+
+**Apps that refuse the certificate.** A device that does not accept the
+router's certificate for a site (the authority is not installed, the app
+ignores installed authorities as most Android apps do, or it pins its
+own) fails that one connection, and its connections to that site then
+pass through untouched for 24 hours: they work, but content rules and
+the live viewer do not see them. With `mitm.block_refused` ("Drop the
+connections of apps that refuse the certificate" under Sites) they are
+dropped for those 24 hours instead, QUIC included, so nothing on the
+listed sites leaves a device unread. That breaks every pinning app
+(banking, app stores, system updates, much of Apple's and Google's own
+services) and every device without the authority; exclude what you still
+need with `!name`. "Try them again" on the Overview lifts the block until
+the next refusal. Connections in which the device itself uses ECH, and
+anything not on TCP port 443, are not covered.
+
+**iCloud Private Relay.** With the relay on, Safari sends its traffic
+through Apple's relay in one tunnel the router cannot open, so none of it
+is intercepted. While the experiment is in use, the router's DNS
+therefore answers `mask.icloud.com` and `mask-h2.icloud.com` with NXDOMAIN
+(Apple's documented way for a network to switch the relay off); the
+device reports that Private Relay is unavailable on the network. dnsmasq
+serves every network, so this reaches every Apple device behind the
+router. `mitm.keep_private_relay` leaves the relay alone.
+
+**Live viewer.** The Interception tab shows the intercepted requests as
+they happen (device, site, request, status, sizes, matching rules), with
+filters. "Show content" also keeps headers and the first 64 KB of text
+bodies. Everything is in the router's memory only (the last 200
+requests), and content is dropped when the option is turned off.
+
+The connection to the site leaves the same way it would have without the
+experiment (through the policy's tunnel, or WAN), and the device speaks
+the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an
+intercepted name is dropped so the device falls back to TCP.
+
+**The authority.** An ECDSA P-256 certificate authority is created on the
+router the first time the experiment is switched on:
+`/jffs/addons/snake/mitm-ca.key` (mode 0600, never served by the API in
+the clear; with a helper device configured it is sent there, sealed, see
+below) and
+`mitm-ca.crt`. Certificates for sites are issued in memory, valid 14 days.
+Devices download the authority's certificate without a token from
+
+- `http://<router>:<api port>/mitm/ca.crt` (PEM),
+- `.../mitm/ca.cer` (DER),
+- `.../mitm/ca.mobileconfig` (Apple profile),
+
+and Settings shows its SHA-256 fingerprint to compare, with the steps for
+each system. Known limits: Android apps built for Android 7 or later
+trust only the built-in authorities unless their developer opted in
+(Chrome does accept it); Firefox keeps its own list; most TVs and
+streaming boxes cannot add an authority at all, so leave them out of the
+experiment's scope. "New authority" replaces it; remove the old
+certificate from your devices then, and remove it when you stop using the
+experiment.
+
+### A helper device for interception
+
+Interception is the heaviest work snake does, and a router's processor is
+small. A second machine on the LAN (a Raspberry Pi 4 or 5, a mini PC) can
+do it in the router's place. Interception tab → Helper:
+
+1. Enter the helper's address (a fixed private IPv4 address), press
+   "Generate" for a pairing token, and "Save & apply".
+2. On the helper, load and start the image that every experimental
+   release carries (`snake-helper-arm64.tar.gz` for a 64-bit Raspberry Pi
+   OS, `snake-helper-amd64.tar.gz` for a PC); the tab shows the commands
+   with your values filled in:
+
+   ```sh
+   curl -LO https://github.com/irisariuan/snake/releases/download/<version>/snake-helper-arm64.tar.gz
+   docker load -i snake-helper-arm64.tar.gz
+   docker run -d --name snake-helper --restart unless-stopped --network host \
+     -e SNAKE_ROUTER=<router address>:<api port> \
+     -e SNAKE_TOKEN=<pairing token> \
+     snake-helper:<version>
+   ```
+
+   Without Docker, the router's own binary does the same on any 64-bit ARM
+   Linux: `snake-arm64 helper --router <address>:<port> --token <token>`.
+   Use the same snake version on both sides.
+
+How it works: the router keeps one connection to the helper open, on
+which the helper writes its state every 300 ms. After ten ready beats in
+a row (3 s) a firewall set (`SNK_HP4`, entries expire after 15 s) is
+filled, and a NAT rule sends TCP 443 of the experiment's networks to the
+helper's port (default 5350; the beat stream uses the next one). The set
+is emptied, and the next connections go to the router's own proxy again
+as they do without a helper, the moment that connection closes (the
+helper stopped, crashed or restarted) or after 1 second without a beat
+(the machine lost power or its link). When the snake daemon itself is
+gone, both sets expire and traffic passes untouched. Connections that
+were open on the helper when it failed are lost, and for up to about a
+second after it falls silent new HTTPS connections of those networks
+fail. The helper has to send steady beats for 3 s again before it gets
+the traffic back, so a shaky Wi-Fi link does not flip the networks back
+and forth every moment; if the tab shows the state changing often, the
+link is too weak for a helper. A helper of an older version without the
+beat stream is asked every 3 s instead and dropped after two misses.
+
+The helper keeps nothing on disk. Every 2 seconds it fetches the
+router's settings (sites, content rules, which devices are known) and the
+certificate authority **including its private key**, and it reports back
+which devices accepted the certificate (for the join page and required
+certificate), addresses matched by "route" content rules, and, while the
+live viewer is open, the requests it sees. Router and helper speak plain
+HTTP on the LAN with every message sealed (AES-256-GCM, key derived from
+the pairing token, 10 minutes of clock tolerance): keep both clocks set.
+Whoever controls the helper, or learns the token, can read everything
+that is intercepted.
+
+The speed test on the same tab measures three numbers: interception
+throughput of one core on the router and on the helper, and the link
+between them (16 MB download). **Every intercepted byte crosses that link
+twice**, router to helper and back out through the router, so a helper
+on Wi-Fi carries at most about half of its Wi-Fi speed in total, however
+fast its processor is. If that is less than the router manages alone, the
+tab says so; a cable to the helper is the fix.
+
+Limits:
+
+- Only networks ticked for the experiment are forwarded, not "Whole
+  router" or policy scope, and not the network the helper itself is on
+  (its devices would be answered directly, past the router's address
+  translation): put the helper on the main network and the intercepted
+  devices on another one. Such networks stay with the router's proxy.
+- IPv4 only; IPv6 connections of those networks stay with the router.
+- The original destination is lost on the way, so the helper finds the
+  site by the connection's server name, through the router's DNS. A
+  connection without a server name is refused on the helper.
+- The helper's connections to sites leave the router as the helper's own
+  traffic: policies that route by device (a tunnel for the intercepted
+  device) do not apply to them. Give the helper's address the policy you
+  want its traffic to follow.
+- The 256-connection cap and the 24-hour pass-through list for devices
+  that refused the certificate are kept on the helper, and start empty
+  when it restarts.
+
 ## The snake app on devices (connected mode)
 
 The snake app on a computer or phone can see what the router cannot: which
@@ -326,6 +680,7 @@ One rule per line:
 | `drop:asn:1234`, `drop:cidr:198.51.100.0/24` | **block** an autonomous system or an address range / single IP (`drop:ip:` also works) |
 | `session:**.akamaized.net` | **device session**: any domain rule after `session:`; its answers are routed only for the device that looked the name up ([below](#device-sessions)) |
 | `session[ttl=10m;onlookup=1]:x.example` | session with [options](#session-options) |
+| `drop[type=pretend]:ads.example.com`, `drop[type=reject]:cidr:198.51.100.0/24` | **block, choosing the drop mode for this rule**: `pretend` = the connection opens and is never answered, `reject` = refused at once (see "Drop mode" below); without `type=` the policy's setting applies |
 | `drop[share=kids]:ads.example.com` | **drop session**: blocked only for the device that looked the name up, plus the `share=` devices ([options](#session-options)) |
 | `if:netflix.com;then:route:**.akamaized.net;else:drop:**.akamaized.net` | **conditional rule**: route or drop sessions per device ([below](#conditional-rules-if-then-else-finally)) |
 | `com` | rejected: a bare top-level domain would route everything (`**.com` if you really mean it) |
@@ -362,6 +717,34 @@ One rule per line:
     allowed one is blocked for both.
   * Plain `drop:` domains are also handled by dnsmasq; wildcards, keywords,
     regexes and CNAME matches need the DNS inspector.
+  * **Drop mode**: what the device sees of a blocked connection. Each rule
+    can choose with the `type=` option, `drop[type=pretend]:ads.example.com`
+    or `drop[type=reject]:...` (domain rules, `asn:` and `cidr:`; also with
+    the drop session options, `drop[ttl=10m;type=pretend]:...`, and on drop
+    actions of conditional rules). A rule without `type=` follows the
+    policy's "Blocked connections" setting under Rules (`drop_mode` in the
+    configuration). `type=` alone does not make a rule a drop session: it
+    still blocks for every device.
+    * `reject` (the default): refused at once, as described above.
+    * `pretend`: the connection is **created and then stays silent**. The
+      addresses of rules that pretend go into the policy's hold sets
+      (`SNK_<id>_h4/6`, ranges `SNK_<id>_k4/6`) instead of its drop sets. New
+      TCP connections to them and to drop sessions that pretend are redirected
+      (nat `SNAKE_K<id>`) to the daemon's drop sink, a listener on the port
+      after `sni_proxy_port` (5341). It completes the handshake, reads and
+      discards what the device sends, and never answers, so the app waits
+      for its own timeout instead of learning that it is blocked. A
+      connection the SNI proxy blocks by server name is held the same way.
+      Everything else (UDP, QUIC, ICMP) is discarded without an ICMP error.
+    * The sink holds at most 512 connections, each for at most 10 minutes;
+      beyond 512 the oldest is closed. Status shows how many are held.
+    * The block never depends on the sink: without the daemon the port is
+      closed and the router refuses the connection itself; on IPv6 without
+      NAT, and during one-shot applies (firewall restarts, until the daemon
+      applies again within 30 seconds), blocked connections are discarded
+      without any answer.
+    * Blocking is by address: an address that one rule refuses and another
+      pretends for is in both sets, and pretending wins for TCP.
 * **CNAME chains**: when on (the default, per-policy toggle), a rule also
   matches when any name in the answer's CNAME chain matches. For example,
   `play.partner.tv → x1.cdn.nflxvideo.net` is caught by `**.nflxvideo.net`, and

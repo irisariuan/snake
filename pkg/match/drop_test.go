@@ -1,6 +1,9 @@
 package match
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDropRules(t *testing.T) {
 	for in, want := range map[string]string{
@@ -55,17 +58,110 @@ func TestDropRules(t *testing.T) {
 			t.Errorf("%v: %+v", c.names, r)
 		}
 	}
-	if got := s.DropSuffixes(false); got != nil {
+	if got := s.DropSuffixes(false, false, false); got != nil {
 		t.Errorf("with exclusions dnsmasq must not drop by itself: %v", got)
 	}
-	if got := s.DropSuffixes(true); len(got) != 1 || got[0] != "ads.example.com" {
+	if got := s.DropSuffixes(true, false, false); len(got) != 1 || got[0] != "ads.example.com" {
 		t.Errorf("degraded drop suffixes %v", got)
 	}
 	if !s.NeedsInspector() {
 		t.Error("drop wildcards need the inspector")
 	}
 	plain := MustCompile([]string{"drop:ads.example.com"})
-	if plain.NeedsInspector() || len(plain.DropSuffixes(false)) != 1 || len(plain.NativeSuffixes()) != 0 {
-		t.Errorf("plain drop: inspector=%v drop=%v native=%v", plain.NeedsInspector(), plain.DropSuffixes(false), plain.NativeSuffixes())
+	if plain.NeedsInspector() || len(plain.DropSuffixes(false, false, false)) != 1 || len(plain.NativeSuffixes()) != 0 {
+		t.Errorf("plain drop: inspector=%v drop=%v native=%v", plain.NeedsInspector(), plain.DropSuffixes(false, false, false), plain.NativeSuffixes())
+	}
+}
+
+// type= chooses, per rule, what the device sees of the blocked connection;
+// alone it leaves the rule a plain drop (not a drop session).
+func TestDropType(t *testing.T) {
+	s, errs := Compile([]string{
+		"drop[type=pretend]:ads.example.com",
+		"drop[type=reject]:trackers.example",
+		"drop:plain.example",
+		"drop[type=pretend]:*.wild.example",
+		"drop[type=pretend]:cidr:203.0.113.0/24",
+		"drop[type=reject]:asn:64500",
+		"drop:asn:64501",
+		"drop[ttl=60;type=pretend]:sess.example",
+	})
+	if len(errs) != 0 {
+		t.Fatalf("errors: %+v", errs)
+	}
+	for name, want := range map[string]string{"x.ads.example.com": TypePretend, "trackers.example": TypeReject, "plain.example": "", "a.wild.example": TypePretend} {
+		if r := s.MatchAny(name); !r.Drop || r.Route || r.DropType != want {
+			t.Errorf("%s: %+v, want a plain drop of type %q", name, r, want)
+		}
+	}
+	// With session options it is a drop session, which carries the type.
+	if r := s.MatchAny("sess.example"); !r.Route || r.Drop {
+		t.Errorf("sess.example: %+v, want a drop session", r)
+	}
+	if len(s.Steps) != 1 || s.Steps[0].Drop.Opts.Type != TypePretend {
+		t.Errorf("steps %+v", s.Steps)
+	}
+	// dnsmasq fills each kind's set; the untyped rule follows the policy.
+	join := func(v []string) string { return strings.Join(v, ",") }
+	if got := join(s.DropSuffixes(false, true, false)); got != "ads.example.com" {
+		t.Errorf("pretend suffixes (policy refuses) = %q", got)
+	}
+	if got := join(s.DropSuffixes(false, false, false)); got != "trackers.example,plain.example" {
+		t.Errorf("reject suffixes (policy refuses) = %q", got)
+	}
+	if got := join(s.DropSuffixes(false, true, true)); got != "ads.example.com,plain.example" {
+		t.Errorf("pretend suffixes (policy pretends) = %q", got)
+	}
+	asns, cidrs := s.DropNets(true, false)
+	if len(asns) != 0 || join(cidrs) != "203.0.113.0/24" {
+		t.Errorf("pretend ranges = %v %v", asns, cidrs)
+	}
+	asns, cidrs = s.DropNets(false, false)
+	if len(asns) != 2 || len(cidrs) != 0 {
+		t.Errorf("reject ranges = %v %v", asns, cidrs)
+	}
+	if asns, _ = s.DropNets(true, true); len(asns) != 1 || asns[0] != 64501 {
+		t.Errorf("pretend ranges (policy pretends) = %v", asns)
+	}
+	if rej, pre := s.DropKinds(false); !rej || !pre {
+		t.Errorf("DropKinds = %v %v", rej, pre)
+	}
+	if rej, pre := MustCompile([]string{"drop:a.example"}).DropKinds(true); rej || !pre {
+		t.Errorf("DropKinds of an untyped rule in a pretending policy = %v %v", rej, pre)
+	}
+	if rej, pre := MustCompile([]string{"drop[ttl=60]:a.example"}).DropKinds(true); rej || pre {
+		t.Errorf("a drop session counted as a plain drop: %v %v", rej, pre)
+	}
+	if !s.SessionsPretend(false) || MustCompile([]string{"drop[ttl=60]:a.example"}).SessionsPretend(false) || !MustCompile([]string{"drop[ttl=60]:a.example"}).SessionsPretend(true) {
+		t.Error("SessionsPretend")
+	}
+	if rt := MustCompile([]string{"if:a.example;then:route:b.example;else:drop[type=pretend]:b.example"}); !rt.SessionsPretend(false) {
+		t.Error("a drop action's type is not seen")
+	}
+
+	// Written back in canonical form.
+	for in, want := range map[string]string{
+		"DROP[Type=Pretend]:Ads.Example.com":   "drop[type=pretend]:ads.example.com",
+		"drop[type=pretend;ttl=10m]:x.example": "drop[ttl=10m;type=pretend]:x.example",
+		"drop[type=reject]:CIDR:203.0.113.7":   "drop[type=reject]:cidr:203.0.113.7",
+	} {
+		if got := Normalize(in); got != want {
+			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
+		}
+		if _, err := Parse(Normalize(in)); err != nil {
+			t.Errorf("Parse(%q): %v", Normalize(in), err)
+		}
+	}
+	for _, bad := range []string{
+		"drop[type=tarpit]:x.example",            // unknown type
+		"drop[type]:x.example",                   // no value
+		"session[type=pretend]:x.example",        // not a drop
+		"route[type=pretend]:x.example",          // not a drop
+		"drop[ttl=60;type=pretend]:cidr:1.2.3.4", // session options need a domain rule
+		"!drop[type=pretend]:x.example",
+	} {
+		if _, errs := Compile([]string{bad}); len(errs) == 0 {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

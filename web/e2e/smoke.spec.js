@@ -18,7 +18,12 @@ function watch(page) {
   page.on('response', (r) => {
     if (new URL(r.url()).pathname.startsWith('/api/') && r.status() >= 400) problems.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`);
   });
-  page.on('requestfailed', (r) => problems.push('request failed: ' + r.url() + ' ' + (r.failure() || {}).errorText));
+  page.on('requestfailed', (r) => {
+    // The live viewer's stream ends by being aborted ("Stop watching").
+    const why = (r.failure() || {}).errorText;
+    if (new URL(r.url()).pathname === '/api/mitm/live' && why === 'net::ERR_ABORTED') return;
+    problems.push('request failed: ' + r.url() + ' ' + why);
+  });
   // A prompt() or confirm() would mean the token was refused or a click
   // asked for something destructive; fail instead of hanging.
   page.on('dialog', (d) => { problems.push(`unexpected ${d.type()}: ${d.message()}`); d.dismiss(); });
@@ -40,6 +45,40 @@ async function go(page, name) {
   await expect(tab(page, name)).toHaveClass(/\bon\b/);
 }
 
+// Opens one section of the current tab (the chips or the side column).
+async function section(page, key) {
+  const b = page.locator('#snake .subnav .subtab[data-sub=' + key + ']');
+  await b.click();
+  await expect(page.locator('#snake .subnav .subtab[data-sub=' + key + ']')).toHaveClass(/\bon\b/);
+}
+
+// The UI's dropdowns are buttons that open a list (src/scripts/controls.js);
+// the value chosen is in data-value.
+async function choose(dd, value) {
+  await dd.click();
+  await dd.page().locator('#snake .dd-pop [role=option][data-value="' + value + '"]').click();
+  await expect(dd).toHaveAttribute('data-value', value);
+}
+// The choices of a dropdown, as "group: value value" per group.
+async function choices(dd) {
+  await dd.click();
+  const list = dd.page().locator('#snake .dd-pop');
+  await expect(list).toBeVisible();
+  const out = await list.locator('.dd-list').evaluate((pop) => [...pop.children].map((c) => c.getAttribute('role') === 'group'
+    ? c.getAttribute('aria-label') + ': ' + [...c.querySelectorAll('[role=option]')].map((o) => o.dataset.value).join(' ')
+    : c.dataset.value));
+  await dd.press('Escape');
+  await expect(list).toHaveCount(0);
+  return out;
+}
+// The labels of a dropdown's choices.
+async function labels(dd) {
+  await dd.click();
+  const out = await dd.page().locator('#snake .dd-pop [role=option]').allTextContents();
+  await dd.press('Escape');
+  return out;
+}
+
 let problems;
 test.beforeEach(({ page }) => { problems = watch(page); });
 test.afterEach(() => { expect(problems, problems.join('\n')).toEqual([]); });
@@ -51,7 +90,7 @@ test('loads with the token from the URL and hides it', async ({ page }) => {
   await expect(page.locator('#snake h2')).toContainText('snake: split tunnelling');
   await expect(page.getByRole('button', { name: 'Emergency disable' })).toBeVisible();
   await expect(page.locator('#snake .tabs .tab')).toHaveText([
-    'Status', 'Policies', 'Tunnels', 'Rule lists', 'Devices & groups', 'Learnings', 'Diagnostics', 'Settings', 'Import',
+    'Status', 'Policies', 'Tunnels', 'Rule lists', 'Devices & groups', 'Learnings', 'Diagnostics', 'Interception', 'Settings', 'Import',
   ]);
 });
 
@@ -79,9 +118,46 @@ test('Policies lists policies and opens the editor', async ({ page }) => {
   await expect(body).toContainText('Tunnels (failover order)');
   await expect(body).toContainText('Disconnect when idle');
   await expect(body).toContainText('Kill switch');
-  await expect(body).toContainText('wgx1 (Tokyo)');
+  expect(await labels(page.getByLabel('Tunnel to add'))).toContain('wgx1 (Tokyo)');
+  // What a blocked connection looks like to the device is a policy's choice.
+  expect(await labels(page.getByLabel('Blocked connections'))).toEqual(['Refuse (default)', 'Pretend to connect']);
   // Opening the editor changes nothing until a field is edited.
   await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+});
+
+test('The policy editor edits content rules', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const card = page.locator('#content-card');
+  await expect(card).toContainText('No content rules.');
+  // Closed until asked for, with a summary of what is inside.
+  await expect(card.getByRole('button', { name: 'Add content rule' })).toBeHidden();
+  await expect(card.locator('summary')).toContainText('none');
+  await card.locator('summary').click();
+  await card.getByRole('button', { name: 'Add content rule' }).click();
+  const rule = card.locator('[data-content-rule="0"]');
+  await rule.getByLabel('Pattern').fill('tracking-id');
+  await rule.getByLabel('Pattern').blur();
+  // The replacement only shows for the replace action.
+  await expect(rule.getByLabel('Replacement')).toBeHidden();
+  await choose(rule.getByLabel('Action'), 'replace');
+  await rule.getByLabel('Replacement').fill('none');
+  await rule.getByLabel('Replacement').blur();
+  // The address belongs to the request: choosing it switches to upload.
+  await choose(rule.getByLabel('Where'), 'url');
+  await expect(card.locator('[data-content-rule="0"]').getByLabel('Direction')).toHaveAttribute('data-value', 'upload');
+  // A rule can be limited to a path on a site.
+  await card.locator('[data-content-rule="0"]').getByLabel('Sites').fill('www.example.com/helloworld, !www.example.com/helloworld/private');
+  await card.locator('[data-content-rule="0"]').getByLabel('Sites').blur();
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const again = page.locator('#content-card [data-content-rule="0"]');
+  await expect(again.getByLabel('Pattern')).toHaveValue('tracking-id');
+  await expect(again.getByLabel('Action')).toHaveAttribute('data-value', 'replace');
+  await expect(again.getByLabel('Replacement')).toHaveValue('none');
+  await expect(again.getByLabel('Sites')).toHaveValue('www.example.com/helloworld, !www.example.com/helloworld/private');
 });
 
 // A policy can be offered to the snake app on devices: turning it on gives
@@ -161,8 +237,8 @@ test('Learnings loads the learned server groups', async ({ page }) => {
   await go(page, 'Learnings');
   const body = page.locator('#snake');
   await expect(body).toContainText('STUN/TURN server groups');
-  await expect(body).toContainText('Google STUN (shared)');
-  await expect(body).toContainText('Old relay (disabled)');
+  // Group names are in text fields (set as .value, so not in the page's text).
+  await expect.poll(() => body.locator('[data-group] input[type=text]').evaluateAll((els) => els.map((e) => e.value))).toEqual(expect.arrayContaining(['Google STUN (shared)', 'Old relay (disabled)']));
 });
 
 test('Diagnostics offers domain and DNS tests', async ({ page }) => {
@@ -172,14 +248,31 @@ test('Diagnostics offers domain and DNS tests', async ({ page }) => {
   await expect(body).toContainText('Test a domain');
   await expect(body).toContainText('DNS lookup');
   await expect(body).toContainText('Generated firewall rules');
-  await expect(body).toContainText('Tunnel wgc1 (US)');
+  expect(await labels(page.getByLabel('Path'))).toContain('Tunnel wgc1 (US)');
 });
 
 test('Settings shows health options and the update from the fake releases', async ({ page }) => {
   await open(page);
   await go(page, 'Settings');
   const body = page.locator('#snake');
-  await expect(body).toContainText('Health & failover');
+  // General comes first: closed groups, each with a summary of its values.
+  const health = body.locator('details[data-group=set-health]');
+  await expect(health.locator('summary')).toContainText('Health & failover');
+  await expect(health.locator('summary')).toContainText('check every');
+  await expect(health.getByText('Health check interval (s)')).toBeHidden();
+  await health.locator('summary').click();
+  await expect(health.getByText('Health check interval (s)')).toBeVisible();
+  // A long explanation shows its first sentence until asked for the rest.
+  const help = health.locator('div.muted', { hasText: 'The primary must be healthy this long' });
+  await expect(help).not.toContainText('Automatic selection waits');
+  await help.getByRole('button', { name: 'more' }).click();
+  await expect(help).toContainText('Automatic selection waits');
+  // The section is part of the address and survives a reload.
+  await section(page, 'updates');
+  await expect(page).toHaveURL(/#settings\/updates$/);
+  await page.reload();
+  await expect(page.locator('#snake .subnav .subtab[data-sub=updates]')).toHaveClass(/\bon\b/);
+  await expect(body).not.toContainText('Health & failover');
   await expect(body).toContainText('v1.1.0 update available');
   await expect(page.getByRole('button', { name: 'Install v1.1.0' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Roll back to v0.9.0' })).toBeVisible();
@@ -189,9 +282,436 @@ test('Settings shows health options and the update from the fake releases', asyn
   expect(values.some((v) => /^https:\/\/ntfy\.sh\/snake-releases-/.test(v))).toBe(true);
 });
 
+test('Settings keeps experimental builds apart and never suggests one', async ({ page }) => {
+  await open(page);
+  await go(page, 'Settings');
+  await section(page, 'updates');
+  await page.getByRole('button', { name: 'Install another version…' }).click();
+  const sel = page.locator('#rel-pick');
+  await expect(sel).toBeVisible();
+  // A release is preselected although two experimental builds are newer.
+  await expect(sel).toHaveAttribute('data-value', 'v1.1.0');
+  const groups = await choices(sel);
+  expect(groups).toEqual(['Releases: v1.1.0 v1.0.0 v0.9.0 v0.8.0-rc1 v0.7.0', 'Experimental builds (installed by hand only): v1.1.1-exp.2 v1.1.1-exp.1']);
+  // The offered update is the release, not the newer experimental build.
+  await expect(page.getByRole('button', { name: 'Install v1.1.0', exact: true }).first()).toBeVisible();
+  await choose(sel, 'v1.1.1-exp.2');
+  await expect(page.getByRole('button', { name: 'Install experimental v1.1.1-exp.2' })).toBeVisible();
+});
+
+test('Settings shows the experiments, their scopes and the certificate authority', async ({ page, request }) => {
+  await open(page);
+  await go(page, 'Settings');
+  await section(page, 'experiments');
+  let card = page.locator('#experiments');
+  await expect(card).toContainText('TLS interception with Encrypted Client Hello upstream');
+  await expect(card).toContainText('Risk:');
+  const flag = card.locator('[data-flag=mitm]');
+  await expect(flag.getByText('off', { exact: true })).toBeVisible();
+  await flag.getByLabel('Whole router').check();
+  await expect(flag.getByText('on', { exact: true })).toBeVisible();
+  // Its settings live on the Interception tab, a click away.
+  await card.locator('#exp-to-mitm').getByRole('button', { name: 'Interception tab' }).click();
+  await expect(tab(page, 'Interception')).toHaveClass(/\bon\b/);
+  card = page.locator('#snake .subbody');
+  await expect(card.locator('#mitm-overview')).toContainText('the whole router');
+  await section(page, 'sites');
+  await expect(card.locator('#mitm-domains')).toBeVisible();
+  await expect(card.locator('#mitm-relay')).toBeChecked();
+  // Dropping what refuses the certificate is a choice, off by default.
+  await expect(card.locator('#mitm-block-refused')).not.toBeChecked();
+  await card.locator('#mitm-block-refused').check();
+  await section(page, 'overview');
+  await section(page, 'sites');
+  await expect(card.locator('#mitm-block-refused')).toBeChecked();
+  await section(page, 'networks');
+  // The scope can be changed here as well.
+  await expect(card.locator('#mitm-scope [data-flag=mitm]').getByLabel('Whole router')).toBeChecked();
+  await expect(card.locator('#mitm-fp')).toHaveText(/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+  await expect(card).toContainText('Certificate Trust Settings');
+  // The certificate downloads need no token (a phone's browser has none);
+  // everything else about the experiment does.
+  const crt = await request.get('/mitm/ca.crt');
+  expect(crt.status()).toBe(200);
+  expect(await crt.text()).toContain('BEGIN CERTIFICATE');
+  expect((await request.get('/mitm/ca.mobileconfig')).status()).toBe(200);
+  expect((await request.get('/mitm/ca.key')).status()).toBe(404);
+  expect((await request.get('/api/experiments')).status()).toBe(401);
+  expect((await request.post('/api/mitm/regenerate')).status()).toBe(401);
+  await section(page, 'live');
+  // The live viewer: watching connects, shows the waiting state, and needs the token.
+  const liveCard = card.locator('#live');
+  await expect(liveCard).toContainText('Live viewer');
+  await liveCard.locator('#live-toggle').click();
+  await expect(liveCard.locator('#live-toggle')).toHaveText('Stop watching');
+  await expect(liveCard.locator('#live-rows')).toContainText('Waiting for intercepted requests');
+  await liveCard.locator('#live-toggle').click();
+  await expect(liveCard.locator('#live-toggle')).toHaveText('Watch');
+  // A long address stays on one line in its row; opening the row shows it whole.
+  const long = '/watch/' + 'segment/'.repeat(40) + '?q=' + 'x'.repeat(300);
+  await page.evaluate((path) => {
+    window.dispatchEvent(new CustomEvent('snake-live-test', { detail: { id: 1, time: new Date().toISOString(), client: '192.168.1.20', host: 'a-very-long-subdomain-name.of.some.content-delivery.example.com', method: 'GET', path, status: 200, sent: 10, received: 5 * 1024 * 1024, proto: 'h2', done: true, ms: 12 } }));
+  }, long);
+  const row = liveCard.locator('tr[data-live="1"]');
+  await expect(row).toBeVisible();
+  // Sizes pick their own unit.
+  await expect(row).toContainText('↑10 B');
+  await expect(row).toContainText('↓5.0 MB');
+  const lineHeights = await row.evaluate((tr) => [...tr.children].map((td) => td.getBoundingClientRect().height));
+  expect(Math.max(...lineHeights)).toBeLessThan(40);
+  await expect(liveCard.locator('pre')).toHaveCount(0);
+  await row.click();
+  await expect(liveCard.locator('pre')).toContainText('GET https://a-very-long-subdomain-name.of.some.content-delivery.example.com' + long);
+  expect((await request.get('/api/mitm/live')).status()).toBe(401);
+  expect((await request.post('/api/mitm/live/content', { data: { on: true } })).status()).toBe(401);
+  await section(page, 'networks');
+  // The join page is on unless turned off, and forgetting its devices needs the token.
+  await expect(card.locator('#mitm-portal')).toBeChecked();
+  expect((await request.post('/api/mitm/portal/forget')).status()).toBe(401);
+});
+
+test('A network of the interception experiment can require the certificate', async ({ page }) => {
+  // The harness router has no extra networks: add one to what the API reports.
+  await page.route('**/api/experiments', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.networks = [{ name: 'Guest', ifname: 'br53', subnet: '192.168.53.0/24' }];
+    await route.fulfill({ response: res, json: body });
+  });
+  await open(page);
+  await go(page, 'Interception');
+  await section(page, 'networks');
+  const card = page.locator('#snake .subbody');
+  const flag = card.locator('#mitm-scope [data-flag=mitm]');
+  // Nothing to require before a network is in the experiment.
+  await expect(card.locator('#mitm-strict')).toHaveCount(0);
+  await flag.getByLabel(/Guest \(br53/).check();
+  const strict = card.locator('#mitm-strict input[data-strict=br53]');
+  await expect(strict).not.toBeChecked();
+  await strict.check();
+  await expect(card).toContainText('no internet access until its browser has passed the check');
+  // Without the sign-in window nothing can be required.
+  await card.locator('#mitm-portal').uncheck();
+  await expect(strict).toBeDisabled();
+  await expect(strict).not.toBeChecked();
+  await card.locator('#mitm-portal').check();
+  await strict.check();
+  // Leaving the experiment drops the requirement with it.
+  await flag.getByLabel(/Guest \(br53/).uncheck();
+  await expect(card.locator('#mitm-strict')).toHaveCount(0);
+  await flag.getByLabel(/Guest \(br53/).check();
+  await expect(strict).not.toBeChecked();
+});
+
+test('Interception has a helper device with its Docker command and a speed test', async ({ page }) => {
+  let state = 'none';
+  await page.route('**/api/experiments', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (state === 'alive') {
+      body.helper = { configured: true, addr: '192.168.50.9', port: 5350, networks: ['br53'], skipped: ['br0'], alive: true, since: new Date().toISOString(), router_api: '192.168.50.1:8444',
+        health: { version: body.version, arch: 'linux/arm64', cpus: 4, ready: true, conns: 12, active: 2, no_name: 1, mitm: { intercepted: 9 } } };
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.route('**/api/mitm/helper/test', async (route) => {
+    await route.fulfill({ json: { helper: { configured: true, addr: '192.168.50.9', port: 5350, networks: ['br53'], alive: true, router_mbps: 40, link_mbps: 120, router_api: '192.168.50.1:8444',
+      health: { version: 'v1', arch: 'linux/arm64', cpus: 4, ready: true, bench_mbps: 90 } } } });
+  });
+  await open(page);
+  await go(page, 'Interception');
+  await section(page, 'helper');
+  const card = page.locator('#snake .subbody');
+  await expect(card.locator('#mitm-helper')).toContainText('not in use');
+  await expect(card.locator('#helper-speed')).toContainText('crosses the air twice');
+  // No command before there is anything to put into it.
+  await expect(card.locator('#helper-run')).toHaveCount(0);
+  await card.locator('#helper-addr').fill('192.168.50.9');
+  await card.locator('#helper-addr').blur();
+  await card.getByRole('button', { name: 'Generate' }).click();
+  const token = await card.locator('#helper-token').inputValue();
+  expect(token).toMatch(/^[0-9a-f]{48}$/);
+  await card.locator('#helper-run summary').click();
+  const cmd = card.locator('#helper-cmd');
+  await expect(cmd).toContainText('docker load -i snake-helper-arm64.tar.gz');
+  await expect(cmd).toContainText('--network host');
+  await expect(cmd).toContainText('SNAKE_TOKEN=' + token);
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  // The key leaves the router now, and the certificate card says so.
+  await section(page, 'networks');
+  await expect(card.locator('#mitm-ca')).toContainText('sent to the helper');
+  // A helper that answers: its state, its numbers, and the measured link.
+  state = 'alive';
+  await section(page, 'helper');
+  await card.locator('#helper-speed').getByRole('button', { name: 'Refresh' }).click();
+  await expect(card.locator('#mitm-helper')).toContainText('intercepting');
+  await expect(card.locator('#helper-state')).toContainText('br53');
+  await expect(card.locator('#helper-state')).toContainText('linux/arm64, 4 cores');
+  await expect(card.locator('#helper-cmd')).toContainText('SNAKE_ROUTER=192.168.50.1:8444');
+  await card.locator('#helper-test').click();
+  await expect(card.locator('#speed-router')).toContainText('320 Mbit/s');
+  await expect(card.locator('#speed-helper')).toContainText('720 Mbit/s');
+  await expect(card.locator('#speed-link')).toHaveText('120 Mbit/s');
+  // 120 Mbit/s of link carries 60: slower than the router's own 320.
+  await expect(card.locator('#speed-verdict')).toContainText('about 60 Mbit/s');
+  await expect(card.locator('#speed-verdict')).toContainText('the helper is the slower choice');
+});
+
+test('Settings and Interception rows stay inside their cards at every width', async ({ page }) => {
+  for (const width of [1300, 820, 360]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    for (const [name, key, text] of [['Settings', 'general', 'Health & failover'], ['Settings', 'dns', 'DoH'], ['Settings', 'updates', 'update available'], ['Settings', 'experiments', 'Risk:'],
+      ['Interception', 'overview', 'TLS interception'], ['Interception', 'networks', 'Where interception is on'], ['Interception', 'sites', 'Intercepted sites'], ['Interception', 'helper', 'Helper device'], ['Interception', 'live', 'Live viewer']]) {
+      await go(page, name);
+      await section(page, key);
+      await expect(page.locator('#snake .subbody')).toContainText(text);
+      // Badges and values of the key/value rows must not reach past the
+      // card's padding (a narrow column used to push the badge out), and
+      // nothing may make the page scroll sideways.
+      const out = await page.locator('#snake .card').evaluateAll((cards) => cards.flatMap((c) => {
+        const cs = getComputedStyle(c), r = c.getBoundingClientRect();
+        const right = r.right - parseFloat(cs.paddingRight), left = r.left + parseFloat(cs.paddingLeft);
+        return [...c.querySelectorAll('.kv > span, .kv .badge')].filter((e) => {
+          const x = e.getBoundingClientRect();
+          return x.width && (x.right > right + 0.5 || x.left < left - 0.5);
+        }).map((e) => e.textContent.slice(0, 40));
+      }));
+      expect(out, name + ' ' + key + ' at ' + width + 'px').toEqual([]);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(wide, name + ' ' + key + ' scrolls sideways at ' + width + 'px').toBeLessThanOrEqual(0);
+      // The sections sit beside the content only when there is room.
+      const dir = await page.locator('#snake .subnav').evaluate((n) => getComputedStyle(n).flexDirection);
+      expect(dir, 'at ' + width + 'px').toBe(width >= 1000 ? 'column' : 'row');
+    }
+  }
+});
+
 test('Import shows the Domain VPN Routing importer', async ({ page }) => {
   await open(page);
   await go(page, 'Import');
   await expect(page.locator('#snake')).toContainText('Import from Domain VPN Routing');
   await expect(page.getByRole('button', { name: 'Preview' })).toBeVisible();
+});
+
+// ---------- the UI's own controls (src/scripts/controls.js) ----------
+
+test('A dropdown works from the keyboard', async ({ page }) => {
+  await open(page);
+  await go(page, 'Diagnostics');
+  const dd = page.getByLabel('Record type');
+  await expect(dd).toHaveRole('combobox');
+  await expect(dd).toHaveAttribute('data-value', 'A');
+  await dd.focus();
+  await dd.press('ArrowDown');
+  const list = page.locator('#snake .dd-pop');
+  await expect(list.locator('.dd-list')).toHaveRole('listbox');
+  await expect(dd).toHaveAttribute('aria-expanded', 'true');
+  // The choice in use is the one the keys start from.
+  await expect(list.locator('.act')).toHaveText('A');
+  await dd.press('ArrowDown');
+  const second = await list.locator('.act').textContent();
+  expect(await dd.getAttribute('aria-activedescendant')).toBe(await list.locator('.act').getAttribute('id'));
+  await dd.press('Enter');
+  await expect(list).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', second);
+  await expect(dd).toBeFocused();
+  // Escape closes the list and keeps the value; a letter jumps to a choice.
+  await dd.press('Enter');
+  await expect(list).toBeVisible();
+  await dd.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', second);
+  await dd.press('t');
+  await expect(dd).toHaveAttribute('data-value', 'TXT');
+  // Space opens the list and takes the choice, as on a native one.
+  await dd.press('Space');
+  await expect(list).toBeVisible();
+  await dd.press('ArrowUp');
+  const third = await list.locator('.act').textContent();
+  await dd.press('Space');
+  await expect(list).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', third);
+  // A click outside closes it too.
+  await dd.click();
+  await expect(list).toBeVisible();
+  await page.locator('#snake h2').click();
+  await expect(list).toHaveCount(0);
+});
+
+test('Questions are asked in the page, and Cancel changes nothing', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const rows = page.locator('#snake table tr');
+  const before = await rows.count();
+  await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+  const dlg = page.getByRole('alertdialog');
+  await expect(dlg).toContainText('Delete policy Netflix US?');
+  // What destroys something starts on Cancel, so Enter is harmless.
+  await expect(dlg.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dlg).toHaveCount(0);
+  await expect(rows).toHaveCount(before);
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(rows).toHaveCount(before - 1);
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+});
+
+test('A dialog asks for a name', async ({ page }) => {
+  await open(page);
+  await go(page, 'Learnings');
+  await page.getByRole('button', { name: '+ New group' }).click();
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toContainText('Name of the new learning group');
+  await expect(dlg.getByRole('textbox')).toBeFocused();
+  await dlg.getByRole('textbox').fill('Work calls');
+  await page.keyboard.press('Enter');
+  await expect(dlg).toHaveCount(0);
+  await expect(page.locator('#snake .toast')).toContainText('Group created');
+  await expect.poll(() => page.locator('#snake [data-group] input[type=text]').evaluateAll((els) => els.map((e) => e.value))).toContain('Work calls');
+});
+
+test('Number, slider, password and address fields', async ({ page }) => {
+  await open(page);
+  await go(page, 'Settings');
+  const health = page.locator('#snake details[data-group=set-health]');
+  await health.locator('summary').click();
+  // A number has its own buttons, and its label belongs to it.
+  const interval = health.getByLabel('Health check interval (s)');
+  const was = +(await interval.inputValue());
+  await health.getByRole('button', { name: 'Increase' }).first().click();
+  await expect(interval).toHaveValue(String(was + 1));
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  // The slider keeps to its bounds, by keys and by pointer.
+  const margin = health.getByRole('slider', { name: 'Auto-switch margin' });
+  await expect(margin).toHaveAttribute('aria-valuenow', '20');
+  await margin.focus();
+  await margin.press('ArrowRight');
+  await expect(margin).toHaveAttribute('aria-valuenow', '21');
+  await margin.press('End');
+  await expect(margin).toHaveAttribute('aria-valuenow', '90');
+  await margin.press('Home');
+  await expect(margin).toHaveAttribute('aria-valuetext', '1%');
+  const box = await margin.locator('.sl-track').boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  const mid = +(await margin.getAttribute('aria-valuenow'));
+  expect(mid).toBeGreaterThan(40);
+  expect(mid).toBeLessThan(51);
+  // What it shows is what would be saved (nothing is saved here: the
+  // tests share one daemon).
+  await health.locator('summary').click();
+  await expect(health.locator('summary')).toBeVisible();
+  await health.locator('summary').click();
+  await expect(health.getByRole('slider', { name: 'Auto-switch margin' })).toHaveAttribute('aria-valuenow', String(mid));
+  // An address that is none is marked, with the reason as its tooltip.
+  const url = page.locator('#snake details[data-group=set-health]').getByLabel('Speed test URL');
+  const good = await url.inputValue();
+  await url.fill('not an address');
+  await expect(url).toHaveAttribute('aria-invalid', 'true');
+  await url.hover();
+  await expect(page.getByRole('tooltip')).toContainText('Not an address');
+  await url.fill(good);
+  await expect(url).not.toHaveAttribute('aria-invalid', 'true');
+  await page.getByRole('button', { name: 'Discard' }).click();
+  // A password can be shown.
+  await go(page, 'Tunnels');
+  const pw = page.locator('#snake .pw');
+  await expect(pw.locator('input')).toHaveAttribute('type', 'password');
+  await pw.getByRole('button', { name: 'Show password' }).click();
+  await expect(pw.locator('input')).toHaveAttribute('type', 'text');
+});
+
+test('Titles show as the page\'s own tooltip and still name their control', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const sw = page.getByRole('switch', { name: 'Policy Netflix US enabled' });
+  await expect(sw).toBeChecked();
+  await expect(sw).not.toHaveAttribute('title', /./);
+  await sw.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Enabled');
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
+});
+
+// The Status tab redraws itself every ten seconds; a question that is
+// open then must stay open and still get its answer.
+test('A dialog stays open while the page redraws', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Emergency disable' }).click();
+  const dlg = page.getByRole('alertdialog');
+  await expect(dlg).toContainText('Disable snake now?');
+  const status = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/status', { timeout: 15_000 });
+  await status;
+  await page.waitForTimeout(300);
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dlg).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Emergency disable' })).toBeVisible();
+  await expect(page.locator('#snake')).not.toContainText('snake is DISABLED');
+});
+
+test('A long dropdown is searchable, a short one is not', async ({ page }) => {
+  await open(page);
+  await go(page, 'Diagnostics');
+  const pop = page.locator('#snake .dd-pop');
+  // Two or three paths: no search field.
+  await page.getByLabel('Path').click();
+  await expect(pop).toBeVisible();
+  await expect(pop.getByRole('combobox')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(pop).toHaveCount(0);
+  // Eleven record types: the list opens with the search field focused.
+  const dd = page.getByLabel('Record type', { exact: true });
+  await dd.click();
+  const q = pop.getByRole('combobox', { name: 'Filter choices' });
+  await expect(q).toBeFocused();
+  await expect(pop.getByRole('option')).toHaveCount(11);
+  await q.pressSequentially('a');
+  await expect(pop.getByRole('option')).toHaveText(['A', 'AAAA', 'CNAME', 'SOA', 'CAA']);
+  await q.pressSequentially('aa');
+  await expect(pop.getByRole('option')).toHaveText(['AAAA']);
+  // Enter takes the first match; the focus returns to the dropdown.
+  await page.keyboard.press('Enter');
+  await expect(pop).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', 'AAAA');
+  await expect(dd).toBeFocused();
+  // Arrow keys move through the matches only; no match says so.
+  await dd.click();
+  await q.fill('s');
+  await expect(pop.getByRole('option')).toHaveText(['NS', 'SOA', 'SRV', 'HTTPS']);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(pop.locator('.act')).toHaveText('SRV');
+  await q.fill('zzz');
+  await expect(pop.getByRole('option')).toHaveCount(0);
+  await expect(pop).toContainText('Nothing matches');
+  await page.keyboard.press('Enter');
+  await expect(pop).toBeVisible();
+  await q.fill('srv');
+  await pop.getByRole('option', { name: 'SRV' }).click();
+  await expect(dd).toHaveAttribute('data-value', 'SRV');
+  // A click elsewhere closes it and keeps the value.
+  await dd.click();
+  await expect(q).toBeFocused();
+  await page.locator('#snake h2').click();
+  await expect(pop).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', 'SRV');
+});
+
+test('The tab icon is the snake, carried inside the page', async ({ page }) => {
+  await open(page);
+  const href = await page.locator('head link[rel=icon]').getAttribute('href');
+  expect(href).toMatch(/^data:image\/svg\+xml,/);
+  const svg = decodeURIComponent(href.slice('data:image/svg+xml,'.length));
+  expect(svg).toContain('<title>Snake</title>');
+  // It is a picture the browser can draw.
+  const size = await page.evaluate((src) => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve([img.naturalWidth, img.naturalHeight]);
+    img.onerror = () => reject(new Error('icon does not load'));
+    img.src = src;
+  }), href);
+  expect(size).toEqual([512, 512]);
 });

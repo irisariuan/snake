@@ -16,6 +16,8 @@ const (
 	KindDrop    = "x" // addresses answered for drop: domain rules (connections rejected)
 	KindFlow    = "c" // connections a client app registered for the policy (hash:ip,port,ip: client, its port, destination)
 	KindDropNet = "z" // drop:asn: and drop:cidr: ranges (connections rejected)
+	KindHold    = "h" // like KindDrop, for drop: rules that pretend (connections opened and left unanswered)
+	KindHoldNet = "k" // like KindDropNet, for drop: rules that pretend
 )
 
 // SetPrefix is shared by every ipset snake owns.
@@ -53,6 +55,29 @@ const (
 	// refresh (seconds).
 	SNIAliveTimeout = 15
 )
+
+// Join page sets (global, hash:ip with timeouts): the client addresses
+// whose plain HTTP is no longer redirected to the mitm experiment's join
+// page (devices that trust the authority, or chose "Not now").
+const (
+	// HelperAliveSet is filled (like the heartbeat sets, IPv4 only) while
+	// the mitm experiment's helper answers the router's checks: the rule
+	// that forwards HTTPS to the helper matches only then.
+	HelperAliveSet = "SNK_HP4"
+	PortalSet4     = "SNK_PK4"
+	PortalSet6     = "SNK_PK6"
+	// PortalSetTimeout is the sets' default entry lifetime (seconds);
+	// entries are added with their own.
+	PortalSetTimeout = 86400
+)
+
+// PortalSet returns the join page set of a family.
+func PortalSet(v6 bool) string {
+	if v6 {
+		return PortalSet6
+	}
+	return PortalSet4
+}
 
 // SNIAliveSet returns the SNI proxy heartbeat set of a family.
 func SNIAliveSet(v6 bool) string {
@@ -96,7 +121,9 @@ const (
 	ChainRTC    = "SNAKE_RTC"
 	ChainMSS    = "SNAKE_MSS"
 	ChainDNS    = "SNAKE_DNS"
-	ChainSNI    = "SNAKE_SNI" // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
+	ChainSNI    = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
+	ChainPortal = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page
+	ChainStrict = "SNAKE_STRICT" // filter: networks that require the certificate: nothing for devices that have not passed
 	ChainNAT    = "SNAKE_NAT"
 	ChainFwd    = "SNAKE_FWD"
 	ChainIn     = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself
@@ -113,6 +140,11 @@ func PolicyChain(id int) string { return fmt.Sprintf("%s%d", chainPolicy, id) }
 // from a device to an address it looked up via a drop[...]: rule (and from
 // the devices the rule shares with) are rejected.
 func DropSessionChain(id int) string { return fmt.Sprintf("SNAKE_D%d", id) }
+
+// SinkChain is a policy's drop sink chain (nat), for the "pretend" drop
+// mode: new TCP connections of the policy's devices to what its drop:
+// rules block are redirected to the daemon's drop sink, which holds them.
+func SinkChain(id int) string { return fmt.Sprintf("SNAKE_K%d", id) }
 
 // SessionChain is a policy's session chain: one rule per device + address
 // routed for that device only (session: rules, WebRTC peers).

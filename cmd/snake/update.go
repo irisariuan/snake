@@ -289,7 +289,9 @@ func listReleases(ctx context.Context, u *update.Updater) error {
 		if r.Previous {
 			notes = append(notes, "kept for rollback")
 		}
-		if r.Prerelease {
+		if r.Experimental {
+			notes = append(notes, "experimental")
+		} else if r.Prerelease {
 			notes = append(notes, "pre-release")
 		}
 		if !r.Installable {
@@ -310,12 +312,15 @@ func installVersion(ctx context.Context, u *update.Updater, want string, yes boo
 	if !yes && !confirm(q) {
 		return nil
 	}
+	if update.Channel(u.Current) == update.ChannelExperimental {
+		_, _ = u.Check(ctx) // learns the latest stable release, for Pins below
+	}
 	v, err := u.InstallVersion(ctx, want)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("installed %s; previous version kept for: snake rollback\n", v)
-	if older {
+	if u.Pins(v) {
 		pinVersion()
 	}
 	return restartAfterSwap()

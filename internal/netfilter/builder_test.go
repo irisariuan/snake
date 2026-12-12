@@ -597,15 +597,85 @@ func TestSessionChain(t *testing.T) {
 
 // Drop sessions: a filter chain per policy, reached for its devices after
 // excluded ones, rejecting each device + address pair.
+// Drop rules that pretend (type=pretend, or the policy's drop mode) have
+// their own sets: TCP to them is redirected to the drop sink before it is
+// forwarded, and what is forwarded anyway is discarded unanswered. Rules
+// that refuse keep the drop sets, in the same policy too.
+func TestBuildDropPretend(t *testing.T) {
+	c, st := states(t)
+	st[0].Drops, st[0].Holds = true, true // destination-only policy with both kinds of rule
+	st[1].Holds = true                    // device policy: pretends only, drop sessions, an excluded device
+	st[1].DropSessions, st[1].HoldSessions = true, true
+	st[1].Excluded = []string{"192.168.50.77"}
+	st[2].Drops = true // refuses only
+	pairs := func(id int, v6 bool) []DropPair {
+		if v6 || id != 2 {
+			return nil
+		}
+		return []DropPair{{Src: "-s 192.168.50.23", Addr: "203.0.113.9", Pretend: true}, {Src: "-s 192.168.50.24", Addr: "203.0.113.10"}}
+	}
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, SinkPort: 5341, DropPairs: pairs})
+	f4, n4, n6 := plan.Restore["4/filter"], plan.Restore["4/nat"], plan.Restore["6/nat"]
+	mustContain(t, n4,
+		":SNAKE_K1 - [0:0]",
+		"-A SNAKE_DNS -i br+ -p tcp -j SNAKE_K1",
+		"-A SNAKE_K1 -p tcp -m set --match-set SNK_1_h4 dst -j REDIRECT --to-ports 5341",
+		"-A SNAKE_K1 -p tcp -m set --match-set SNK_1_k4 dst -j REDIRECT --to-ports 5341",
+		"-A SNAKE_DNS -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p tcp -j SNAKE_K2",
+		"-A SNAKE_K2 -s 192.168.50.77 -j RETURN",
+		"-A SNAKE_K2 -j SNAKE_D2",
+		"-A SNAKE_D2 -s 192.168.50.23 -d 203.0.113.9 -p tcp -j REDIRECT --to-ports 5341",
+	)
+	mustContain(t, n6, "-A SNAKE_K1 -p tcp -m set --match-set SNK_1_h6 dst -j REDIRECT --to-ports 5341")
+	if strings.Index(n4, "-A SNAKE_K2 -s 192.168.50.77 -j RETURN") > strings.Index(n4, "-A SNAKE_K2 -p tcp -m set") {
+		t.Error("excluded device returns after the redirect")
+	}
+	mustContain(t, f4,
+		// Policy 1: its refusing rules refuse, its pretending ones are silent.
+		"-A SNAKE_FWD -i br+ -p tcp -m set --match-set SNK_1_x4 dst -j REJECT --reject-with tcp-reset",
+		"-A SNAKE_FWD -i br+ -m set --match-set SNK_1_z4 dst -j REJECT --reject-with icmp-port-unreachable",
+		"-A SNAKE_FWD -i br+ -m set --match-set SNK_1_h4 dst -j DROP",
+		"-A SNAKE_FWD -i br+ -m set --match-set SNK_1_k4 dst -j DROP",
+		// Drop sessions: each as its rule says.
+		"-A SNAKE_D2 -s 192.168.50.23 -d 203.0.113.9 -j DROP",
+		"-A SNAKE_D2 -s 192.168.50.24 -d 203.0.113.10 -p tcp -j REJECT --reject-with tcp-reset",
+		"-A SNAKE_IN -i br+ -p tcp --dport 5341 -m conntrack --ctstate DNAT -j ACCEPT",
+		"-m set --match-set SNK_3_x4 dst -j REJECT --reject-with tcp-reset",
+	)
+	for _, bad := range []string{"SNK_1_h4 dst -j REJECT", "SNK_2_x4", "SNK_3_h4", "-d 203.0.113.9 -p tcp -j REJECT", "-d 203.0.113.10 -j DROP"} {
+		if strings.Contains(f4, bad) {
+			t.Errorf("unexpected filter rule: %s", bad)
+		}
+	}
+	for _, bad := range []string{"SNAKE_K3", "SNK_1_x4 dst -j REDIRECT", "-d 203.0.113.10 -p tcp -j REDIRECT"} {
+		if strings.Contains(n4, bad) {
+			t.Errorf("unexpected nat rule: %s", bad)
+		}
+	}
+
+	// No sink (one-shot apply, or it could not listen) and IPv6 without
+	// NAT: nothing is redirected, the connections are discarded.
+	plan = Build(c.Settings, st, Options{IPv6: true, SinkPort: 0, DropPairs: pairs})
+	if n := plan.Restore["4/nat"]; strings.Contains(n, "SNAKE_K") || strings.Contains(n, "REDIRECT --to-ports 5341") {
+		t.Errorf("redirect without a sink:\n%s", n)
+	}
+	mustContain(t, plan.Restore["4/filter"], "-A SNAKE_FWD -i br+ -m set --match-set SNK_1_h4 dst -j DROP")
+	plan = Build(c.Settings, st, Options{IPv6: true, SinkPort: 5341, DropPairs: pairs})
+	if strings.Contains(plan.Restore["6/nat"], "SNAKE_K") {
+		t.Error("IPv6 redirect without IPv6 NAT")
+	}
+	mustContain(t, plan.Restore["6/filter"], "-m set --match-set SNK_1_h6 dst -j DROP")
+}
+
 func TestDropSessionChain(t *testing.T) {
 	c, st := states(t)
 	st[0].DropSessions = true
 	st[0].Excluded = []string{"192.168.50.77"}
-	pairs := func(id int, v6 bool) [][2]string {
+	pairs := func(id int, v6 bool) []DropPair {
 		if v6 {
 			return nil
 		}
-		return [][2]string{{"-s 192.168.50.23", "203.0.113.9"}, {"", "203.0.113.10"}}
+		return []DropPair{{Src: "-s 192.168.50.23", Addr: "203.0.113.9"}, {Addr: "203.0.113.10"}}
 	}
 	f4 := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, DropPairs: pairs}).Restore["4/filter"]
 	mustContain(t, f4,
@@ -655,6 +725,139 @@ func TestInboundMSSClamp(t *testing.T) {
 	}
 	if strings.Contains(plan2.Restore["6/mangle"], "-A SNAKE_MSS -i wgc1") {
 		t.Error("unexpected IPv6 inbound MSS rule for MTU below 1280")
+	}
+}
+
+// A network redirected as a whole (the mitm experiment's network scope):
+// only that interface's HTTPS and QUIC go to the proxy; with no sniffing
+// policy nothing else is touched, and without the option no rule exists.
+func TestSNIIfaces(t *testing.T) {
+	c, st := states(t) // no policy sniffs
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Raw: true, Raw6: true, SNIPort: 5340, QUICQueue: 455, SNIIfaces: []string{"br52"}})
+	n4 := plan.Restore["4/nat"]
+	mustContain(t, n4,
+		"-A SNAKE_DNS -i br52 -p tcp --dport 443 -j SNAKE_SNI",
+		"-A SNAKE_SNI -m set ! --match-set SNK_UP4 dst -j RETURN",
+		"-A SNAKE_SNI -p tcp -j REDIRECT --to-ports 5340",
+	)
+	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_DNS -i br52 -p tcp --dport 443 -j SNAKE_SNI")
+	mustContain(t, plan.Restore["4/filter"], "--dport 5340 -m conntrack --ctstate DNAT -j ACCEPT")
+	mustContain(t, plan.Restore["4/raw"], "-A SNAKE_RAW -i br52 -p udp --dport 443 -m set ! --match-set")
+	for key, text := range plan.Restore {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "SNAKE_SNI") && strings.HasPrefix(line, "-A SNAKE_DNS") && !strings.Contains(line, "-i br52 ") {
+				t.Errorf("%s: another interface is sent to the proxy: %s", key, line)
+			}
+			if strings.Contains(line, "NFQUEUE --queue-num 455") && !strings.Contains(line, "-i br52 ") {
+				t.Errorf("%s: another interface's QUIC is queued: %s", key, line)
+			}
+		}
+	}
+	// Without the QUIC queue, the network's unclaimed QUIC is rejected so
+	// its devices fall back to TCP.
+	noq := Build(c.Settings, st, Options{SNIPort: 5340, SNIIfaces: []string{"br52"}})
+	mustContain(t, noq.Restore["4/filter"], "-A SNAKE_FWD -i br52 -p udp --dport 443 -m connmark --mark 0/0x3fc00000 -j REJECT")
+	// Off: no proxy rules at all.
+	off := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Raw: true, Raw6: true, SNIPort: 5340, QUICQueue: 455})
+	if strings.Contains(off.Restore["4/nat"], "SNAKE_SNI") || strings.Contains(off.Restore["4/raw"], "NFQUEUE --queue-num 455") {
+		t.Error("proxy rules without anything to redirect")
+	}
+}
+
+func TestPortalRules(t *testing.T) {
+	c, st := states(t)
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, SNIIfaces: []string{"br52"}, PortalPort: 8446, PortalIfaces: []string{"br52"}})
+	mustContain(t, plan.Restore["4/nat"],
+		"-A SNAKE_DNS -i br52 -p tcp --dport 80 -j SNAKE_PORTAL",
+		"-A SNAKE_PORTAL -m set --match-set SNK_PK4 src -j RETURN",
+		"-A SNAKE_PORTAL -m set ! --match-set SNK_UP4 dst -j RETURN",
+		"-A SNAKE_PORTAL -p tcp -j REDIRECT --to-ports 8446",
+	)
+	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_PORTAL -m set --match-set SNK_PK6 src -j RETURN")
+	mustContain(t, plan.Restore["4/filter"], "-A SNAKE_IN -i br52 -p tcp -m multiport --dports 8446,8447 -j ACCEPT")
+	// The passed-devices rule and the local-destination rule come before
+	// the redirect.
+	n4 := plan.Restore["4/nat"]
+	if strings.Index(n4, "SNK_PK4 src -j RETURN") > strings.Index(n4, "--to-ports 8446") ||
+		strings.Index(n4, "-A SNAKE_PORTAL -d ") > strings.Index(n4, "--to-ports 8446") || !strings.Contains(n4, "-A SNAKE_PORTAL -d ") {
+		t.Errorf("redirect is not last:\n%s", n4)
+	}
+	for _, line := range strings.Split(n4, "\n") {
+		if strings.Contains(line, "-j SNAKE_PORTAL") && !strings.Contains(line, "-i br52 ") {
+			t.Errorf("another interface is sent to the join page: %s", line)
+		}
+	}
+	off := Build(c.Settings, st, Options{SNIPort: 5340, SNIIfaces: []string{"br52"}})
+	if strings.Contains(off.Restore["4/nat"], "SNAKE_PORTAL") {
+		t.Error("join page rules without a join page")
+	}
+}
+
+// A network that requires the certificate: nothing is forwarded for a
+// device that has not passed, in either family, and its HTTPS is not
+// handed to the proxy; other networks are untouched, and everything
+// depends on the heartbeat set (a dead daemon blocks nothing).
+func TestStrictRules(t *testing.T) {
+	c, st := states(t)
+	opt := Options{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br52", "br53"}, PortalPort: 8446, PortalIfaces: []string{"br52", "br53"}, StrictIfaces: []string{"br53"}}
+	plan := Build(c.Settings, st, opt)
+	f4, f6, n4 := plan.Restore["4/filter"], plan.Restore["6/filter"], plan.Restore["4/nat"]
+	mustContain(t, f4,
+		"-A SNAKE_FWD -i br53 -j SNAKE_STRICT",
+		"-A SNAKE_STRICT -m set --match-set SNK_PK4 src -j RETURN",
+		"-A SNAKE_STRICT -m set ! --match-set SNK_UP4 dst -j RETURN",
+		"-A SNAKE_STRICT -p udp --dport 53 -j RETURN",
+		"-A SNAKE_STRICT -p tcp --dport 53 -j RETURN",
+		"-A SNAKE_STRICT -p tcp -j REJECT --reject-with tcp-reset",
+		"-A SNAKE_STRICT -j REJECT --reject-with icmp-port-unreachable",
+	)
+	// IPv6 is filtered although this router cannot redirect it.
+	mustContain(t, f6,
+		"-A SNAKE_FWD -i br53 -j SNAKE_STRICT",
+		"-A SNAKE_STRICT -m set --match-set SNK_PK6 src -j RETURN",
+		"-A SNAKE_STRICT -m set ! --match-set SNK_UP6 dst -j RETURN",
+		"-A SNAKE_STRICT -j REJECT --reject-with icmp6-port-unreachable",
+	)
+	mustContain(t, n4, "-A SNAKE_SNI -i br53 -m set ! --match-set SNK_PK4 src -m set --match-set SNK_UP4 dst -j RETURN")
+	// First in both chains, and in the order: passed, daemon alive, local, DNS, reject.
+	var fwd, sni, strict []string
+	for _, l := range strings.Split(f4, "\n") {
+		if strings.HasPrefix(l, "-A SNAKE_FWD ") {
+			fwd = append(fwd, l)
+		}
+		if strings.HasPrefix(l, "-A SNAKE_STRICT ") {
+			strict = append(strict, l)
+		}
+	}
+	for _, l := range strings.Split(n4, "\n") {
+		if strings.HasPrefix(l, "-A SNAKE_SNI ") {
+			sni = append(sni, l)
+		}
+	}
+	if len(fwd) == 0 || fwd[0] != "-A SNAKE_FWD -i br53 -j SNAKE_STRICT" {
+		t.Errorf("not first in the forward chain: %v", fwd)
+	}
+	if len(sni) == 0 || !strings.Contains(sni[0], "-i br53 -m set ! --match-set SNK_PK4") {
+		t.Errorf("not first in the proxy chain: %v", sni)
+	}
+	if len(strict) != 7 || !strings.Contains(strict[0], "SNK_PK4") || !strings.Contains(strict[1], "SNK_UP4") || !strings.Contains(strict[2], " -d ") {
+		t.Errorf("order: %v", strict)
+	}
+	for _, l := range append(strings.Split(f4, "\n"), strings.Split(f6, "\n")...) {
+		if strings.Contains(l, "-j SNAKE_STRICT") && !strings.Contains(l, "-i br53 ") {
+			t.Errorf("another network is held back: %s", l)
+		}
+	}
+	// Not without the join page, and not for a network it is not shown on.
+	for _, o := range []Options{
+		{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br53"}, StrictIfaces: []string{"br53"}},
+		{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br52"}, PortalPort: 8446, PortalIfaces: []string{"br52"}, StrictIfaces: []string{"br53"}},
+		{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br53"}, PortalPort: 8446, PortalIfaces: []string{"br53"}},
+	} {
+		p := Build(c.Settings, st, o)
+		if strings.Contains(p.Restore["4/filter"]+p.Restore["6/filter"]+p.Restore["4/nat"], "SNAKE_STRICT") || strings.Contains(p.Restore["4/nat"], "! --match-set SNK_PK4 src -m set") {
+			t.Errorf("strict rules with %+v", o)
+		}
 	}
 }
 

@@ -174,7 +174,7 @@ func TestDropSessionRules(t *testing.T) {
 	if r := s.MatchAny("tracker.example"); !r.Drop || !r.Opts.IsZero() {
 		t.Fatalf("plain drop %+v", r)
 	}
-	if d := strings.Join(s.DropSuffixes(false), ","); d != "tracker.example" {
+	if d := strings.Join(s.DropSuffixes(false, false, false), ","); d != "tracker.example" {
 		t.Fatalf("dnsmasq drop suffixes %q (drop sessions are per device)", d)
 	}
 	if !s.NeedsInspector() {

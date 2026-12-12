@@ -26,6 +26,13 @@ import (
 // set=1 (on, the default), set=0 (off) or set=toggle (flip). When one
 // lookup matches several route/drop rules, they apply top to bottom.
 //
+// type=reject|pretend (drop rules and drop actions only) chooses what the
+// device sees of a blocked connection: refused at once (reject), or opened
+// and then left unanswered (pretend). Without it the policy's drop mode
+// applies. Alone, it leaves a drop: rule what it is, blocked for every
+// device (drop[type=pretend]:ads.example.com, drop[type=pretend]:cidr:...);
+// it does not make it a drop session.
+//
 // Options are separated by ";" or ",".
 
 // Opts are a session's options.
@@ -37,6 +44,28 @@ type Opts struct {
 	Share []string `json:"share,omitempty"`
 	// Set (with a negative TTL): SetOn (the default), SetOff or SetToggle.
 	Set string `json:"set,omitempty"`
+	// Type (drop only): TypeReject or TypePretend; "" is the policy's
+	// drop mode.
+	Type string `json:"type,omitempty"`
+}
+
+// type= values: what a device sees of a blocked connection.
+const (
+	TypeReject  = "reject"  // refused at once
+	TypePretend = "pretend" // opened, then never answered
+)
+
+// Pretends reports whether a drop with this type holds connections open
+// instead of refusing them; def is the policy's drop mode (true: pretend),
+// which applies when no type is given.
+func Pretends(typ string, def bool) bool {
+	switch typ {
+	case TypePretend:
+		return true
+	case TypeReject:
+		return false
+	}
+	return def
 }
 
 // Forever is the TTL of sessions that never expire (ttl=-1).
@@ -68,7 +97,12 @@ func (o Opts) SetMode() string {
 const ShareGlobal = "global"
 
 // IsZero reports whether no option is set.
-func (o Opts) IsZero() bool { return o.TTL == 0 && !o.OnLookup && len(o.Share) == 0 && o.Set == "" }
+func (o Opts) IsZero() bool { return o.Plain() && o.Type == "" }
+
+// Plain reports whether no session option is set (type= aside): a drop:
+// rule with such options is not a drop session, it blocks for every
+// device.
+func (o Opts) Plain() bool { return o.TTL == 0 && !o.OnLookup && len(o.Share) == 0 && o.Set == "" }
 
 // String is the canonical option list ("ttl=10m;onlookup=1").
 func (o Opts) String() string {
@@ -87,6 +121,9 @@ func (o Opts) String() string {
 	}
 	for _, sh := range o.Share {
 		parts = append(parts, "share="+sh)
+	}
+	if o.Type != "" {
+		parts = append(parts, "type="+o.Type)
 	}
 	return strings.Join(parts, ";")
 }
@@ -171,8 +208,17 @@ func parseOpts(text string) (Opts, error) {
 			default:
 				return o, fmt.Errorf("set must be 1, 0 or toggle, not %q", v)
 			}
+		case "type":
+			switch strings.ToLower(v) {
+			case TypeReject:
+				o.Type = TypeReject
+			case TypePretend:
+				o.Type = TypePretend
+			default:
+				return o, fmt.Errorf("type must be reject or pretend, not %q", v)
+			}
 		default:
-			return o, fmt.Errorf("unknown option %q (ttl, onlookup, share, set)", k)
+			return o, fmt.Errorf("unknown option %q (ttl, onlookup, share, set, type)", k)
 		}
 	}
 	if o.Set != "" && !o.Permanent() {

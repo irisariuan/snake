@@ -45,7 +45,9 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/dnslookup"
+	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
+	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/pkg/match"
 )
 
@@ -54,6 +56,9 @@ type Policy struct {
 	ID   int
 	Name string
 	Set  *match.Set
+	// Content are the policy's content rules for intercepted connections
+	// (nil: none).
+	Content *inspect.Set
 	// MACs and Nets limit the policy to these clients (both empty: every
 	// client). VPN server clients have no MAC address at the router and
 	// are matched by address.
@@ -69,6 +74,16 @@ type Policy struct {
 	Set4, Set6 string
 	// DropSet4/6 learn destinations of connections that match drop: rules.
 	DropSet4, DropSet6 string
+	// HoldSet4/6 learn them instead for drop: rules that pretend (their
+	// type= option, or without one DropHold).
+	HoldSet4, HoldSet6 string
+	// DropHold: the policy's drop mode is "pretend". A connection blocked
+	// by a drop: rule that pretends is handed to Config.Hold (kept open,
+	// never answered) instead of being reset.
+	DropHold bool
+	// SessionHold reports whether the client's drop session for a
+	// destination pretends (nil: DropHold decides).
+	SessionHold func(client, dst netip.Addr) bool
 	// Session4/6 are the policy's WebRTC session sets: a matched
 	// connection opens the client's session window, like a connection to a
 	// learned destination does.
@@ -124,6 +139,28 @@ type Config struct {
 	QUICQueue uint16
 	// MarkMask is the fwmark mask policy marks live in (Settings.MarkMask).
 	MarkMask uint32
+	// Hold takes over a connection that a policy with DropHold blocks: it
+	// keeps the connection open without answering and closes it later
+	// (the drop sink). nil: such connections are reset like the others.
+	Hold func(*net.TCPConn)
+	// KeepRunning runs the proxy with no policies too: whole networks are
+	// redirected to it for the mitm experiment.
+	KeepRunning bool
+	// Content are the policies with content rules, in policy order, with
+	// their clients (ID, MACs, Nets, ExcludeMACs, ExcludeNets, Content):
+	// every such policy, sniffing or not.
+	Content []Policy
+}
+
+// Interceptor is the mitm experiment (package mitm): it may take over a
+// connection after the proxy has decided where it goes and dialed there.
+type Interceptor interface {
+	Wants(client netip.Addr, policies []int, name string) bool
+	ECH(ctx context.Context, d mitm.DNS, name string) []byte
+	Intercept(r mitm.Request) (up net.Conn, done bool, err error)
+	NoteQUICDrop()
+	// Plain: sites without ECH are intercepted too.
+	Plain() bool
 }
 
 // SetAdder adds addresses to ipsets (netfilter.IPSet).
@@ -138,6 +175,7 @@ type Stats struct {
 	Conns      uint64         `json:"conns"`
 	Matched    uint64         `json:"matched"`
 	Dropped    uint64         `json:"dropped"`              // matched a drop: rule
+	Held       uint64         `json:"held,omitempty"`       // blocked connections kept open unanswered (drop mode "pretend")
 	NoSNI      uint64         `json:"no_sni"`               // not TLS or no server name: sent via WAN
 	ECH        uint64         `json:"ech"`                  // Encrypted Client Hello connections seen
 	ECHRefused uint64         `json:"ech_refused"`          // ECH connections reset (a policy has ech: drop)
@@ -178,6 +216,8 @@ type v4CacheEntry struct {
 // Proxy is the running proxy. The zero value is stopped.
 type Proxy struct {
 	Sets SetAdder
+	// MITM is the mitm experiment (nil: not part of this proxy).
+	MITM Interceptor
 
 	// Test hooks.
 	origDst  func(*net.TCPConn) (netip.AddrPort, error)
@@ -188,7 +228,24 @@ type Proxy struct {
 	cfg   Config
 	lns   []net.Listener
 	neigh neighbors
-	pol   atomic.Pointer[[]Policy]
+
+	// The three below are for a proxy that is not on the router (the
+	// helper): connections reach it by the router's address translation,
+	// so their original destination is unknown. Set before Configure.
+	//
+	// Resolve returns the address of a server name; with it set, a
+	// connection goes to its server name's address, port 443.
+	Resolve func(ctx context.Context, name string) (netip.Addr, error)
+	// Allow limits whose connections are served (nil: everyone's).
+	Allow func(client netip.Addr) bool
+	// DNSServer replaces the local resolver for ECH lookups ("ip:53").
+	DNSServer string
+	pol       atomic.Pointer[[]Policy]
+	// content: Config.Content.
+	content atomic.Pointer[[]Policy]
+	// hold: Config.Hold; held counts the connections handed to it.
+	hold atomic.Pointer[func(*net.TCPConn)]
+	held atomic.Uint64
 
 	learnMu sync.Mutex
 	learned map[string]time.Time
@@ -234,8 +291,12 @@ func (p *Proxy) Configure(c Config) error {
 	defer p.mu.Unlock()
 	pols := append([]Policy(nil), c.Policies...)
 	p.pol.Store(&pols)
+	content := append([]Policy(nil), c.Content...)
+	p.content.Store(&content)
+	hold := c.Hold
+	p.hold.Store(&hold)
 	queue := c.QUICQueue
-	if len(pols) == 0 {
+	if len(pols) == 0 && !c.KeepRunning {
 		queue = 0
 	}
 	qerr := p.configureQUICLocked(queue, c.MarkMask)
@@ -243,7 +304,7 @@ func (p *Proxy) Configure(c Config) error {
 }
 
 func (p *Proxy) configureTCPLocked(c Config, pols []Policy) error {
-	if len(pols) == 0 {
+	if len(pols) == 0 && !c.KeepRunning {
 		p.closeLocked()
 		p.cfg = c
 		return nil
@@ -312,7 +373,7 @@ func (p *Proxy) Stats() Stats {
 	s := Stats{
 		QUICQueue: quicQueue, QUIC: p.quicConns.Load(), QUICOther: p.quicUndecoded.Load(),
 		Listen: listen, Active: p.active.Load(), Conns: p.conns.Load(), Matched: p.matched.Load(),
-		Dropped: p.dropped.Load(), NoSNI: p.noSNI.Load(), ECH: p.ech.Load(), ECHRefused: p.echRef.Load(), ECHPassed: p.echPass.Load(), ECHRouted: p.echRout.Load(), Errors: p.errs.Load(), Refused: p.refused.Load(),
+		Dropped: p.dropped.Load(), Held: p.held.Load(), NoSNI: p.noSNI.Load(), ECH: p.ech.Load(), ECHRefused: p.echRef.Load(), ECHPassed: p.echPass.Load(), ECHRouted: p.echRout.Load(), Errors: p.errs.Load(), Refused: p.refused.Load(),
 	}
 	p.statMu.Lock()
 	if len(p.byPol) > 0 {
@@ -416,7 +477,24 @@ func matchIn(name string, pols []Policy, v6 bool) (Policy, match.Result, bool) {
 
 // applicable lists, in order, the policies that apply to the client.
 func (p *Proxy) applicable(client netip.Addr) []Policy {
-	pols := p.pol.Load()
+	return p.applicableIn(p.pol.Load(), client)
+}
+
+// contentFor returns the content rules for a client's connection to a
+// site, resolved like domain rules: of the policies that apply to the
+// client, in policy order, the first one with a rule for the site.
+func (p *Proxy) contentFor(client netip.Addr, name string) *inspect.Set {
+	for _, pol := range p.applicableIn(p.content.Load(), client) {
+		if pol.Content.Covers(name) {
+			return pol.Content
+		}
+	}
+	return nil
+}
+
+// applicableIn lists, in order, the policies of pols that apply to the
+// client.
+func (p *Proxy) applicableIn(pols *[]Policy, client netip.Addr) []Policy {
 	if pols == nil {
 		return nil
 	}
@@ -498,6 +576,9 @@ type decision struct {
 	// echAll: an ech: route policy took an ECH connection; its CDN address
 	// is not learned, so only this connection is routed.
 	echAll bool
+	// hold: a refused connection is kept open unanswered instead of reset
+	// (the policy's drop mode is "pretend").
+	hold bool
 	// dropKernel: a refused connection's destination is in the policy's
 	// drop set (or a drop session started), so the router rejects it.
 	dropKernel bool
@@ -519,7 +600,7 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 		case echReset:
 			p.echRef.Add(1)
 			logx.Debugf("%s: %s -> %s (%s) refused: Encrypted Client Hello (policy %s)", who, client, dst, hello.ServerName, d.pol.Name)
-			d.reset = true
+			d.reset, d.hold = true, d.pol.DropHold
 			return d
 		case echPassed:
 			p.echPass.Add(1)
@@ -569,9 +650,20 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 		p.dropped.Add(1)
 		// A drop session was started by Route above; otherwise learn
 		// the destination into the drop set.
-		d.dropKernel = routeDrop || p.learnNow(dst.Addr(), d.pol.DropSet4, d.pol.DropSet6)
+		hold := match.Pretends(d.res.DropType, d.pol.DropHold)
+		switch {
+		case routeDrop:
+			d.dropKernel = true
+			if d.pol.SessionHold != nil {
+				hold = d.pol.SessionHold(client, dst.Addr())
+			}
+		case hold:
+			d.dropKernel = p.learnNow(dst.Addr(), d.pol.HoldSet4, d.pol.HoldSet6)
+		default:
+			d.dropKernel = p.learnNow(dst.Addr(), d.pol.DropSet4, d.pol.DropSet6)
+		}
 		logx.Debugf("%s: %s -> %s (%s) blocked by %s rule %s", who, client, dst, hello.ServerName, d.pol.Name, d.res.Rule)
-		d.reset = true
+		d.reset, d.hold = true, hold
 	case ok && v6 && d.pol.V6Off:
 		// Policy leaves IPv6 alone: sent via WAN unmarked.
 	case ok:
@@ -624,9 +716,16 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	if od == nil {
 		od = originalDst
 	}
-	dst, err := od(c)
+	var dst netip.AddrPort
+	var err error
+	late := p.Resolve != nil
+	if !late {
+		dst, err = od(c)
+	}
 	local, _ := c.LocalAddr().(*net.TCPAddr)
-	if err != nil || !dst.IsValid() || (local != nil && local.AddrPort().Addr().Unmap() == dst.Addr().Unmap() && int(dst.Port()) == local.Port) {
+	if late {
+		// The destination comes from the server name, below.
+	} else if err != nil || !dst.IsValid() || (local != nil && local.AddrPort().Addr().Unmap() == dst.Addr().Unmap() && int(dst.Port()) == local.Port) {
 		// Not a redirected connection (someone connected to the port
 		// directly): refuse, or it would loop back to itself.
 		p.refused.Add(1)
@@ -667,12 +766,45 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	}
 	_ = c.SetReadDeadline(time.Time{})
 
+	if late {
+		if p.Allow != nil && !p.Allow(client) {
+			p.refused.Add(1)
+			reset(c)
+			return
+		}
+		// Sent here by another router's address translation: the packet's
+		// own destination is gone, the server name tells where it went.
+		var a netip.Addr
+		if hello.ServerName != "" {
+			rctx, rcancel := context.WithTimeout(context.Background(), v4LookupTimeout)
+			a, err = p.Resolve(rctx, hello.ServerName)
+			rcancel()
+		}
+		if hello.ServerName == "" || err != nil || !a.IsValid() {
+			if hello.ServerName != "" {
+				p.fail("%s: %v", hello.ServerName, err)
+			} else {
+				p.noSNI.Add(1)
+			}
+			reset(c)
+			return
+		}
+		dst = netip.AddrPortFrom(a.Unmap(), 443)
+	}
 	d := p.decide(client, dst, hello, "sni proxy")
 	var mark uint32
 	routed := d.routed
 	v4Fallback := false
 	switch {
 	case d.reset:
+		if hold := p.hold.Load(); d.hold && hold != nil && *hold != nil {
+			// The policy pretends: the connection stays open, unanswered.
+			// On its own goroutine: it must not count against the proxy's
+			// connection limit for as long as the client waits.
+			p.held.Add(1)
+			go (*hold)(c)
+			return
+		}
 		reset(c)
 		return
 	case d.routed && dst.Addr().Is6() && d.pol.V6Off:
@@ -731,6 +863,33 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		p.open(pol.ID, 1)
 		defer p.open(pol.ID, -1)
 	}
+	if p.wantsMITM(client, dst, hello) {
+		// The mitm experiment may take the connection over. If it does
+		// not, it hands back a connection to the site with nothing sent
+		// on it, and the relay below goes on as without it.
+		upAddr := dst.String()
+		if ra := up.RemoteAddr(); ra != nil {
+			upAddr = ra.String() // the address that worked (IPv4 after a fallback)
+		}
+		redial := func(ctx context.Context) (net.Conn, error) {
+			if v4Fallback {
+				return p.dialV4(ctx, dial, d, hello.ServerName, dst.Port())
+			}
+			return dial(ctx, mark, upAddr)
+		}
+		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName,
+			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok),
+			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
+		if done {
+			return
+		}
+		if ierr != nil || nup == nil {
+			p.fail("%s (%s): %v", dst, hello.ServerName, ierr)
+			reset(c)
+			return
+		}
+		up = nup
+	}
 	if len(buf) > 0 {
 		if _, err := up.Write(buf); err != nil {
 			_ = up.Close()
@@ -739,6 +898,59 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 	}
 	relay(c, up)
+}
+
+// wantsMITM reports whether a connection is a candidate for the mitm
+// experiment: plain (not ECH) TLS to port 443 with a server name the
+// experiment covers for this client.
+func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello Hello) bool {
+	if p.MITM == nil || hello.ECH || hello.ServerName == "" || dst.Port() != 443 {
+		return false
+	}
+	return p.MITM.Wants(client, p.policyIDs(client), hello.ServerName)
+}
+
+func (p *Proxy) policyIDs(client netip.Addr) []int {
+	var ids []int
+	for _, ap := range p.applicable(client) {
+		ids = append(ids, ap.ID)
+	}
+	return ids
+}
+
+// mitmDNS is the resolver asked for a site's ECH configuration: the
+// policy's resolver through its tunnel for a routed connection (the same
+// one IPv4 fallback uses), otherwise the router's own.
+func (p *Proxy) mitmDNS(pol Policy, routed bool) mitm.DNS {
+	if !routed {
+		nd := &net.Dialer{Timeout: v4LookupTimeout}
+		server := "127.0.0.1:53"
+		if p.DNSServer != "" {
+			server = p.DNSServer
+		}
+		return mitm.DNS{Dial: nd.DialContext, Server: server}
+	}
+	dial, server := p.policyDNS(pol)
+	return mitm.DNS{Dial: dial, Server: server}
+}
+
+// policyDNS returns how to reach a policy's resolver: its local DoT/DoH
+// forwarder when one runs, otherwise its dns_server (default 1.1.1.1)
+// with the policy's mark.
+func (p *Proxy) policyDNS(pol Policy) (dnslookup.Dialer, string) {
+	if pol.DNSForwarder != nil {
+		if ep := pol.DNSForwarder(); ep != "" {
+			nd := &net.Dialer{Timeout: v4LookupTimeout}
+			return nd.DialContext, ep
+		}
+	}
+	server := "1.1.1.1:53"
+	if s, err := dnslookup.Server(pol.DNSServer); err == nil {
+		if ap, perr := netip.ParseAddrPort(s); perr == nil && ap.Addr().Is4() {
+			server = s
+		}
+	}
+	return markedDialer(pol.Mark, v4LookupTimeout).DialContext, server
 }
 
 // open adds n to the count of open connections relayed through a policy.
@@ -812,24 +1024,7 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 	}
 	p.v4Mu.Unlock()
 
-	var baseDial dnslookup.Dialer
-	var server string
-	if pol.DNSForwarder != nil {
-		if ep := pol.DNSForwarder(); ep != "" {
-			server = ep
-			nd := &net.Dialer{Timeout: v4LookupTimeout}
-			baseDial = nd.DialContext
-		}
-	}
-	if baseDial == nil {
-		server = "1.1.1.1:53"
-		if s, err := dnslookup.Server(pol.DNSServer); err == nil {
-			if ap, perr := netip.ParseAddrPort(s); perr == nil && ap.Addr().Is4() {
-				server = s
-			}
-		}
-		baseDial = markedDialer(pol.Mark, v4LookupTimeout).DialContext
-	}
+	baseDial, server := p.policyDNS(pol)
 	dialDNS := func(dctx context.Context, network, addr string) (net.Conn, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err

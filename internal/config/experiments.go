@@ -1,0 +1,368 @@
+package config
+
+import (
+	"net/netip"
+	"sort"
+	"strings"
+)
+
+// Experiments are features switched by a flag in Config.Experiments, each
+// off until it is turned on. A new one exists only in experimental builds
+// (versions like v2.1.0-exp.1, published as GitHub pre-releases from the
+// experiment branch and installed by hand): a release keeps its flag in
+// the configuration but ignores it, so rolling back from an experimental
+// build is safe. Once an experiment has been released (Flag.Stable), a
+// release runs it too, still only where its flag turns it on.
+
+// Flag describes one experiment.
+type Flag struct {
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Risk        string `json:"risk"` // what can go wrong, shown before it is turned on
+	// Stable is the release the experiment became part of ("2.0.0");
+	// empty while only experimental builds run it.
+	Stable string `json:"stable,omitempty"`
+}
+
+// Flag names.
+const FlagMITM = "mitm"
+
+// Flags is the registry of experiments this build knows.
+var Flags = []Flag{
+	{
+		Name:   FlagMITM,
+		Stable: "2.0.0",
+		Title:  "TLS interception with Encrypted Client Hello upstream",
+		Description: "For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority " +
+			"and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. " +
+			"Sites that are not listed pass through untouched.",
+		Risk: "The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. " +
+			"Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.",
+	},
+}
+
+// FlagByName finds a flag in the registry.
+func FlagByName(name string) (Flag, bool) {
+	for _, f := range Flags {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return Flag{}, false
+}
+
+// FlagScope is where one experiment is on: the whole router, the clients
+// of some policies, the clients of some networks (bridge interfaces such
+// as br52, see package fwnet), or any mix of them.
+type FlagScope struct {
+	Router   bool     `json:"router,omitempty"`
+	Policies []int    `json:"policies,omitempty"`
+	Networks []string `json:"networks,omitempty"`
+}
+
+// Any reports whether the flag is on anywhere.
+func (f FlagScope) Any() bool { return f.Router || len(f.Policies) > 0 || len(f.Networks) > 0 }
+
+// ForPolicy reports whether the flag is on for a policy's clients.
+func (f FlagScope) ForPolicy(id int) bool {
+	if f.Router {
+		return true
+	}
+	for _, p := range f.Policies {
+		if p == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ForNetwork reports whether the flag is on for a network's clients.
+func (f FlagScope) ForNetwork(ifname string) bool {
+	if f.Router {
+		return true
+	}
+	for _, n := range f.Networks {
+		if n == ifname {
+			return true
+		}
+	}
+	return false
+}
+
+// ExperimentalVersion reports whether a version is an experimental build:
+// a release from the experiment branch (vX.Y.Z-exp.N, also with a git
+// describe suffix), or a development build that is no release at all.
+func ExperimentalVersion(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "dev" || !strings.HasPrefix(v, "v") {
+		return true
+	}
+	return strings.Contains(v, "-exp.")
+}
+
+// Experiment returns a flag's scope if this build runs the experiment
+// (FlagAvailable; experimental: ExperimentalVersion of the running
+// version); otherwise the zero scope (off everywhere).
+func (c *Config) Experiment(name string, experimental bool) FlagScope {
+	if c == nil || !FlagAvailable(name, experimental) {
+		return FlagScope{}
+	}
+	return c.Experiments[name]
+}
+
+// FlagAvailable reports whether a build runs an experiment: it knows the
+// flag, and it is an experimental build or the experiment was released.
+func FlagAvailable(name string, experimental bool) bool {
+	f, ok := FlagByName(name)
+	return ok && (experimental || f.Stable != "")
+}
+
+// MITM are the settings of the mitm experiment.
+type MITM struct {
+	// Domains are intercepted: each entry covers the name and its
+	// subdomains ("example.com" covers www.example.com). "*" covers
+	// every site; "!example.com" excludes a name and its subdomains and
+	// wins over every other entry.
+	Domains []string `json:"domains,omitempty"`
+	// MaxConns caps the connections intercepted at once; further ones
+	// pass through untouched. 0 = DefaultMITMMaxConns.
+	MaxConns int `json:"max_conns,omitempty"`
+	// ECHOnly limits interception to sites that publish an Encrypted
+	// Client Hello configuration, whose name the router then hides
+	// upstream. By default every listed site is intercepted, and the
+	// router connects to a site without ECH with ordinary TLS.
+	ECHOnly bool `json:"ech_only,omitempty"`
+	// PortalOff turns the join page off. By default, on the networks the
+	// experiment is on for, a device that does not trust the authority
+	// yet gets its system's "sign in to network" window, offering the
+	// certificate.
+	PortalOff bool `json:"portal_off,omitempty"`
+	// StrictNetworks are networks (bridge interfaces, a subset of the
+	// experiment's networks) that require the certificate: a device there
+	// reaches nothing beyond the router and local addresses, apart from
+	// DNS, until it has passed the join page's trust check. "Not now" is
+	// not offered there.
+	StrictNetworks []string `json:"strict_networks,omitempty"`
+	// BlockRefused drops the connections of a device to a site for which
+	// it refused the router's certificate (an app that pins, or does not
+	// use the installed authority), for the 24 hours they would otherwise
+	// pass through untouched.
+	BlockRefused bool `json:"block_refused,omitempty"`
+	// KeepPrivateRelay leaves iCloud Private Relay alone. By default,
+	// while the experiment is in use, the router's DNS refuses the
+	// relay's names, so Apple devices turn it off on this router's
+	// networks: Safari's traffic inside the relay cannot be intercepted.
+	KeepPrivateRelay bool `json:"keep_private_relay,omitempty"`
+	// Helper is a second machine on the LAN that intercepts for the
+	// networks of the experiment in the router's place (package helper).
+	Helper MITMHelper `json:"helper,omitzero"`
+}
+
+// MITMHelper is where the helper is and how the router talks to it.
+type MITMHelper struct {
+	// Addr is the helper's IPv4 address on the LAN ("" = no helper).
+	Addr string `json:"addr,omitempty"`
+	// Port takes the forwarded connections; the helper's control port is
+	// the next one. 0 = DefaultHelperPort.
+	Port int `json:"port,omitempty"`
+	// Token is the pairing secret both sides seal their messages with.
+	Token string `json:"token,omitempty"`
+}
+
+// DefaultHelperPort is the helper's default port.
+const DefaultHelperPort = 5350
+
+// On reports whether a helper is configured.
+func (h MITMHelper) On() bool { return h.Addr != "" && h.Token != "" }
+
+// ListenPort returns the effective port.
+func (h MITMHelper) ListenPort() int {
+	if h.Port > 0 {
+		return h.Port
+	}
+	return DefaultHelperPort
+}
+
+// Strict reports whether a network requires the certificate.
+func (m MITM) Strict(ifname string) bool {
+	for _, n := range m.StrictNetworks {
+		if n == ifname {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultMITMMaxConns is the default cap on intercepted connections.
+const DefaultMITMMaxConns = 256
+
+// Max returns the effective connection cap.
+func (m MITM) Max() int {
+	if m.MaxConns > 0 {
+		return m.MaxConns
+	}
+	return DefaultMITMMaxConns
+}
+
+func (c *Config) normalizeExperiments() {
+	for name, sc := range c.Experiments {
+		sc.Policies = dedupInt(sc.Policies)
+		sort.Ints(sc.Policies)
+		sc.Networks = dedup(mapStr(sc.Networks, strings.TrimSpace))
+		if !sc.Any() {
+			delete(c.Experiments, name)
+			continue
+		}
+		c.Experiments[name] = sc
+	}
+	if len(c.Experiments) == 0 {
+		c.Experiments = nil
+	}
+	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, normalizeMITMDomain))
+	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
+	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
+	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)
+	sort.Strings(c.MITM.StrictNetworks)
+	if len(c.MITM.StrictNetworks) == 0 {
+		c.MITM.StrictNetworks = nil
+	}
+	c.normalizeContent()
+}
+
+// MITMAll is the domain list entry that covers every site.
+const MITMAll = "*"
+
+// normalizeMITMDomain normalizes one entry of mitm.domains: "*" (every
+// site), a domain, or "!domain" (never intercepted; wins over the rest).
+func normalizeMITMDomain(s string) string {
+	s = strings.TrimSpace(s)
+	if s == MITMAll {
+		return s
+	}
+	not := strings.HasPrefix(s, "!")
+	d := NormalizeDomain(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(s, "!")), "*."))
+	if not {
+		return "!" + d
+	}
+	return d
+}
+
+// MITMCovers reports whether name is intercepted by a domain list: under
+// an entry (or the list has "*") and under no "!" exclusion. Every entry
+// covers the name itself and its subdomains.
+func MITMCovers(domains []string, name string) bool {
+	under := func(d string) bool { return name == d || strings.HasSuffix(name, "."+d) }
+	in := false
+	for _, d := range domains {
+		switch {
+		case strings.HasPrefix(d, "!"):
+			if under(d[1:]) {
+				return false
+			}
+		case d == MITMAll || under(d):
+			in = true
+		}
+	}
+	return in
+}
+
+// MITMIncludes reports whether a domain list intercepts anything at all
+// (it has an entry that is not an exclusion).
+func MITMIncludes(domains []string) bool {
+	for _, d := range domains {
+		if !strings.HasPrefix(d, "!") {
+			return true
+		}
+	}
+	return false
+}
+
+// validateExperiments checks what a build of any channel can check: the
+// shapes. Unknown flag names are kept (another build may know them).
+func (c *Config) validateExperiments(add func(string, ...any)) {
+	ids := map[int]bool{}
+	for _, p := range c.Policies {
+		ids[p.ID] = true
+	}
+	for name, sc := range c.Experiments {
+		for _, id := range sc.Policies {
+			if !ids[id] {
+				add("experiments.%s: no policy with id %d", name, id)
+			}
+		}
+		for _, n := range sc.Networks {
+			if !validIfname(n) {
+				add("experiments.%s: %q is not a network interface name", name, n)
+			}
+		}
+	}
+	for _, d := range c.MITM.Domains {
+		if d != MITMAll && !validDomain(strings.TrimPrefix(d, "!")) {
+			add("mitm.domains: %q is not a domain name (use a name like example.com, !example.com to exclude one, or * for every site)", d)
+		}
+	}
+	for _, n := range c.MITM.StrictNetworks {
+		if !validIfname(n) {
+			add("mitm.strict_networks: %q is not a network interface name", n)
+			continue
+		}
+		on := false
+		for _, m := range c.Experiments[FlagMITM].Networks {
+			on = on || m == n
+		}
+		if !on {
+			add("mitm.strict_networks: %q is not one of the networks the mitm experiment is on for (experiments.mitm.networks)", n)
+		}
+	}
+	if len(c.MITM.StrictNetworks) > 0 && c.MITM.PortalOff {
+		add("mitm.strict_networks needs the join page: a device could never pass with mitm.portal_off")
+	}
+	if h := c.MITM.Helper; h.Addr != "" || h.Token != "" || h.Port != 0 {
+		if a, err := netip.ParseAddr(h.Addr); h.Addr != "" && (err != nil || !a.Is4() || !a.IsPrivate()) {
+			add("mitm.helper.addr: %q is not a private IPv4 address on the LAN", h.Addr)
+		}
+		if h.Addr != "" && len(h.Token) < 32 {
+			add("mitm.helper.token: the pairing token must have at least 32 characters")
+		}
+		if h.Port != 0 && (h.Port < 1024 || h.Port > 65534) {
+			add("mitm.helper.port must be between 1024 and 65534")
+		}
+	}
+	c.validateContent(add)
+	if c.MITM.MaxConns < 0 || c.MITM.MaxConns > 4096 {
+		add("mitm.max_conns must be between 0 and 4096")
+	}
+}
+
+func validIfname(s string) bool {
+	if s == "" || len(s) > 15 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func validDomain(s string) bool {
+	if s == "" || len(s) > 253 || !strings.Contains(s, ".") {
+		return false
+	}
+	for _, l := range strings.Split(s, ".") {
+		if l == "" || len(l) > 63 {
+			return false
+		}
+		for _, r := range l {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Covers reports whether name is intercepted.
+func (m MITM) Covers(name string) bool { return MITMCovers(m.Domains, name) }

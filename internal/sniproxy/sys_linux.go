@@ -117,6 +117,24 @@ const (
 )
 
 func dumpNeighbors() (map[netip.Addr]string, error) {
+	list, err := dumpNeighborList()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[netip.Addr]string, len(list))
+	for _, n := range list {
+		out[n.IP] = n.MAC
+	}
+	return out, nil
+}
+
+// Neighbour states without a usable link address (linux/neighbour.h).
+const (
+	nudIncomplete = 0x01
+	nudFailed     = 0x20
+)
+
+func dumpNeighborList() ([]Neighbor, error) {
 	b, err := syscall.NetlinkRIB(syscall.RTM_GETNEIGH, syscall.AF_UNSPEC)
 	if err != nil {
 		return nil, err
@@ -125,7 +143,7 @@ func dumpNeighbors() (map[netip.Addr]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[netip.Addr]string{}
+	var out []Neighbor
 	for _, m := range msgs {
 		if m.Header.Type != syscall.RTM_NEWNEIGH || len(m.Data) < ndMsgLen {
 			continue
@@ -157,7 +175,9 @@ func dumpNeighbors() (map[netip.Addr]string, error) {
 			attrs = attrs[adv:]
 		}
 		if ip.IsValid() && mac != "" && mac != "00:00:00:00:00:00" {
-			out[ip] = mac
+			out = append(out, Neighbor{IP: ip, MAC: mac,
+				Ifindex: int(int32(binary.NativeEndian.Uint32(m.Data[4:8]))),
+				Stale:   binary.NativeEndian.Uint16(m.Data[8:10])&(nudIncomplete|nudFailed) != 0})
 		}
 	}
 	if len(out) == 0 && len(msgs) == 0 {

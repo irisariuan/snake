@@ -36,13 +36,21 @@ type PolicyState struct {
 	ActiveTunnel string // "" when no tunnel is usable
 	IPv6Mode     string // V6Route / V6Block / V6Off
 	WebRTCMode   string // RTCQueue / RTCPorts / RTCOff
-	Drops        bool   // the policy has drop: rules
+	// Drops: the policy has drop: rules that refuse (its drop sets are
+	// rejected). Holds: it has drop: rules that pretend, by their type=
+	// option or its drop mode (its hold sets are discarded unanswered,
+	// their TCP redirected to the drop sink).
+	Drops bool
+	Holds bool
 	// Sessions: the policy routes device sessions (session: rules, WebRTC
 	// peers) through its session chain.
 	Sessions bool
 	// DropSessions: the policy blocks drop sessions (drop[...]: rules)
 	// through its drop session chain.
 	DropSessions bool
+	// HoldSessions: some of those drop sessions can pretend, so the nat
+	// table has the policy's drop session chain too.
+	HoldSessions bool
 }
 
 // Options describe router capabilities and existing state.
@@ -77,6 +85,30 @@ type Options struct {
 	// connections of sniffing policies' clients that no policy claimed are
 	// redirected to it. 0 installs no redirect (proxy not running).
 	SNIPort int
+	// SNIIfaces are client interfaces (bridges of whole networks) whose
+	// HTTPS goes to the SNI proxy for every client, whether or not a
+	// policy sniffs for it: the networks the mitm experiment is on for.
+	// No other interface's traffic is touched by them.
+	SNIIfaces []string
+	// PortalPort is the mitm experiment's join page (HTTP; its trust
+	// check is on the next port). Plain HTTP (TCP 80) from PortalIfaces
+	// whose source is not in the join page set is redirected there while
+	// the daemon is alive. 0: no join page.
+	PortalPort   int
+	PortalIfaces []string
+	// StrictIfaces are the PortalIfaces that require the certificate:
+	// from a source that is not in the join page set, only DNS and local
+	// destinations are forwarded, and its HTTPS is not sent to the proxy,
+	// while the daemon is alive.
+	StrictIfaces []string
+	// HelperAddr and HelperPort are the mitm experiment's helper: HTTPS
+	// from HelperIfaces (a subset of SNIIfaces, IPv4) that would go to
+	// the SNI proxy is forwarded there instead (destination NAT, the
+	// device's address is kept) while HelperAliveSet is filled. When it
+	// empties, the SNI proxy on the router has the traffic again.
+	HelperAddr   string
+	HelperPort   int
+	HelperIfaces []string
 	// Raw and Raw6: iptables / ip6tables have the raw table.
 	Raw, Raw6 bool
 	// QUICQueue > 0 is the queue the SNI proxy reads QUIC ClientHellos
@@ -89,9 +121,15 @@ type Options struct {
 	// [source match ("-s IP", "-m mac --mac-source MAC", "" = any device
 	// of the policy), address].
 	SessionPairs func(id int, v6 bool) [][2]string
-	// DropPairs returns the policy's drop sessions in a family, in the
-	// same form: connections from the device to the address are rejected.
-	DropPairs func(id int, v6 bool) [][2]string
+	// DropPairs returns the policy's drop sessions in a family:
+	// connections from the device to the address are rejected, or held
+	// when the session pretends.
+	DropPairs func(id int, v6 bool) []DropPair
+	// SinkPort > 0 is the port of the running drop sink: blocked TCP
+	// connections of policies whose drop mode is "pretend" are redirected
+	// to it (families with NAT), so they open and then stay silent. 0, or
+	// a family without NAT: those connections are discarded unanswered.
+	SinkPort int
 	// LANAddr is the router's LAN IPv4 address. DNS hijacking on routed
 	// client interfaces (VPN servers) DNATs to it: dnsmasq may not listen
 	// on those interfaces' own addresses.
@@ -264,6 +302,41 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		reject = "icmp6-port-unreachable"
 	}
 
+	// Networks that require the certificate come first: nothing below may
+	// accept a connection of a device that has not passed the join page.
+	// It applies to both families (a device passes with all its
+	// addresses), needs the join page, and stops by itself when the daemon
+	// is gone (the heartbeat sets empty).
+	strict := map[string]bool{}
+	if opt.PortalPort > 0 {
+		for _, ifc := range opt.StrictIfaces {
+			for _, p := range opt.PortalIfaces {
+				strict[ifc] = strict[ifc] || p == ifc
+			}
+		}
+	}
+	strictIfs := make([]string, 0, len(strict))
+	for ifc, ok := range strict {
+		if ok {
+			strictIfs = append(strictIfs, ifc)
+		}
+	}
+	sort.Strings(strictIfs)
+	if len(strictIfs) > 0 {
+		filter.chain(ChainStrict)
+		for _, ifc := range strictIfs {
+			filter.add(ChainFwd, "-i", ifc, "-j", ChainStrict)
+		}
+		filter.add(ChainStrict, "-m set --match-set", PortalSet(v6), "src -j RETURN")
+		filter.add(ChainStrict, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		filter.add(ChainStrict, "-d", strings.Join(private, ","), "-j RETURN")
+		// Names must resolve for the system's sign-in check to run at all.
+		filter.add(ChainStrict, "-p udp --dport 53 -j RETURN")
+		filter.add(ChainStrict, "-p tcp --dport 53 -j RETURN")
+		filter.add(ChainStrict, "-p tcp -j REJECT --reject-with tcp-reset")
+		filter.add(ChainStrict, "-j REJECT --reject-with", reject)
+	}
+
 	// Policy ownership lives in separate conntrack bits, never in the
 	// firmware's QoS category/flow-id bits. Translate explicitly below.
 	// NAT identity takes precedence over shared firmware marks. A WAN flow
@@ -396,6 +469,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
+	sinks := false // a policy redirects to the drop sink in this family
 	// Client tags: a connection whose first packet carries a policy's DSCP
 	// value, or that the device's app registered over the API, belongs to
 	// that policy. Checked before any policy's own matches: the app's
@@ -437,35 +511,83 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// drop: rules reject connections from the policy's devices (the
 		// whole LAN for destination-only policies) to the drop sets. They
 		// apply on IPv6 too, whatever the policy does with IPv6 traffic.
-		if st.Drops {
+		//
+		// The rules that pretend (their type= option, or the policy's drop
+		// mode) fill the hold sets instead: connections to those are
+		// discarded unanswered, and TCP does not get this far while the
+		// drop sink runs, because the nat table redirected it there.
+		if st.Drops || st.Holds {
 			into := ChainFwd
 			if len(st.Excluded) > 0 {
 				into = GuardChain(p.ID, "drop")
 				guard(filter, into, st.Excluded)
 				filter.add(ChainFwd, "-j", into)
 			}
-			for _, set := range []string{SetName(p.ID, KindDrop, v6), SetName(p.ID, KindDropNet, v6)} {
-				for _, w := range who(st.Clients) {
-					filter.add(into, append(w, "-p tcp -m set --match-set", set, "dst -j REJECT --reject-with tcp-reset")...)
-					filter.add(into, append(w, "-m set --match-set", set, "dst -j REJECT --reject-with", reject)...)
+			if st.Drops {
+				for _, set := range []string{SetName(p.ID, KindDrop, v6), SetName(p.ID, KindDropNet, v6)} {
+					for _, w := range who(st.Clients) {
+						filter.add(into, append(w, "-p tcp -m set --match-set", set, "dst -j REJECT --reject-with tcp-reset")...)
+						filter.add(into, append(w, "-m set --match-set", set, "dst -j REJECT --reject-with", reject)...)
+					}
+				}
+			}
+			if st.Holds {
+				for _, set := range []string{SetName(p.ID, KindHold, v6), SetName(p.ID, KindHoldNet, v6)} {
+					for _, w := range who(st.Clients) {
+						filter.add(into, append(w, "-m set --match-set", set, "dst -j DROP")...)
+					}
 				}
 			}
 		}
-		// Drop sessions: rejected for the device (and share= devices) only.
-		// Reached for the policy's devices, after excluded ones; on IPv6
-		// too, whatever the policy does with IPv6 traffic.
+		// Drop sessions: rejected (or, for those that pretend, discarded)
+		// for the device and its share= devices only. Reached for the
+		// policy's devices, after excluded ones; on IPv6 too, whatever the
+		// policy does with IPv6 traffic.
+		var dropPairs []DropPair
 		if st.DropSessions {
 			dc := DropSessionChain(p.ID)
 			filter.chain(dc)
-			var pairs [][2]string
 			if opt.DropPairs != nil {
-				pairs = opt.DropPairs(p.ID, v6)
+				dropPairs = opt.DropPairs(p.ID, v6)
 			}
-			for _, r := range DropSessionRules(st.Excluded, pairs, v6) {
+			for _, r := range DropSessionRules(st.Excluded, dropPairs, v6) {
 				filter.add(dc, r)
 			}
 			for _, w := range who(st.Clients) {
 				filter.add(ChainFwd, append(w, "-j", dc)...)
+			}
+		}
+		// The drop sink: what pretends is redirected to it before it is
+		// forwarded. Nothing but the sink's absence undoes the block: with
+		// the daemon gone the port is closed and the router refuses the
+		// connection itself.
+		holdSessions := st.DropSessions && st.HoldSessions
+		if opt.SinkPort > 0 && (st.Holds || holdSessions) && (!v6 || opt.IPv6NAT) {
+			kc := SinkChain(p.ID)
+			nat.chain(kc)
+			sinks = true
+			for _, c := range st.Excluded {
+				if m, ok := clientMatch(c, v6, true); ok {
+					nat.add(kc, m, "-j RETURN")
+				}
+			}
+			// REDIRECT takes a port only in a rule that names the protocol.
+			to := "-j REDIRECT --to-ports " + fmt.Sprint(opt.SinkPort)
+			if st.Holds {
+				for _, set := range []string{SetName(p.ID, KindHold, v6), SetName(p.ID, KindHoldNet, v6)} {
+					nat.add(kc, "-p tcp -m set --match-set", set, "dst", to)
+				}
+			}
+			if holdSessions {
+				dc := DropSessionChain(p.ID)
+				nat.chain(dc)
+				for _, r := range SinkSessionRules(dropPairs, opt.SinkPort) {
+					nat.add(dc, r)
+				}
+				nat.add(kc, "-j", dc)
+			}
+			for _, w := range who(st.Clients) {
+				nat.add(ChainDNS, append(w, "-p tcp -j", kc)...)
 			}
 		}
 		if v6 && st.IPv6Mode == V6Off {
@@ -704,6 +826,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 		}
 	}
+	if sinks {
+		for _, lan := range lans {
+			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SinkPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+		}
+	}
 	emit(filter, ChainFwd, "dot", "dot", rules(filter,
 		[]string{"-p tcp --dport 853 -j REJECT --reject-with tcp-reset"},
 		[]string{"-p udp --dport 853 -j REJECT --reject-with", reject}))
@@ -720,9 +847,28 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// which routes them by TLS server name. Only families with NAT can be
 	// redirected.
 	sniScope := scopes["sni"] != nil || len(guarded["sni"]) > 0
-	if opt.SNIPort > 0 && sniScope && (!v6 || opt.IPv6NAT) {
+	helperIfs := append([]string(nil), opt.HelperIfaces...)
+	sort.Strings(helperIfs)
+	helper := !v6 && opt.HelperAddr != "" && opt.HelperPort > 0 && len(helperIfs) > 0
+	sniIfaces := append([]string(nil), opt.SNIIfaces...)
+	sort.Strings(sniIfaces)
+	if opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT) {
 		nat.chain(ChainSNI)
 		emit(nat, ChainDNS, "sni", "sni", rules(nat, []string{"-p tcp --dport 443 -j", ChainSNI}))
+		for _, ifc := range sniIfaces {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443 -j", ChainSNI)
+		}
+		// A device that has not passed on a network that requires the
+		// certificate: not to the proxy, which would connect for it. Its
+		// connection goes on to the forward chain, which rejects it.
+		for _, ifc := range strictIfs {
+			nat.add(ChainSNI, "-i", ifc, "-m set ! --match-set", PortalSet(v6), "src -m set --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		}
+		// The helper's own connections to the sites: never back to itself,
+		// and not through the router's proxy either.
+		if helper {
+			nat.add(ChainSNI, "-s", opt.HelperAddr, "-j RETURN")
+		}
 		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
 		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
 		nat.add(ChainSNI, "-d", strings.Join(private, ","), "-j RETURN")
@@ -738,10 +884,18 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// redirected connection (now addressed to the router) would skip.
 		nat.add(ChainSNI, "-m set --match-set", doh, "dst -j RETURN")
 		for _, st := range states {
-			if st.Policy.Enabled && st.Drops {
-				for _, k := range []string{KindDrop, KindDropNet} {
-					nat.add(ChainSNI, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
-				}
+			if !st.Policy.Enabled {
+				continue
+			}
+			var kinds []string
+			if st.Drops {
+				kinds = append(kinds, KindDrop, KindDropNet)
+			}
+			if st.Holds {
+				kinds = append(kinds, KindHold, KindHoldNet)
+			}
+			for _, k := range kinds {
+				nat.add(ChainSNI, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
 			}
 		}
 		// Only while the proxy is alive: the daemon keeps the heartbeat set
@@ -752,6 +906,19 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		for _, lan := range lans {
 			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SNIPort), "-m conntrack --ctstate DNAT -j ACCEPT")
 		}
+		// To the helper while it answers; everything above (local
+		// destinations, policies' own traffic, devices that have not
+		// passed on a strict network) applies to it as well.
+		if helper {
+			for _, ifc := range helperIfs {
+				nat.add(ChainSNI, "-i", ifc, "-m set --match-set", HelperAliveSet, "dst -p tcp -j DNAT --to-destination",
+					net.JoinHostPort(opt.HelperAddr, fmt.Sprint(opt.HelperPort)))
+				// Between the network and the helper, whatever the
+				// firmware's rules say about that network reaching the LAN.
+				filter.add(ChainFwd, "-i", ifc, "-d", opt.HelperAddr, "-p tcp --dport", fmt.Sprint(opt.HelperPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+				filter.add(ChainFwd, "-o", ifc, "-s", opt.HelperAddr, "-p tcp --sport", fmt.Sprint(opt.HelperPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+			}
+		}
 		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
 		if !opt.quic(v6) {
@@ -759,7 +926,27 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			// browsers fall back to TCP, which is sniffed. QUIC to policy
 			// destinations (connmark set) still goes through the tunnel.
 			emit(filter, ChainFwd, "sni", "sniq", rules(filter, []string{"-p udp --dport 443 -m connmark --mark 0/" + cmask, "-j REJECT --reject-with", reject}))
+			for _, ifc := range sniIfaces {
+				filter.add(ChainFwd, "-i", ifc, "-p udp --dport 443 -m connmark --mark 0/"+cmask, "-j REJECT --reject-with", reject)
+			}
 		}
+	}
+	// Join page: plain HTTP of devices that have not passed it. Local
+	// destinations (printers, the router's own pages) are left alone, and
+	// so is everything when the daemon is gone (the heartbeat sets).
+	if opt.PortalPort > 0 && len(opt.PortalIfaces) > 0 && (!v6 || opt.IPv6NAT) {
+		pifs := append([]string(nil), opt.PortalIfaces...)
+		sort.Strings(pifs)
+		nat.chain(ChainPortal)
+		for _, ifc := range pifs {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 80 -j", ChainPortal)
+			filter.add(ChainIn, "-i", ifc, "-p tcp -m multiport --dports",
+				fmt.Sprintf("%d,%d", opt.PortalPort, opt.PortalPort+1), "-j ACCEPT")
+		}
+		nat.add(ChainPortal, "-d", strings.Join(private, ","), "-j RETURN")
+		nat.add(ChainPortal, "-m set --match-set", PortalSet(v6), "src -j RETURN")
+		nat.add(ChainPortal, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		nat.add(ChainPortal, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.PortalPort))
 	}
 	// QUIC: the first packets of new UDP 443 flows go to the SNI proxy,
 	// which reads the server name from the Initial packets and releases
@@ -767,9 +954,13 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// before conntrack, so a ClientHello split over several packets
 	// creates one conntrack entry. Fail-open: with the daemon down, QUIC
 	// goes on as if not read.
-	if opt.quic(v6) && sniScope {
+	if opt.quic(v6) && (sniScope || len(sniIfaces) > 0) {
 		emit(raw, ChainRaw, "sni", "sniq", rules(raw, []string{"-p udp --dport 443 -m set ! --match-set", QUICFlowSet(v6),
 			"src,src,dst -j NFQUEUE --queue-num", fmt.Sprint(opt.QUICQueue), "--queue-bypass"}))
+		for _, ifc := range sniIfaces {
+			raw.add(ChainRaw, "-i", ifc, "-p udp --dport 443 -m set ! --match-set", QUICFlowSet(v6),
+				"src,src,dst -j NFQUEUE --queue-num", fmt.Sprint(opt.QUICQueue), "--queue-bypass")
+		}
 	}
 
 	ifaces := make([]string, 0, len(tunnels))
@@ -847,10 +1038,21 @@ func clientMatches(clients []string, v6 bool) []string {
 	return out
 }
 
+// DropPair is one rule of a drop session chain.
+type DropPair struct {
+	// Src is the source match ("-s IP", "-m mac --mac-source MAC", "" =
+	// any device of the policy); Addr is the blocked address.
+	Src, Addr string
+	// Pretend: the connection is opened and left unanswered instead of
+	// refused (the rule's type= option, or the policy's drop mode).
+	Pretend bool
+}
+
 // DropSessionRules is the content of a drop session chain: a RETURN for
-// each excluded device, then two REJECT rules (TCP reset, ICMP for the
-// rest) per [source match, address] pair.
-func DropSessionRules(excluded []string, pairs [][2]string, v6 bool) []string {
+// each excluded device, then per pair two REJECT rules (TCP reset, ICMP
+// for the rest), or one DROP rule for a pair that pretends: nothing is
+// answered.
+func DropSessionRules(excluded []string, pairs []DropPair, v6 bool) []string {
 	reject := "icmp-port-unreachable"
 	if v6 {
 		reject = "icmp6-port-unreachable"
@@ -863,10 +1065,32 @@ func DropSessionRules(excluded []string, pairs [][2]string, v6 bool) []string {
 	}
 	for _, pr := range pairs {
 		src := ""
-		if pr[0] != "" {
-			src = pr[0] + " "
+		if pr.Src != "" {
+			src = pr.Src + " "
 		}
-		out = append(out, src+"-d "+pr[1]+" -p tcp -j REJECT --reject-with tcp-reset", src+"-d "+pr[1]+" -j REJECT --reject-with "+reject)
+		if pr.Pretend {
+			out = append(out, src+"-d "+pr.Addr+" -j DROP")
+			continue
+		}
+		out = append(out, src+"-d "+pr.Addr+" -p tcp -j REJECT --reject-with tcp-reset", src+"-d "+pr.Addr+" -j REJECT --reject-with "+reject)
+	}
+	return out
+}
+
+// SinkSessionRules is the content of a drop session chain in the nat
+// table: the TCP connections of each pair that pretends are redirected to
+// the drop sink. Excluded devices returned before the chain is reached.
+func SinkSessionRules(pairs []DropPair, port int) []string {
+	var out []string
+	for _, pr := range pairs {
+		if !pr.Pretend {
+			continue
+		}
+		src := ""
+		if pr.Src != "" {
+			src = pr.Src + " "
+		}
+		out = append(out, src+"-d "+pr.Addr+" -p tcp -j REDIRECT --to-ports "+fmt.Sprint(port))
 	}
 	return out
 }

@@ -20,11 +20,14 @@ var (
 type Hello struct {
 	ServerName string // SNI host name, lowercase, no trailing dot ("" if absent)
 	ECH        bool   // encrypted_client_hello present: ServerName is the outer (public) name
+	// ALPN are the application protocols offered (e.g. h2, http/1.1).
+	ALPN []string
 }
 
 // TLS extension numbers.
 const (
 	extServerName = 0x0000
+	extALPN       = 0x0010
 	extECH        = 0xfe0d
 )
 
@@ -153,6 +156,14 @@ func walkHello(m []byte, partial bool) (Hello, error) {
 		switch typ {
 		case extECH:
 			h.ECH = true
+		case extALPN:
+			list := &reader{b: data}
+			protos := &reader{b: list.bytes(list.u16())}
+			for len(protos.b) > 0 && !protos.bad && len(h.ALPN) < 16 {
+				if p := protos.bytes(protos.u8()); len(p) > 0 && !protos.bad {
+					h.ALPN = append(h.ALPN, string(p))
+				}
+			}
 		case extServerName:
 			list := &reader{b: data}
 			names := &reader{b: list.bytes(list.u16())}

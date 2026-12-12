@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -285,6 +286,95 @@ func TestProxyRefusesDrop(t *testing.T) {
 	}
 	if st := h.p.Stats(); st.Dropped != 1 || st.Matched != 0 {
 		t.Fatalf("stats %+v", st)
+	}
+}
+
+// Drop mode "pretend": a blocked connection is handed to Hold (kept open,
+// unanswered) instead of being reset, and does not use a proxy slot.
+func TestProxyHoldsDrop(t *testing.T) {
+	pol := netflix()
+	pol.DropHold, pol.HoldSet4 = true, "SNK_1_h4"
+	held := make(chan *net.TCPConn, 1)
+	h := newHarness(t, []Policy{pol})
+	if err := h.p.Configure(Config{Port: 0, Policies: []Policy{pol}, Hold: func(c *net.TCPConn) { held <- c }}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("tcp4", h.p.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Write(buildHello(sniExt("ads.netflix.com"))); err != nil {
+		t.Fatal(err)
+	}
+	var hc *net.TCPConn
+	select {
+	case hc = <-held:
+		defer hc.Close()
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked connection not handed to Hold")
+	}
+	_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, err := c.Read(make([]byte, 1)); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read = %d, %v: want an open, silent connection", n, err)
+	}
+	select {
+	case m := <-h.marks:
+		t.Fatalf("held connection dialled upstream (mark %#x)", m)
+	default:
+	}
+	if s := h.sets.get("SNK_1_h4"); len(s) != 1 || len(h.sets.get("SNK_1_x4")) != 0 {
+		t.Fatalf("held destination not learned into the hold set: %v", s)
+	}
+	for i := 0; h.p.Stats().Active != 0 && i < 100; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st := h.p.Stats(); st.Dropped != 1 || st.Held != 1 || st.Active != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+
+	// A policy that refuses is still reset, with Hold set; a rule of its
+	// own with type=pretend is held, and one with type=reject in a
+	// pretending policy is reset.
+	rej := netflix()
+	rej.HoldSet4 = "SNK_1_h4"
+	rej.Set = match.MustCompile([]string{"netflix.com", "drop:ads.netflix.com", "drop[type=pretend]:spy.netflix.com"})
+	pre := rej
+	pre.DropHold = true
+	pre.Set = match.MustCompile([]string{"netflix.com", "drop[type=reject]:ads.netflix.com"})
+	for _, c := range []struct {
+		pol  Policy
+		name string
+		hold bool
+	}{{rej, "ads.netflix.com", false}, {rej, "spy.netflix.com", true}, {pre, "ads.netflix.com", false}} {
+		h2 := newHarness(t, []Policy{c.pol})
+		if err := h2.p.Configure(Config{Port: 0, Policies: []Policy{c.pol}, Hold: func(c *net.TCPConn) { held <- c }}); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := net.Dial("tcp4", h2.p.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = conn.Write(buildHello(sniExt(c.name)))
+		select {
+		case hc := <-held:
+			hc.Close()
+			if !c.hold {
+				t.Errorf("%s: a refusing rule's connection was held", c.name)
+			}
+		case <-time.After(300 * time.Millisecond):
+			if c.hold {
+				t.Errorf("%s: a type=pretend rule's connection was not held", c.name)
+			}
+		}
+		conn.Close()
+		want := "SNK_1_x4"
+		if c.hold {
+			want = "SNK_1_h4"
+		}
+		if s := h2.sets.get(want); len(s) != 1 {
+			t.Errorf("%s: not learned into %s", c.name, want)
+		}
 	}
 }
 

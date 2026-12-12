@@ -1,7 +1,8 @@
 name: Release
 
 # Every push to main is released as the next patch version (v1.2.3 ->
-# v1.2.4) unless the head commit's message contains [skip release] or
+# v1.2.4), or as the version in the file .release-version while that is
+# ahead of the last release, unless the head commit's message contains [skip release] or
 # the commit is already tagged. For another version, push a tag like
 # v1.3.0 to build and publish it:
 #   git tag v1.3.0 && git push origin v1.3.0
@@ -12,9 +13,20 @@ name: Release
 # step announces the release on an ntfy topic the routers listen to, so
 # they check at once and not at their next twice-daily check.
 
+#
+# Every push to the experiment branch is released the same way as an
+# experimental build: v<version in .experiment-version>-exp.<n>
+# (v2.0.0-exp.1, -exp.2, ...), published as a GitHub pre-release and not
+# announced on ntfy. No
+# router installs one by itself from a stable version: GitHub's "latest
+# release", which is all a stable version asks for, is never a
+# pre-release. A user picks it in the web UI (Settings -> Updates ->
+# Install another version). A router that already runs an experimental
+# build follows newer ones with its normal update check.
+
 on:
   push:
-    branches: [main]
+    branches: [main, experiment]
     tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
@@ -63,6 +75,35 @@ jobs:
             last=${last:-v0.0.0}
             IFS=. read -r major minor patch <<< "${last#v}"
             tag="v$major.$minor.$((patch + 1))"
+            # A bigger step than the next patch version: the file
+            # .release-version on main names the version to release
+            # (e.g. 2.0.0). It counts only while it is ahead of the last
+            # release; after that, patch versions follow as usual.
+            if [ "$GITHUB_REF_NAME" != experiment ] && [ -f .release-version ]; then
+              want=$(tr -d ' \t\r\n' < .release-version)
+              echo "$want" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "bad .release-version: $want"; exit 1; }
+              if [ "$(printf '%s\n' "$tag" "v$want" | sort -V | tail -1)" = "v$want" ]; then
+                tag="v$want"
+              fi
+            fi
+            if [ "$GITHUB_REF_NAME" = experiment ]; then
+              # An experimental build: vX.Y.Z-exp.N, N counting up per
+              # X.Y.Z. X.Y.Z is the version the experiment is heading
+              # for, from the file .experiment-version (e.g. 2.0.0); without
+              # that file it is the next stable patch version.
+              if [ -f .experiment-version ]; then
+                base=$(tr -d ' \t\r\n' < .experiment-version)
+                echo "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "bad .experiment-version: $base"; exit 1; }
+                tag="v$base"
+              fi
+              if have=$(git tag --points-at "$GITHUB_SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-exp\.[0-9]+$' | head -1) && [ -n "$have" ]; then
+                echo "$GITHUB_SHA is already released as $have"
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              n=$(git tag -l "$tag-exp.*" | sed -n "s/^$tag-exp\.\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
+              tag="$tag-exp.$(( ${n:-0} + 1 ))"
+            fi
             echo "last release $last, releasing $GITHUB_SHA as $tag"
           fi
           echo "TAG=$tag" >> "$GITHUB_ENV"
@@ -111,11 +152,20 @@ jobs:
       - name: Build
         if: steps.pick.outputs.skip != 'true'
         run: make arm64 armv7 VERSION="$TAG"
+      # The interception helper (experimental builds) as Docker images for
+      # `docker load`: a Raspberry Pi is arm64, a PC amd64. The amd64 one
+      # is started once, so a broken image is not published.
+      - name: Build the helper's Docker images
+        if: steps.pick.outputs.skip != 'true'
+        run: |
+          make helper-images VERSION="$TAG"
+          docker load -i dist/snake-helper-amd64.tar.gz
+          docker run --rm snake-helper:"$TAG" bench
       - name: Checksums
         if: steps.pick.outputs.skip != 'true'
         working-directory: dist
         run: |
-          sha256sum snake-arm64 snake-armv7 > SHA256SUMS
+          sha256sum snake-arm64 snake-armv7 snake-helper-arm64.tar.gz snake-helper-amd64.tar.gz > SHA256SUMS
           cat SHA256SUMS
       - name: Publish
         if: steps.pick.outputs.skip != 'true'
@@ -124,10 +174,11 @@ jobs:
         run: |
           pre=""
           case "$TAG" in *-*) pre="--prerelease" ;; esac
+          files="dist/snake-arm64 dist/snake-armv7 dist/snake-helper-arm64.tar.gz dist/snake-helper-amd64.tar.gz dist/SHA256SUMS"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/snake-arm64 dist/snake-armv7 dist/SHA256SUMS --clobber
+            gh release upload "$TAG" $files --clobber
           else
-            gh release create "$TAG" dist/snake-arm64 dist/snake-armv7 dist/SHA256SUMS \
+            gh release create "$TAG" $files \
               --title "snake $TAG" --generate-notes --verify-tag $pre
           fi
       # Routers keep a subscription to this topic (the daemon's

@@ -1,0 +1,295 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestExperimentalVersion(t *testing.T) {
+	for v, want := range map[string]bool{
+		"v1.3.25-exp.1": true, "v1.3.25-exp.12-3-gabc1234": true, "dev": true, "": true, "abc1234": true,
+		"v1.3.25": false, "v1.3.25-3-gabc1234": false, "v1.3.25-rc1": false, "v1.3.25-dirty": false,
+	} {
+		if got := ExperimentalVersion(v); got != want {
+			t.Errorf("ExperimentalVersion(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+func TestExperimentsConfig(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "a", Enabled: true}, {ID: 2, Name: "b", Enabled: true}}
+	c.Experiments = map[string]FlagScope{
+		FlagMITM:  {Policies: []int{2, 2, 1}, Networks: []string{" br52 ", "br52"}},
+		"empty":   {},
+		"unknown": {Router: true}, // a flag of another build: kept
+	}
+	c.MITM.Domains = []string{"*.Example.com", "https://example.org/path", "example.com"}
+	c.Normalize()
+	// (The bare test policies have their own complaints.)
+	if err := c.Validate(); err != nil && (strings.Contains(err.Error(), "experiments") || strings.Contains(err.Error(), "mitm")) {
+		t.Fatal(err)
+	}
+	sc := c.Experiments[FlagMITM]
+	if len(sc.Policies) != 2 || sc.Policies[0] != 1 || len(sc.Networks) != 1 || sc.Networks[0] != "br52" {
+		t.Fatalf("scope %+v", sc)
+	}
+	if _, ok := c.Experiments["empty"]; ok {
+		t.Fatal("empty scope kept")
+	}
+	if got := strings.Join(c.MITM.Domains, " "); got != "example.com example.org" {
+		t.Fatalf("domains %q", got)
+	}
+	if !c.MITM.Covers("a.b.example.com") || !c.MITM.Covers("example.org") || c.MITM.Covers("notexample.com") {
+		t.Fatal("Covers")
+	}
+
+	// Scopes.
+	if !sc.ForPolicy(1) || sc.ForPolicy(3) || !sc.ForNetwork("br52") || sc.ForNetwork("br0") || !sc.Any() {
+		t.Fatal("scope checks")
+	}
+	if r := (FlagScope{Router: true}); !r.ForPolicy(9) || !r.ForNetwork("br9") {
+		t.Fatal("router scope covers everything")
+	}
+
+	// A stable build runs the experiments that were released and ignores
+	// the flags of those that were not; an experimental build ignores
+	// flags it does not know.
+	if !c.Experiment(FlagMITM, false).Any() || !FlagAvailable(FlagMITM, false) {
+		t.Fatal("a stable build does not run a released experiment")
+	}
+	was := Flags[0].Stable
+	Flags[0].Stable = ""
+	if c.Experiment(FlagMITM, false).Any() || FlagAvailable(FlagMITM, false) || !FlagAvailable(FlagMITM, true) {
+		t.Fatal("a stable build ran an experiment that is not released")
+	}
+	Flags[0].Stable = was
+	if FlagAvailable("unknown", false) || FlagAvailable("unknown", true) {
+		t.Fatal("an unknown flag is available")
+	}
+	if !c.Experiment(FlagMITM, true).Any() || c.Experiment("unknown", true).Any() {
+		t.Fatal("experimental build")
+	}
+
+	// The flags survive a save and load (and so a rollback to a stable
+	// build and back).
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Config
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !back.Experiments["unknown"].Router || len(back.MITM.Domains) != 2 {
+		t.Fatalf("round trip: %s", b)
+	}
+	// A configuration without experiments has no trace of them.
+	d, _ := json.Marshal(Default())
+	if strings.Contains(string(d), "experiments") || strings.Contains(string(d), "mitm") {
+		t.Fatalf("default config mentions experiments: %s", d)
+	}
+
+	// Validation.
+	bad := Default()
+	bad.Experiments = map[string]FlagScope{FlagMITM: {Policies: []int{5}, Networks: []string{"br 0;rm"}}}
+	bad.MITM = MITM{Domains: []string{"not a domain"}, MaxConns: 99999}
+	err = bad.Validate()
+	for _, want := range []string{"no policy with id 5", "not a network interface name", "not a domain name", "max_conns"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("validation misses %q: %v", want, err)
+		}
+	}
+}
+
+func TestMITMWildcardAndExclusions(t *testing.T) {
+	c := Default()
+	c.MITM.Domains = []string{" * ", "!*.Bank.example", "! https://login.example.org/x", "shop.example", "*"}
+	c.Normalize()
+	if got := strings.Join(c.MITM.Domains, " "); got != "* !bank.example !login.example.org shop.example" {
+		t.Fatalf("normalized %q", got)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"anything.test": true, "shop.example": true, "example.org": true,
+		"bank.example": false, "www.bank.example": false, "login.example.org": false, "a.login.example.org": false,
+		"notbank.example": true,
+	} {
+		if got := c.MITM.Covers(name); got != want {
+			t.Errorf("Covers(%q) = %v, want %v", name, got, want)
+		}
+	}
+	// An exclusion wins wherever it stands, and also over a named domain.
+	if MITMCovers([]string{"!pay.shop.example", "shop.example"}, "pay.shop.example") || !MITMCovers([]string{"!pay.shop.example", "shop.example"}, "www.shop.example") {
+		t.Error("exclusion under a listed domain")
+	}
+	// Without "*" nothing unlisted is covered; exclusions alone intercept nothing.
+	if MITMCovers([]string{"shop.example"}, "other.test") || MITMCovers([]string{"!a.example"}, "b.example") {
+		t.Error("unlisted names covered")
+	}
+	if MITMIncludes([]string{"!a.example"}) || MITMIncludes(nil) || !MITMIncludes([]string{"!a.example", "*"}) {
+		t.Error("MITMIncludes")
+	}
+	// Other wildcard shapes are refused rather than guessed at.
+	for _, bad := range []string{"*.com.*", "ex*ample.com", "!", "!*", "com"} {
+		b := Default()
+		b.MITM.Domains = []string{bad}
+		b.Normalize()
+		if err := b.Validate(); err == nil || !strings.Contains(err.Error(), "mitm.domains") {
+			t.Errorf("%q accepted (%v): %v", bad, b.MITM.Domains, err)
+		}
+	}
+}
+
+func TestContentRules(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"example.com"}, Content: []ContentRule{
+		{Sites: []string{" Example.COM ", "!cdn.example.com"}, Direction: "Download", Where: "body", Pattern: "Secret", Action: "replace", Replace: "x"},
+		{Direction: "upload", Where: "url", Pattern: `id=(\d+)`, Regex: true}, // action defaults to record
+		{Direction: "upload", Where: "body", Pattern: "x", Action: "route"},
+	}}}
+	c.Normalize()
+	r := c.Policies[0].Content
+	if r[0].Direction != "download" || r[0].Sites[0] != "example.com" || r[1].Action != ContentRecord {
+		t.Fatalf("normalized: %+v", r)
+	}
+	if !r[0].Covers("www.example.com") || r[0].Covers("cdn.example.com") || r[0].Covers("other.org") || !r[1].Covers("anything.test") {
+		t.Error("site filter")
+	}
+	only := ContentRule{Sites: []string{"!bank.example"}}
+	if !only.Covers("a.test") || only.Covers("www.bank.example") {
+		t.Error("a filter of exclusions covers every other site")
+	}
+	if errs := contentErrors(c); len(errs) != 0 {
+		t.Fatalf("valid rules refused: %v", errs)
+	}
+	bad := map[string]ContentRule{
+		"direction":             {Direction: "both", Where: "body", Pattern: "x", Action: "record"},
+		"where":                 {Direction: "upload", Where: "cookie", Pattern: "x", Action: "record"},
+		"address of a download": {Direction: "download", Where: "url", Pattern: "x", Action: "record"},
+		"action":                {Direction: "upload", Where: "body", Pattern: "x", Action: "delete"},
+		"empty pattern":         {Direction: "upload", Where: "body", Pattern: "", Action: "record"},
+		"bad regex":             {Direction: "upload", Where: "body", Pattern: "(", Regex: true, Action: "record"},
+		"matches nothing":       {Direction: "upload", Where: "body", Pattern: "a*", Regex: true, Action: "record"},
+		"site":                  {Sites: []string{"not a name"}, Direction: "upload", Where: "body", Pattern: "x", Action: "record"},
+	}
+	for name, rule := range bad {
+		c2 := Default()
+		c2.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Content: []ContentRule{rule}}}
+		if errs := contentErrors(c2); len(errs) != 1 {
+			t.Errorf("%s: %v", name, errs)
+		}
+	}
+	// route needs somewhere to route to.
+	c3 := Default()
+	c3.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Content: []ContentRule{{Direction: "upload", Where: "body", Pattern: "x", Action: "route"}}}}
+	if errs := contentErrors(c3); len(errs) != 1 {
+		t.Errorf("route without a tunnel: %v", errs)
+	}
+}
+
+func contentErrors(c *Config) []string {
+	var errs []string
+	c.validateContent(func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) })
+	return errs
+}
+
+func TestStrictNetworks(t *testing.T) {
+	mk := func() *Config {
+		c := Default()
+		c.Experiments = map[string]FlagScope{FlagMITM: {Networks: []string{"br52", "br53"}}}
+		c.MITM.Domains = []string{"*"}
+		return c
+	}
+	c := mk()
+	c.MITM.StrictNetworks = []string{" br53", "br52", "br53"}
+	c.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.MITM.StrictNetworks, ","); got != "br52,br53" || !c.MITM.Strict("br52") || c.MITM.Strict("br0") {
+		t.Fatalf("strict networks %q", got)
+	}
+	// Only a network the experiment is on for can require the certificate.
+	c = mk()
+	c.MITM.StrictNetworks = []string{"br54"}
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "strict_networks") {
+		t.Fatalf("a network outside the experiment: %v", err)
+	}
+	// Without the join page no device could ever pass.
+	c = mk()
+	c.MITM.StrictNetworks = []string{"br52"}
+	c.MITM.PortalOff = true
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "join page") {
+		t.Fatalf("strict without the join page: %v", err)
+	}
+}
+
+// A content rule's sites may carry a path.
+func TestContentRulePaths(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Content: []ContentRule{{Direction: "upload", Where: "url", Pattern: "x",
+		Sites: []string{" https://WWW.Example.com/HelloWorld/?q=1#top ", "example.org/", "/api", "!shop.example/Private", "*.cdn.example/img*", "plain.example"}}}}}
+	c.Normalize()
+	if err := c.Validate(); err != nil && strings.Contains(err.Error(), "site ") {
+		t.Fatal(err)
+	}
+	got := c.Policies[0].Content[0].Sites
+	want := []string{"www.example.com/HelloWorld", "example.org", "*/api", "!shop.example/Private", "cdn.example/img*", "plain.example"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("normalized %q, want %q", got, want)
+	}
+	r := ContentRule{Sites: []string{"www.example.com/helloworld", "!www.example.com/helloworld/secret", "*/api", "cdn.example/img*"}}
+	for _, tc := range []struct {
+		host, path string
+		want       bool
+	}{
+		{"www.example.com", "/helloworld", true},
+		{"www.example.com", "/helloworld/page", true},
+		{"sub.www.example.com", "/helloworld", true}, // a name covers its subdomains, as everywhere
+		{"www.example.com", "/helloworldwide", false},
+		{"www.example.com", "/HelloWorld", false}, // paths are case-sensitive
+		{"www.example.com", "/", false},
+		{"www.example.com", "/helloworld/secret", false},
+		{"www.example.com", "/helloworld/secret/x", false},
+		{"www.example.com", "/api/v1", true}, // */api: every site
+		{"other.example", "/api", true},
+		{"other.example", "/apis", false},
+		{"cdn.example", "/img", true},
+		{"cdn.example", "/img-large/a.png", true}, // trailing *: every path starting so
+		{"cdn.example", "/css", false},
+	} {
+		if got := r.CoversPath(tc.host, tc.path); got != tc.want {
+			t.Errorf("%s%s: %v, want %v", tc.host, tc.path, got, tc.want)
+		}
+	}
+	// Before decryption only the name is known: the rule may apply.
+	if !r.Covers("www.example.com") || !r.Covers("anything.example") {
+		t.Error("a rule with paths must be considered for its sites")
+	}
+	// Only an exclusion with a path: the rest of that site, and every other site.
+	only := ContentRule{Sites: []string{"!bank.example/login"}}
+	if !only.Covers("bank.example") || only.CoversPath("bank.example", "/login/step2") || !only.CoversPath("bank.example", "/news") || !only.CoversPath("x.example", "/login") {
+		t.Error("an exclusion with a path")
+	}
+	// No path: as before.
+	plain := ContentRule{Sites: []string{"example.com", "!bank.example.com"}}
+	if !plain.CoversPath("a.example.com", "/x") || plain.CoversPath("bank.example.com", "/x") || plain.Covers("bank.example.com") || plain.Covers("other.org") {
+		t.Error("sites without paths changed")
+	}
+	// What is refused.
+	for _, bad := range []string{"exa mple.com/x", "!*", "example.com/a b"} {
+		c := Default()
+		c.Policies = []Policy{{ID: 1, Name: "Work", Enabled: true, Content: []ContentRule{{Direction: "upload", Where: "url", Pattern: "x", Sites: []string{bad}}}}}
+		c.Normalize()
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "site ") {
+			t.Errorf("%q accepted as %q", bad, c.Policies[0].Content[0].Sites)
+		}
+	}
+}

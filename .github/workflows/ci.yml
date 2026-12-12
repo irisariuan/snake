@@ -42,6 +42,11 @@ jobs:
           retention-days: 7
       - name: Build
         run: make arm64 armv7
+      - name: Build the helper's Docker images and start one
+        run: |
+          make helper-images VERSION=ci
+          docker load -i dist/snake-helper-amd64.tar.gz
+          docker run --rm snake-helper:ci bench
       - uses: actions/upload-artifact@v4
         with:
           name: snake-${{ github.sha }}
