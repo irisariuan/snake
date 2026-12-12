@@ -6,11 +6,13 @@ import (
 	"strings"
 )
 
-// Experiments are features that exist only in experimental builds
-// (versions like v1.3.25-exp.1, published as GitHub pre-releases from the
-// experiment branch and installed by hand). Each is switched by a flag in
-// Config.Experiments. A stable build keeps the flags in the configuration
-// but ignores them, so rolling back from an experimental build is safe.
+// Experiments are features switched by a flag in Config.Experiments, each
+// off until it is turned on. A new one exists only in experimental builds
+// (versions like v2.1.0-exp.1, published as GitHub pre-releases from the
+// experiment branch and installed by hand): a release keeps its flag in
+// the configuration but ignores it, so rolling back from an experimental
+// build is safe. Once an experiment has been released (Flag.Stable), a
+// release runs it too, still only where its flag turns it on.
 
 // Flag describes one experiment.
 type Flag struct {
@@ -18,6 +20,9 @@ type Flag struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	Risk        string `json:"risk"` // what can go wrong, shown before it is turned on
+	// Stable is the release the experiment became part of ("2.0.0");
+	// empty while only experimental builds run it.
+	Stable string `json:"stable,omitempty"`
 }
 
 // Flag names.
@@ -26,8 +31,9 @@ const FlagMITM = "mitm"
 // Flags is the registry of experiments this build knows.
 var Flags = []Flag{
 	{
-		Name:  FlagMITM,
-		Title: "TLS interception with Encrypted Client Hello upstream",
+		Name:   FlagMITM,
+		Stable: "2.0.0",
+		Title:  "TLS interception with Encrypted Client Hello upstream",
 		Description: "For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority " +
 			"and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. " +
 			"Sites that are not listed pass through untouched.",
@@ -95,17 +101,21 @@ func ExperimentalVersion(v string) bool {
 	return strings.Contains(v, "-exp.")
 }
 
-// Experiment returns a flag's scope if this build runs experiments
-// (experimental: ExperimentalVersion of the running version) and knows the
-// flag; otherwise the zero scope (off everywhere).
+// Experiment returns a flag's scope if this build runs the experiment
+// (FlagAvailable; experimental: ExperimentalVersion of the running
+// version); otherwise the zero scope (off everywhere).
 func (c *Config) Experiment(name string, experimental bool) FlagScope {
-	if !experimental || c == nil {
-		return FlagScope{}
-	}
-	if _, ok := FlagByName(name); !ok {
+	if c == nil || !FlagAvailable(name, experimental) {
 		return FlagScope{}
 	}
 	return c.Experiments[name]
+}
+
+// FlagAvailable reports whether a build runs an experiment: it knows the
+// flag, and it is an experimental build or the experiment was released.
+func FlagAvailable(name string, experimental bool) bool {
+	f, ok := FlagByName(name)
+	return ok && (experimental || f.Stable != "")
 }
 
 // MITM are the settings of the mitm experiment.

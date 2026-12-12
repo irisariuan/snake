@@ -22,18 +22,26 @@ import (
 // the experiment branch, or a development build).
 func Experimental() bool { return config.ExperimentalVersion(Version) }
 
+// Available reports whether this build runs an experiment: every one in
+// an experimental build, the released ones in a release.
+func Available(flag string) bool { return config.FlagAvailable(flag, Experimental()) }
+
 // ExperimentsInfo is what the UI needs to show the Experiments section.
 type ExperimentsInfo struct {
-	// Available: this build runs experiments. A stable build lists the
-	// flags it knows but ignores how they are set.
-	Available bool              `json:"available"`
-	Version   string            `json:"version"`
-	Flags     []config.Flag     `json:"flags"`
-	Networks  []fwnet.Network   `json:"networks"`
-	MITM      *mitm.Stats       `json:"mitm,omitempty"`
-	Portal    *PortalInfo       `json:"portal,omitempty"`
-	Helper    *HelperInfo       `json:"helper,omitempty"`
-	Content   *inspect.Counters `json:"content,omitempty"`
+	// Available: this build runs the mitm experiment (an experimental
+	// build, or a release since the experiment was released).
+	Available bool `json:"available"`
+	// Experimental: an experimental build, which also runs experiments
+	// that are not released yet. A release lists those but ignores how
+	// they are set.
+	Experimental bool              `json:"experimental"`
+	Version      string            `json:"version"`
+	Flags        []config.Flag     `json:"flags"`
+	Networks     []fwnet.Network   `json:"networks"`
+	MITM         *mitm.Stats       `json:"mitm,omitempty"`
+	Portal       *PortalInfo       `json:"portal,omitempty"`
+	Helper       *HelperInfo       `json:"helper,omitempty"`
+	Content      *inspect.Counters `json:"content,omitempty"`
 }
 
 // Networks lists the router's client networks.
@@ -44,7 +52,7 @@ func (e *Engine) Networks() []fwnet.Network {
 
 // Experiments returns the experiments' state.
 func (e *Engine) Experiments() ExperimentsInfo {
-	in := ExperimentsInfo{Available: Experimental(), Version: Version, Flags: config.Flags, Networks: e.Networks()}
+	in := ExperimentsInfo{Available: Available(config.FlagMITM), Experimental: Experimental(), Version: Version, Flags: config.Flags, Networks: e.Networks()}
 	if in.Available {
 		e.mitm.LoadExisting()
 		st := e.mitm.Stats()

@@ -2031,7 +2031,8 @@ function viewExperiments() {
       ', which has none. To try them, pick an experimental build under Updates → "Install another version". Experimental builds are never installed automatically on a release.'));
     return card;
   }
-  card.appendChild(el('p', { class: 'small muted' }, 'Unfinished features of this experimental build (' + x.version + '). Each is off until you turn it on here: for the whole router, for the clients of chosen policies, or for chosen networks. Changes apply with "Save & apply".'));
+  card.appendChild(el('p', { class: 'small muted' }, (x.experimental ? 'Features of this experimental build (' + x.version + '), some of them unfinished. ' : 'Features that change how traffic is handled more deeply than the rest of snake. ') +
+    'Each is off until you turn it on here: for the whole router, for the clients of chosen policies, or for chosen networks. Changes apply with "Save & apply".'));
   (x.flags || []).forEach(function (f) { card.appendChild(viewFlag(f, x)); });
   card.appendChild(el('div', { class: 'small', id: 'exp-to-mitm' }, 'The sites, networks, certificate and live viewer of TLS interception are on the ',
     el('button', { type: 'button', class: 'more', onclick: function () { setNav('mitm', 'overview'); render(); window.scrollTo(0, 0); } }, 'Interception tab'), '.'));

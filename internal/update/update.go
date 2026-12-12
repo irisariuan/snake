@@ -53,8 +53,10 @@ type Info struct {
 	// Channel is "experimental" when the running version is a build from
 	// the experiment branch (vX.Y.Z-exp.N), otherwise "stable". On the
 	// experimental channel Latest is the newest experimental build, and
-	// Stable is the latest stable release (never installed by itself: the
-	// user leaves the channel by picking a stable release).
+	// Stable is the latest stable release. It is installed by itself only
+	// when it is newer than every experimental build (the release they
+	// were heading for); before that the user leaves the channel by
+	// picking a stable release.
 	Channel string `json:"channel"`
 	Stable  string `json:"stable,omitempty"`
 }
@@ -177,13 +179,20 @@ func (u *Updater) Info() Info {
 // Check asks GitHub for the latest release of the running version's
 // channel. A stable version is only ever offered stable releases
 // (GitHub's "latest" is never a pre-release). An experimental build is
-// offered newer experimental builds only.
+// offered newer experimental builds, and a stable release only once that
+// is newer than every experimental build.
 func (u *Updater) Check(ctx context.Context) (Info, error) {
 	rel, err := u.latest(ctx)
 	stable := ""
 	if err == nil && Channel(u.Current) == ChannelExperimental {
 		stable = rel.TagName
-		rel, err = u.latestExperimental(ctx)
+		exp, eerr := u.latestExperimental(ctx)
+		// The release the experimental builds were heading for is out
+		// (v2.0.0 after v2.0.0-exp.N): it is newer than all of them, and
+		// the router moves on to it, back to the stable channel.
+		if graduated := Newer(rel.TagName, u.Current) && (eerr != nil || exp == nil || Newer(rel.TagName, exp.TagName)); !graduated {
+			rel, err = exp, eerr
+		}
 	}
 	u.imu.Lock()
 	u.info.CheckedAt = time.Now()

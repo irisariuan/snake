@@ -388,3 +388,59 @@ func TestReleaseListIsReadPastTheFirstPage(t *testing.T) {
 		t.Fatalf("%d releases, first %+v, %v", len(rels), rels[0], err)
 	}
 }
+
+// When the release the experimental builds were heading for is out, a
+// router on an experimental build moves on to it and is on the stable
+// channel from then on.
+func TestExperimentalChannelMovesToItsRelease(t *testing.T) {
+	latest := "v1.3.22"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rel := func(tag string) map[string]any {
+			return map[string]any{"tag_name": tag, "prerelease": Experimental(tag)}
+		}
+		switch r.URL.Path {
+		case "/repos/o/r/releases/latest":
+			_ = json.NewEncoder(w).Encode(rel(latest))
+		case "/repos/o/r/releases":
+			if r.URL.Query().Get("page") > "1" {
+				_ = json.NewEncoder(w).Encode([]any{})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{rel("v2.0.0-exp.9"), rel("v2.0.0-exp.16"), rel("v2.0.0-exp.15"), rel(latest), rel("v1.3.21")})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	check := func(cur string) Info {
+		t.Helper()
+		u := &Updater{Current: cur, Repo: func() string { return "o/r" }, APIBase: srv.URL}
+		in, err := u.Check(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	// Before the release: experimental builds only, the older stable release is not installed.
+	if in := check("v2.0.0-exp.15"); in.Latest != "v2.0.0-exp.16" || !in.Available || in.Stable != "v1.3.22" {
+		t.Fatalf("before the release: %+v", in)
+	}
+	if in := check("v2.0.0-exp.16"); in.Latest != "v2.0.0-exp.16" || in.Available {
+		t.Fatalf("on the newest build before the release: %+v", in)
+	}
+	// The release is out.
+	latest = "v2.0.0"
+	for _, cur := range []string{"v2.0.0-exp.15", "v2.0.0-exp.16"} {
+		if in := check(cur); in.Latest != "v2.0.0" || !in.Available || in.Channel != ChannelExperimental {
+			t.Fatalf("%s after the release: %+v", cur, in)
+		}
+	}
+	if in := check("v2.0.0"); in.Latest != "v2.0.0" || in.Available || in.Channel != ChannelStable {
+		t.Fatalf("on the release: %+v", in)
+	}
+	// A later patch release does not pull back a router on a newer experimental line.
+	latest = "v2.0.1"
+	if in := check("v2.1.0-exp.1"); in.Latest == "v2.0.1" {
+		t.Fatalf("an experimental build of the next version went back to %s", in.Latest)
+	}
+}

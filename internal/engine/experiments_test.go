@@ -23,14 +23,21 @@ func TestMITMOnlyInExperimentalBuilds(t *testing.T) {
 	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{3}}}
 	cfg.MITM.Domains = []string{"example.com"}
 
+	// A release does not run an experiment that has not been released.
+	was := config.Flags[0].Stable
+	config.Flags[0].Stable = ""
+	defer func() { config.Flags[0].Stable = was }()
 	Version = "v1.3.25"
 	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
 	e.configureMITM(cfg, nil)
 	if st := e.MITM().Stats(); st.Enabled || st.CA != nil {
 		t.Fatalf("a release ran the experiment: %+v", st)
 	}
-	if in := e.Experiments(); in.Available || in.MITM != nil || len(in.Flags) == 0 {
+	if in := e.Experiments(); in.Available || in.Experimental || in.MITM != nil || len(in.Flags) == 0 {
 		t.Fatalf("release: %+v", in)
+	}
+	if _, ok := e.HelperKey(); ok {
+		t.Fatal("a release pairs with a helper for an experiment it does not run")
 	}
 
 	Version = "v1.3.25-exp.1"
@@ -104,10 +111,13 @@ func TestMITMNetworkRedirect(t *testing.T) {
 			t.Errorf("%s: redirected %v", name, got)
 		}
 	}
+	was := config.Flags[0].Stable
+	config.Flags[0].Stable = ""
 	Version = "v1.3.25"
 	if got := mitmIfaces(cfg, live); len(got) != 0 {
-		t.Errorf("a release redirected %v", got)
+		t.Errorf("a release redirected %v for an experiment that is not released", got)
 	}
+	config.Flags[0].Stable = was
 }
 
 // The join page is shown on the networks the experiment redirects, unless
@@ -244,5 +254,35 @@ func TestStrictSync(t *testing.T) {
 	}
 	if got := strings.Join(rec.Commands[n:], "\n"); !strings.Contains(got, "ipset flush SNK_PK4") {
 		t.Errorf("set kept: %q", got)
+	}
+}
+
+// Interception was released with 2.0.0: a release runs it where its flag
+// turns it on, and nowhere without the flag.
+func TestMITMInReleases(t *testing.T) {
+	old := Version
+	defer func() { Version = old }()
+	Version = "v2.0.0"
+	if Experimental() || !Available(config.FlagMITM) {
+		t.Fatal("v2.0.0 is a release that has interception")
+	}
+	cfg := config.Default()
+	cfg.MITM.Domains = []string{"example.com"}
+	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
+	// Off by default: no flag, nothing runs and no authority is made.
+	e.configureMITM(cfg, nil)
+	if st := e.MITM().Stats(); st.Enabled || st.CA != nil {
+		t.Fatalf("on without its flag: %+v", st)
+	}
+	if _, on := mitmScope(cfg); on {
+		t.Fatal("in use without its flag")
+	}
+	if in := e.Experiments(); !in.Available || in.Experimental || in.MITM == nil {
+		t.Fatalf("what the UI is told: %+v", in)
+	}
+	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Router: true}}
+	e.configureMITM(cfg, nil)
+	if st := e.MITM().Stats(); !st.Enabled || st.CA == nil {
+		t.Fatalf("off with its flag: %+v", st)
 	}
 }

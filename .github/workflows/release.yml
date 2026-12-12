@@ -1,7 +1,8 @@
 name: Release
 
 # Every push to main is released as the next patch version (v1.2.3 ->
-# v1.2.4) unless the head commit's message contains [skip release] or
+# v1.2.4), or as the version in the file .release-version while that is
+# ahead of the last release, unless the head commit's message contains [skip release] or
 # the commit is already tagged. For another version, push a tag like
 # v1.3.0 to build and publish it:
 #   git tag v1.3.0 && git push origin v1.3.0
@@ -74,6 +75,17 @@ jobs:
             last=${last:-v0.0.0}
             IFS=. read -r major minor patch <<< "${last#v}"
             tag="v$major.$minor.$((patch + 1))"
+            # A bigger step than the next patch version: the file
+            # .release-version on main names the version to release
+            # (e.g. 2.0.0). It counts only while it is ahead of the last
+            # release; after that, patch versions follow as usual.
+            if [ "$GITHUB_REF_NAME" != experiment ] && [ -f .release-version ]; then
+              want=$(tr -d ' \t\r\n' < .release-version)
+              echo "$want" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "bad .release-version: $want"; exit 1; }
+              if [ "$(printf '%s\n' "$tag" "v$want" | sort -V | tail -1)" = "v$want" ]; then
+                tag="v$want"
+              fi
+            fi
             if [ "$GITHUB_REF_NAME" = experiment ]; then
               # An experimental build: vX.Y.Z-exp.N, N counting up per
               # X.Y.Z. X.Y.Z is the version the experiment is heading
