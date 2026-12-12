@@ -169,6 +169,51 @@ type Policy struct {
 	ExcludeDevices []string `json:"exclude_devices"`
 	Lists          []string `json:"lists"` // names of rule lists merged into this policy
 	Leak           Leak     `json:"leak"`
+	// ClientTag lets the snake app on a device choose this policy for
+	// connections it picks itself (by application, for instance): the app
+	// sets this DSCP value on the first packet of such a connection, or
+	// tells the router about the connection over the API. 0: not offered.
+	// One of ClientTags, used by one policy only. With Devices set, only
+	// those devices may use it.
+	ClientTag int `json:"client_tag,omitempty"`
+}
+
+// ClientTags are the DSCP values a policy can carry as its ClientTag.
+// They are in the ranges Apple systems send over Wi-Fi as best effort
+// (0-7 and 24-31, xnu bsd/netinet/in_tclass.c default_dscp_to_wifi_ac_map),
+// so a tagged packet is not queued differently, and they are odd, which
+// keeps clear of the class selector and assured forwarding values and of
+// 1 (lower effort, RFC 8622).
+var ClientTags = []int{3, 5, 7, 25, 27, 29, 31}
+
+// TagOnly reports whether the expanded policy matches nothing by itself:
+// only connections a client app chose for it belong to it.
+func (p Policy) TagOnly() bool {
+	return p.ClientTag != 0 && !p.HasDomains() && !p.HasDrops() && len(p.ASNs)+len(p.CIDRs)+len(p.Devices) == 0
+}
+
+// ValidClientTag reports whether v can be a policy's ClientTag.
+func ValidClientTag(v int) bool {
+	for _, t := range ClientTags {
+		if t == v {
+			return true
+		}
+	}
+	return false
+}
+
+// FreeClientTag returns a tag no policy uses, 0 when all are taken.
+func (c *Config) FreeClientTag() int {
+	used := map[int]bool{}
+	for _, p := range c.Policies {
+		used[p.ClientTag] = true
+	}
+	for _, t := range ClientTags {
+		if !used[t] {
+			return t
+		}
+	}
+	return 0
 }
 
 // RuleList is a reusable, importable/exportable set of rules (a .rules file).
@@ -1096,8 +1141,18 @@ func (c *Config) Validate() error {
 	snakeIDs := c.validateSnakeTunnels(add)
 	names := map[string]bool{}
 	ids := map[int]bool{}
+	tags := map[int]string{}
 	for _, p := range c.Policies {
 		pre := "policy " + p.Name + ": "
+		if p.ClientTag != 0 {
+			switch {
+			case !ValidClientTag(p.ClientTag):
+				add(pre+"client_tag %d invalid (one of %v)", p.ClientTag, ClientTags)
+			case tags[p.ClientTag] != "":
+				add(pre+"client_tag %d is already used by policy %s", p.ClientTag, tags[p.ClientTag])
+			}
+			tags[p.ClientTag] = p.Name
+		}
 		if !nameRe.MatchString(p.Name) {
 			add("policy name %q invalid (1-40 chars: letters, digits, space, _.-+)", p.Name)
 		}
@@ -1183,8 +1238,8 @@ func (c *Config) Validate() error {
 				add(pre+"%s is both included and excluded", d)
 			}
 		}
-		if ep := c.Expand(p); !ep.HasDomains() && !ep.HasDrops() && len(ep.ASNs)+len(ep.CIDRs)+len(p.Devices) == 0 {
-			add("%sneeds at least one domain, ASN, CIDR, device or drop: rule", pre)
+		if ep := c.Expand(p); !ep.HasDomains() && !ep.HasDrops() && len(ep.ASNs)+len(ep.CIDRs)+len(p.Devices) == 0 && p.ClientTag == 0 {
+			add("%sneeds at least one domain, ASN, CIDR, device or drop: rule, or a client tag", pre)
 		}
 		switch p.Leak.IPv6 {
 		case IPv6Tunnel, IPv6Block, IPv6Off:

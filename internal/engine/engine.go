@@ -137,6 +137,8 @@ type Engine struct {
 	conntrackPath string
 	sniErr        string // why the SNI proxy is not running
 	quicNote      string // why QUIC is not read (last logged)
+	clientFlows   bool   // the client connection sets exist (see client.go)
+	clientNote    string // why connections cannot be registered (last logged)
 	sniBeatFailed bool   // the SNI heartbeat sets could not be refreshed (logged once)
 	asnCache      *asn.Cache
 	active        map[int]string
@@ -634,6 +636,21 @@ func (e *Engine) Apply(reason string) error {
 			want[sp.Name] = true
 		}
 	}
+	// Sets of connections registered by client apps, for policies with a
+	// client tag. A kernel without the set type keeps the packet tag only.
+	flowsOK := false
+	for _, sp := range clientFlowSpecs(states, caps.IPv6) {
+		if err := ips.Ensure(sp); err != nil {
+			e.noteClientFlows(err.Error())
+			flowsOK = false
+			break
+		}
+		want[sp.Name] = true
+		flowsOK = true
+	}
+	e.mu.Lock()
+	e.clientFlows = flowsOK
+	e.mu.Unlock()
 	v4, v6 := netfilter.SplitFamilies(config.Active(cfg.Settings.DoHAddresses))
 	// Replace, not add: the DoH sets hold exactly the dedicated resolver
 	// addresses. (Older versions also added DNS answers for DoH hostnames,
@@ -733,7 +750,7 @@ func (e *Engine) Apply(reason string) error {
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
-		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
+		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
 	} else if len(sessIDs) > 0 {

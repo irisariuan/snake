@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
@@ -36,6 +37,8 @@ type Server struct {
 	// Restart restarts the daemon after U changed the binary. It must
 	// return before the daemon stops so the response reaches the client.
 	Restart func() error
+	// ClientKey signs the answers to client apps (see client.go).
+	ClientKey ed25519.PrivateKey
 }
 
 // LoadToken reads or creates the API token.
@@ -76,6 +79,7 @@ func (s *Server) Handler() http.Handler { return s.routes(false) }
 
 func (s *Server) routes(authed bool) http.Handler {
 	mux := http.NewServeMux()
+	s.clientRoutes(mux)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Status()) })
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Config()) })
 	mux.HandleFunc("PUT /api/config", s.putConfig)
@@ -259,7 +263,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			w.WriteHeader(204)
 			return
 		}
-		if r.URL.Path == "/" {
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/api/client/") {
 			next.ServeHTTP(w, r)
 			return
 		}

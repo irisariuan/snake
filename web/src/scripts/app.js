@@ -785,6 +785,7 @@ function viewPolicies(b) {
       var prot = [];
       if (p.kill_switch) prot.push('kill');
       if (p.stop_idle) prot.push('idle-stop');
+      if (p.client_tag) prot.push('app');
       if (p.leak.hijack_dns) prot.push('dns53');
       if (p.leak.dns_via_tunnel) prot.push('dns→vpn' + (p.leak.dns_protocol && p.leak.dns_protocol !== 'udp' ? ' (' + p.leak.dns_protocol + ')' : ''));
       var gs = state.cfg.settings;
@@ -813,6 +814,38 @@ function viewPolicies(b) {
 function chk(obj, key, label, help) {
   return el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: obj[key], onchange: function (e) { obj[key] = e.target.checked; } }),
     el('span', null, label, help ? el('div', { class: 'small muted' }, help) : null));
+}
+// Client tags: the values a policy can carry so the snake app on a device
+// can choose it per connection (config.ClientTags in the daemon).
+var CLIENT_TAGS = [3, 5, 7, 25, 27, 29, 31];
+function freeClientTag(p) {
+  var used = {};
+  state.cfg.policies.forEach(function (q) { if (q.id !== p.id && q.client_tag) used[q.client_tag] = true; });
+  for (var i = 0; i < CLIENT_TAGS.length; i++) if (!used[CLIENT_TAGS[i]]) return CLIENT_TAGS[i];
+  return 0;
+}
+function clientTagRow(p) {
+  var note = el('div', { class: 'small muted' });
+  function text() {
+    note.textContent = p.client_tag
+      ? 'The snake app on a device can send connections it picks (by app, for instance) through this policy. With devices listed below, only those devices can. The app never receives the tunnel\'s keys. Tag ' + p.client_tag + '.'
+      : 'Lets the snake app on a device send connections it picks (by app, for instance) through this policy. The app never receives the tunnel\'s keys.';
+  }
+  text();
+  var box = el('input', { type: 'checkbox', checked: !!p.client_tag, onchange: function (e) {
+    if (e.target.checked) {
+      p.client_tag = freeClientTag(p);
+      if (!p.client_tag) {
+        e.target.checked = false;
+        note.textContent = 'All ' + CLIENT_TAGS.length + ' tags are in use by other policies. Turn this off in one of them first.';
+        return;
+      }
+    } else {
+      delete p.client_tag;
+    }
+    text();
+  } });
+  return el('label', { class: 'chk', id: 'client-tag' }, box, el('span', null, 'Offer to the snake app on devices', note));
 }
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
@@ -867,6 +900,7 @@ function viewEditor(b) {
       el('div', { class: 'small muted' }, 'Need more than the router\'s ten VPN clients? Save WireGuard or OpenVPN configurations in the Tunnels tab; they run only while a policy uses them, unless "Always start saved tunnels" is on there.'),
       chk(p, 'kill_switch', 'Kill switch', 'When no tunnel is healthy, block this traffic instead of sending it via WAN.'),
       chk(p, 'stop_idle', 'Disconnect when idle', 'After ' + (state.cfg.settings.idle_stop_after || 300) + ' seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware\'s clients stay connected.'),
+      clientTagRow(p),
       el('label', { class: 'f' }, 'Expected exit country (ISO code, optional)'),
       el('input', { type: 'text', value: p.expected_country, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
       el('div', { class: 'small muted' }, 'A tunnel whose exit country differs is treated as failed for this policy.')),
