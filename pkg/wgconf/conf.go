@@ -236,8 +236,7 @@ func list(v string) []string {
 	return out
 }
 
-// parsePrefix accepts "10.0.0.2/32", or a bare address as a host route.
-// ParsePrefix reads an address range, or a single address as a host prefix.
+// ParsePrefix accepts "10.0.0.2/32", or a bare address as a host route.
 func ParsePrefix(s string) (netip.Prefix, error) {
 	if p, err := netip.ParsePrefix(s); err == nil {
 		return p, nil
