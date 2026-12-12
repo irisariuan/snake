@@ -26,7 +26,10 @@ import (
 //
 //	GET  /api/client/hello?nonce=<hex>   who the router is, what it offers
 //	POST /api/client/flows               register connections of the caller
+//	GET  /api/client/policies?nonce=<hex> the policies' rules, to copy
 //
+// policies lets the app copy the router's policies into its own: rules
+// and options only (engine.CopyPolicy), never devices or tunnel keys.
 // hello is signed with the router's client key, so an app that has seen
 // the router once can tell its home network from one that merely looks
 // like it (and keep its own tunnels up there).
@@ -63,6 +66,22 @@ type Hello struct {
 	SeenDSCP int    `json:"seen_dscp"`
 	Key      string `json:"key"` // router's public key, base64
 	Sig      string `json:"sig"` // base64
+}
+
+// policiesPrefix separates policies signatures from hello ones.
+const policiesPrefix = "snake-client-policies-v1\n"
+
+// Policies is the answer to /api/client/policies: Policies is JSON text
+// (a list of engine.CopyPolicy) and Sig signs policiesPrefix + nonce +
+// "\n" + Policies with the same key as hello.
+type Policies struct {
+	Policies string `json:"policies"`
+	Key      string `json:"key"`
+	Sig      string `json:"sig"`
+}
+
+func policiesMessage(nonce, policies string) []byte {
+	return []byte(policiesPrefix + nonce + "\n" + policies)
 }
 
 func helloMessage(nonce string, seen int, info string) []byte {
@@ -133,6 +152,23 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			SeenDSCP: seen,
 			Key:      base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
 			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, helloMessage(nonce, seen, string(info)))),
+		})
+	})
+	mux.HandleFunc("GET /api/client/policies", func(w http.ResponseWriter, r *http.Request) {
+		nonce := r.URL.Query().Get("nonce")
+		if b, err := hex.DecodeString(nonce); err != nil || len(b) < 16 || len(b) > 64 {
+			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
+			return
+		}
+		if s.ClientKey == nil {
+			writeErr(w, 503, errors.New("no client key"))
+			return
+		}
+		body, _ := json.Marshal(s.E.CopyPolicies())
+		writeJSON(w, Policies{
+			Policies: string(body),
+			Key:      base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
+			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, policiesMessage(nonce, string(body)))),
 		})
 	})
 	mux.HandleFunc("POST /api/client/flows", func(w http.ResponseWriter, r *http.Request) {

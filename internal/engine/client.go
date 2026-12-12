@@ -130,3 +130,68 @@ func (e *Engine) noteClientFlows(msg string) {
 		logx.Warnf("client apps can only use the packet tag, not registered connections: %s", msg)
 	}
 }
+
+// CopyPolicy is a policy as the snake app on a device may copy it into
+// its own policies: its rules and options, with rule lists merged in.
+// Never its devices, its tunnels' settings or keys: tunnels are named
+// only, so the app can pick its own tunnel of that name.
+type CopyPolicy struct {
+	Name       string   `json:"name"`
+	Enabled    bool     `json:"enabled"`
+	Tunnels    []string `json:"tunnels"` // the tunnels' names, in priority order
+	KillSwitch bool     `json:"kill_switch"`
+	Domains    []string `json:"domains"`
+	ASNs       []int    `json:"asns"`
+	CIDRs      []string `json:"cidrs"`
+	Leak       CopyLeak `json:"leak"`
+}
+
+// CopyLeak is the part of a policy's leak protection a device can do.
+type CopyLeak struct {
+	DNSServer string `json:"dns_server,omitempty"` // only when DNS goes through the tunnel
+	BlockDoT  bool   `json:"block_dot"`
+	BlockDoH  bool   `json:"block_doh"`
+	BlockQUIC bool   `json:"block_quic"`
+	IPv6      string `json:"ipv6"` // "block" or "tunnel"
+}
+
+// CopyPolicies lists the policies, in order, for the app to copy.
+// Policies only a client tag can reach (no rules of their own) are left
+// out: a copy would match nothing.
+func (e *Engine) CopyPolicies() []CopyPolicy {
+	cfg := e.runtime()
+	names := map[string]string{}
+	for _, t := range cfg.WireGuard {
+		names[t.ID] = t.Name
+	}
+	for _, t := range cfg.OpenVPN {
+		names[t.ID] = t.Name
+	}
+	for _, t := range cfg.Snakey {
+		names[t.ID] = t.Name
+	}
+	out := []CopyPolicy{}
+	for _, p := range cfg.Policies {
+		if p.TagOnly() {
+			continue
+		}
+		c := CopyPolicy{Name: p.Name, Enabled: p.Enabled, Tunnels: []string{}, KillSwitch: p.KillSwitch,
+			Domains: append([]string{}, p.Domains...), ASNs: append([]int{}, p.ASNs...), CIDRs: append([]string{}, p.CIDRs...),
+			Leak: CopyLeak{BlockDoT: p.Leak.BlockDoT, BlockDoH: p.Leak.BlockDoH, BlockQUIC: p.Leak.BlockQUIC, IPv6: "tunnel"}}
+		for _, id := range p.Tunnels {
+			if n := names[id]; n != "" {
+				c.Tunnels = append(c.Tunnels, n)
+			} else {
+				c.Tunnels = append(c.Tunnels, id)
+			}
+		}
+		if p.Leak.DNSViaTunnel && p.Leak.DNSProtocol != "dot" && p.Leak.DNSProtocol != "doh" {
+			c.Leak.DNSServer = p.Leak.DNSServer
+		}
+		if p.Leak.IPv6 == "block" {
+			c.Leak.IPv6 = "block"
+		}
+		out = append(out, c)
+	}
+	return out
+}

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -110,6 +112,34 @@ func TestClientEndpoints(t *testing.T) {
 		if strings.Contains(strings.ToLower(hello.Info), strings.ToLower(secret)) {
 			t.Errorf("hello mentions %q", secret)
 		}
+	}
+
+	// Policies to copy: rules and options, signed, nothing secret.
+	rr = do("GET", "/api/client/policies?nonce="+nonce, "")
+	if rr.Code != 200 {
+		t.Fatalf("policies: %d %s", rr.Code, rr.Body)
+	}
+	var pols Policies
+	if err := json.Unmarshal(rr.Body.Bytes(), &pols); err != nil {
+		t.Fatal(err)
+	}
+	sig, _ := base64.StdEncoding.DecodeString(pols.Sig)
+	if !ed25519.Verify(key.Public().(ed25519.PublicKey), policiesMessage(nonce, pols.Policies), sig) || pols.Key != hello.Key {
+		t.Error("policies do not verify")
+	}
+	if ed25519.Verify(key.Public().(ed25519.PublicKey), helloMessage(nonce, -1, pols.Policies), sig) {
+		t.Error("a policies signature passes as a hello one")
+	}
+	var copies []engine.CopyPolicy
+	if err := json.Unmarshal([]byte(pols.Policies), &copies); err != nil {
+		t.Fatal(err)
+	}
+	// "Tokyo apps" and "Off" are reachable by tag only: left out.
+	if len(copies) != 1 || copies[0].Name != "Plain" || copies[0].CIDRs[0] != "203.0.113.0/24" || copies[0].Tunnels[0] != "wgc2" {
+		t.Fatalf("copies: %+v", copies)
+	}
+	if rr := do("GET", "/api/client/policies?nonce=ab", ""); rr.Code != 400 {
+		t.Errorf("short nonce: %d", rr.Code)
 	}
 
 	flow := `{"flows":[{"policy":1,"proto":"tcp","port":51234,"dst":"203.0.113.9"}]}`
