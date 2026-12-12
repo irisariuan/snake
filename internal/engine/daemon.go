@@ -18,6 +18,7 @@ import (
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/sink"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
@@ -122,6 +123,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 	e.saveSets()
 	e.stopSNI()
+	e.sink.Stop()
 	e.rtc.Stop()
 	e.dns.Stop()
 	e.fwd.Stop()
@@ -281,7 +283,10 @@ type Status struct {
 	Events      []Event           `json:"events"`
 	DNS         *dnsinspect.Stats `json:"dns_inspector,omitempty"`
 	SNI         *sniproxy.Stats   `json:"sni_proxy,omitempty"`
-	Warnings    []string          `json:"warnings,omitempty"`
+	// DropSink: the connections held for policies whose drop mode is
+	// "pretend" (nil: none has it, or the sink is not running).
+	DropSink *sink.Stats `json:"drop_sink,omitempty"`
+	Warnings []string    `json:"warnings,omitempty"`
 }
 
 // Status builds the status document.
@@ -322,6 +327,10 @@ func (e *Engine) Status() Status {
 			sniStats.LastError = sniErr
 		}
 		st.SNI = &sniStats
+	}
+	if e.sink.Running() {
+		sinkStats := e.sink.Stats()
+		st.DropSink = &sinkStats
 	}
 	if st.Disabled {
 		if t := e.DisabledSince(); !t.IsZero() {

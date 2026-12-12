@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -305,5 +307,87 @@ func TestPermanentSessions(t *testing.T) {
 	}
 	if n := len(e2.Sessions(1)); n != 3 {
 		t.Fatalf("restored %d permanent sessions", n)
+	}
+}
+
+// Drop mode "pretend": a drop session is discarded unanswered in the filter
+// table and, while the drop sink runs, redirected to it in the nat table;
+// attempts counted in either table renew it.
+func TestDropSessionsPretend(t *testing.T) {
+	e, rec := sessionEngine(t)
+	// A free port for the sink (the one after the SNI proxy's).
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	set := func(c *config.Config) error {
+		c.Settings.SNIProxyPort = port - 1
+		c.Policies[0].DropMode = config.DropPretend
+		c.Policies[0].Domains = []string{"example.com", "drop[ttl=60]:ads.example.net"}
+		return nil
+	}
+	// Not the daemon (a one-shot apply): no sink, so no redirect.
+	if _, err := e.UpdateConfig(set); err != nil {
+		t.Fatal(err)
+	}
+	if w := rec.Joined(); strings.Contains(w, "REDIRECT --to-ports "+fmt.Sprint(port)) || e.sink.Running() {
+		t.Fatalf("redirect to a sink that does not run:\n%s", w)
+	}
+	// The daemon: the sink listens and the nat table sends the policy's
+	// blocked TCP to it.
+	e.daemon = true
+	defer e.dns.Stop()
+	defer e.sink.Stop()
+	rec.Commands = nil
+	if err := e.Apply("test"); err != nil {
+		t.Fatal(err)
+	}
+	if !e.sink.Running() {
+		t.Fatal("drop sink not running")
+	}
+	for _, want := range []string{"-A SNAKE_DNS -i br+ -p tcp -j SNAKE_K1", "-A SNAKE_K1 -j SNAKE_D1",
+		fmt.Sprintf("-A SNAKE_IN -i br+ -p tcp --dport %d -m conntrack --ctstate DNAT -j ACCEPT", port)} {
+		if !strings.Contains(rec.Joined(), want) {
+			t.Fatalf("missing %q in\n%s", want, rec.Joined())
+		}
+	}
+	r := e.domainSet(e.runtime().Policies[0]).MatchAny("x.ads.example.net")
+	rec.Commands = nil
+	if act, err := e.RouteAction(1, "192.168.50.23", []string{"203.0.113.9"}, r.Rule, "x.ads.example.net", r.Name); err != nil || act != "drop" {
+		t.Fatalf("%q %v", act, err)
+	}
+	w := rec.Joined()
+	for _, want := range []string{
+		"*filter\n:SNAKE_D1 - [0:0]\n-A SNAKE_D1 -s 192.168.50.23 -d 203.0.113.9 -j DROP\nCOMMIT",
+		fmt.Sprintf("*nat\n:SNAKE_D1 - [0:0]\n-A SNAKE_D1 -s 192.168.50.23 -d 203.0.113.9 -p tcp -j REDIRECT --to-ports %d\nCOMMIT", port)} {
+		if !strings.Contains(w, want) {
+			t.Errorf("missing %q in\n%s", want, w)
+		}
+	}
+	if strings.Contains(w, "REJECT") {
+		t.Errorf("a pretend policy's session refuses:\n%s", w)
+	}
+	// A redirected attempt (counted in the nat table) renews the session.
+	start := time.Now()
+	rec.Responses = map[string]string{
+		"iptables-save -c -t filter": "[0:0] -A SNAKE_D1 -s 192.168.50.23/32 -d 203.0.113.9/32 -j DROP\n",
+		"iptables-save -c -t nat":    fmt.Sprintf("[1:60] -A SNAKE_D1 -s 192.168.50.23/32 -d 203.0.113.9/32 -p tcp -j REDIRECT --to-ports %d\n", port)}
+	e.refreshSessions(strings.NewReader(""), start.Add(50*time.Second))
+	e.refreshSessions(strings.NewReader(""), start.Add(100*time.Second))
+	if len(e.Sessions(1)) != 1 {
+		t.Fatal("redirected attempt did not renew the drop session")
+	}
+	e.refreshSessions(strings.NewReader(""), start.Add(115*time.Second))
+	if len(e.Sessions(1)) != 0 {
+		t.Fatal("drop session kept after its TTL")
+	}
+	// Back to refusing: the sink stops.
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].DropMode = ""; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if e.sink.Running() {
+		t.Fatal("drop sink still running with no pretend policy")
 	}
 }

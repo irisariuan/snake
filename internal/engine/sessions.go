@@ -98,6 +98,11 @@ type sessionStore struct {
 type sessionChains struct {
 	Route, Drop [2]bool
 	Excluded    []string
+	// Pretend: the policy's drop mode holds blocked connections instead
+	// of refusing them. Sink is the drop sink's port in each family whose
+	// nat table has the policy's drop session chain too (0: none).
+	Pretend bool
+	Sink    [2]int
 }
 
 func (s *sessionStore) init() {
@@ -429,7 +434,7 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 	s.mu.Unlock()
 	var errs []string
 	for _, v6 := range []bool{false, true} {
-		var mg, fl strings.Builder
+		var mg, fl, nt strings.Builder
 		for _, id := range ids {
 			ch := active[id]
 			if ch.Route[b2i(v6)] {
@@ -446,8 +451,15 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 			if ch.Drop[b2i(v6)] {
 				dc := netfilter.DropSessionChain(id)
 				fl.WriteString(":" + dc + " - [0:0]\n")
-				for _, r := range netfilter.DropSessionRules(ch.Excluded, e.dropPairs(id, v6), v6) {
+				pairs := e.dropPairs(id, v6)
+				for _, r := range netfilter.DropSessionRules(ch.Excluded, pairs, v6, ch.Pretend) {
 					fl.WriteString("-A " + dc + " " + r + "\n")
+				}
+				if port := ch.Sink[b2i(v6)]; port > 0 {
+					nt.WriteString(":" + dc + " - [0:0]\n")
+					for _, r := range netfilter.SinkSessionRules(pairs, port) {
+						nt.WriteString("-A " + dc + " " + r + "\n")
+					}
 				}
 				e.resetDropHits(id, v6) // counters restart with the chain
 			}
@@ -458,6 +470,9 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 		}
 		if fl.Len() > 0 {
 			in += "*filter\n" + fl.String() + "COMMIT\n"
+		}
+		if nt.Len() > 0 {
+			in += "*nat\n" + nt.String() + "COMMIT\n"
 		}
 		if in == "" {
 			continue
@@ -595,23 +610,36 @@ func (e *Engine) dropAttempts() map[sessionKey]bool {
 	}
 	s := &e.sess
 	s.mu.Lock()
-	var fams []bool
+	// The tables to read: filter, and nat where a drop session chain
+	// redirects to the drop sink (those connections never reach filter).
+	type src struct {
+		v6    bool
+		table string
+	}
+	var srcs []src
 	for _, v6 := range []bool{false, true} {
+		drop, sink := false, false
 		for _, ch := range s.active {
 			if ch.Drop[b2i(v6)] {
-				fams = append(fams, v6)
-				break
+				drop = true
+				sink = sink || ch.Sink[b2i(v6)] > 0
 			}
+		}
+		if drop {
+			srcs = append(srcs, src{v6, "filter"})
+		}
+		if sink {
+			srcs = append(srcs, src{v6, "nat"})
 		}
 	}
 	s.mu.Unlock()
 	counts := map[sessionKey]uint64{}
-	for _, v6 := range fams {
+	for _, sr := range srcs {
 		bin := "iptables-save"
-		if v6 {
+		if sr.v6 {
 			bin = "ip6tables-save"
 		}
-		save, err := e.R.Run(bin, "-c", "-t", "filter")
+		save, err := e.R.Run(bin, "-c", "-t", sr.table)
 		if err != nil {
 			continue
 		}

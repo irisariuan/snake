@@ -152,6 +152,10 @@ type Policy struct {
 	// measured performance: SelectLatency, SelectSpeed or SelectBalanced.
 	Selection  string `json:"selection"`
 	KillSwitch bool   `json:"kill_switch"` // drop instead of WAN when no tunnel healthy
+	// DropMode is what a device sees of a connection the policy's drop
+	// rules block: DropReject ("" too; refused at once) or DropPretend
+	// (the connection opens and then stays silent).
+	DropMode string `json:"drop_mode,omitempty"`
 	// StopIdle disconnects the policy's saved WireGuard tunnels after
 	// Settings.IdleStopAfter without a connection of the policy (and of
 	// the other policies using the tunnel, which must all have it on). The
@@ -312,6 +316,14 @@ const DefaultLANInterfaces = "br+ wgs+ tun2+"
 // check is on the next one): the two after the web interface's.
 func (s Settings) PortalPort() int { return s.APIPort + 2 }
 
+// SinkPort is the port of the drop sink, which holds the blocked
+// connections of policies whose drop mode is "pretend": the one after the
+// SNI proxy's. It is not validated against the other ports (a setting
+// that was valid before must stay valid): if it is taken, the sink does
+// not start, Status says so and those connections are discarded
+// unanswered instead.
+func (s Settings) SinkPort() int { return s.SNIProxyPort + 1 }
+
 func (s Settings) ClientInterfaces() []string {
 	f := strings.FieldsFunc(s.LANInterfaces, func(r rune) bool { return r == ' ' || r == ',' || r == '\t' })
 	if len(f) == 0 {
@@ -425,6 +437,22 @@ const (
 	// SelectBalanced weighs latency, loss and throughput together.
 	SelectBalanced = "balanced"
 )
+
+// Drop modes (Policy.DropMode).
+const (
+	// DropReject refuses a blocked connection: TCP is reset, anything else
+	// gets an ICMP "port unreachable". The device knows at once.
+	DropReject = "reject"
+	// DropPretend lets a blocked TCP connection open and then holds it
+	// without ever answering (the daemon's drop sink accepts it); anything
+	// else is discarded without an ICMP error. The device sees a server
+	// that connects and stays silent.
+	DropPretend = "pretend"
+)
+
+// Pretends reports whether p's blocked connections are held open instead
+// of refused.
+func (p Policy) Pretends() bool { return p.DropMode == DropPretend }
 
 // AutoSelect reports whether p picks its tunnel by measured performance.
 func (p Policy) AutoSelect() bool {
@@ -902,6 +930,10 @@ func (c *Config) Normalize() {
 		if p.Selection == "" {
 			p.Selection = SelectPriority
 		}
+		p.DropMode = strings.ToLower(strings.TrimSpace(p.DropMode))
+		if p.DropMode == DropReject {
+			p.DropMode = "" // the default is not written
+		}
 		sort.Ints(p.ASNs)
 		p.ASNs = dedupInt(p.ASNs)
 		p.Leak.DNSServer = strings.TrimSpace(p.Leak.DNSServer)
@@ -1145,6 +1177,11 @@ func (c *Config) Validate() error {
 		case "", SelectPriority, SelectLatency, SelectSpeed, SelectBalanced:
 		default:
 			add(pre+"selection %q invalid (priority, latency, speed or balanced)", p.Selection)
+		}
+		switch p.DropMode {
+		case "", DropReject, DropPretend:
+		default:
+			add(pre+"drop_mode %q invalid (reject or pretend)", p.DropMode)
 		}
 		if p.ExpectedCountry != "" && !ccRe.MatchString(p.ExpectedCountry) {
 			add(pre+"expected_country %q must be a 2-letter code", p.ExpectedCountry)

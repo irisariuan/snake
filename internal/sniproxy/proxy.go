@@ -74,6 +74,10 @@ type Policy struct {
 	Set4, Set6 string
 	// DropSet4/6 learn destinations of connections that match drop: rules.
 	DropSet4, DropSet6 string
+	// DropHold: the policy's drop mode is "pretend". A connection its
+	// drop: rules block is handed to Config.Hold (kept open, never
+	// answered) instead of being reset.
+	DropHold bool
 	// Session4/6 are the policy's WebRTC session sets: a matched
 	// connection opens the client's session window, like a connection to a
 	// learned destination does.
@@ -129,6 +133,10 @@ type Config struct {
 	QUICQueue uint16
 	// MarkMask is the fwmark mask policy marks live in (Settings.MarkMask).
 	MarkMask uint32
+	// Hold takes over a connection that a policy with DropHold blocks: it
+	// keeps the connection open without answering and closes it later
+	// (the drop sink). nil: such connections are reset like the others.
+	Hold func(*net.TCPConn)
 	// KeepRunning runs the proxy with no policies too: whole networks are
 	// redirected to it for the mitm experiment.
 	KeepRunning bool
@@ -161,6 +169,7 @@ type Stats struct {
 	Conns      uint64         `json:"conns"`
 	Matched    uint64         `json:"matched"`
 	Dropped    uint64         `json:"dropped"`              // matched a drop: rule
+	Held       uint64         `json:"held,omitempty"`       // blocked connections kept open unanswered (drop mode "pretend")
 	NoSNI      uint64         `json:"no_sni"`               // not TLS or no server name: sent via WAN
 	ECH        uint64         `json:"ech"`                  // Encrypted Client Hello connections seen
 	ECHRefused uint64         `json:"ech_refused"`          // ECH connections reset (a policy has ech: drop)
@@ -228,6 +237,9 @@ type Proxy struct {
 	pol       atomic.Pointer[[]Policy]
 	// content: Config.Content.
 	content atomic.Pointer[[]Policy]
+	// hold: Config.Hold; held counts the connections handed to it.
+	hold atomic.Pointer[func(*net.TCPConn)]
+	held atomic.Uint64
 
 	learnMu sync.Mutex
 	learned map[string]time.Time
@@ -275,6 +287,8 @@ func (p *Proxy) Configure(c Config) error {
 	p.pol.Store(&pols)
 	content := append([]Policy(nil), c.Content...)
 	p.content.Store(&content)
+	hold := c.Hold
+	p.hold.Store(&hold)
 	queue := c.QUICQueue
 	if len(pols) == 0 && !c.KeepRunning {
 		queue = 0
@@ -353,7 +367,7 @@ func (p *Proxy) Stats() Stats {
 	s := Stats{
 		QUICQueue: quicQueue, QUIC: p.quicConns.Load(), QUICOther: p.quicUndecoded.Load(),
 		Listen: listen, Active: p.active.Load(), Conns: p.conns.Load(), Matched: p.matched.Load(),
-		Dropped: p.dropped.Load(), NoSNI: p.noSNI.Load(), ECH: p.ech.Load(), ECHRefused: p.echRef.Load(), ECHPassed: p.echPass.Load(), ECHRouted: p.echRout.Load(), Errors: p.errs.Load(), Refused: p.refused.Load(),
+		Dropped: p.dropped.Load(), Held: p.held.Load(), NoSNI: p.noSNI.Load(), ECH: p.ech.Load(), ECHRefused: p.echRef.Load(), ECHPassed: p.echPass.Load(), ECHRouted: p.echRout.Load(), Errors: p.errs.Load(), Refused: p.refused.Load(),
 	}
 	p.statMu.Lock()
 	if len(p.byPol) > 0 {
@@ -556,6 +570,9 @@ type decision struct {
 	// echAll: an ech: route policy took an ECH connection; its CDN address
 	// is not learned, so only this connection is routed.
 	echAll bool
+	// hold: a refused connection is kept open unanswered instead of reset
+	// (the policy's drop mode is "pretend").
+	hold bool
 	// dropKernel: a refused connection's destination is in the policy's
 	// drop set (or a drop session started), so the router rejects it.
 	dropKernel bool
@@ -577,7 +594,7 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 		case echReset:
 			p.echRef.Add(1)
 			logx.Debugf("%s: %s -> %s (%s) refused: Encrypted Client Hello (policy %s)", who, client, dst, hello.ServerName, d.pol.Name)
-			d.reset = true
+			d.reset, d.hold = true, d.pol.DropHold
 			return d
 		case echPassed:
 			p.echPass.Add(1)
@@ -629,7 +646,7 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 		// the destination into the drop set.
 		d.dropKernel = routeDrop || p.learnNow(dst.Addr(), d.pol.DropSet4, d.pol.DropSet6)
 		logx.Debugf("%s: %s -> %s (%s) blocked by %s rule %s", who, client, dst, hello.ServerName, d.pol.Name, d.res.Rule)
-		d.reset = true
+		d.reset, d.hold = true, d.pol.DropHold
 	case ok && v6 && d.pol.V6Off:
 		// Policy leaves IPv6 alone: sent via WAN unmarked.
 	case ok:
@@ -763,6 +780,14 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	v4Fallback := false
 	switch {
 	case d.reset:
+		if hold := p.hold.Load(); d.hold && hold != nil && *hold != nil {
+			// The policy pretends: the connection stays open, unanswered.
+			// On its own goroutine: it must not count against the proxy's
+			// connection limit for as long as the client waits.
+			p.held.Add(1)
+			go (*hold)(c)
+			return
+		}
 		reset(c)
 		return
 	case d.routed && dst.Addr().Is6() && d.pol.V6Off:
