@@ -715,3 +715,44 @@ test('The tab icon is the snake, carried inside the page', async ({ page }) => {
   }), href);
   expect(size).toEqual([512, 512]);
 });
+
+// Last: it installs the harness's fake release, which changes the version
+// the harness answers with (put back at the end).
+test('An update shows its progress and reloads the page when the new version runs', async ({ page, request }) => {
+  await request.post('/harness/reset');
+  try {
+    const problems = watch(page);
+    await open(page);
+    await go(page, 'Settings');
+    await section(page, 'updates');
+    const bar = page.locator('#upd-bar');
+    await expect(bar).toHaveCount(0);
+    await page.getByRole('button', { name: 'Install v1.1.0' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Install', exact: true }).click();
+    // The download: a status line with the bytes, and the bar moving.
+    await expect(bar).toBeVisible();
+    await expect(bar).toContainText(/Downloading snake v1\.1\.0: .* of 3\.0 MB \(\d+%\)/);
+    const track = bar.getByRole('progressbar');
+    const at = async () => Number(await track.getAttribute('aria-valuenow'));
+    const first = await at();
+    await expect.poll(at).toBeGreaterThan(first);
+    await expect(bar.locator('.upd-steps .on')).toHaveText('2 Download');
+    // No second install while one runs.
+    await expect(page.getByRole('button', { name: 'Install v1.1.0' })).toBeDisabled();
+    // The bar follows to another tab.
+    await go(page, 'Status');
+    await expect(bar).toBeVisible();
+    await expect(bar).toContainText('snake v1.1.0 is installed. Restarting snake');
+    await expect(bar.locator('.upd-steps .on')).toHaveText('5 Restart');
+    // The new version answers: the page loads again by itself.
+    const loaded = page.waitForEvent('load');
+    await expect(bar).toContainText('snake v1.1.0 is running. Reloading the page');
+    await loaded;
+    await expect(page.locator('#snake .toast')).toContainText('snake v1.1.0 is running');
+    await expect(page.locator('#snake h2')).toContainText('v1.1.0');
+    await expect(page.locator('#upd-bar')).toHaveCount(0);
+    expect(problems).toEqual([]);
+  } finally {
+    await request.post('/harness/reset');
+  }
+});

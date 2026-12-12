@@ -25,6 +25,15 @@ func (s *Server) updateRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, in)
 	})
+	// Where a running update is (download bytes, step). Cheap: no check,
+	// no file read; the page asks twice a second while one runs.
+	mux.HandleFunc("GET /api/update/progress", func(w http.ResponseWriter, r *http.Request) {
+		if s.U == nil {
+			writeErr(w, 501, errors.New("updates are not available"))
+			return
+		}
+		writeJSON(w, map[string]any{"current": s.U.Current, "progress": s.U.Progress()})
+	})
 	// Published releases, to install a chosen version.
 	mux.HandleFunc("GET /api/update/releases", func(w http.ResponseWriter, r *http.Request) {
 		if s.U == nil {
@@ -103,6 +112,7 @@ func (s *Server) pinVersion(installed string) {
 func (s *Server) restart(w http.ResponseWriter, result, version string) {
 	if s.Restart != nil {
 		if err := s.Restart(); err != nil {
+			s.U.ClearProgress()
 			writeErr(w, 500, errors.New(result+" to "+version+", but restart failed: "+err.Error()+"; run: snake restart"))
 			return
 		}

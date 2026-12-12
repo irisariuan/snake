@@ -164,6 +164,7 @@ function load() {
     .then(function (r) {
       if (!state.dirty) state.cfg = fixCfg(r[0]);
       state.status = r[1]; state.clients = r[2] || [];
+      if (!bootVersion) bootVersion = r[1].version || '';
       render();
       if (!state.exp && !state.expLoading) loadExperiments();
     }).catch(function (e) { state.error = e.message; render(); });
@@ -171,6 +172,7 @@ function load() {
 function refreshStatus() {
   if (document.hidden) return;
   api('GET', '/api/status').then(function (s) {
+    watchUpdates(s);
     var flipped = !state.status || !!state.status.disabled !== !!s.disabled;
     state.status = s;
     if (state.tab === 'status' || flipped) render();
@@ -294,6 +296,8 @@ function renderBanner() {
   // at hand wherever the page is scrolled to.
   var at = saveBox && root.contains(saveBox) ? saveBox : bannerBox;
   if (saveBox) saveBox.innerHTML = '';
+  // A running update: what the router is doing, pinned the same way.
+  if (state.updRun) at.appendChild(updBar());
   if (state.dirty) at.appendChild(el('div', { class: 'banner save' }, 'You have unsaved changes.',
     el('span', { class: 'row' }, btn('Discard', function () { state.dirty = false; state.edit = null; load(); }), btn('Save & apply', save, 'pri'))));
 }
@@ -1612,30 +1616,174 @@ function loadUpdate(refresh) {
     .catch(function (e) { state.upd = { error: e.message }; })
     .then(function () { state.updLoading = false; if (state.tab === 'settings') render(); });
 }
-// After an update or rollback the daemon restarts: wait for it to answer
-// with a different version, then reload everything.
-function waitRestart(from) {
-  var tries = 0;
-  (function poll() {
-    tries++;
+// ---------- update progress ----------
+// While an update, version change or rollback runs, a bar pinned to the
+// bottom of the window says what the router is doing and how far it is.
+// state.updRun holds it: { from, step, version, done, total, rollback,
+// observed (started elsewhere: automatic update, CLI, another tab) }.
+var UPD_STEPS = [['checking', 'Check'], ['downloading', 'Download'], ['verifying', 'Verify'], ['installing', 'Install'], ['restarting', 'Restart']];
+var UPD_WAIT = 120000; // ms the restarted daemon gets to answer
+var updEl = null;
+var bootVersion = ''; // the daemon's version when this page loaded
+function updPercent(run) {
+  if (run.step === 'downloading') return run.total ? 5 + Math.round(65 * Math.min(1, run.done / run.total)) : 5;
+  return ({ checking: 3, verifying: 75, installing: 80, restarting: 90, reloading: 100, failed: 100 })[run.step] || 0;
+}
+function updText(run) {
+  var v = run.version ? 'snake ' + run.version : 'the new version';
+  switch (run.step) {
+    case 'checking': return 'Update: looking up ' + (run.version ? v : 'the release') + '…';
+    case 'downloading': return 'Downloading ' + v + ': ' + fmtBytes(run.done) + (run.total ? ' of ' + fmtBytes(run.total) + ' (' + Math.floor(100 * Math.min(1, run.done / run.total)) + '%)' : '');
+    case 'verifying': return 'Verifying ' + v + '…';
+    case 'installing': return (run.rollback ? 'Rolling back to ' : 'Installing ') + v + '…';
+    case 'restarting': return v + ' is installed. Restarting snake… (' + Math.round((Date.now() - run.restartAt) / 1000) + ' s)';
+    case 'reloading': return run.manual ? v + ' is running. You have unsaved changes: reload the page when you are ready, to get its interface.' : v + ' is running. Reloading the page…';
+  }
+  return run.error || '';
+}
+function updBar() {
+  if (!updEl) updEl = el('div', { class: 'banner upd', id: 'upd-bar', role: 'status' });
+  drawUpd();
+  return updEl;
+}
+function drawUpd() {
+  var run = state.updRun;
+  if (!updEl || !run) return;
+  var pct = updPercent(run), at = -1;
+  UPD_STEPS.forEach(function (st, i) { if (st[0] === run.step) at = i; });
+  if (run.step === 'reloading') at = UPD_STEPS.length;
+  // A rollback downloads nothing: it only installs and restarts.
+  var steps = UPD_STEPS.filter(function (st) { return !run.rollback || st[0] === 'installing' || st[0] === 'restarting'; });
+  updEl.className = 'banner upd' + (run.step === 'failed' ? ' failed' : '');
+  updEl.innerHTML = '';
+  add(updEl, el('div', { class: 'upd-row' },
+    el('span', { class: 'upd-text' }, updText(run)),
+    run.step === 'failed' ? btn('Dismiss', function () { updEnd(); }, 'btn-sm') : null,
+    run.step === 'reloading' && run.manual ? btn('Reload page', function () { state.dirty = false; location.reload(); }, 'btn-sm pri') : null));
+  add(updEl, el('div', { class: 'upd-track' + (run.step === 'restarting' || (run.step === 'downloading' && !run.total) || run.step === 'checking' ? ' busy' : ''),
+    role: 'progressbar', 'aria-label': 'Update progress', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
+    el('div', { class: 'upd-fill', style: 'width:' + pct + '%' })));
+  if (run.step !== 'failed') add(updEl, el('div', { class: 'upd-steps small' }, steps.map(function (st, i) {
+    var n = UPD_STEPS.indexOf(st);
+    return el('span', { class: n < at ? 'done' : n === at ? 'on' : '' }, (n < at ? '✓ ' : (i + 1) + ' ') + st[1]);
+  })));
+}
+function updStart(run) {
+  run.done = run.done || 0; run.total = run.total || 0;
+  state.updRun = run;
+  render();
+  updTick();
+}
+// Ends the run without a reload: it failed, or was dismissed.
+function updEnd(msg) {
+  state.updRun = null; state.upd = null;
+  if (msg) toast(msg);
+  render();
+}
+function updFail(msg) {
+  var run = state.updRun;
+  if (!run) return;
+  run.step = 'failed'; run.error = msg;
+  drawUpd();
+}
+function updRestarting(run) {
+  if (run.step !== 'restarting') { run.step = 'restarting'; run.restartAt = Date.now(); }
+  drawUpd();
+}
+// One round of asking the router, then the next: the progress twice a
+// second while it installs, the status every second while it restarts.
+function updTick() {
+  var run = state.updRun;
+  if (!run || run.step === 'failed' || run.step === 'reloading') return;
+  function next(ms) { setTimeout(function () { if (state.updRun === run) updTick(); }, ms); }
+  if (run.step === 'restarting') {
+    var late = Date.now() - run.restartAt > UPD_WAIT;
     api('GET', '/api/status').then(function (s) {
-      if (s.version !== from) { state.upd = null; toast('snake ' + s.version + ' is running'); load(); return; }
-      if (tries > 40) { state.upd = null; toast('snake ' + s.version + ' is still running: the new version did not start. See the log on the Status tab.'); load(); return; }
-      setTimeout(poll, 3000);
+      if (state.updRun !== run) return;
+      // The same version answers after the daemon was away: a reinstall of
+      // the running version, or the new one did not start and the router
+      // put the previous one back.
+      if (s.version !== run.from || (run.away && run.version === run.from)) { updFinish(s.version); return; }
+      if (run.away || late) { updFail('snake ' + s.version + ' is still running: ' + (run.version ? 'snake ' + run.version : 'the new version') + ' did not start. See the log on the Status tab.'); return; }
+      drawUpd(); next(1000);
     }, function () {
-      if (tries <= 40) setTimeout(poll, 3000);
-      else toast('snake has not answered since the restart. Check the router.');
+      if (state.updRun !== run) return;
+      run.away = true;
+      if (late) { updFail('snake has not answered since the restart. Check the router.'); return; }
+      drawUpd(); next(1000);
+    });
+    return;
+  }
+  api('GET', '/api/update/progress').then(function (r) {
+    if (state.updRun !== run) return;
+    if (run.step === 'restarting') { next(500); return; }
+    var p = r.progress;
+    if (p) {
+      run.rollback = !!p.rollback; run.done = p.done || 0; run.total = p.total || 0;
+      if (p.version) run.version = p.version;
+      if (p.step === 'restarting') updRestarting(run); else run.step = p.step;
+    } else if (run.observed) { updEnd(); return; } // it stopped without installing anything
+    drawUpd(); next(500);
+  }, function () {
+    if (state.updRun !== run) return;
+    // An update started elsewhere and the daemon is gone: it restarts.
+    if (run.observed) updRestarting(run);
+    next(500);
+  });
+}
+// The new version answers: load the page again, so its interface is the
+// new version's too.
+function updFinish(version) {
+  var run = state.updRun;
+  run.step = 'reloading'; run.version = version;
+  try { sessionStorage.setItem('snake_updated', version); } catch (e) {}
+  // A reload would drop unsaved changes (and the browser would ask).
+  if (state.dirty) { run.manual = true; state.upd = null; render(); return; }
+  drawUpd();
+  if (CTX.mode !== 'asp') { setTimeout(function () { location.reload(); }, 800); return; }
+  // The router's Addons page carries the interface inside it, and it is
+  // written again a moment after the new daemon starts. Reload when the
+  // page on the router is the new version's (or after 45 s regardless).
+  var until = Date.now() + 45000;
+  (function look() {
+    fetch(location.href.split('#')[0], { cache: 'no-store', credentials: 'same-origin' }).then(function (r) { return r.text(); }).then(function (t) {
+      return pageIsVersion(t, version);
+    }, function () { return false; }).then(function (ok) {
+      if (ok || Date.now() > until) location.reload(); else setTimeout(look, 1000);
     });
   })();
 }
-function updAction(path, msg, question) {
+// Whether the Addons page text carries the interface of this version (the
+// "ui" entry of its SNAKE_CTX, internal/webui/assets/page.asp).
+function pageIsVersion(text, version) { return text.indexOf('ui: ' + JSON.stringify(version)) >= 0; }
+// An update that this page did not start (automatic, CLI, another tab):
+// show it as well, and notice a version that changed unseen.
+function watchUpdates(s) {
+  if (state.updRun) return;
+  var was = bootVersion;
+  if (was && s.version && s.version !== was) {
+    state.updRun = { from: was, observed: true, done: 0, total: 0 };
+    renderBanner();
+    updFinish(s.version);
+    return;
+  }
+  api('GET', '/api/update/progress').then(function (r) {
+    if (r.progress && !state.updRun) updStart({ from: s.version, observed: true, step: r.progress.step, version: r.progress.version, rollback: !!r.progress.rollback });
+  }).catch(function () {});
+}
+function updAction(path, question, rollback, version) {
   ask(question, function () {
-    var from = state.status && state.status.version;
-    state.updBusy = msg; render();
-    api('POST', path).then(function (r) { toast(msg + ' ' + r.version + ', restarting…'); waitRestart(from); })
-      .catch(function (e) { toast(e.message); })
-      .then(function () { state.updBusy = ''; render(); });
-  }, { ok: path.indexOf('/api/rollback') === 0 ? 'Roll back' : 'Install' });
+    if (state.updRun) return;
+    var run = { from: state.status && state.status.version, step: rollback ? 'installing' : 'checking', rollback: !!rollback, version: version || '' };
+    updStart(run);
+    api('POST', path).then(function (r) {
+      if (state.updRun !== run || run.step === 'reloading' || run.step === 'failed') return;
+      if (r.version) run.version = r.version;
+      updRestarting(run);
+    }, function (e) {
+      if (state.updRun === run && run.step !== 'reloading') updEnd(e.message);
+    });
+  }, { ok: rollback ? 'Roll back' : 'Install' });
 }
 // Install a chosen release: any published version, older or newer.
 function loadReleases() {
@@ -1687,7 +1835,7 @@ function viewVersions(u, busy) {
       if (pick.experimental) q += '\n\nEXPERIMENTAL BUILD. It contains unfinished features and may break routing on this router. ' +
         (state.cfg.settings.auto_update ? 'While an experimental build runs, automatic updates install newer experimental builds, not releases. ' : '') +
         'To go back, use "Roll back" or pick a release here.';
-      updAction('/api/update?version=' + encodeURIComponent(pick.version), 'Installed', q);
+      updAction('/api/update?version=' + encodeURIComponent(pick.version), q, false, pick.version);
     } }, pick && pick.experimental ? 'Install experimental ' + pick.version : pick && pick.older ? 'Downgrade to ' + pick.version : 'Install ' + (pick ? pick.version : '')),
     btn('Refresh', loadReleases)));
   if (pick && pick.notes) box.appendChild(el('details', null, el('summary', { class: 'small' }, 'Release notes for ' + pick.version), el('pre', null, pick.notes)));
@@ -1712,17 +1860,16 @@ function viewUpdates(bool, txt) {
     'This router runs an experimental build and follows newer experimental builds. ' + (u.stable ? 'The latest release is ' + u.stable + '. ' : '') +
     'To leave the experimental channel, pick a release under "Install another version".'));
   if (u.error) card.appendChild(el('div', { class: 'small tw:text-warn' }, u.error));
-  var busy = !!state.updBusy || u.busy;
+  var busy = !!state.updRun || u.busy;
   var canInstall = u.latest && (u.available || !u.comparable);
   card.appendChild(el('div', { class: 'row tw:my-1.5' },
     btn(state.updLoading ? 'Checking…' : 'Check now', function () { loadUpdate(true); render(); }),
     canInstall ? el('button', { type: 'button', class: 'btn pri', disabled: busy, onclick: function () {
-      updAction('/api/update', 'Updated to', 'Install snake ' + u.latest + ' and restart the daemon?\n\nThe current version is kept; if the new one does not start it is rolled back automatically.');
+      updAction('/api/update', 'Install snake ' + u.latest + ' and restart the daemon?\n\nThe current version is kept; if the new one does not start it is rolled back automatically.', false, u.latest);
     } }, 'Install ' + u.latest) : null,
     u.previous ? el('button', { type: 'button', class: 'btn danger', disabled: busy, onclick: function () {
-      updAction('/api/rollback', 'Rolled back to', 'Roll back to snake ' + u.previous + ' and restart the daemon?\n\nRolling back again returns to ' + u.current + '.');
-    } }, 'Roll back to ' + u.previous) : null,
-    state.updBusy ? el('span', { class: 'muted small' }, state.updBusy.replace(/ to$/, '') + '…') : null));
+      updAction('/api/rollback', 'Roll back to snake ' + u.previous + ' and restart the daemon?\n\nRolling back again returns to ' + u.current + '.', true, u.previous);
+    } }, 'Roll back to ' + u.previous) : null));
   if (u.available && u.notes) card.appendChild(el('details', null, el('summary', { class: 'small' }, 'Release notes'), el('pre', null, u.notes)));
   card.appendChild(viewVersions(u, busy));
   card.appendChild(bool('auto_update', 'Install updates automatically', (u.channel === 'experimental' ? 'On an experimental build: newer experimental builds. ' : 'Releases only, never experimental builds. ') + 'Checked twice a day. The daemon restarts after an update and rolls back by itself if the new version does not start.'));
@@ -2406,7 +2553,12 @@ function boot() {
   installTooltips(root);
   takeNavFromURL();
   render();
-  load();
+  var updated = '';
+  try { updated = sessionStorage.getItem('snake_updated') || ''; sessionStorage.removeItem('snake_updated'); } catch (e) {}
+  load().then(function () {
+    // This load followed an update the page watched.
+    if (updated && state.status) toast(state.status.version === updated ? 'snake ' + updated + ' is running' : 'snake ' + state.status.version + ' is running (expected ' + updated + ')');
+  });
   setInterval(refreshStatus, 10000);
   window.addEventListener('beforeunload', function (e) { if (state.dirty) { e.preventDefault(); e.returnValue = ''; } });
 }
