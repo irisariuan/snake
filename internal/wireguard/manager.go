@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/pkg/wgconf"
 )
 
 // Tunnel is an interface to run.
@@ -355,7 +356,7 @@ func parseAddrs(out string) []netip.Prefix {
 			if f[i] != "inet" && f[i] != "inet6" {
 				continue
 			}
-			if p, err := parsePrefix(f[i+1]); err == nil {
+			if p, err := wgconf.ParsePrefix(f[i+1]); err == nil {
 				ps = append(ps, p)
 			}
 			break
