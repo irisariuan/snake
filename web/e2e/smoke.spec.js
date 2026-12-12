@@ -699,3 +699,19 @@ test('A long dropdown is searchable, a short one is not', async ({ page }) => {
   await expect(pop).toHaveCount(0);
   await expect(dd).toHaveAttribute('data-value', 'SRV');
 });
+
+test('The tab icon is the snake, carried inside the page', async ({ page }) => {
+  await open(page);
+  const href = await page.locator('head link[rel=icon]').getAttribute('href');
+  expect(href).toMatch(/^data:image\/svg\+xml,/);
+  const svg = decodeURIComponent(href.slice('data:image/svg+xml,'.length));
+  expect(svg).toContain('<title>Snake</title>');
+  // It is a picture the browser can draw.
+  const size = await page.evaluate((src) => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve([img.naturalWidth, img.naturalHeight]);
+    img.onerror = () => reject(new Error('icon does not load'));
+    img.src = src;
+  }), href);
+  expect(size).toEqual([512, 512]);
+});

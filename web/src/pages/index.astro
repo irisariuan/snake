@@ -7,6 +7,12 @@
 // module script and puts them in the Merlin template (internal/webui),
 // which sets its own SNAKE_CTX.
 import '../styles/global.css';
+import snake from '../assets/snake.svg?raw';
+
+// The tab icon travels inside the page (a data: address): the daemon
+// serves this one file and answers every other path only with the token,
+// which a browser's request for an icon does not carry.
+const icon = 'data:image/svg+xml,' + encodeURIComponent(snake.replace(/\s+/g, ' ').trim());
 ---
 <!doctype html>
 <html lang="en">
@@ -14,6 +20,7 @@ import '../styles/global.css';
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>snake router</title>
+    <link rel="icon" type="image/svg+xml" href={icon} />
     <script is:inline data-snake-ctx>window.SNAKE_CTX = { mode: 'standalone', token: '', apiBase: '' };</script>
   </head>
   <body class="tw:m-0 tw:bg-bg">
