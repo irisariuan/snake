@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/pkg/wgconf"
 )
 
 // Tunnel is an interface to run.
@@ -196,6 +197,26 @@ func (m *Manager) Reresolve(t Tunnel) {
 	}
 }
 
+// Keepalive switches the persistent keepalive of a running interface's
+// peers on (as configured) or off. Off, WireGuard sends nothing until
+// there is traffic, and the server sees no client.
+func (m *Manager) Keepalive(t Tunnel, on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.applied[t.Name]; !ok || t.Conf == nil {
+		return // not running, or not configured by this manager
+	}
+	for _, p := range t.Conf.Peers {
+		ka := 0
+		if on {
+			if ka = p.Keepalive; ka == 0 {
+				ka = DefaultKeepalive
+			}
+		}
+		_, _ = m.R.Run("wg", "set", t.Name, "peer", p.PublicKey, "persistent-keepalive", strconv.Itoa(ka))
+	}
+}
+
 // RemoveAll deletes every interface snake created.
 func (m *Manager) RemoveAll() {
 	m.mu.Lock()
@@ -204,6 +225,20 @@ func (m *Manager) RemoveAll() {
 		_, _ = m.R.Run("ip", "link", "del", "dev", n)
 	}
 	m.applied = map[string]string{}
+}
+
+// Remove deletes the named interfaces of snake's, so that the next Sync
+// creates and configures them from scratch.
+func (m *Manager) Remove(names ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, n := range names {
+		if m.Owned == nil || !m.Owned(n) {
+			continue
+		}
+		_, _ = m.R.Run("ip", "link", "del", "dev", n)
+		delete(m.applied, n)
+	}
 }
 
 func (m *Manager) up(t Tunnel) (bool, error) {
@@ -321,7 +356,7 @@ func parseAddrs(out string) []netip.Prefix {
 			if f[i] != "inet" && f[i] != "inet6" {
 				continue
 			}
-			if p, err := parsePrefix(f[i+1]); err == nil {
+			if p, err := wgconf.ParsePrefix(f[i+1]); err == nil {
 				ps = append(ps, p)
 			}
 			break

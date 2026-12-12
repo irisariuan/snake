@@ -18,6 +18,9 @@ func OpenNL() (*NL, error)               { return nil, errors.New("ipset netlink
 func (n *NL) Close() error               { return nil }
 func (n *NL) Usable() bool               { return false }
 func (n *NL) Add(string, []net.IP) error { return errors.New("ipset netlink requires Linux") }
+func (n *NL) AddNets(string, []*net.IPNet) error {
+	return errors.New("ipset netlink requires Linux")
+}
 func (n *NL) Test(string, net.IP) (bool, error) {
 	return false, errors.New("ipset netlink requires Linux")
 }

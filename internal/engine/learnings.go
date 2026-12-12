@@ -118,14 +118,18 @@ func (e *Engine) syncLearnings(cfg *config.Config) error {
 		}
 	}
 	ips := e.ipset()
+	var counts map[string]int
+	if len(usable) > 0 {
+		counts = ips.Counts()
+	}
 	var errs []string
 	for id := range usable {
 		v4, v6 := netfilter.SplitFamilies(per[id])
 		sort.Strings(v4)
 		sort.Strings(v6)
-		e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(id, netfilter.KindServer, false), Type: "hash:ip", MaxElem: 65536}, v4, &errs)
+		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(id, netfilter.KindServer, false), Type: "hash:ip", MaxElem: 65536}, v4, &errs)
 		if caps.IPv6 {
-			e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(id, netfilter.KindServer, true), Type: "hash:ip", V6: true, MaxElem: 65536}, v6, &errs)
+			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(id, netfilter.KindServer, true), Type: "hash:ip", V6: true, MaxElem: 65536}, v6, &errs)
 		}
 	}
 	e.learnRoute.Store(installed)

@@ -106,3 +106,93 @@ func TestApplyRunsNeededTunnelsOnly(t *testing.T) {
 		t.Fatalf("wgx2 not created:\n%s", out3)
 	}
 }
+
+func TestAlwaysStartAndRestartTunnels(t *testing.T) {
+	k := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
+	wgConf := func(b byte) string {
+		return "[Interface]\nPrivateKey = " + k(b) + "\nAddress = 10.64.1.2/32\n[Peer]\nPublicKey = " + k(b+100) + "\nEndpoint = vpn.example.net:51820\nAllowedIPs = 0.0.0.0/0\n"
+	}
+	dir := t.TempDir()
+	c := config.Default()
+	c.Settings.PreResolve = false
+	c.Settings.AlwaysStartTunnels = true
+	c.WireGuard = []config.WireGuard{
+		{ID: "wgx1", Enabled: true, Conf: wgConf(1)},
+		{ID: "wgx2", Enabled: true, Conf: wgConf(2)},  // no policy uses it
+		{ID: "wgx3", Enabled: false, Conf: wgConf(3)}, // disabled
+	}
+	c.OpenVPN = []config.OpenVPN{{ID: "ovx1", Enabled: true, Conf: testOVPN, Username: "u", Password: "p"}} // no policy uses it
+	c.Policies = []config.Policy{{Name: "p", Enabled: true, Tunnels: []string{"wgx1"}, Domains: []string{"example.com"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
+	c.Normalize()
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	rec := &system.Recorder{Fail: map[string]bool{"ip link show dev": true}}
+	e := New(DefaultPaths(dir), rec)
+	e.ovpn.Dir = filepath.Join(dir, "ovpn")
+	e.ovpn.Alive = func(int, string) bool { return false }
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("test"); err != nil {
+		t.Fatal(err)
+	}
+	out := rec.Joined()
+	for _, s := range []string{"ip link add dev wgx1 type wireguard", "ip link add dev wgx2 type wireguard", "--daemon snake-ovx1"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("missing %q", s)
+		}
+	}
+	if strings.Contains(out, "dev wgx3 type") {
+		t.Error("started a disabled tunnel")
+	}
+	// Unused tunnels are not monitored or routed.
+	if got := strings.Join(usedTunnels(e.runtime()), ","); got != "wgx1" {
+		t.Fatalf("used tunnels %s", got)
+	}
+
+	// Restart one tunnel, then all.
+	rec.Commands = nil
+	got, err := e.RestartTunnels([]string{"wgx2"})
+	if err != nil || strings.Join(got, ",") != "wgx2" {
+		t.Fatalf("restart wgx2: %v %v", got, err)
+	}
+	out = rec.Joined()
+	if d, a := strings.Index(out, "ip link del dev wgx2"), strings.LastIndex(out, "ip link add dev wgx2 type wireguard"); d < 0 || a < d {
+		t.Fatalf("wgx2 not removed and created again:\n%s", out)
+	}
+	if strings.Contains(out, "ip link del dev wgx1") || strings.Contains(out, "snake-ovx1") {
+		t.Fatalf("restarted more than wgx2:\n%s", out)
+	}
+	rec.Commands = nil
+	got, err = e.RestartTunnels(nil)
+	if err != nil || strings.Join(got, ",") != "ovx1,wgx1,wgx2" {
+		t.Fatalf("restart all: %v %v", got, err)
+	}
+	out = rec.Joined()
+	for _, s := range []string{"ip link del dev wgx1", "ip link del dev wgx2", "--daemon snake-ovx1"} { // ovx1 inside its restart delay
+		if !strings.Contains(out, s) {
+			t.Errorf("restart all: missing %q", s)
+		}
+	}
+	for _, id := range []string{"wgx3", "wgc1", "nope"} {
+		if _, err := e.RestartTunnels([]string{id}); err == nil {
+			t.Errorf("restart %s: no error", id)
+		}
+	}
+
+	// Setting off: the unused tunnels stop.
+	rec.Commands = nil
+	rec.Responses = map[string]string{"ip -o link show": "5: wgx1: <POINTOPOINT,UP> mtu 1420\n6: wgx2: <POINTOPOINT,UP> mtu 1420\n"}
+	c2 := e.Config()
+	c2.Settings.AlwaysStartTunnels = false
+	if err := e.SetConfig(c2); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec.Joined(), "ip link del dev wgx2") {
+		t.Error("wgx2 not removed after the setting was turned off")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ovpn", "ovx1.conf")); !os.IsNotExist(err) {
+		t.Error("ovx1 not stopped after the setting was turned off")
+	}
+}

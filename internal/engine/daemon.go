@@ -16,11 +16,11 @@ import (
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/logx"
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Run is the daemon main loop.
@@ -49,14 +49,17 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 	go e.refreshASNs(false)
 	go e.PreResolve()
+	go e.sniHeartbeatLoop(ctx)
 
-	cfg := e.runtime()
-	healthT := time.NewTicker(time.Duration(cfg.Settings.HealthInterval) * time.Second)
+	healthEvery, saveEvery := e.intervals()
+	healthT := time.NewTicker(healthEvery)
 	hookT := time.NewTicker(30 * time.Second)
 	asnT := time.NewTicker(time.Hour)
-	saveT := time.NewTicker(time.Duration(cfg.Settings.SaveInterval) * time.Second)
+	saveT := time.NewTicker(saveEvery)
 	sessT := time.NewTicker(20 * time.Second) // renew live sessions, end expired ones
 	defer sessT.Stop()
+	idleT := time.NewTicker(idleTick) // policies with stop_idle
+	defer idleT.Stop()
 	defer healthT.Stop()
 	defer hookT.Stop()
 	defer asnT.Stop()
@@ -71,6 +74,17 @@ func (e *Engine) Run(ctx context.Context) error {
 		defer close(done)
 		e.checkHealth(true)
 		for {
+			// health_interval and save_interval follow the settings
+			// (seen at the latest at the next idle tick).
+			if h, s := e.intervals(); h != healthEvery || s != saveEvery {
+				if h != healthEvery {
+					healthT.Reset(h)
+				}
+				if s != saveEvery {
+					saveT.Reset(s)
+				}
+				healthEvery, saveEvery = h, s
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -90,6 +104,8 @@ func (e *Engine) Run(ctx context.Context) error {
 				go e.refreshASNs(false)
 			case <-saveT.C:
 				e.saveSets()
+			case <-idleT.C:
+				e.idleCheckNow()
 			case <-sessT.C:
 				if !e.Disabled() {
 					e.refreshSessionsNow()
@@ -112,6 +128,20 @@ func (e *Engine) Run(ctx context.Context) error {
 	return nil
 }
 
+// intervals returns how often tunnels are health-checked and how often the
+// learned sets are saved.
+func (e *Engine) intervals() (health, save time.Duration) {
+	s := e.runtime().Settings
+	d := config.DefaultSettings()
+	if s.HealthInterval <= 0 {
+		s.HealthInterval = d.HealthInterval
+	}
+	if s.SaveInterval <= 0 {
+		s.SaveInterval = d.SaveInterval
+	}
+	return time.Duration(s.HealthInterval) * time.Second, time.Duration(s.SaveInterval) * time.Second
+}
+
 // shutdownGrace is how long a stop waits for the periodic work in flight.
 var shutdownGrace = 2 * time.Second
 
@@ -127,6 +157,9 @@ func (e *Engine) checkHealth(geo bool) {
 	speed := speedTunnels(cfg)
 	var wg sync.WaitGroup
 	for _, t := range tunnels {
+		if e.tunnelIdle(t) {
+			continue // disconnected while idle: a probe would connect it
+		}
 		wg.Add(1)
 		go func(t string) {
 			defer wg.Done()
@@ -150,6 +183,12 @@ func (e *Engine) checkHealth(geo bool) {
 	for _, t := range tunnels { // fixed order: the key must be stable
 		ifc := config.TunnelInterface(t)
 		lk = append(lk, ifc+"="+strings.Join(addrs[ifc], "/"))
+	}
+	// The inbound MSS clamp names the tunnel's MTU.
+	mtus := e.tunnelMTUs(tunnels)
+	for _, t := range tunnels {
+		ifc := config.TunnelInterface(t)
+		lk = append(lk, fmt.Sprintf("%s.mtu=%d", ifc, mtus[ifc]))
 	}
 	// Refresh WAN-affinity guards after a DHCP/PPPoE address change too.
 	lk = append(lk, "wan="+strings.Join(e.wanAddrs(), "/"))
@@ -234,11 +273,14 @@ type Status struct {
 	LastError  string                   `json:"last_error,omitempty"`
 	WANIP      string                   `json:"wan_ip"`
 	Tunnels    map[string]health.Status `json:"tunnels"`
-	Policies   []PolicyStatus           `json:"policies"`
-	Events     []Event                  `json:"events"`
-	DNS        *dnsinspect.Stats        `json:"dns_inspector,omitempty"`
-	SNI        *sniproxy.Stats          `json:"sni_proxy,omitempty"`
-	Warnings   []string                 `json:"warnings,omitempty"`
+	// IdleTunnels are disconnected until their policies have traffic
+	// again (stop_idle); their status in Tunnels is from before.
+	IdleTunnels []string          `json:"idle_tunnels"`
+	Policies    []PolicyStatus    `json:"policies"`
+	Events      []Event           `json:"events"`
+	DNS         *dnsinspect.Stats `json:"dns_inspector,omitempty"`
+	SNI         *sniproxy.Stats   `json:"sni_proxy,omitempty"`
+	Warnings    []string          `json:"warnings,omitempty"`
 }
 
 // Status builds the status document.
@@ -291,7 +333,8 @@ func (e *Engine) Status() Status {
 	}
 	st.WANIP = system.NVRAM{R: e.R}.Get("wan0_ipaddr")
 	st.Tunnels = e.mon.Snapshot()
-	ips := e.ipset()
+	st.IdleTunnels = e.IdleTunnels()
+	setCounts := e.ipset().Counts()
 	counters := (netfilter.Applier{R: e.R}).Counters(false)
 	if caps.IPv6 {
 		for k, v := range (netfilter.Applier{R: e.R}).Counters(true) {
@@ -321,7 +364,7 @@ func (e *Engine) Status() Status {
 						continue
 					}
 					n := netfilter.SetName(p.ID, kind, v6)
-					if c := ips.Count(n); c >= 0 {
+					if c, ok := setCounts[n]; ok {
 						ps.Sets[n] = c
 					}
 				}

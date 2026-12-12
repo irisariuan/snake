@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/internal/match"
-	"github.com/irisariuan/snake/internal/rulefile"
+	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake/pkg/rulefile"
 )
 
 const maxRuleFile = 4 << 20

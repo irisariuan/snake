@@ -142,7 +142,7 @@ const (
 func autoUpdate(ctx context.Context, e *engine.Engine, u *update.Updater) {
 	notice := make(chan struct{}, 1)
 	l := &update.Listener{
-		URL:      func() string { return e.Config().Settings.UpdateNotices },
+		URL:      func() string { return e.Settings().UpdateNotices },
 		OnNotice: func() { poke(notice) },
 		OnState:  u.SetNotices,
 	}
@@ -215,7 +215,7 @@ func updateOnce(ctx context.Context, e *engine.Engine, u *update.Updater) (avail
 	if !in.Available {
 		return false, false
 	}
-	if !e.Config().Settings.AutoUpdate || !installedSelf() {
+	if !e.Settings().AutoUpdate || !installedSelf() {
 		logx.Infof("update available: %s (running %s)", in.Latest, in.Current)
 		return true, false
 	}

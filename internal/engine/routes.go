@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/webrtc"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Conditional rules (if:COND;then:ACTION;else:ACTION;finally:ACTION, see

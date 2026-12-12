@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // TestIntegrationExcludedDevice: with real packets, an excluded device is
@@ -140,7 +140,7 @@ while True:
 		t.Error("drop session blocked another device")
 	}
 	// The blocked attempt shows in the rule counters (renews the session).
-	if !e.dropAttempts()[sessionKey{Policy: 1, Addr: "203.0.113.82"}] {
+	if !e.dropAttempts()[sessionKey{Policy: 1, Client: "192.168.77.2", Addr: "203.0.113.82"}] {
 		t.Error("blocked attempt not seen in the drop session counters")
 	}
 	// Shared with B: blocked for both.

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // An answer matching a session: rule starts a session for the device it

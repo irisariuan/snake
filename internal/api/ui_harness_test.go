@@ -3,6 +3,8 @@
 package api
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -45,6 +47,7 @@ func TestUIHarness(t *testing.T) {
 	rec := &system.Recorder{Responses: map[string]string{"nvram get wan0_ipaddr": "198.51.100.20",
 		// VPN server clients for the device picker: a WireGuard peer and an OpenVPN subnet.
 		"nvram show":          "wgs1_enable=1\nwgs1_c1_enable=1\nwgs1_c1_name=Phone abroad\nwgs1_c1_addr=10.6.0.2/32\nvpn_server1_sn=10.8.0.0\nvpn_server1_nm=255.255.255.0\nvpn_server1_state=2\n",
+		"ipset list -t":       "Name: SNK_1_d4\nType: hash:net\nNumber of entries: 4\n\nName: SNK_1_d6\nType: hash:net\nNumber of entries: 0\n\nName: SNK_1_n4\nType: hash:net\nNumber of entries: 0\n",
 		"ipset list SNK_1_d4": "Name: SNK_1_d4\nType: hash:net\nNumber of entries: 4\nMembers:\n54.155.178.5\n23.246.50.141\n52.31.4.200\n203.0.113.99\n",
 		"ipset list SNK_1_r4": "Name: SNK_1_r4\nNumber of entries: 2\nMembers:\n81.2.69.160 timeout 412\n81.2.69.161 timeout 75\n"}}
 	now0 := time.Now()
@@ -114,7 +117,7 @@ func TestUIHarness(t *testing.T) {
 	_ = os.WriteFile(bin, []byte("#!/bin/sh\necho snake v1.0.0\n"), 0o755)
 	_ = os.WriteFile(bin+".prev", []byte("#!/bin/sh\necho snake v0.9.0\n"), 0o755)
 	u := &update.Updater{Bin: bin, Current: "v1.0.0", APIBase: "http://" + ghl.Addr().String()}
-	s := &Server{E: e, Token: "testtoken", U: u}
+	s := &Server{E: e, Token: "testtoken", U: u, ClientKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
 	t.Log("listening on 127.0.0.1:18444")
 	_ = http.ListenAndServe("127.0.0.1:18444", s.routes(true))
 }

@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // TestIntegrationV6BlockFallback sends an IPv6 connection from a client

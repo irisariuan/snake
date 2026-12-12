@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/irisariuan/snake/internal/config"
 	"net/http"
 	"time"
 
@@ -87,12 +88,13 @@ func (s *Server) pinVersion(installed string) {
 	if !update.Newer(s.U.Current, installed) {
 		return
 	}
-	c := s.E.Config()
-	if !c.Settings.AutoUpdate {
+	if !s.E.Settings().AutoUpdate {
 		return
 	}
-	c.Settings.AutoUpdate = false
-	if err := s.E.SetConfig(c); err != nil {
+	if _, err := s.E.UpdateConfig(func(c *config.Config) error {
+		c.Settings.AutoUpdate = false
+		return nil
+	}); err != nil {
 		logx.Warnf("update: could not turn off automatic updates: %v", err)
 		return
 	}

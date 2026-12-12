@@ -108,6 +108,35 @@ SSH: `snake update [--check]`, `snake update --list`,
 Uninstall with `snake uninstall`. This removes rules, routes, sets, hooks and
 the page; add `--purge` to delete the config too.
 
+## The snake app on devices (connected mode)
+
+The snake app on a computer or phone can see what the router cannot: which
+application opens a connection. At home it leaves routing to the router and
+only tells it, per connection, which policy the connection belongs to.
+
+Turn on **Offer to the snake app on devices** in a policy. The policy gets a
+tag (a DSCP value, one of 3, 5, 7, 25, 27, 29, 31, so at most seven policies).
+A policy can be offered and have no rules of its own: then only connections
+an app chose go through it.
+
+* The app puts the tag on the packets of a connection it picked. The router
+  matches the first packet, routes the connection by the policy and clears
+  the tag, so it never leaves the router.
+* Where a network strips the tag, the app registers the connection instead
+  (its own address and port, the destination) just before it connects:
+  `POST /api/client/flows`.
+* The app finds the router with `GET /api/client/hello`. The answer is signed
+  with a key of the router, so the app can tell its home network from another
+  one. It lists the offered policies by name. It holds no tunnel settings or
+  keys. It also says which DSCP value the request arrived with, so an app
+  that sends the request tagged learns whether tags survive on this network
+  (kernels from 4.2 on; older ones answer -1 and the app registers instead).
+
+These two endpoints need no token, and "pairing" is nothing more than the
+app's first request. What a device gains is limited to its own traffic: any
+device on the network can send its own connections through an offered
+policy. To limit that, list devices in the policy: then only they can.
+
 ## More than ten VPNs: saved tunnels
 
 The firmware has five WireGuard and five OpenVPN clients. For more, save the
@@ -120,6 +149,29 @@ tunnel or as a failover backup (backups are kept connected so failover is
 instant and their health is known). Saved tunnels no enabled policy lists
 stay stopped. snake never starts the firmware's own clients, and stops
 them only when it [takes them over](#taking-over-the-firmwares-vpn-clients).
+
+Turn on **Always start saved tunnels** (Tunnels tab, setting
+`always_start_tunnels`) to keep every enabled saved tunnel connected, also
+those no enabled policy uses. Those carry no traffic and are not
+health-checked until a policy uses them.
+
+**Disconnect when idle** (a policy's switch, `stop_idle`): once the policy
+has had no connection for `idle_stop_after` seconds (Settings, default
+300), its saved WireGuard tunnels disconnect. The interface and the routes
+stay; the keepalive and the health checks stop, so nothing is sent and the
+VPN server sees no client. The first packet makes WireGuard handshake
+again, so traffic neither waits for snake nor leaves via WAN, and within a
+few seconds snake resumes the keepalive and the health checks. A tunnel
+several policies use disconnects only when all of them have the switch on
+and are idle. A connection that stays open counts as a connection, also
+when it carries nothing. Saved OpenVPN tunnels and the firmware's clients
+are not covered: they hold a session for as long as they run.
+
+**Restart saved tunnels** (Tunnels tab; **Restart** on one tunnel;
+**Restart tunnels** on the Status tab; `POST /api/tunnels/restart?ids=wgx1,ovx2`)
+reconnects the running saved tunnels: WireGuard interfaces are created
+again and OpenVPN clients are started again. Connections through them drop
+for a few seconds. The firmware's own clients are not restarted.
 
 1. Web UI → **Tunnels** → **+ Add WireGuard tunnel** or **+ Add OpenVPN
    tunnel**.
@@ -394,7 +446,8 @@ snake rules export --policy "Netflix US" --expand
 * **The DNS inspector** handles everything else (and CNAME chains). It reads
   dnsmasq's answers to LAN clients (UDP and TCP) from an NFQUEUE on the
   router's OUTPUT path, matches every name in the answer, and adds the A/AAAA
-  addresses to the first matching policy's set. Only then does it release the
+  addresses to the set of every policy whose rules match (each policy's set
+  applies to its own devices). Only then does it release the
   answer, so the client's first connection is already routed.
 * **Latency.** Every DNS answer to the LAN passes through the inspector, so
   it is built to stay out of the way of names no policy routes:
@@ -487,6 +540,20 @@ For VPN server clients:
 * The VPN server must let its clients reach the Internet (*Client access:
   LAN + Internet* / *Internet only*), or the firmware drops their traffic
   before it can be routed into a tunnel.
+* With *Internet only*, the firmware lets an OpenVPN server's clients reach
+  nothing on the router itself except the DNS servers it advertises. What
+  snake redirects to the router for them (hijacked DNS, HTTPS on its way
+  to the SNI proxy) is accepted by snake's own `SNAKE_IN` chain in
+  `filter INPUT`, as redirected connections only: the router's ports stay
+  closed to those clients otherwise.
+* A VPN provider can hand a tunnel the same private range the router's
+  VPN server uses (10.8.0.0/24 is the customary OpenVPN default on both
+  sides). The router then has two routes for that range and sends the
+  replies for the VPN server's clients into the tunnel: those clients get
+  no Internet at all, while LAN devices and the other VPN server keep
+  working. snake cannot renumber either side; it shows a warning on the
+  Status page and in `snake status` naming the two interfaces. Change the
+  VPN server's subnet (*VPN → VPN Server*), for example to 10.9.0.0.
 
 ### Encrypted DNS through the tunnel
 
@@ -519,7 +586,7 @@ and errors per policy.
 
 If the resolver can't be reached, lookups for those domains fail with
 SERVFAIL. They never fall back to plain DNS. While the daemon is stopped,
-those domains don't resolve (the watchdog restarts it within 5 minutes; *Emergency
+those domains don't resolve (the watchdog restarts it within a minute; *Emergency
 disable* removes the dnsmasq lines). Other domains keep using the router's
 normal DNS settings.
 
@@ -622,10 +689,15 @@ What it costs and where it stops:
   Without it, IPv6 HTTPS of devices using encrypted DNS bypasses the domain
   rules (the leak audit says so); IPv6 QUIC is still read.
 * **Daemon down.** The redirect is removed when the daemon stops normally.
-  If it crashes, HTTPS from those devices fails until the watchdog restarts
-  it (within 5 minutes) or a firewall restart re-applies the rules without
-  it. The QUIC queue is fail-open: while the daemon is down, QUIC goes on
-  unread (routed only by the sets).
+  It also depends on a heartbeat: the daemon refreshes the `SNK_UP4/6`
+  sets every few seconds, and HTTPS is redirected only while they are
+  filled. If the daemon dies (a crash, the kernel's out-of-memory killer),
+  HTTPS from those devices is refused for at most 15 seconds, then goes
+  on without the proxy (routed only by the sets) until the watchdog
+  restarts the daemon, within a minute. What the daemon printed as it
+  died is kept in `/tmp/snake-crash.log.1` and logged at the next start.
+  The QUIC queue is fail-open too: while the daemon is down, QUIC goes on
+  unread.
 
 ## Device sessions
 
@@ -1124,6 +1196,10 @@ hand and run `snake reload`. See `testdata/config.json` for an example.
 
 Building needs Go 1.26 or newer (with the default `GOTOOLCHAIN=auto`, an
 older `go` downloads it) and, for the web UI, Node.js 22.
+
+Go packages under `pkg/` (`match`: rule matching, `rulefile`: the rule file
+format, `asn`: ASN prefix lookup, `wgconf`: WireGuard configuration files) hold no router-specific code and are
+imported by the Snake client core as well. Everything else is in `internal/`.
 
 The web UI is an [Astro](https://astro.build) + [React](https://react.dev) + [Tailwind CSS](https://tailwindcss.com)
 project in `web/`:

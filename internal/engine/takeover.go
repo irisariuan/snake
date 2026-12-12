@@ -241,7 +241,7 @@ func (e *Engine) TakeOverClients(ids []string) (TakeOver, error) {
 		}
 	}
 	e.mu.Unlock()
-	if err := e.SetConfig(c); err != nil {
+	if err := e.setConfig(c); err != nil {
 		res.Warnings = append(res.Warnings, "saved, but applying had errors: "+err.Error())
 	}
 	e.Kick()

@@ -14,6 +14,7 @@ const (
 	KindPeer    = "r" // former WebRTC peer set (peers are sessions now); removed when found
 	KindServer  = "t" // STUN/TURN servers of learning groups routed via the policy; routed outside sessions too
 	KindDrop    = "x" // addresses answered for drop: domain rules (connections rejected)
+	KindFlow    = "c" // connections a client app registered for the policy (hash:ip,port,ip: client, its port, destination)
 	KindDropNet = "z" // drop:asn: and drop:cidr: ranges (connections rejected)
 )
 
@@ -37,6 +38,38 @@ const (
 	// new connection reusing the ports is queued again.
 	QUICFlowTimeout = 120
 )
+
+// SNI proxy heartbeat sets (global, hash:net): they hold every address
+// while the daemon's SNI proxy is accepting connections, and empty by
+// themselves soon after it stops refreshing them. HTTPS is redirected to
+// the proxy only while they are filled, so a daemon that died (a crash,
+// the kernel's out-of-memory killer) costs the proxy's routing by server
+// name for a moment instead of every HTTPS connection of its clients
+// until something restarts it.
+const (
+	SNIAliveSet4 = "SNK_UP4"
+	SNIAliveSet6 = "SNK_UP6"
+	// SNIAliveTimeout is how long the sets stay filled after the last
+	// refresh (seconds).
+	SNIAliveTimeout = 15
+)
+
+// SNIAliveSet returns the SNI proxy heartbeat set of a family.
+func SNIAliveSet(v6 bool) string {
+	if v6 {
+		return SNIAliveSet6
+	}
+	return SNIAliveSet4
+}
+
+// SNIAliveEntries are the entries that fill a family's heartbeat set:
+// two halves of the address space (a hash:net set takes no /0).
+func SNIAliveEntries(v6 bool) []string {
+	if v6 {
+		return []string{"::/1", "8000::/1"}
+	}
+	return []string{"0.0.0.0/1", "128.0.0.0/1"}
+}
 
 // QUICFlowSet returns the QUIC flow set of a family.
 func QUICFlowSet(v6 bool) string {
@@ -66,6 +99,7 @@ const (
 	ChainSNI    = "SNAKE_SNI" // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
 	ChainNAT    = "SNAKE_NAT"
 	ChainFwd    = "SNAKE_FWD"
+	ChainIn     = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself
 	ChainDNSOut = "SNAKE_DNSO" // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
 	ChainRaw    = "SNAKE_RAW"  // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
 	chainPolicy = "SNAKE_P"
@@ -89,6 +123,18 @@ func SessionChain(id int) string { return fmt.Sprintf("SNAKE_Q%d", id) }
 func GuardChain(id int, feature string) string {
 	return fmt.Sprintf("SNAKE_X%d_%s", id, strings.ToUpper(feature))
 }
+
+// ChainTag (mangle) holds the matches of client tags: connections an app
+// on a device chose a policy for.
+const ChainTag = "SNAKE_TAG"
+
+// ClientFlowTimeout is how long a connection registered by a client app
+// waits for its first packet, in seconds.
+const ClientFlowTimeout = 30
+
+// TagChain is where a policy's tagged connections go: the tag is cleared,
+// then the connection is marked for the policy.
+func TagChain(id int) string { return fmt.Sprintf("SNAKE_T%d", id) }
 
 // MarkChain is the per-policy mark chain.
 func MarkChain(id int) string { return fmt.Sprintf("%s%d", chainMark, id) }

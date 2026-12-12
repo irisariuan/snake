@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // realHello captures the ClientHello crypto/tls sends for serverName.
@@ -873,5 +873,49 @@ func TestResolveV4AndCache(t *testing.T) {
 	addrs2, err := p.resolveV4(context.Background(), pol, "www.netflix.com")
 	if err != nil || len(addrs2) != 1 || addrs2[0].String() != "203.0.113.99" || queries.Load() != 1 {
 		t.Fatalf("cache: %v %v queries=%d", addrs2, err, queries.Load())
+	}
+}
+
+// A relayed connection counts as open for its policy until it ends: the
+// idle disconnect reads this, since the connection has no conntrack mark.
+func TestProxyCountsOpenConnections(t *testing.T) {
+	h := newHarness(t, []Policy{netflix()})
+	c, err := net.Dial("tcp4", h.p.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	hello := buildHello(sniExt("www.netflix.com"))
+	if _, err := c.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(c, make([]byte, len(hello))); err != nil {
+		t.Fatal(err) // echoed: the relay runs
+	}
+	if n := h.p.Stats().OpenByPolicy[1]; n != 1 {
+		t.Fatalf("open connections of policy 1 = %d, want 1", n)
+	}
+	c.Close()
+	for end := time.Now().Add(3 * time.Second); len(h.p.Stats().OpenByPolicy) > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("still counted after closing: %v", h.p.Stats().OpenByPolicy)
+		}
+	}
+
+	// A connection that is not routed by a policy is not counted.
+	c2, err := net.Dial("tcp4", h.p.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	other := buildHello(sniExt("example.org"))
+	_, _ = c2.Write(other)
+	_ = c2.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(c2, make([]byte, len(other))); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.p.Stats().OpenByPolicy); n != 0 {
+		t.Fatalf("WAN connection counted: %v", h.p.Stats().OpenByPolicy)
 	}
 }

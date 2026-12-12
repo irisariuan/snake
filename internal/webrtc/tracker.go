@@ -82,6 +82,9 @@ type Tracker struct {
 	MarkMask uint32
 	// ConnMask is where the policy id is in conntrack marks (0: MarkMask).
 	ConnMask uint32
+	// Conntrack opens the kernel's connection table (false: it cannot be
+	// read). nil: /proc/net/nf_conntrack, which some kernels do not have.
+	Conntrack func() (io.ReadCloser, bool)
 
 	// ServerRoute reports how a known STUN/TURN server is routed: the
 	// policy id, or 0 for WAN. known=false means the server is not learned
@@ -254,7 +257,7 @@ func (t *Tracker) openQueue(ctx context.Context, tr PolicyTrack) error {
 func (t *Tracker) repeat(nf *nfqueue.Nfqueue, id, orig, mark uint32, st *Stats) {
 	// Clear the Adaptive QoS direction bits too: SNAKE only saves a policy
 	// mark from a packet without them.
-	if err := nf.SetVerdictWithOption(id, nfqueue.NfRepeat, nfqueue.WithMark(orig&^(t.MarkMask|qosDirMask)|mark)); err != nil {
+	if err := nf.SetVerdictWithOption(id, nfqueue.NfRepeat, nfqueue.WithMark(orig&^(t.markMask()|qosDirMask)|mark)); err != nil {
 		atomic.AddUint64(&st.Errors, 1)
 	}
 }
@@ -262,15 +265,25 @@ func (t *Tracker) repeat(nf *nfqueue.Nfqueue, id, orig, mark uint32, st *Stats) 
 // qosDirMask is config.QoSDirMask.
 const qosDirMask = 0xc0000000
 
+// SetMasks changes the mark masks while the tracker runs (a saved
+// configuration). The queue goroutines read them at every packet.
+func (t *Tracker) SetMasks(mark, conn uint32) {
+	atomic.StoreUint32(&t.MarkMask, mark)
+	atomic.StoreUint32(&t.ConnMask, conn)
+}
+
+func (t *Tracker) markMask() uint32 { return atomic.LoadUint32(&t.MarkMask) }
+
 func (t *Tracker) connMask() uint32 {
-	if t.ConnMask != 0 {
-		return t.ConnMask
+	if m := atomic.LoadUint32(&t.ConnMask); m != 0 {
+		return m
 	}
-	return t.MarkMask
+	return t.markMask()
 }
 
 func (t *Tracker) policyMark(id int) uint32 {
-	return uint32(id) << markShift(t.MarkMask) & t.MarkMask
+	m := t.markMask()
+	return uint32(id) << markShift(m) & m
 }
 
 func markShift(mask uint32) uint {
@@ -376,9 +389,18 @@ func (t *Tracker) refreshOnce() {
 		tracked[id] = true
 	}
 	t.mu.Unlock()
-	f, err := os.Open("/proc/net/nf_conntrack")
-	if err != nil {
-		return
+	var f io.ReadCloser
+	if t.Conntrack != nil {
+		var ok bool
+		if f, ok = t.Conntrack(); !ok {
+			return
+		}
+	} else {
+		pf, err := os.Open("/proc/net/nf_conntrack")
+		if err != nil {
+			return
+		}
+		f = pf
 	}
 	defer f.Close()
 	t.refreshFrom(f, tracked, shift)
@@ -444,23 +466,54 @@ func LiveFlow(line string) (src, dst string, ok bool) {
 
 // parseConn parses any conntrack line. marked: it carries a policy mark;
 // live: it is not a closing TCP connection.
+//
+// The whole table is read every 20 seconds, and it has thousands of lines
+// on a busy router: the line is walked in place, without a slice of its
+// fields or a copy of an address that is already in its short form.
 func parseConn(line string, mask uint32, shift uint) (c Conn, marked, live bool) {
-	f := strings.Fields(line)
-	if len(f) < 6 {
-		return
-	}
-	c.V6 = f[0] == "ipv6"
 	var mark uint64
-	for _, x := range f {
-		if c.Src == "" && strings.HasPrefix(x, "src=") {
-			c.Src = strings.TrimPrefix(x, "src=")
+	fields, closing := 0, false
+	for i := 0; i < len(line); {
+		for i < len(line) && asciiSpace(line[i]) {
+			i++
 		}
-		if c.Dst == "" && strings.HasPrefix(x, "dst=") {
-			c.Dst = strings.TrimPrefix(x, "dst=")
+		start := i
+		for i < len(line) && !asciiSpace(line[i]) {
+			i++
 		}
-		if strings.HasPrefix(x, "mark=") {
-			mark, _ = strconv.ParseUint(strings.TrimPrefix(x, "mark="), 10, 32)
+		if i == start {
+			break
 		}
+		x := line[start:i]
+		if fields == 0 {
+			c.V6 = x == "ipv6"
+		}
+		fields++
+		if len(x) < 5 {
+			continue
+		}
+		switch x[0] {
+		case 'T', 'C', 'F':
+			// Only established-ish flows keep a session alive.
+			if x == "TIME_WAIT" || x == "CLOSE" || x == "FIN_WAIT" {
+				closing = true
+			}
+		case 's':
+			if c.Src == "" && x[:4] == "src=" {
+				c.Src = x[4:]
+			}
+		case 'd':
+			if c.Dst == "" && x[:4] == "dst=" {
+				c.Dst = x[4:]
+			}
+		case 'm':
+			if x[:5] == "mark=" {
+				mark, _ = strconv.ParseUint(x[5:], 10, 32)
+			}
+		}
+	}
+	if fields < 6 {
+		return Conn{}, false, false
 	}
 	if c.Src == "" {
 		return
@@ -468,14 +521,20 @@ func parseConn(line string, mask uint32, shift uint) (c Conn, marked, live bool)
 	c.Src, c.Dst = canonIP(c.Src), canonIP(c.Dst)
 	c.ID = int((uint32(mark) & mask) >> shift)
 	marked = c.ID != 0
-	// Only established-ish flows keep a session alive.
-	live = !strings.Contains(line, " TIME_WAIT ") && !strings.Contains(line, " CLOSE ") && !strings.Contains(line, " FIN_WAIT ")
+	live = !closing
 	return
 }
 
+func asciiSpace(b byte) bool {
+	return b == ' ' || (b >= '\t' && b <= '\r')
+}
+
 // canonIP normalises an address: /proc/net/nf_conntrack prints IPv6 in full
-// form, ipset in compressed form.
+// form, ipset in compressed form. An IPv4 address has one form only.
 func canonIP(s string) string {
+	if strings.IndexByte(s, ':') < 0 {
+		return s
+	}
 	if ip := net.ParseIP(s); ip != nil {
 		return ip.String()
 	}

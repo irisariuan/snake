@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake/internal/match"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // TestIntegrationRedirect sends a connection through a real iptables

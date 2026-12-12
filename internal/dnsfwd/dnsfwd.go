@@ -113,6 +113,11 @@ func newDoT(u Upstream) *dot { return &dot{up: u, pool: make(chan *tls.Conn, 4)}
 
 func (d *dot) dial(ctx context.Context) (*tls.Conn, error) {
 	nd := upstreamDialer(d.up, queryTimeout)
+	// No TCP keepalive: a pooled connection would send a probe through
+	// the tunnel every 15 seconds for as long as the server keeps it
+	// open, and a tunnel that disconnects when idle (stop_idle) never
+	// would. A connection that died is found by the retry in exchange.
+	nd.KeepAlive = -1
 	raw, err := nd.DialContext(ctx, "tcp", d.up.addr())
 	if err != nil {
 		return nil, err
@@ -392,6 +397,79 @@ func servfail(q []byte) []byte {
 	return r
 }
 
+// udpSize is the largest answer the sender of a UDP query takes: the
+// size its EDNS OPT record advertises, or 512 without one.
+func udpSize(q []byte) int {
+	const plain = 512
+	if len(q) < 12 {
+		return plain
+	}
+	i := 12
+	for n := int(binary.BigEndian.Uint16(q[4:6])); n > 0; n-- {
+		if i = skipName(q, i); i < 0 || i+4 > len(q) {
+			return plain
+		}
+		i += 4
+	}
+	rrs := int(binary.BigEndian.Uint16(q[6:8])) + int(binary.BigEndian.Uint16(q[8:10])) + int(binary.BigEndian.Uint16(q[10:12]))
+	for ; rrs > 0; rrs-- {
+		if i = skipName(q, i); i < 0 || i+10 > len(q) {
+			return plain
+		}
+		if binary.BigEndian.Uint16(q[i:i+2]) == 41 { // OPT: CLASS is the size
+			if n := int(binary.BigEndian.Uint16(q[i+2 : i+4])); n > plain {
+				return n
+			}
+			return plain
+		}
+		i += 10 + int(binary.BigEndian.Uint16(q[i+8:i+10]))
+	}
+	return plain
+}
+
+// skipName returns the offset after the name at q[i:], or -1.
+func skipName(q []byte, i int) int {
+	for i < len(q) {
+		switch l := int(q[i]); {
+		case l == 0:
+			return i + 1
+		case l&0xc0 == 0xc0:
+			return i + 2
+		default:
+			i += l + 1
+		}
+	}
+	return -1
+}
+
+// truncate cuts an answer that is too big for UDP down to its header and
+// question with the TC bit set, so the asker repeats the query over TCP
+// (a datagram that large is fragmented or lost on the way instead).
+func truncate(resp []byte, limit int) []byte {
+	if len(resp) <= limit || len(resp) < 12 {
+		return resp
+	}
+	end := 12
+	for n := int(binary.BigEndian.Uint16(resp[4:6])); n > 0; n-- {
+		j := skipName(resp, end)
+		if j < 0 || j+4 > len(resp) || j+4 > limit {
+			end = -1
+			break
+		}
+		end = j + 4
+	}
+	var r []byte
+	if end < 0 {
+		r = append(r, resp[:12]...)
+		r[4], r[5] = 0, 0
+	} else {
+		r = append(r, resp[:end]...)
+	}
+	r[2] |= 0x02 // TC
+	r[6], r[7], r[8], r[9], r[10], r[11] = 0, 0, 0, 0, 0, 0
+	return r
+}
+
 func (s *server) serveUDP(ctx context.Context) {
 	defer s.wg.Done()
 	buf := make([]byte, 65535)
@@ -409,7 +487,7 @@ func (s *server) serveUDP(ctx context.Context) {
 		go func() {
 			defer func() { <-s.sem }()
 			resp, _ := s.resolve(ctx, q)
-			_, _ = s.udp.WriteTo(resp, addr)
+			_, _ = s.udp.WriteTo(truncate(resp, udpSize(q)), addr)
 		}()
 	}
 }

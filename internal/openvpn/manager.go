@@ -100,6 +100,18 @@ func (m *Manager) StopAll() {
 	}
 }
 
+// Stop stops the named clients of snake's, so that the next Sync starts
+// them again at once.
+func (m *Manager) Stop(names ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, n := range names {
+		if m.Owned != nil && m.Owned(n) {
+			m.stop(n)
+		}
+	}
+}
+
 func (m *Manager) run(t Tunnel) (bool, error) {
 	conf, creds, pid := m.path(t.Name, ".conf"), "", m.path(t.Name, ".pid")
 	changed := false

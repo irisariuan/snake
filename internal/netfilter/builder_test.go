@@ -93,7 +93,7 @@ func TestBuild(t *testing.T) {
 		"-A SNAKE_FWD -i br+ -o wgc1 -m connmark --mark 0x400000/0x3fc00000 -j ACCEPT",
 	)
 	// leak blocks must precede accepts
-	if strings.Index(f4, "--dport 853") > strings.Index(f4, "-j ACCEPT") {
+	if strings.Index(f4, "--dport 853") > strings.Index(f4, "-A SNAKE_FWD -i br+ -o wgc1") {
 		t.Error("blocks after accepts")
 	}
 	m6, f6 := plan.Restore["6/mangle"], plan.Restore["6/filter"]
@@ -105,8 +105,14 @@ func TestBuild(t *testing.T) {
 	if strings.Contains(m4, "NFQUEUE --queue-num 4200") {
 		t.Error("DNS queue rule without DNSQueue option")
 	}
-	// 5 shared hooks + 2 per client interface (br+, wgs+, tun2+), per family.
-	if len(plan.Hooks) != 22 {
+	// Hijacked DNS is addressed to the router: accepted past the firmware's
+	// INPUT rules on every client interface, as a redirected connection only.
+	mustContain(t, f4,
+		"-A SNAKE_IN -i br+ -p udp --dport 53 -m conntrack --ctstate DNAT -j ACCEPT",
+		"-A SNAKE_IN -i tun2+ -p tcp --dport 53 -m conntrack --ctstate DNAT -j ACCEPT",
+	)
+	// 6 shared hooks + 2 per client interface (br+, wgs+, tun2+), per family.
+	if len(plan.Hooks) != 24 {
 		t.Errorf("hooks = %d", len(plan.Hooks))
 	}
 }
@@ -287,6 +293,15 @@ func TestSNIRedirect(t *testing.T) {
 	if strings.Contains(n4, "aa:bb:cc:00:00:09") {
 		t.Error("whole-device policy redirected to the SNI proxy")
 	}
+	// The router's WAN address is left to the firmware's port forwards.
+	wan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, WANAddrs: []string{"198.51.100.20", "0.0.0.0", "bad"}})
+	mustContain(t, wan.Restore["4/nat"], "-A SNAKE_SNI -d 198.51.100.20 -j RETURN")
+	if w4 := wan.Restore["4/nat"]; strings.Index(w4, "-j REDIRECT --to-ports 5340") < strings.Index(w4, "-d 198.51.100.20 -j RETURN") {
+		t.Error("redirect before the WAN address RETURN")
+	}
+	if strings.Contains(wan.Restore["4/nat"], "-d 0.0.0.0 -j RETURN") || strings.Contains(wan.Restore["6/nat"], "198.51.100.20") {
+		t.Error("unset or other-family WAN address in the SNI chain")
+	}
 	if strings.Index(n4, "-j REDIRECT --to-ports 5340") < strings.Index(n4, "SNK_2_z4") {
 		t.Error("redirect before the RETURN rules")
 	}
@@ -420,6 +435,29 @@ func TestVPNServerClients(t *testing.T) {
 		"-A SNAKE_DNS -i wgs+ -s 10.6.0.2 -p tcp --dport 443 -j SNAKE_SNI",
 		"-A SNAKE_DNS -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p tcp --dport 443 -j SNAKE_SNI",
 	)
+	// The redirect applies only while the proxy's heartbeat set is filled,
+	// and that check comes right before it.
+	alive, redir := strings.Index(n4, "-A SNAKE_SNI -m set ! --match-set SNK_UP4 dst -j RETURN"), strings.Index(n4, "-A SNAKE_SNI -p tcp -j REDIRECT --to-ports 5340")
+	if alive < 0 || redir < alive {
+		t.Errorf("heartbeat check missing or after the redirect:\n%s", n4)
+	}
+	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_SNI -m set ! --match-set SNK_UP6 dst -j RETURN")
+	// Connections redirected to the proxy pass the firmware's INPUT rules
+	// (an OpenVPN server set to "Internet only" lets nothing else in).
+	mustContain(t, f4,
+		"-A SNAKE_IN -i tun2+ -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT",
+		"-A SNAKE_IN -i wgs+ -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT",
+	)
+	mustContain(t, plan.Restore["6/filter"], "-A SNAKE_IN -i tun2+ -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT")
+	var inHook bool
+	for _, h := range plan.Hooks {
+		if !h.V6 && h.Table == "filter" && h.Chain == "INPUT" && strings.Join(h.Args, " ") == "-j SNAKE_IN" {
+			inHook = true
+		}
+	}
+	if !inHook {
+		t.Error("no INPUT hook")
+	}
 	if strings.Contains(n4, "-i wgs+ -m mac") || strings.Contains(n4, "-i tun2+ -m mac") {
 		t.Error("MAC match on a routed interface")
 	}
@@ -590,13 +628,14 @@ func TestInboundMSSClamp(t *testing.T) {
 	m4 := plan.Restore["4/mangle"]
 	mustContain(t, m4,
 		"-A SNAKE_MSS -o wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
-		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1241:65535 -j TCPMSS --set-mss 1240",
-		"-A SNAKE_MSS -i tun12 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1381:65535 -j TCPMSS --set-mss 1380",
+		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240",
+		"-A SNAKE_MSS -o wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240",
+		"-A SNAKE_MSS -i tun12 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1380",
 	)
 	m6 := plan.Restore["6/mangle"]
 	mustContain(t, m6,
-		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1221:65535 -j TCPMSS --set-mss 1220",
-		"-A SNAKE_MSS -i tun12 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1361:65535 -j TCPMSS --set-mss 1360",
+		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1220",
+		"-A SNAKE_MSS -i tun12 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1360",
 	)
 	// Tunnel with MTU too small for IPv6 (below 1280) still clamps IPv4 but skips IPv6;
 	// tunnel with missing MTU emits no inbound rule.
@@ -606,12 +645,62 @@ func TestInboundMSSClamp(t *testing.T) {
 		TunnelMTUs: map[string]int{"wgc1": 1000},
 	})
 	mustContain(t, plan2.Restore["4/mangle"],
-		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 961:65535 -j TCPMSS --set-mss 960",
+		"-A SNAKE_MSS -i wgc1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 960",
 	)
+	if strings.Contains(plan.Restore["4/mangle"]+plan.Restore["6/mangle"], "-m tcpmss") {
+		t.Error("the inbound clamp must not need the tcpmss match")
+	}
 	if strings.Contains(plan2.Restore["4/mangle"], "-A SNAKE_MSS -i tun12") {
 		t.Error("unexpected inbound MSS rule for tunnel without MTU")
 	}
 	if strings.Contains(plan2.Restore["6/mangle"], "-A SNAKE_MSS -i wgc1") {
 		t.Error("unexpected IPv6 inbound MSS rule for MTU below 1280")
+	}
+}
+
+// Client tags: a tagged or registered connection goes to the policy before
+// any policy's own matches, and the tag is cleared.
+func TestBuildClientTag(t *testing.T) {
+	c, st := states(t)
+	st[0].Policy.ClientTag = 27 // every device
+	st[1].Policy.ClientTag = 5  // the policy's devices only
+	st[2].Policy.ClientTag = 7  // IPv6 off for this one
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, ClientFlows: true})
+	m4, m6 := plan.Restore["4/mangle"], plan.Restore["6/mangle"]
+	mustContain(t, m4,
+		":SNAKE_TAG - [0:0]",
+		"-A SNAKE -j SNAKE_TAG",
+		"-A SNAKE_TAG -m dscp --dscp 27 -g SNAKE_T1",
+		"-A SNAKE_TAG -m set --match-set SNK_1_c4 src,src,dst -g SNAKE_T1",
+		"-A SNAKE_T1 -j DSCP --set-dscp 0",
+		"-A SNAKE -m dscp --dscp 27 -m conntrack ! --ctstate NEW -j DSCP --set-dscp 0",
+		"-A SNAKE_T1 -g SNAKE_M1",
+		"-A SNAKE_T3 -g SNAKE_M3",
+	)
+	for _, m := range clientMatches(st[1].Clients, false) {
+		mustContain(t, m4, "-A SNAKE_TAG "+m+" -m dscp --dscp 5 -g SNAKE_T2")
+	}
+	if strings.Contains(m4, "-A SNAKE_TAG -m dscp --dscp 5") {
+		t.Error("a tag of a policy with devices must only match those devices")
+	}
+	// After the rule that leaves established connections alone, before
+	// the first policy chain.
+	i, j, k := strings.Index(m4, "-A SNAKE -m conntrack ! --ctstate NEW -j RETURN"), strings.Index(m4, "-A SNAKE -j SNAKE_TAG"), strings.Index(m4, "-A SNAKE -j SNAKE_P1")
+	if !(i >= 0 && i < j && j < k) {
+		t.Errorf("tag chain at the wrong place: new-only %d, tag %d, first policy %d", i, j, k)
+	}
+	mustContain(t, m6, "-A SNAKE_TAG -m dscp --dscp 27 -g SNAKE_T1", "-A SNAKE_TAG -m set --match-set SNK_1_c6 src,src,dst -g SNAKE_T1")
+	if strings.Contains(m6, "SNAKE_T3") {
+		t.Error("no tag rule in IPv6 for a policy with IPv6 off")
+	}
+	// No flow sets: only the packet tag.
+	plan = Build(c.Settings, st, Options{})
+	if m := plan.Restore["4/mangle"]; strings.Contains(m, "_c4") || !strings.Contains(m, "--dscp 27") {
+		t.Errorf("without flow sets only the tag rules are expected:\n%s", m)
+	}
+	// No tags: nothing of this exists.
+	_, st = states(t)
+	if m := Build(c.Settings, st, Options{ClientFlows: true}).Restore["4/mangle"]; strings.Contains(m, "SNAKE_T") {
+		t.Error("tag chains without a tagged policy")
 	}
 }

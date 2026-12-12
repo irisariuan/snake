@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/irisariuan/snake/internal/asn"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -27,7 +26,6 @@ import (
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/routing"
@@ -35,6 +33,8 @@ import (
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
 	"github.com/irisariuan/snake/internal/wireguard"
+	"github.com/irisariuan/snake/pkg/asn"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Version is set at build time.
@@ -126,12 +126,20 @@ type Engine struct {
 	wg          *wireguard.Manager // snake's own WireGuard tunnels (wgx1...)
 	ovpn        *openvpn.Manager   // snake's own OpenVPN clients (ovx1...)
 	sess        sessionStore       // device sessions (session: rules, WebRTC peers)
-	sessWriteMu sync.Mutex         // serialises writeSessionChains
-	cond        condStore          // addresses of route: rules' if: atoms
+	idle        idleState          // tunnels disconnected while their policies are idle
+	// ifaceTx reads an interface's sent bytes (tests replace it).
+	ifaceTx func(iface string) (uint64, bool)
+	// sniStats reads the SNI proxy's counters (tests replace it).
+	sniStats    func() sniproxy.Stats
+	sessWriteMu sync.Mutex // serialises writeSessionChains
+	cond        condStore  // addresses of route: rules' if: atoms
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
 	sniErr        string // why the SNI proxy is not running
 	quicNote      string // why QUIC is not read (last logged)
+	clientFlows   bool   // the client connection sets exist (see client.go)
+	clientNote    string // why connections cannot be registered (last logged)
+	sniBeatFailed bool   // the SNI heartbeat sets could not be refreshed (logged once)
 	asnCache      *asn.Cache
 	active        map[int]string
 	cands         map[int][]Candidate
@@ -175,6 +183,7 @@ func New(p Paths, r system.Runner) *Engine {
 			e.disabled.Store(true)
 		}
 	}
+	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
 	e.rtc.OnServer = e.onServer
 	e.rtc.OnScan = e.onScan
@@ -199,12 +208,20 @@ func (e *Engine) Load() error {
 	}
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()
-	e.rtc.MarkMask = c.Settings.MarkMask
-	e.rtc.ConnMask = c.Settings.ConnMarkMask
+	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	e.mu.Unlock()
 	e.loadPermanent()
 	return e.openLearnings()
+}
+
+// Reload reads the configuration from disk again, like Load, but waits
+// for a configuration change in progress (UpdateConfig) so that neither
+// overwrites the other.
+func (e *Engine) Reload() error {
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	return e.Load()
 }
 
 // Config returns a deep copy of the current configuration.
@@ -231,8 +248,17 @@ func cloneConfig(c *config.Config) *config.Config {
 	return &cp
 }
 
-// SetConfig validates, persists and applies a new configuration.
+// SetConfig validates, persists and applies a new configuration. Writers
+// take turns: two at once could leave one configuration on disk and the
+// other one running.
 func (e *Engine) SetConfig(c *config.Config) error {
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	return e.setConfig(c)
+}
+
+// setConfig is SetConfig for callers holding cfgMu.
+func (e *Engine) setConfig(c *config.Config) error {
 	c.ApplyDefaults()
 	c.Normalize()
 	if err := c.Validate(); err != nil {
@@ -246,8 +272,7 @@ func (e *Engine) SetConfig(c *config.Config) error {
 	var dropped []int
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()
-	e.rtc.MarkMask = c.Settings.MarkMask
-	e.rtc.ConnMask = c.Settings.ConnMarkMask
+	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	for _, p := range e.rt.Policies {
 		if e.active[p.ID] != "" && e.activeTunnel(p) == "" {
@@ -535,6 +560,16 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 			}
 		}
 	}
+	// SNI proxy heartbeat sets: the redirect to the proxy matches them.
+	for _, st := range states {
+		if st.Policy.Sniffs() {
+			specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet4, Type: "hash:net", Timeout: netfilter.SNIAliveTimeout})
+			if v6 {
+				specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet6, Type: "hash:net", V6: true, Timeout: netfilter.SNIAliveTimeout})
+			}
+			break
+		}
+	}
 	// DoH sets always exist (cheap) so dnsmasq never logs missing-set errors.
 	_ = anyDoH
 	specs = append(specs, netfilter.SetSpec{Name: netfilter.DoHSet4, Type: "hash:net"})
@@ -581,10 +616,13 @@ func (e *Engine) Apply(reason string) error {
 	want := map[string]bool{}
 	for _, sp := range specs {
 		want[sp.Name] = true
-		if err := ips.Ensure(sp); err != nil {
-			errs = append(errs, err.Error())
-		}
 	}
+	for _, err := range ips.EnsureAll(specs) {
+		errs = append(errs, err.Error())
+	}
+	// Sizes of the sets as they are now, for replaceIfChanged: one
+	// listing, not one per set.
+	counts := ips.Counts()
 	// QUIC flow sets, if QUIC can be read. A kernel without the
 	// hash:ip,port,ip set type cannot: QUIC is then rejected as before.
 	quicOK := e.quicPossible(cfg, states, caps)
@@ -598,31 +636,46 @@ func (e *Engine) Apply(reason string) error {
 			want[sp.Name] = true
 		}
 	}
+	// Sets of connections registered by client apps, for policies with a
+	// client tag. A kernel without the set type keeps the packet tag only.
+	flowsOK := false
+	for _, sp := range clientFlowSpecs(states, caps.IPv6) {
+		if err := ips.Ensure(sp); err != nil {
+			e.noteClientFlows(err.Error())
+			flowsOK = false
+			break
+		}
+		want[sp.Name] = true
+		flowsOK = true
+	}
+	e.mu.Lock()
+	e.clientFlows = flowsOK
+	e.mu.Unlock()
 	v4, v6 := netfilter.SplitFamilies(config.Active(cfg.Settings.DoHAddresses))
 	// Replace, not add: the DoH sets hold exactly the dedicated resolver
 	// addresses. (Older versions also added DNS answers for DoH hostnames,
 	// which included shared Google front-end addresses.)
-	e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.DoHSet4, Type: "hash:net"}, v4, &errs)
+	e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.DoHSet4, Type: "hash:net"}, v4, &errs)
 	if caps.IPv6 {
-		e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.DoHSet6, Type: "hash:net", V6: true}, v6, &errs)
+		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.DoHSet6, Type: "hash:net", V6: true}, v6, &errs)
 	}
 	for _, st := range states {
 		p := st.Policy
 		if st.Drops {
 			rs := e.domainSet(p)
 			d4, d6 := netfilter.SplitFamilies(e.netEntriesOf(rs.DropASNs, rs.DropCIDRs))
-			e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
+			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
 			if caps.IPv6 {
-				e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
+				e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDropNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
 			}
 		}
 		if len(p.ASNs)+len(p.CIDRs) == 0 {
 			continue
 		}
 		n4, n6 := netfilter.SplitFamilies(e.netEntries(p))
-		e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, false), Type: "hash:net", MaxElem: 262144}, n4, &errs)
+		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, false), Type: "hash:net", MaxElem: 262144}, n4, &errs)
 		if caps.IPv6 {
-			e.replaceIfChanged(ips, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
+			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
 		}
 	}
 
@@ -695,9 +748,9 @@ func (e *Engine) Apply(reason string) error {
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
-		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs})
+		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
 	} else if len(sessIDs) > 0 {
@@ -706,8 +759,14 @@ func (e *Engine) Apply(reason string) error {
 	}
 
 	// 4. stale sets (now unreferenced)
+	// A "_t" set is the scratch copy of a set being replaced: keep those
+	// of wanted sets (a replace may be running), drop the leftovers.
+	wantTmp := map[string]bool{}
+	for n := range want {
+		wantTmp[netfilter.TempName(n)] = true
+	}
 	for _, n := range ips.Names() {
-		if !want[n] && !strings.HasSuffix(n, "_t") {
+		if !want[n] && !wantTmp[n] {
 			_ = ips.Destroy(n)
 		}
 	}
@@ -844,18 +903,53 @@ func tunnelAddrs(tunnels []string) map[string][]string {
 	return out
 }
 
-// tunnelMTUs returns the link MTU of each tunnel interface.
-func tunnelMTUs(tunnels []string) map[string]int {
+// wgOverhead is what WireGuard adds to a packet over an IPv6 underlay
+// (80 bytes; 60 over IPv4). The larger one is assumed: the endpoint's
+// family can change with a roam.
+const wgOverhead = 80
+
+// tunnelMTUs returns the usable MTU of each tunnel interface: its link
+// MTU, lowered for WireGuard to what fits through WAN. A tunnel left at
+// 1420 over a PPPoE WAN (1492) carries 1412 at most.
+func (e *Engine) tunnelMTUs(tunnels []string) map[string]int {
 	out := map[string]int{}
+	wan := e.wanMTU()
 	for _, t := range tunnels {
 		ifc := config.TunnelInterface(t)
 		ni, err := net.InterfaceByName(ifc)
 		if err != nil || ni.MTU <= 0 {
 			continue
 		}
-		out[ifc] = ni.MTU
+		mtu := ni.MTU
+		if config.IsWireGuard(t) && wan > wgOverhead && wan-wgOverhead < mtu {
+			mtu = wan - wgOverhead
+		}
+		out[ifc] = mtu
 	}
 	return out
+}
+
+// wanMTU is the smallest link MTU of the connected WAN interfaces (0 if
+// unknown).
+func (e *Engine) wanMTU() int {
+	nv := system.NVRAM{R: e.R}
+	min := 0
+	for _, unit := range []string{"wan0", "wan1"} {
+		if ip := net.ParseIP(nv.Get(unit + "_ipaddr")); ip == nil || ip.IsUnspecified() {
+			continue
+		}
+		for _, key := range []string{"_gw_ifname", "_pppoe_ifname", "_ifname"} {
+			ni, err := net.InterfaceByName(nv.Get(unit + key))
+			if err != nil || ni.MTU <= 0 {
+				continue
+			}
+			if min == 0 || ni.MTU < min {
+				min = ni.MTU
+			}
+			break
+		}
+	}
+	return min
 }
 
 // forwarders lists the DoT/DoH forwarders of policies resolving through
@@ -1027,7 +1121,59 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if !e.sni.QUICRunning() {
 		queue = 0
 	}
+	if port > 0 {
+		e.sniHeartbeat(caps) // before the rules redirect to the proxy
+	}
 	return port, queue
+}
+
+// sniHeartbeatEvery is how often the daemon refreshes the SNI proxy's
+// heartbeat sets (well inside netfilter.SNIAliveTimeout).
+const sniHeartbeatEvery = 4 * time.Second
+
+// sniHeartbeat fills the heartbeat sets for another SNIAliveTimeout while
+// the proxy is listening. The redirect to the proxy only applies while
+// they are filled.
+func (e *Engine) sniHeartbeat(caps Caps) {
+	if e.DryRun || !e.sni.Running() {
+		return
+	}
+	ips := e.ipset()
+	fams := []bool{false}
+	if caps.IPv6 && caps.IPv6NAT {
+		fams = append(fams, true)
+	}
+	for _, v6 := range fams {
+		if err := ips.Refresh(netfilter.SNIAliveSet(v6), netfilter.SNIAliveEntries(v6)); err != nil {
+			e.mu.Lock()
+			first := !e.sniBeatFailed
+			e.sniBeatFailed = true
+			e.mu.Unlock()
+			if first {
+				logx.Warnf("sni proxy heartbeat: %v (HTTPS is not sent to the proxy meanwhile)", err)
+			}
+			return
+		}
+	}
+	e.mu.Lock()
+	e.sniBeatFailed = false
+	e.mu.Unlock()
+}
+
+// sniHeartbeatLoop keeps the heartbeat sets filled until ctx ends.
+func (e *Engine) sniHeartbeatLoop(ctx context.Context) {
+	t := time.NewTicker(sniHeartbeatEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if !e.Disabled() {
+				e.sniHeartbeat(e.Caps())
+			}
+		}
+	}
 }
 
 // quicPossible reports whether QUIC can be read for the sniffing policies:
@@ -1080,6 +1226,9 @@ func (e *Engine) stopSNI() {
 		}
 		_, _ = nf.R.Run(b, "-t", "nat", "-F", netfilter.ChainSNI)
 	}
+	for _, set := range []string{netfilter.SNIAliveSet4, netfilter.SNIAliveSet6} {
+		_ = e.ipset().Flush(set)
+	}
 	e.sni.Stop()
 }
 
@@ -1128,13 +1277,25 @@ func (e *Engine) isDaemon() bool {
 	return e.daemon
 }
 
-func (e *Engine) replaceIfChanged(ips netfilter.IPSet, spec netfilter.SetSpec, entries []string, errs *[]string) {
+// setCount is the number of entries of a set (-1 if missing), from a
+// listing of all sets when there is one (nil: the set is asked for).
+func setCount(ips netfilter.IPSet, counts map[string]int, name string) int {
+	if counts == nil {
+		return ips.Count(name)
+	}
+	if n, ok := counts[name]; ok {
+		return n
+	}
+	return -1
+}
+
+func (e *Engine) replaceIfChanged(ips netfilter.IPSet, counts map[string]int, spec netfilter.SetSpec, entries []string, errs *[]string) {
 	h := sha256.Sum256([]byte(strings.Join(entries, ",")))
 	hs := fmt.Sprintf("%x", h[:8])
 	e.mu.Lock()
 	same := e.netHashes[spec.Name] == hs
 	e.mu.Unlock()
-	if same && ips.Count(spec.Name) == len(entries) {
+	if same && setCount(ips, counts, spec.Name) == len(entries) {
 		return
 	}
 	if err := ips.Replace(spec, entries); err != nil {
@@ -1159,9 +1320,10 @@ func (e *Engine) netEntriesOf(asns []int, cidrs []string) []string {
 		if cache == nil {
 			break
 		}
-		// Cache only: network fetches happen in refreshASNs.
-		pf, _ := (&asn.Cache{Dir: cache.Dir, MaxAge: 100 * 365 * 24 * time.Hour}).Prefixes(n, false)
-		out = append(out, pf...)
+		// Cache only: network fetches happen in refreshASNs. (An ASN not
+		// fetched yet must not be fetched here: Apply holds its lock, and
+		// with the WAN down at boot each one waited a minute.)
+		out = append(out, cache.Cached(n)...)
 	}
 	return out
 }
@@ -1292,6 +1454,15 @@ func (e *Engine) Warnings() []string {
 	if caps.AdaptiveQoS && cfg.Settings.ConnMarkMask&config.AdaptiveQoSMask != 0 {
 		w = append(w, "connection policy marks overlap Adaptive QoS; use the default connection mark mask")
 	}
+	if ts := usedTunnels(cfg); len(ts) > 0 && !e.DryRun {
+		var ifaces []string
+		for _, t := range ts {
+			ifaces = append(ifaces, config.TunnelInterface(t))
+		}
+		if routes, err := e.R.Run("ip", "-4", "route", "show"); err == nil {
+			w = append(w, routeClashes(routes, ifaces, cfg.Settings.ClientInterfaces())...)
+		}
+	}
 	return w
 }
 
@@ -1301,7 +1472,7 @@ func (e *Engine) flushConntrack(id int) {
 	e.mu.Lock()
 	cfg, caps := e.rt, e.caps
 	e.mu.Unlock()
-	if !cfg.Settings.FlushConntrack || !caps.Conntrack || e.DryRun {
+	if cfg == nil || !cfg.Settings.FlushConntrack || !caps.Conntrack || e.DryRun {
 		return
 	}
 	m := fmt.Sprintf("0x%x/0x%x", cfg.Settings.ConnMark(id), cfg.Settings.ConnMarkMask)
@@ -1360,6 +1531,10 @@ func (e *Engine) RecheckSpeed() int {
 	}
 	return len(ts)
 }
+
+// Settings returns the current settings (a cheap read: Config copies the
+// whole configuration).
+func (e *Engine) Settings() config.Settings { return e.runtime().Settings }
 
 // Monitor exposes the health monitor.
 func (e *Engine) Monitor() *health.Monitor { return e.mon }
@@ -1432,7 +1607,7 @@ func (e *Engine) UpdateConfig(fn func(c *config.Config) error) (*config.Config, 
 	if err := fn(c); err != nil {
 		return nil, err
 	}
-	if err := e.SetConfig(c); err != nil {
+	if err := e.setConfig(c); err != nil {
 		return nil, err
 	}
 	return e.Config(), nil

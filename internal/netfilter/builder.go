@@ -47,8 +47,11 @@ type PolicyState struct {
 
 // Options describe router capabilities and existing state.
 type Options struct {
-	IPv6    bool
-	IPv6NAT bool
+	// ClientFlows: the per-policy sets of connections registered by
+	// client apps exist (the kernel has the hash:ip,port,ip set type).
+	ClientFlows bool
+	IPv6        bool
+	IPv6NAT     bool
 	// DNSQueue > 0 sends dnsmasq's UDP answers to LAN clients (and to the
 	// router itself) through the DNS inspector queue.
 	DNSQueue int
@@ -60,11 +63,12 @@ type Options struct {
 	// destination, which identifies them even when their conntrack mark is
 	// lost.
 	TunnelAddrs map[string][]string
-	// TunnelMTUs are the link MTUs of each tunnel interface. Used to clamp
-	// inbound SYN-ACK MSS on -i <ifc> with an explicit --set-mss: Linux's
-	// --clamp-mss-to-pmtu looks up the reverse route without policy fwmark
-	// and sees WAN's MTU instead of the tunnel's, letting LAN clients send
-	// packets larger than the tunnel MTU (e.g. post-quantum ClientHellos).
+	// TunnelMTUs are the usable MTUs of each tunnel interface. Used to
+	// clamp inbound SYN-ACK MSS on -i <ifc> with an explicit --set-mss:
+	// Linux's --clamp-mss-to-pmtu looks up the reverse route without policy
+	// fwmark and sees WAN's MTU instead of the tunnel's, letting LAN clients
+	// send packets larger than the tunnel MTU (e.g. post-quantum
+	// ClientHellos).
 	TunnelMTUs map[string]int
 	// WANAddrs identify connections already NATed onto WAN. Firmware can
 	// overwrite their conntrack mark with a value that resembles a policy.
@@ -189,6 +193,7 @@ func Build(s config.Settings, states []PolicyState, opt Options) Plan {
 			Hook{V6: v6, Table: "mangle", Chain: "OUTPUT", Args: []string{"-p", "udp", "--sport", "53", "-j", ChainDNSOut}},
 			Hook{V6: v6, Table: "mangle", Chain: "OUTPUT", Args: []string{"-p", "tcp", "--sport", "53", "-j", ChainDNSOut}},
 			Hook{V6: v6, Table: "filter", Chain: "FORWARD", Args: []string{"-j", ChainFwd}},
+			Hook{V6: v6, Table: "filter", Chain: "INPUT", Args: []string{"-j", ChainIn}},
 		)
 		if !v6 || opt.IPv6NAT {
 			for _, lan := range s.ClientInterfaces() {
@@ -229,6 +234,16 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		mangle.add(ChainDNSOut, "-o lo -j NFQUEUE --queue-num", q, "--queue-bypass")
 	}
+	// Client tags (see ChainTag below): the device's app can only tag
+	// whole sockets, so later packets of a tagged connection carry the
+	// value too. Clear it on them here, first in SNAKE, before the rules
+	// that send packets of known connections on their way; the first
+	// packet is cleared where it is matched.
+	for _, st := range states {
+		if p := st.Policy; p.Enabled && p.ClientTag != 0 && !(v6 && st.IPv6Mode == V6Off) {
+			mangle.add(ChainMain, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-m conntrack ! --ctstate NEW -j DSCP --set-dscp 0")
+		}
+	}
 	// QUIC flows that had a reply are remembered, so their packets skip
 	// the queue in the raw table (which has no conntrack state to tell).
 	// First in SNAKE: later rules jump away.
@@ -240,6 +255,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	nat.chain(ChainDNS)
 	nat.chain(ChainNAT)
 	filter.chain(ChainFwd)
+	filter.chain(ChainIn)
 
 	private := PrivateV4
 	reject := "icmp-port-unreachable"
@@ -376,6 +392,39 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		for _, c := range excluded {
 			if m, ok := clientMatch(c, v6, true); ok {
 				t.add(chain, m, "-j RETURN")
+			}
+		}
+	}
+
+	// Client tags: a connection whose first packet carries a policy's DSCP
+	// value, or that the device's app registered over the API, belongs to
+	// that policy. Checked before any policy's own matches: the app's
+	// choice is the more specific one. The tag is cleared on the way, so
+	// it never leaves the router.
+	for _, st := range states {
+		p := st.Policy
+		if !p.Enabled || p.ClientTag == 0 || (v6 && st.IPv6Mode == V6Off) {
+			continue
+		}
+		if !mangle.seen[ChainTag] {
+			mangle.chain(ChainTag)
+			mangle.add(ChainMain, "-j", ChainTag)
+		}
+		tc := TagChain(p.ID)
+		guard(mangle, tc, st.Excluded)
+		mangle.add(tc, "-j DSCP --set-dscp 0")
+		mangle.add(tc, "-g", MarkChain(p.ID))
+		from := [][]string{nil} // every device
+		if len(st.Clients) > 0 {
+			from = nil
+			for _, m := range clientMatches(st.Clients, v6) {
+				from = append(from, []string{m})
+			}
+		}
+		for _, m := range from {
+			mangle.add(ChainTag, append(m, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-g", tc)...)
+			if opt.ClientFlows {
+				mangle.add(ChainTag, append(m, "-m set --match-set", SetName(p.ID, KindFlow, v6), "src,src,dst -g", tc)...)
 			}
 		}
 	}
@@ -546,6 +595,12 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			filter.add(ChainFwd, "-m connmark --mark", hex(s.ConnMark(id))+"/"+cmask, "-j REJECT --reject-with icmp6-adm-prohibited")
 		}
 
+		// A policy that only takes connections chosen by client apps has
+		// no devices or destinations of its own to protect: its leak
+		// settings must not spread to the whole network.
+		if p.TagOnly() {
+			continue
+		}
 		l := p.Leak
 		if l.HijackDNS {
 			addScope("dns", st)
@@ -634,6 +689,21 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 		}
 	})
+	// A connection snake redirects is addressed to the router from then
+	// on, so the firmware's INPUT chain judges it, and that chain does not
+	// let every client interface in: for an OpenVPN server set to
+	// "Internet only" it accepts nothing but the DNS servers it advertised,
+	// and the redirected connections were dropped there (no DNS, or no
+	// HTTPS with SNI sniffing, for those VPN clients). Only connections
+	// with a rewritten destination are accepted: the ports themselves stay
+	// as closed as the firmware has them.
+	if (scopes["dns"] != nil || len(guarded["dns"]) > 0) && (!v6 || opt.IPv6NAT) {
+		for _, lan := range lans {
+			for _, proto := range []string{"udp", "tcp"} {
+				filter.add(ChainIn, "-i", lan, "-p", proto, "--dport 53 -m conntrack --ctstate DNAT -j ACCEPT")
+			}
+		}
+	}
 	emit(filter, ChainFwd, "dot", "dot", rules(filter,
 		[]string{"-p tcp --dport 853 -j REJECT --reject-with tcp-reset"},
 		[]string{"-p udp --dport 853 -j REJECT --reject-with", reject}))
@@ -656,6 +726,14 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
 		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
 		nat.add(ChainSNI, "-d", strings.Join(private, ","), "-j RETURN")
+		// The router's own WAN address: a port forward reached from the
+		// LAN (NAT loopback). The proxy would dial it from the router,
+		// where the forward does not apply.
+		for _, addr := range opt.WANAddrs {
+			if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+				nat.add(ChainSNI, "-d", ip.String(), "-j RETURN")
+			}
+		}
 		// DoH resolvers and drop sets keep their filter verdicts, which a
 		// redirected connection (now addressed to the router) would skip.
 		nat.add(ChainSNI, "-m set --match-set", doh, "dst -j RETURN")
@@ -666,6 +744,15 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				}
 			}
 		}
+		// Only while the proxy is alive: the daemon keeps the heartbeat set
+		// filled, and it empties by itself when the daemon is gone. Without
+		// this, a daemon that died left every HTTPS connection of these
+		// clients refused (nothing listens on the port) until it was
+		// started again.
+		for _, lan := range lans {
+			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SNIPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+		}
+		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
 		if !opt.quic(v6) {
 			// QUIC cannot be read here: unclaimed QUIC is rejected so
@@ -697,9 +784,15 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			if v6 {
 				hdr, minMSS = 60, 1220
 			}
+			// No tcpmss match: --set-mss never raises an MSS, and a kernel
+			// without the match would reject the whole mangle table.
 			if mss := mtu - hdr; mss >= minMSS && mss < 65535 {
-				mangle.add(ChainMSS, "-i", ifc, "-p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss",
-					fmt.Sprintf("%d:65535", mss+1), "-j TCPMSS --set-mss", fmt.Sprint(mss))
+				mangle.add(ChainMSS, "-i", ifc, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss", fmt.Sprint(mss))
+				// Outbound too: the usable MTU can be below the link's
+				// (WireGuard over a small WAN MTU), which is all that
+				// --clamp-mss-to-pmtu sees. Without this the server was
+				// still told a size that does not fit.
+				mangle.add(ChainMSS, "-o", ifc, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss", fmt.Sprint(mss))
 			}
 		}
 		for _, st := range states {

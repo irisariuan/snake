@@ -8,6 +8,8 @@
 package webui
 
 import (
+	"bytes"
+	"compress/gzip"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -114,13 +116,26 @@ func ASP(apiPort int) []byte {
 }
 
 // Standalone renders the page served at the API root.
-func Standalone() []byte {
+func Standalone() []byte { return standalone().plain }
+
+// StandaloneGzip is Standalone compressed with gzip: about a third of its
+// size, compressed once.
+func StandaloneGzip() []byte { return standalone().gz }
+
+var standalone = sync.OnceValue(func() (p struct{ plain, gz []byte }) {
 	s := Built()
 	if s.Err != nil {
-		return []byte("<!doctype html><title>snake</title>" + notBuilt(s.Err))
+		p.plain = []byte("<!doctype html><title>snake</title>" + notBuilt(s.Err))
+	} else {
+		p.plain = []byte(s.HTML)
 	}
-	return []byte(s.HTML)
-}
+	var b bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	_, _ = zw.Write(p.plain)
+	_ = zw.Close()
+	p.gz = b.Bytes()
+	return p
+})
 
 // MountScript installs the Addons page.
 func MountScript() string { return mountSH }

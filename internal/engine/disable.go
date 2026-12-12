@@ -63,6 +63,7 @@ func (e *Engine) Disable(reason string) error {
 		e.dns.Stop()
 		e.rtc.Stop()
 		e.fwd.Stop()
+		e.sni.Stop() // its redirect went with the rules above
 	}
 	ips := e.ipset()
 	for _, n := range ips.Names() {

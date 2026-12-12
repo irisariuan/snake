@@ -66,7 +66,7 @@ test('Status shows tunnel health, policies and events', async ({ page }) => {
   await expect(body).toContainText('interface down');
   await expect(body).toContainText('Netflix US');
   for (const h of ['Tunnels', 'Policies', 'Events']) await expect(body.locator('h3', { hasText: h })).toBeVisible();
-  for (const b of ['Re-check tunnels', 'Re-check speed', 'Re-apply rules']) await expect(page.getByRole('button', { name: b })).toBeVisible();
+  for (const b of ['Re-check tunnels', 'Re-check speed', 'Restart tunnels', 'Re-apply rules']) await expect(page.getByRole('button', { name: b })).toBeVisible();
 });
 
 test('Policies lists policies and opens the editor', async ({ page }) => {
@@ -77,10 +77,49 @@ test('Policies lists policies and opens the editor', async ({ page }) => {
   await expect(page.getByRole('button', { name: '+ New policy' })).toBeVisible();
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
   await expect(body).toContainText('Tunnels (failover order)');
+  await expect(body).toContainText('Disconnect when idle');
   await expect(body).toContainText('Kill switch');
   await expect(body).toContainText('wgx1 (Tokyo)');
   // Opening the editor changes nothing until a field is edited.
   await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+});
+
+// A policy can be offered to the snake app on devices: turning it on gives
+// the policy a free tag, saved with the configuration.
+test('A policy can be offered to the snake app on devices', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const row = page.locator('#snake #client-tag');
+  await expect(row).toContainText('Offer to the snake app on devices');
+  await expect(row).not.toContainText('Tag ');
+  await row.locator('input').check();
+  await expect(row).toContainText('Tag 3.');
+  await expect(row.locator('#client-key')).toContainText(/fingerprint: [0-9a-f]{4}( [0-9a-f]{4}){3}\./);
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  const saved = page.waitForRequest((r) => r.url().endsWith('/api/config') && r.method() === 'PUT');
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  const sent = (await saved).postDataJSON();
+  expect(sent.policies[0].client_tag).toBe(3);
+  await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
+});
+
+// With unsaved changes pending, "Save & apply" while a policy is open in
+// the editor must not close the editor and lose what was typed there.
+test('Save & apply keeps an open policy editor and its rule text', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const edit = page.getByRole('button', { name: 'Edit', exact: true }).first();
+  await edit.click();
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  await edit.click();
+  const rules = page.locator('#snake textarea.redit-ta');
+  await rules.fill('typed-but-not-updated.example');
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await expect(page.locator('#snake .toast')).toContainText('Finish the policy you are editing first');
+  await expect(page.locator('#snake')).toContainText('Tunnels (failover order)');
+  await expect(rules).toHaveValue('typed-but-not-updated.example');
 });
 
 test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
@@ -91,6 +130,11 @@ test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
   await expect(body).toContainText('Saved tunnels');
   await expect(body).toContainText('WireGuard (1 of 20)');
   await expect(body).toContainText('OpenVPN (1 of 20)');
+  await expect(page.getByRole('button', { name: 'Restart saved tunnels' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(1); // ovx1: a policy uses it; wgx1 is stopped
+  await body.getByText('Always start saved tunnels').click();
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(2);
+  await expect(body).toContainText('kept running: no enabled policy uses it');
   // Names are in text inputs (set as .value, so not matchable by attribute).
   const names = await body.locator('input[type="text"]').evaluateAll((els) => els.map((e) => e.value));
   expect(names).toEqual(expect.arrayContaining(['Tokyo', 'Paris']));

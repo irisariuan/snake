@@ -9,9 +9,9 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake/internal/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // answerPacket builds an IPv4/UDP packet carrying a DNS A answer.

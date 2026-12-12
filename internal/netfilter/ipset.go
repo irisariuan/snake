@@ -66,6 +66,34 @@ func (x IPSet) Ensure(s SetSpec) error {
 	return nil
 }
 
+// TempName is the name of the scratch set used to replace set n.
+func TempName(n string) string { return tmpName(n) }
+
+// EnsureAll creates the missing sets among specs in one run of the ipset
+// tool (an apply ensures some twenty sets: a process each before). If the
+// batch is refused, as it is when a set exists with other parameters, each
+// set is ensured by itself. It returns the errors of sets that could not
+// be created.
+func (x IPSet) EnsureAll(specs []SetSpec) []error {
+	if len(specs) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, s := range specs {
+		b.WriteString(strings.Join(s.createArgs(s.Name), " ") + "\n")
+	}
+	if _, err := x.R.RunInput(b.String(), "ipset", "-exist", "restore"); err == nil {
+		return nil
+	}
+	var errs []error
+	for _, s := range specs {
+		if err := x.Ensure(s); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
 func tmpName(n string) string {
 	t := n + "_t"
 	if len(t) > 31 {
@@ -91,6 +119,7 @@ func (x IPSet) Replace(s SetSpec, members []string) error {
 		return err
 	}
 	if _, err := x.R.Run("ipset", "swap", tmp, s.Name); err != nil {
+		_, _ = x.R.Run("ipset", "destroy", tmp)
 		return err
 	}
 	_, err := x.R.Run("ipset", "destroy", tmp)
@@ -117,6 +146,31 @@ func (x IPSet) AddMany(name string, entries []string) error {
 	var b strings.Builder
 	for _, e := range entries {
 		b.WriteString("add " + name + " " + e + "\n")
+	}
+	_, err := x.R.RunInput(b.String(), "ipset", "-exist", "restore")
+	return err
+}
+
+// Refresh adds networks to a set with a timeout, or starts the timeout of
+// those already in it again. It runs every few seconds (the SNI proxy's
+// heartbeat), so it goes over netlink when it can: no process is started.
+func (x IPSet) Refresh(name string, cidrs []string) error {
+	if x.NL.Usable() {
+		nets := make([]*net.IPNet, 0, len(cidrs))
+		for _, c := range cidrs {
+			_, nw, err := net.ParseCIDR(c)
+			if err != nil {
+				return err
+			}
+			nets = append(nets, nw)
+		}
+		if x.NL.AddNets(name, nets) == nil {
+			return nil
+		}
+	}
+	var b strings.Builder
+	for _, c := range cidrs {
+		b.WriteString("add " + name + " " + c + "\n")
 	}
 	_, err := x.R.RunInput(b.String(), "ipset", "-exist", "restore")
 	return err
@@ -183,6 +237,34 @@ func (x IPSet) Count(name string) int {
 		}
 	}
 	return 0
+}
+
+// Counts returns the number of entries of every snake set, from one
+// listing of all sets (the status page needs a dozen sets per policy: a
+// process each was most of its cost). A set that is missing is not in the
+// result; nil if the sets cannot be listed.
+func (x IPSet) Counts() map[string]int {
+	out, err := x.R.Run("ipset", "list", "-t")
+	if err != nil {
+		return nil
+	}
+	counts := map[string]int{}
+	name := ""
+	for _, l := range strings.Split(out, "\n") {
+		if n, ok := strings.CutPrefix(l, "Name:"); ok {
+			name = strings.TrimSpace(n)
+			if strings.HasPrefix(name, SetPrefix) {
+				counts[name] = 0
+			} else {
+				name = ""
+			}
+			continue
+		}
+		if n, ok := strings.CutPrefix(l, "Number of entries:"); ok && name != "" {
+			counts[name], _ = strconv.Atoi(strings.TrimSpace(n))
+		}
+	}
+	return counts
 }
 
 // Members lists up to limit members.
