@@ -1,0 +1,361 @@
+package snakey
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/irisariuan/snakey-protocol/snakey/transport"
+	"github.com/irisariuan/snakey-protocol/snakey/tun"
+	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
+
+	"github.com/irisariuan/snake/internal/system"
+)
+
+// Tunnel is an outbound tunnel to run.
+type Tunnel struct {
+	Name string // interface name (skx1...)
+	Conf *Conf
+}
+
+// ClientStatus is the state of one outbound tunnel.
+type ClientStatus struct {
+	Up        bool      `json:"up"`
+	Transport string    `json:"transport,omitempty"` // "quic" or "ws" while up
+	Server    string    `json:"server,omitempty"`
+	Since     time.Time `json:"since,omitzero"` // connected, or last failure
+	Addresses []string  `json:"addresses,omitempty"`
+	Error     string    `json:"error,omitempty"` // why it is not connected
+}
+
+// Manager runs snake's outbound snakey tunnels. Each one has a TUN
+// interface that carries no routes of its own: snake's policy tables
+// route into it, like its WireGuard interfaces.
+type Manager struct {
+	R system.Runner
+	// OnChange is called (from another goroutine) when a tunnel connects
+	// or loses its connection.
+	OnChange func(name string, up bool)
+	Log      *slog.Logger
+
+	mu  sync.Mutex
+	run map[string]*client
+}
+
+type client struct {
+	name   string
+	hash   string
+	cancel context.CancelFunc
+	done   chan struct{}
+	redial chan struct{}
+
+	mu sync.Mutex
+	st ClientStatus
+}
+
+func (c *client) status() ClientStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.st
+	st.Addresses = append([]string(nil), c.st.Addresses...)
+	return st
+}
+
+func (c *client) set(fn func(*ClientStatus)) {
+	c.mu.Lock()
+	fn(&c.st)
+	c.mu.Unlock()
+}
+
+func confHash(c *Conf) string {
+	sum := sha256.Sum256([]byte(c.Text()))
+	return hex.EncodeToString(sum[:])
+}
+
+// Sync runs the wanted tunnels and stops the others. It returns the
+// tunnels it started (new ones and those whose configuration changed).
+func (m *Manager) Sync(want []Tunnel) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.run == nil {
+		m.run = map[string]*client{}
+	}
+	keep := map[string]bool{}
+	var started []string
+	var stopping []*client
+	for _, t := range want {
+		keep[t.Name] = true
+		h := confHash(t.Conf)
+		if c := m.run[t.Name]; c != nil {
+			if c.hash == h {
+				continue
+			}
+			c.cancel()
+			stopping = append(stopping, c)
+		}
+		m.run[t.Name] = m.start(t, h, stopping)
+		stopping = nil
+		started = append(started, t.Name)
+	}
+	for n, c := range m.run {
+		if !keep[n] {
+			c.cancel()
+			delete(m.run, n)
+		}
+	}
+	sort.Strings(started)
+	return started
+}
+
+// start runs a tunnel once the given earlier runs (of the same interface)
+// have gone.
+func (m *Manager) start(t Tunnel, hash string, after []*client) *client {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &client{name: t.Name, hash: hash, cancel: cancel, done: make(chan struct{}), redial: make(chan struct{}, 1)}
+	c.st.Server = t.Conf.Server()
+	c.st.Error = "connecting"
+	go func() {
+		defer close(c.done)
+		for _, old := range after {
+			<-old.done
+		}
+		m.loop(ctx, c, t.Conf)
+	}()
+	return c
+}
+
+// Stop ends the named tunnels; the next Sync starts them again.
+func (m *Manager) Stop(names ...string) {
+	m.mu.Lock()
+	var stopped []*client
+	for _, n := range names {
+		if c := m.run[n]; c != nil {
+			c.cancel()
+			stopped = append(stopped, c)
+			delete(m.run, n)
+		}
+	}
+	m.mu.Unlock()
+	for _, c := range stopped {
+		<-c.done
+	}
+}
+
+// StopAll ends every tunnel and waits until their interfaces are gone.
+func (m *Manager) StopAll() {
+	m.mu.Lock()
+	var names []string
+	for n := range m.run {
+		names = append(names, n)
+	}
+	m.mu.Unlock()
+	m.Stop(names...)
+}
+
+// Reconnect drops the named tunnels' sessions and dials again at once.
+// The interfaces stay.
+func (m *Manager) Reconnect(names ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, n := range names {
+		if c := m.run[n]; c != nil {
+			select {
+			case c.redial <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+// Status returns the state of each running tunnel, by name.
+func (m *Manager) Status() map[string]ClientStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]ClientStatus, len(m.run))
+	for n, c := range m.run {
+		out[n] = c.status()
+	}
+	return out
+}
+
+// Up reports whether a tunnel is connected, and if not, why.
+func (m *Manager) Up(name string) (bool, string) {
+	m.mu.Lock()
+	c := m.run[name]
+	m.mu.Unlock()
+	if c == nil {
+		return false, "snakey tunnel not running"
+	}
+	st := c.status()
+	if st.Up {
+		return true, ""
+	}
+	if st.Error == "" {
+		return false, "snakey not connected"
+	}
+	return false, "snakey: " + st.Error
+}
+
+func (m *Manager) log() *slog.Logger {
+	if m.Log != nil {
+		return m.Log
+	}
+	return slog.Default()
+}
+
+func (m *Manager) changed(name string, up bool) {
+	if m.OnChange != nil {
+		go m.OnChange(name, up)
+	}
+}
+
+// openTUN creates the interface. The firmware builds TUN as a module and
+// loads it only when one of its own VPN programs starts, so it is loaded
+// here first.
+func openTUN(r system.Runner, name string, mtu int) (*tun.Device, error) {
+	if _, err := os.Stat("/dev/net/tun"); err != nil && r != nil {
+		_, _ = r.Run("modprobe", "tun")
+		for i := 0; i < 20; i++ {
+			if _, err := os.Stat("/dev/net/tun"); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	return tun.Open(name, mtu)
+}
+
+const (
+	minBackoff = time.Second
+	maxBackoff = 30 * time.Second
+)
+
+// loop keeps one tunnel: the interface for as long as the tunnel is
+// wanted, and a session on it whenever the server can be reached.
+func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
+	log := m.log().With("tunnel", c.name)
+	dialer, targets, err := conf.build()
+	if err != nil { // rejected by Validate; never reached with a loaded config
+		c.set(func(st *ClientStatus) { st.Error = err.Error() })
+		return
+	}
+	dialer.Log = log
+	mtu, _ := CheckMTU(conf.MTU)
+
+	wait := func(d time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-c.redial:
+			return true
+		case <-time.After(d):
+			return true
+		}
+	}
+
+	var dev *tun.Device
+	backoff := minBackoff
+	for dev == nil {
+		if dev, err = openTUN(m.R, c.name, mtu); err != nil {
+			dev = nil
+			log.Warn("snakey: creating the interface failed", "err", err)
+			c.set(func(st *ClientStatus) { st.Error = "interface: " + err.Error(); st.Since = time.Now() })
+			if !wait(backoff) {
+				return
+			}
+			backoff = min(backoff*2, maxBackoff)
+		}
+	}
+	defer dev.Close()
+	held := hold(dev)
+
+	backoff = minBackoff
+	for ctx.Err() == nil {
+		start := time.Now()
+		s, err := transport.Dial(ctx, targets, dialer, 0)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			msg := dialError(err)
+			c.set(func(st *ClientStatus) { st.Up = false; st.Error = msg; st.Since = time.Now() })
+			if !wait(backoff) {
+				return
+			}
+			backoff = min(backoff*2, maxBackoff)
+			continue
+		}
+		p := s.Params()
+		if err := dev.Configure(tun.Settings{MTU: p.MTU, Addresses: p.Addresses}); err != nil {
+			s.Close()
+			log.Warn("snakey: configuring the interface failed", "err", err)
+			c.set(func(st *ClientStatus) { st.Up = false; st.Error = "interface: " + err.Error(); st.Since = time.Now() })
+			if !wait(backoff) {
+				return
+			}
+			backoff = min(backoff*2, maxBackoff)
+			continue
+		}
+		var v4, v6 bool
+		addrs := make([]string, 0, len(p.Addresses))
+		for _, a := range p.Addresses {
+			v4 = v4 || a.Addr().Is4()
+			v6 = v6 || a.Addr().Is6()
+			addrs = append(addrs, a.String())
+		}
+		c.set(func(st *ClientStatus) {
+			*st = ClientStatus{Up: true, Transport: s.Transport(), Server: s.Peer(), Since: time.Now(), Addresses: addrs}
+		})
+		log.Info("snakey tunnel up", "transport", s.Transport(), "server", s.Peer(), "addresses", addrs, "mtu", p.MTU)
+		m.changed(c.name, true)
+
+		sctx, cancel := context.WithCancel(ctx)
+		go func() {
+			select {
+			case <-c.redial:
+				cancel()
+			case <-sctx.Done():
+			}
+		}()
+		err = tunnel.Pump(sctx, held.view(sctx, v4, v6), s)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		msg := "connection lost"
+		if err != nil {
+			msg = "connection lost: " + err.Error()
+		}
+		c.set(func(st *ClientStatus) { st.Up = false; st.Transport = ""; st.Error = msg; st.Since = time.Now() })
+		log.Info("snakey tunnel down", "reason", err)
+		m.changed(c.name, false)
+		if time.Since(start) > time.Minute {
+			backoff = minBackoff
+		}
+		if err == nil {
+			continue // asked to reconnect
+		}
+		if !wait(backoff) {
+			return
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+// dialError shortens a failed dial for the status page. A server that
+// does not know this router's key stays silent on the fast path, so the
+// usual failure is a timeout.
+func dialError(err error) string {
+	s := err.Error()
+	if strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "timeout") {
+		return fmt.Sprintf("no answer from the server (is this router's pin allowed there, and the server reachable?): %s", s)
+	}
+	return s
+}

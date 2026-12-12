@@ -226,6 +226,17 @@ func (s *Server) routes(authed bool) http.Handler {
 		}
 		writeJSON(w, res)
 	})
+	// The invite line of the inbound snakey server: what a device needs
+	// to find it. It holds the knock key, so it is as private as the rest
+	// of this API.
+	mux.HandleFunc("GET /api/snakey/invite", func(w http.ResponseWriter, r *http.Request) {
+		invite, host, err := s.E.SnakeyInvite()
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]string{"invite": invite, "host": host})
+	})
 	s.learnRoutes(mux)
 	s.experimentRoutes(mux)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {

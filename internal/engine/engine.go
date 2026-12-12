@@ -35,6 +35,7 @@ import (
 	"github.com/irisariuan/snake/internal/portal"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/sink"
+	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
@@ -135,6 +136,8 @@ type Engine struct {
 	ifaces      func() []fwnet.Iface // test hook for fwnet.Live
 	wg          *wireguard.Manager   // snake's own WireGuard tunnels (wgx1...)
 	ovpn        *openvpn.Manager     // snake's own OpenVPN clients (ovx1...)
+	sk          *snakey.Manager      // snake's outbound snakey tunnels (skx1...)
+	sks         *snakey.Server       // the inbound snakey server (sks1)
 	sess        sessionStore         // device sessions (session: rules, WebRTC peers)
 	idle        idleState            // tunnels disconnected while their policies are idle
 	// ifaceTx reads an interface's sent bytes (tests replace it).
@@ -197,6 +200,8 @@ func New(p Paths, r system.Runner) *Engine {
 		sink:        &sink.Sink{},
 		wg:          NewWireGuard(r),
 		ovpn:        NewOpenVPN(r),
+		sk:          &snakey.Manager{R: r, Log: newSnakeyLogger()},
+		sks:         &snakey.Server{R: r, Log: newSnakeyLogger()},
 		active:      map[int]string{},
 		cands:       map[int][]Candidate{},
 		activeSince: map[int]time.Time{},
@@ -209,6 +214,15 @@ func New(p Paths, r system.Runner) *Engine {
 		if _, err := os.Stat(p.Disabled); err == nil {
 			e.disabled.Store(true)
 		}
+	}
+	e.mon.Snakey = e.sk.Up
+	e.sk.OnChange = func(name string, up bool) {
+		if up {
+			e.event("", "tunnel", "snakey tunnel %s connected", name)
+		} else {
+			e.event("", "tunnel", "snakey tunnel %s lost its connection", name)
+		}
+		e.Kick() // check its health now, not at the next interval
 	}
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
@@ -805,7 +819,7 @@ func (e *Engine) Apply(reason string) error {
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
-		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK})
+		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
 	} else if len(sessIDs) > 0 {

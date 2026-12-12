@@ -88,6 +88,7 @@ func (e *Engine) syncSnakeTunnels(c *config.Config) []string {
 	}
 	e.noteWireGuard(wgChanged)
 	e.noteStarted(started)
+	errs = append(errs, e.syncSnakey(c)...)
 	return errs
 }
 
@@ -163,13 +164,16 @@ func (e *Engine) RestartTunnels(ids []string) ([]string, error) {
 	for _, t := range ovs {
 		running[t.Name] = true
 	}
+	for _, t := range neededSnakey(cfg) {
+		running[t.Name] = true
+	}
 	if len(ids) == 0 {
 		for n := range running {
 			ids = append(ids, n)
 		}
 	}
 	sort.Strings(ids)
-	var wgNames, ovNames []string
+	var wgNames, ovNames, skNames []string
 	for _, id := range ids {
 		switch {
 		case !config.SnakeTunnel(id):
@@ -178,6 +182,8 @@ func (e *Engine) RestartTunnels(ids []string) ([]string, error) {
 			return nil, fmt.Errorf("%s is not running", id)
 		case config.WireGuardSlot(id) > 0:
 			wgNames = append(wgNames, id)
+		case config.SnakeySlot(id) > 0:
+			skNames = append(skNames, id)
 		default:
 			ovNames = append(ovNames, id)
 		}
@@ -188,6 +194,7 @@ func (e *Engine) RestartTunnels(ids []string) ([]string, error) {
 	e.applyMu.Lock()
 	e.wg.Remove(wgNames...)
 	e.ovpn.Stop(ovNames...)
+	e.sk.Reconnect(skNames...)
 	e.applyMu.Unlock()
 	e.idleForget(wgNames...)
 	// The next health check applies again whatever it finds: an OpenVPN

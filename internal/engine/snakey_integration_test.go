@@ -1,0 +1,375 @@
+//go:build integration
+
+package engine
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/snakey"
+	"github.com/irisariuan/snake/internal/system"
+)
+
+// The far end of TestIntegrationSnakey: this test binary started again in
+// another network namespace. It is a snakey server the router connects out
+// to, and a device that connects in to the router's own server.
+func TestMain(m *testing.M) {
+	if path := os.Getenv("SNAKEY_FAR_END"); path != "" {
+		os.Exit(snakeyFarEnd(path))
+	}
+	os.Exit(m.Run())
+}
+
+type farSpec struct {
+	Server snakey.ServerConf
+	Device string // conf text of the device that connects to the router
+}
+
+func snakeyFarEnd(path string) int {
+	fail := func(err error) int {
+		fmt.Println("ERROR", err)
+		return 1
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fail(err)
+	}
+	var spec farSpec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return fail(err)
+	}
+	srv := &snakey.Server{R: system.Exec{}}
+	if _, err := srv.Apply(&spec.Server); err != nil {
+		return fail(err)
+	}
+	defer srv.Stop()
+	conf, err := snakey.Parse(spec.Device)
+	if err != nil {
+		return fail(err)
+	}
+	m := &snakey.Manager{R: system.Exec{}}
+	m.Sync([]snakey.Tunnel{{Name: "skf1", Conf: conf}})
+	defer m.StopAll()
+	fmt.Println("READY")
+	in := bufio.NewScanner(os.Stdin)
+	for in.Scan() {
+		f := strings.Fields(in.Text())
+		switch {
+		case len(f) == 1 && f[0] == "wait":
+			ok := false
+			for i := 0; i < 400 && !ok; i++ {
+				if ok, _ = m.Up("skf1"); !ok {
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
+			if !ok {
+				_, why := m.Up("skf1")
+				fmt.Println("FAIL", why)
+				continue
+			}
+			fmt.Println("OK", strings.Join(m.Status()["skf1"].Addresses, ","))
+		case len(f) > 1 && f[0] == "sh":
+			out, err := exec.Command("sh", "-c", strings.Join(f[1:], " ")).CombinedOutput()
+			res := "OK"
+			if err != nil {
+				res = "FAIL"
+			}
+			fmt.Println(res, strings.ReplaceAll(strings.TrimSpace(string(out)), "\n", " | "))
+		case len(f) == 1 && f[0] == "sessions":
+			var names []string
+			for _, s := range srv.Status().Sessions {
+				names = append(names, s.Device+"/"+s.Transport)
+			}
+			fmt.Println("OK", strings.Join(names, ","))
+		}
+	}
+	return 0
+}
+
+// TestIntegrationSnakey runs a router with an outbound snakey tunnel that
+// a policy routes through, and the inbound snakey server, against a far
+// end in another namespace. It checks with real packets that
+//
+//   - a home device's traffic for the policy's destinations goes through
+//     the tunnel while the tunnel's own packets leave over WAN (they are
+//     the router's own, which policies never mark),
+//   - a device connected to the inbound server reaches the home network
+//     through a firewall that drops everything it was not told to accept.
+func TestIntegrationSnakey(t *testing.T) {
+	if os.Getuid() != 0 || os.Getenv("SNAKE_INTEGRATION") == "" {
+		t.Skip("set SNAKE_INTEGRATION=1 and run as root inside `unshare -n`")
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("sh", "-c", "ip netns del snakea; ip netns del snakefar; ip link del lanva; ip link del wanv; ip link del br0; "+
+			"iptables -P INPUT ACCEPT; iptables -P FORWARD ACCEPT; iptables -F INPUT; iptables -F FORWARD; for s in $(ipset list -n | grep ^SNK_); do ipset flush $s; done").Run()
+	})
+	for _, ns := range []string{"snakea", "snakefar"} {
+		if exec.Command("ip", "netns", "add", ns).Run() != nil {
+			t.Skip("cannot create network namespaces")
+		}
+	}
+	// The router: a home network on br0 with one device, and WAN.
+	sh(t, "ip link set lo up; sysctl -qw net.ipv4.ip_forward=1")
+	sh(t, "ip link add br0 type bridge; ip link set br0 up; ip addr add 192.168.77.1/24 dev br0")
+	sh(t, "ip link add lanva type veth peer name lanc; ip link set lanc netns snakea; ip link set lanva master br0; ip link set lanva up")
+	sh(t, "ip netns exec snakea sh -c 'ip link set lo up; ip addr add 192.168.77.10/24 dev lanc; ip link set lanc up; ip route add default via 192.168.77.1'")
+	sh(t, "ip link add wanv type veth peer name wans; ip link set wans netns snakefar; ip addr add 198.18.0.1/30 dev wanv; ip link set wanv up")
+	// The far end: no route back to the home network, so only what
+	// arrives through a tunnel (from a tunnel address) gets an answer.
+	sh(t, "ip netns exec snakefar sh -c 'ip link set lo up; ip addr add 198.18.0.2/30 dev wans; ip link set wans up; ip addr add 203.0.113.80/32 dev lo; ip addr add 203.0.113.81/32 dev lo'")
+	// A firewall like the firmware's: what is not accepted is dropped.
+	sh(t, "iptables -P INPUT DROP; iptables -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; iptables -A INPUT -i lo -j ACCEPT; iptables -A INPUT -i br0 -j ACCEPT")
+	sh(t, "iptables -P FORWARD DROP; iptables -A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; iptables -A FORWARD -i br0 -o wanv -j ACCEPT")
+
+	// The far end's server, and the router as one of its devices.
+	cert, key, _, err := snakey.NewIdentity("far")
+	if err != nil {
+		t.Fatal(err)
+	}
+	knock, _ := snakey.NewKnockKey()
+	far := snakey.ServerConf{Iface: "sks1", Cert: cert, Key: key, KnockKey: knock, Port: 4443,
+		Address: netip.MustParsePrefix("10.98.0.1/24"), Routes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}
+	farInvite, err := far.Invite("198.18.0.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	c := config.Default()
+	// As in the web UI: the invite is pasted, saving makes the key.
+	c.Snakey = []config.Snakey{{Name: "far", Enabled: true, Conf: farInvite}}
+	c.SnakeyServer = config.SnakeyServer{Enabled: true, Host: "198.18.0.1", Port: 4444, WS: true, Reach: config.SnakeyReachLAN}
+	c.Policies = []config.Policy{{ID: 1, Name: "far", Enabled: true, Tunnels: []string{"skx1"}, Devices: []string{"192.168.77.10"},
+		CIDRs: []string{"203.0.113.80/32"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
+	c.Settings.PreResolve = false
+	c.Settings.LANInterfaces = "br0"
+	c.Normalize()
+	if c.Snakey[0].ID != "skx1" {
+		t.Fatalf("tunnel id %q", c.Snakey[0].ID)
+	}
+	mine, err := snakey.Parse(c.Snakey[0].Conf)
+	if err != nil {
+		t.Fatalf("the saved tunnel: %v", err)
+	}
+	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, Address: netip.MustParseAddr("10.98.0.2")}}
+	if !strings.Contains(c.Settings.LANInterfaces, config.SnakeyServerIface) {
+		t.Fatalf("the server's interface is not a client interface: %q", c.Settings.LANInterfaces)
+	}
+	// The far end as a device of the router's server.
+	homeConf, err := c.SnakeyServer.Conf(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeInvite, err := homeConf.Invite(c.SnakeyServer.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone, err := snakey.Import(homeInvite, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin}}
+	c.Normalize()
+	if got := c.SnakeyServer.Devices[0].Address; got != "10.99.0.2" {
+		t.Fatalf("device address %q", got)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+
+	spec, _ := json.Marshal(farSpec{Server: far, Device: phone.Text()})
+	specPath := filepath.Join(dir, "far.json")
+	if err := os.WriteFile(specPath, spec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	farCmd := exec.Command("ip", "netns", "exec", "snakefar", os.Args[0])
+	farCmd.Env = append(os.Environ(), "SNAKEY_FAR_END="+specPath)
+	farCmd.Stderr = os.Stderr
+	stdin, _ := farCmd.StdinPipe()
+	stdout, _ := farCmd.StdoutPipe()
+	if err := farCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stdin.Close()
+		_ = farCmd.Wait()
+	}()
+	lines := bufio.NewScanner(stdout)
+	lines.Buffer(make([]byte, 1<<20), 1<<20)
+	read := func() string {
+		t.Helper()
+		got := make(chan string, 1)
+		go func() {
+			if lines.Scan() {
+				got <- lines.Text()
+			} else {
+				got <- "EOF"
+			}
+		}()
+		select {
+		case l := <-got:
+			return l
+		case <-time.After(40 * time.Second):
+			t.Fatal("the far end did not answer")
+			return ""
+		}
+	}
+	ask := func(cmd string) string {
+		t.Helper()
+		fmt.Fprintln(stdin, cmd)
+		return read()
+	}
+	if l := read(); l != "READY" {
+		t.Fatalf("far end: %s", l)
+	}
+
+	e := New(DefaultPaths(dir), fakeMerlin{})
+	e.mu.Lock()
+	e.daemon = true // the tunnels live in the daemon
+	e.mu.Unlock()
+	defer e.dns.Stop()
+	defer e.sks.Stop()
+	defer e.sk.StopAll()
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	e.DetectCaps()
+	e.SeedHealth()
+	e.decide()
+	if err := e.Apply("snakey test"); err != nil {
+		t.Fatal(err)
+	}
+	// Before the tunnel is connected its policy has no tunnel.
+	up := false
+	for i := 0; i < 400 && !up; i++ {
+		if up, _ = e.sk.Up("skx1"); !up {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if !up {
+		_, why := e.sk.Up("skx1")
+		t.Fatalf("skx1 did not connect: %s", why)
+	}
+	// What the daemon does when a tunnel connects: check, decide, apply.
+	st := e.mon.Seed(e.Settings(), "skx1")
+	if !st.LinkOK {
+		t.Fatalf("health does not see the connected tunnel: %+v", st)
+	}
+	e.decide()
+	if err := e.Apply("snakey test: connected"); err != nil {
+		t.Fatal(err)
+	}
+	if r := sh(t, "ip -4 route show table 1001"); !strings.Contains(r, "default dev skx1") {
+		t.Fatalf("policy table: %s", r)
+	}
+	if got := ask("sessions"); got != "OK router/quic" {
+		t.Fatalf("far end's sessions: %s", got)
+	}
+
+	ping := func(ns, dst string) bool {
+		return exec.Command("ip", "netns", "exec", ns, "ping", "-c", "1", "-W", "2", dst).Run() == nil
+	}
+	// 1. Out through the tunnel. The far end only answers what comes
+	// from a tunnel address, so a reply proves the path.
+	if !ping("snakea", "203.0.113.80") {
+		t.Errorf("the home device did not reach the policy's destination through skx1\n%s\n%s",
+			sh(t, "iptables-save -c | grep -i snake | head -60"), sh(t, "ip rule; ip route show table 1001; ip -s link show skx1"))
+	}
+	// Not the policy's destination: it goes out over WAN as it is, and
+	// the far end has no way back.
+	if ping("snakea", "203.0.113.81") {
+		t.Error("an address outside the policy was answered: it went through the tunnel")
+	}
+
+	// 2. In: the far end as a device of the router's server, through a
+	// firewall that drops by default.
+	got := ask("wait")
+	if got != "OK 10.99.0.2/32" {
+		t.Fatalf("the device did not connect to the router's server: %s\n%s", got, sh(t, "iptables-save -c -t filter"))
+	}
+	if st := e.Status().Snakey; st == nil || st.Server == nil || !st.Server.Running || len(st.Server.Sessions) != 1 || st.Server.Sessions[0].Device != "phone" {
+		t.Fatalf("status: %+v", st)
+	} else if cl := st.Tunnels["skx1"]; !cl.Up || cl.Transport != "quic" {
+		t.Fatalf("status of skx1: %+v", cl)
+	}
+	// The device was told the home network is behind the tunnel; the
+	// snakey program would add this route.
+	if got := ask("sh ip route add 192.168.77.0/24 dev skf1 && ip route add 10.99.0.0/24 dev skf1"); !strings.HasPrefix(got, "OK") {
+		t.Fatal(got)
+	}
+	if got := ask("sh ping -c 1 -W 2 192.168.77.10"); !strings.HasPrefix(got, "OK") {
+		t.Errorf("the connected device did not reach the home network: %s\n%s", got, sh(t, "iptables-save -c -t filter"))
+	}
+	if got := ask("sh ping -c 1 -W 2 10.99.0.1"); !strings.HasPrefix(got, "OK") {
+		t.Errorf("the connected device did not reach the router: %s", got)
+	}
+	// From home to the device.
+	if !ping("snakea", "10.99.0.2") {
+		t.Error("the home device did not reach the connected device")
+	}
+	save := sh(t, "iptables-save")
+	for _, want := range []string{
+		"-A SNAKE_IN -p udp -m udp --dport 4444 -j ACCEPT",
+		"-A SNAKE_IN -p tcp -m tcp --dport 4444 -j ACCEPT",
+		"-A SNAKE_NAT -s 10.99.0.0/24 -o br0 -j RETURN",
+		"-A SNAKE_NAT -s 10.99.0.0/24 -j MASQUERADE",
+		"-A PREROUTING -i sks1 -j SNAKE",
+	} {
+		if !strings.Contains(save, want) {
+			t.Errorf("iptables-save has no %q", want)
+		}
+	}
+	// The device is in the device picker, by its tunnel address.
+	found := false
+	for _, cl := range e.VPNClients() {
+		found = found || (cl.MAC == "10.99.0.2" && cl.Name == "snakey: phone")
+	}
+	if !found {
+		t.Errorf("the device picker does not list the connected device: %+v", e.VPNClients())
+	}
+
+	// Removing the device ends its access: the server restarts without it.
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.SnakeyServer.Devices = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("snakey test: device removed"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if got := ask("sh ping -c 1 -W 2 192.168.77.10"); strings.HasPrefix(got, "OK") {
+		t.Error("a removed device still reaches the home network")
+	}
+	if n := len(e.Status().Snakey.Server.Sessions); n != 0 {
+		t.Errorf("%d sessions after the only device was removed", n)
+	}
+	// The outbound tunnel is not affected by the server's restart.
+	if !ping("snakea", "203.0.113.80") {
+		t.Error("the outbound tunnel stopped working when the server restarted")
+	}
+
+	// Switching the server off closes its port and removes its interface.
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.SnakeyServer.Enabled = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("snakey test: server off"); err != nil {
+		t.Fatal(err)
+	}
+	if save := sh(t, "iptables-save"); strings.Contains(save, "--dport 4444") || strings.Contains(save, "10.99.0.0/24") {
+		t.Errorf("rules of the stopped server remain:\n%s", save)
+	}
+	if out, _ := exec.Command("ip", "link", "show", "dev", "sks1").CombinedOutput(); !strings.Contains(string(out), "does not exist") {
+		t.Errorf("sks1 after the server was switched off: %s", out)
+	}
+}
