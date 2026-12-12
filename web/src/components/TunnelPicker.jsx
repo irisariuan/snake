@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, Button, TunnelHealth } from './controls/index.js';
+import { Badge, Button, Select, TunnelHealth } from './controls/index.js';
 
 /**
  * A policy's tunnels in failover order: the first healthy one carries the
@@ -23,7 +23,6 @@ export default function TunnelPicker({ value = [], onChange, options = [], statu
     v.splice(to, 0, t);
     onChange(v);
   };
-  const groups = [...new Set(left.map((o) => o.group))];
   return (
     <div className="picker">
       <ol className="tun-order" aria-label="Tunnels in failover order">
@@ -49,15 +48,12 @@ export default function TunnelPicker({ value = [], onChange, options = [], statu
       </ol>
       {left.length ? (
         <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-1.5 tw:mt-1.5">
-          <select value={chosen} onChange={(e) => setPick(e.target.value)} aria-label="Tunnel to add">
-            {groups.map((g) => (
-              <optgroup key={g} label={g}>
-                {left.filter((o) => o.group === g).map((o) => (
-                  <option key={o.id} value={o.id}>{o.label}{o.note ? ' (' + o.note + ')' : ''}</option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+          <Select
+            value={chosen}
+            onChange={setPick}
+            label="Tunnel to add"
+            options={left.map((o) => ({ value: o.id, label: o.label + (o.note ? ' (' + o.note + ')' : ''), group: o.group }))}
+          />
           <Button onClick={() => chosen && onChange([...value, chosen])}>{value.length ? 'Add backup' : 'Add tunnel'}</Button>
         </div>
       ) : <div className="small muted tw:mt-1.5">Every tunnel is in the list.</div>}

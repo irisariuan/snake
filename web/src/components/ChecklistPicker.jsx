@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FilterChips, SearchBox, SelectionToolbar } from './controls/index.js';
+import { Checkbox, FilterChips, SearchBox, SelectionToolbar } from './controls/index.js';
 
 /**
  * Chooses any number of items from a list, with search and bulk actions
@@ -53,7 +53,7 @@ export default function ChecklistPicker({ items = [], value = [], onChange, empt
         {visible.length === 0 ? <div className="small muted tw:p-2">Nothing matches.</div> : null}
         {visible.map((it) => (
           <label key={it.id} className={'pick-row' + (on.has(it.id) ? ' st-include' : '')}>
-            <input type="checkbox" checked={on.has(it.id)} onChange={(e) => update((s) => (e.target.checked ? s.add(it.id) : s.delete(it.id)))} />
+            <Checkbox checked={on.has(it.id)} onChange={(v) => update((s) => (v ? s.add(it.id) : s.delete(it.id)))} />
             <span className="tw:min-w-0 tw:flex-1"><b>{it.label}</b> {it.detail ? <span className="small muted">{it.detail}</span> : null}</span>
           </label>
         ))}

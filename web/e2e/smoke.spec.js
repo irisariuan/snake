@@ -52,6 +52,33 @@ async function section(page, key) {
   await expect(page.locator('#snake .subnav .subtab[data-sub=' + key + ']')).toHaveClass(/\bon\b/);
 }
 
+// The UI's dropdowns are buttons that open a list (src/scripts/controls.js);
+// the value chosen is in data-value.
+async function choose(dd, value) {
+  await dd.click();
+  await dd.page().locator('#snake .dd-pop [role=option][data-value="' + value + '"]').click();
+  await expect(dd).toHaveAttribute('data-value', value);
+}
+// The choices of a dropdown, as "group: value value" per group.
+async function choices(dd) {
+  await dd.click();
+  const list = dd.page().locator('#snake .dd-pop');
+  await expect(list).toBeVisible();
+  const out = await list.evaluate((pop) => [...pop.children].map((c) => c.getAttribute('role') === 'group'
+    ? c.getAttribute('aria-label') + ': ' + [...c.querySelectorAll('[role=option]')].map((o) => o.dataset.value).join(' ')
+    : c.dataset.value));
+  await dd.press('Escape');
+  await expect(list).toHaveCount(0);
+  return out;
+}
+// The labels of a dropdown's choices.
+async function labels(dd) {
+  await dd.click();
+  const out = await dd.page().locator('#snake .dd-pop [role=option]').allTextContents();
+  await dd.press('Escape');
+  return out;
+}
+
 let problems;
 test.beforeEach(({ page }) => { problems = watch(page); });
 test.afterEach(() => { expect(problems, problems.join('\n')).toEqual([]); });
@@ -91,7 +118,7 @@ test('Policies lists policies and opens the editor', async ({ page }) => {
   await expect(body).toContainText('Tunnels (failover order)');
   await expect(body).toContainText('Disconnect when idle');
   await expect(body).toContainText('Kill switch');
-  await expect(body).toContainText('wgx1 (Tokyo)');
+  expect(await labels(page.getByLabel('Tunnel to add'))).toContain('wgx1 (Tokyo)');
   // Opening the editor changes nothing until a field is edited.
   await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
 });
@@ -112,12 +139,12 @@ test('The policy editor edits content rules', async ({ page }) => {
   await rule.getByLabel('Pattern').blur();
   // The replacement only shows for the replace action.
   await expect(rule.getByLabel('Replacement')).toBeHidden();
-  await rule.getByLabel('Action').selectOption('replace');
+  await choose(rule.getByLabel('Action'), 'replace');
   await rule.getByLabel('Replacement').fill('none');
   await rule.getByLabel('Replacement').blur();
   // The address belongs to the request: choosing it switches to upload.
-  await rule.getByLabel('Where').selectOption('url');
-  await expect(card.locator('[data-content-rule="0"]').getByLabel('Direction')).toHaveValue('upload');
+  await choose(rule.getByLabel('Where'), 'url');
+  await expect(card.locator('[data-content-rule="0"]').getByLabel('Direction')).toHaveAttribute('data-value', 'upload');
   // A rule can be limited to a path on a site.
   await card.locator('[data-content-rule="0"]').getByLabel('Sites').fill('www.example.com/helloworld, !www.example.com/helloworld/private');
   await card.locator('[data-content-rule="0"]').getByLabel('Sites').blur();
@@ -126,7 +153,7 @@ test('The policy editor edits content rules', async ({ page }) => {
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
   const again = page.locator('#content-card [data-content-rule="0"]');
   await expect(again.getByLabel('Pattern')).toHaveValue('tracking-id');
-  await expect(again.getByLabel('Action')).toHaveValue('replace');
+  await expect(again.getByLabel('Action')).toHaveAttribute('data-value', 'replace');
   await expect(again.getByLabel('Replacement')).toHaveValue('none');
   await expect(again.getByLabel('Sites')).toHaveValue('www.example.com/helloworld, !www.example.com/helloworld/private');
 });
@@ -188,8 +215,8 @@ test('Learnings loads the learned server groups', async ({ page }) => {
   await go(page, 'Learnings');
   const body = page.locator('#snake');
   await expect(body).toContainText('STUN/TURN server groups');
-  await expect(body).toContainText('Google STUN (shared)');
-  await expect(body).toContainText('Old relay (disabled)');
+  // Group names are in text fields (set as .value, so not in the page's text).
+  await expect.poll(() => body.locator('[data-group] input[type=text]').evaluateAll((els) => els.map((e) => e.value))).toEqual(expect.arrayContaining(['Google STUN (shared)', 'Old relay (disabled)']));
 });
 
 test('Diagnostics offers domain and DNS tests', async ({ page }) => {
@@ -199,7 +226,7 @@ test('Diagnostics offers domain and DNS tests', async ({ page }) => {
   await expect(body).toContainText('Test a domain');
   await expect(body).toContainText('DNS lookup');
   await expect(body).toContainText('Generated firewall rules');
-  await expect(body).toContainText('Tunnel wgc1 (US)');
+  expect(await labels(page.getByLabel('Path'))).toContain('Tunnel wgc1 (US)');
 });
 
 test('Settings shows health options and the update from the fake releases', async ({ page }) => {
@@ -241,12 +268,12 @@ test('Settings keeps experimental builds apart and never suggests one', async ({
   const sel = page.locator('#rel-pick');
   await expect(sel).toBeVisible();
   // A release is preselected although two experimental builds are newer.
-  await expect(sel).toHaveValue('v1.1.0');
-  const groups = await sel.locator('optgroup').evaluateAll((els) => els.map((g) => g.label + ': ' + [...g.querySelectorAll('option')].map((o) => o.value).join(' ')));
+  await expect(sel).toHaveAttribute('data-value', 'v1.1.0');
+  const groups = await choices(sel);
   expect(groups).toEqual(['Releases: v1.1.0 v1.0.0 v0.9.0 v0.8.0-rc1 v0.7.0', 'Experimental builds (installed by hand only): v1.1.1-exp.2 v1.1.1-exp.1']);
   // The offered update is the release, not the newer experimental build.
   await expect(page.getByRole('button', { name: 'Install v1.1.0', exact: true }).first()).toBeVisible();
-  await sel.selectOption('v1.1.1-exp.2');
+  await choose(sel, 'v1.1.1-exp.2');
   await expect(page.getByRole('button', { name: 'Install experimental v1.1.1-exp.2' })).toBeVisible();
 });
 
@@ -443,4 +470,162 @@ test('Import shows the Domain VPN Routing importer', async ({ page }) => {
   await go(page, 'Import');
   await expect(page.locator('#snake')).toContainText('Import from Domain VPN Routing');
   await expect(page.getByRole('button', { name: 'Preview' })).toBeVisible();
+});
+
+// ---------- the UI's own controls (src/scripts/controls.js) ----------
+
+test('A dropdown works from the keyboard', async ({ page }) => {
+  await open(page);
+  await go(page, 'Diagnostics');
+  const dd = page.getByLabel('Record type');
+  await expect(dd).toHaveRole('combobox');
+  await expect(dd).toHaveAttribute('data-value', 'A');
+  await dd.focus();
+  await dd.press('ArrowDown');
+  const list = page.locator('#snake .dd-pop');
+  await expect(list).toHaveRole('listbox');
+  await expect(dd).toHaveAttribute('aria-expanded', 'true');
+  // The choice in use is the one the keys start from.
+  await expect(list.locator('.act')).toHaveText('A');
+  await dd.press('ArrowDown');
+  const second = await list.locator('.act').textContent();
+  expect(await dd.getAttribute('aria-activedescendant')).toBe(await list.locator('.act').getAttribute('id'));
+  await dd.press('Enter');
+  await expect(list).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', second);
+  await expect(dd).toBeFocused();
+  // Escape closes the list and keeps the value; a letter jumps to a choice.
+  await dd.press('Enter');
+  await expect(list).toBeVisible();
+  await dd.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', second);
+  await dd.press('t');
+  await expect(dd).toHaveAttribute('data-value', 'TXT');
+  // Space opens the list and takes the choice, as on a native one.
+  await dd.press('Space');
+  await expect(list).toBeVisible();
+  await dd.press('ArrowUp');
+  const third = await list.locator('.act').textContent();
+  await dd.press('Space');
+  await expect(list).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', third);
+  // A click outside closes it too.
+  await dd.click();
+  await expect(list).toBeVisible();
+  await page.locator('#snake h2').click();
+  await expect(list).toHaveCount(0);
+});
+
+test('Questions are asked in the page, and Cancel changes nothing', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const rows = page.locator('#snake table tr');
+  const before = await rows.count();
+  await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+  const dlg = page.getByRole('alertdialog');
+  await expect(dlg).toContainText('Delete policy Netflix US?');
+  // What destroys something starts on Cancel, so Enter is harmless.
+  await expect(dlg.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dlg).toHaveCount(0);
+  await expect(rows).toHaveCount(before);
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(rows).toHaveCount(before - 1);
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+});
+
+test('A dialog asks for a name', async ({ page }) => {
+  await open(page);
+  await go(page, 'Learnings');
+  await page.getByRole('button', { name: '+ New group' }).click();
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toContainText('Name of the new learning group');
+  await expect(dlg.getByRole('textbox')).toBeFocused();
+  await dlg.getByRole('textbox').fill('Work calls');
+  await page.keyboard.press('Enter');
+  await expect(dlg).toHaveCount(0);
+  await expect(page.locator('#snake .toast')).toContainText('Group created');
+  await expect.poll(() => page.locator('#snake [data-group] input[type=text]').evaluateAll((els) => els.map((e) => e.value))).toContain('Work calls');
+});
+
+test('Number, slider, password and address fields', async ({ page }) => {
+  await open(page);
+  await go(page, 'Settings');
+  const health = page.locator('#snake details[data-group=set-health]');
+  await health.locator('summary').click();
+  // A number has its own buttons, and its label belongs to it.
+  const interval = health.getByLabel('Health check interval (s)');
+  const was = +(await interval.inputValue());
+  await health.getByRole('button', { name: 'Increase' }).first().click();
+  await expect(interval).toHaveValue(String(was + 1));
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  // The slider keeps to its bounds, by keys and by pointer.
+  const margin = health.getByRole('slider', { name: 'Auto-switch margin' });
+  await expect(margin).toHaveAttribute('aria-valuenow', '20');
+  await margin.focus();
+  await margin.press('ArrowRight');
+  await expect(margin).toHaveAttribute('aria-valuenow', '21');
+  await margin.press('End');
+  await expect(margin).toHaveAttribute('aria-valuenow', '90');
+  await margin.press('Home');
+  await expect(margin).toHaveAttribute('aria-valuetext', '1%');
+  const box = await margin.locator('.sl-track').boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  const mid = +(await margin.getAttribute('aria-valuenow'));
+  expect(mid).toBeGreaterThan(40);
+  expect(mid).toBeLessThan(51);
+  // What it shows is what would be saved (nothing is saved here: the
+  // tests share one daemon).
+  await health.locator('summary').click();
+  await expect(health.locator('summary')).toBeVisible();
+  await health.locator('summary').click();
+  await expect(health.getByRole('slider', { name: 'Auto-switch margin' })).toHaveAttribute('aria-valuenow', String(mid));
+  // An address that is none is marked, with the reason as its tooltip.
+  const url = page.locator('#snake details[data-group=set-health]').getByLabel('Speed test URL');
+  const good = await url.inputValue();
+  await url.fill('not an address');
+  await expect(url).toHaveAttribute('aria-invalid', 'true');
+  await url.hover();
+  await expect(page.getByRole('tooltip')).toContainText('Not an address');
+  await url.fill(good);
+  await expect(url).not.toHaveAttribute('aria-invalid', 'true');
+  await page.getByRole('button', { name: 'Discard' }).click();
+  // A password can be shown.
+  await go(page, 'Tunnels');
+  const pw = page.locator('#snake .pw');
+  await expect(pw.locator('input')).toHaveAttribute('type', 'password');
+  await pw.getByRole('button', { name: 'Show password' }).click();
+  await expect(pw.locator('input')).toHaveAttribute('type', 'text');
+});
+
+test('Titles show as the page\'s own tooltip and still name their control', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const sw = page.getByRole('switch', { name: 'Policy Netflix US enabled' });
+  await expect(sw).toBeChecked();
+  await expect(sw).not.toHaveAttribute('title', /./);
+  await sw.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Enabled');
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
+});
+
+// The Status tab redraws itself every ten seconds; a question that is
+// open then must stay open and still get its answer.
+test('A dialog stays open while the page redraws', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Emergency disable' }).click();
+  const dlg = page.getByRole('alertdialog');
+  await expect(dlg).toContainText('Disable snake now?');
+  const status = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/status', { timeout: 15_000 });
+  await status;
+  await page.waitForTimeout(300);
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dlg).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Emergency disable' })).toBeVisible();
+  await expect(page.locator('#snake')).not.toContainText('snake is DISABLED');
 });

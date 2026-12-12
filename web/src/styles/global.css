@@ -123,15 +123,81 @@
 #snake button.kill:hover { @apply tw:border-white; background: #a82424; }
 
 /* form fields */
-#snake input[type=text], #snake input[type=password], #snake input[type=number], #snake select, #snake textarea {
+#snake input[type=text], #snake input[type=password], #snake input[type=number], #snake textarea {
   @apply tw:bg-field tw:text-fg tw:border tw:border-line tw:rounded-[3px] tw:px-1.75 tw:py-1.25 tw:max-w-full;
   font: 12px/1.4 var(--tw-font-mono);
 }
 #snake textarea { @apply tw:w-full tw:min-h-[90px] tw:resize-y; }
-#snake .card > select { @apply tw:w-full; }
+#snake input:focus-visible, #snake textarea:focus-visible, #snake button:focus-visible, #snake .sl:focus-visible, #snake summary:focus-visible { outline: 2px solid var(--tw-color-accent); outline-offset: 1px; }
+#snake input[aria-invalid=true] { @apply tw:border-bad; }
+#snake input:disabled, #snake textarea:disabled { @apply tw:opacity-50 tw:cursor-default; }
 #snake label.f { @apply tw:block tw:mt-2 tw:mb-0.75 tw:text-muted; font-size: 12px; }
 #snake .chk { @apply tw:flex tw:gap-1.5 tw:items-start tw:my-1.5; }
 #snake .chk input { @apply tw:mt-0.5; }
+
+/* ---- custom controls (src/scripts/controls.js) ---- */
+/* tick box and switch: the native input, drawn here */
+#snake input[type=checkbox] {
+  @apply tw:bg-field tw:border tw:border-line tw:rounded-[3px] tw:m-0 tw:p-0 tw:shrink-0 tw:cursor-pointer tw:inline-grid tw:place-content-center;
+  appearance: none; -webkit-appearance: none; width: 16px; height: 16px; vertical-align: -3px;
+}
+#snake input[type=checkbox]::before { content: ""; width: 10px; height: 10px; transform: scale(0); background: #1d2629; clip-path: polygon(14% 44%, 0 65%, 43% 100%, 100% 18%, 82% 4%, 40% 64%); }
+#snake input[type=checkbox]:checked { @apply tw:bg-accent tw:border-accent; }
+#snake input[type=checkbox]:checked::before { transform: scale(1); }
+#snake input[type=checkbox]:hover:not(:disabled) { @apply tw:border-accent; }
+#snake input[type=checkbox].sw { @apply tw:rounded-full tw:bg-panel2 tw:place-content-start; width: 30px; padding: 1px; transition: background-color .12s; }
+#snake input[type=checkbox].sw::before { @apply tw:rounded-full tw:bg-muted; width: 12px; height: 12px; clip-path: none; transform: none; transition: transform .12s; }
+#snake input[type=checkbox].sw:checked { background: #8a6d00; }
+#snake input[type=checkbox].sw:checked::before { @apply tw:bg-white; transform: translateX(14px); }
+/* what floats over the page: dropdown lists, tooltips, dialogs */
+#snake .layer { @apply tw:m-0 tw:p-0; }
+/* dropdown */
+#snake button.dd { @apply tw:inline-flex tw:items-center tw:justify-between tw:gap-1.5 tw:bg-field tw:text-fg tw:border tw:border-line tw:rounded-[3px] tw:px-1.75 tw:py-1.25 tw:max-w-full tw:cursor-pointer tw:text-left tw:align-middle; font: 12px/1.4 var(--tw-font-mono); min-width: 56px; }
+#snake button.dd:hover:not(:disabled), #snake button.dd[aria-expanded=true] { @apply tw:border-accent; }
+#snake .card > button.dd { @apply tw:flex tw:w-full; }
+#snake .dd-val { @apply tw:truncate tw:min-w-0; }
+#snake .dd-caret { @apply tw:shrink-0; width: 0; height: 0; border: 4px solid transparent; border-top-color: var(--tw-color-muted); border-bottom-width: 0; }
+#snake .dd-pop { @apply tw:fixed tw:z-[10000] tw:bg-field tw:text-fg tw:border tw:border-accent tw:rounded-[3px] tw:overflow-y-auto tw:py-0.5; font: 12px/1.4 var(--tw-font-mono); max-width: min(560px, calc(100vw - 8px)); box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
+#snake .dd-opt { @apply tw:px-2 tw:py-1 tw:cursor-pointer; overflow-wrap: anywhere; }
+#snake .dd-opt.act { @apply tw:bg-panel2; }
+#snake .dd-opt.sel { @apply tw:text-accent; }
+#snake .dd-opt[aria-disabled=true] { @apply tw:opacity-45 tw:cursor-default; }
+#snake .dd-grp { @apply tw:px-2 tw:pt-1.5 tw:pb-0.5 tw:text-muted tw:font-sans; font-size: 11px; }
+#snake [role=group] > .dd-opt { @apply tw:pl-4; }
+/* slider */
+#snake .sl { @apply tw:inline-flex tw:items-center tw:gap-2 tw:align-middle tw:rounded-[3px]; width: 240px; max-width: 100%; touch-action: none; }
+#snake .sl-track { @apply tw:relative tw:grow tw:rounded-full tw:bg-field tw:border tw:border-line tw:cursor-pointer; height: 6px; margin: 8px 7px; }
+#snake .sl-track::before { content: ""; position: absolute; inset: -9px -7px; }
+#snake .sl-fill { @apply tw:absolute tw:left-0 tw:top-0 tw:bottom-0 tw:rounded-full tw:bg-accent; }
+#snake .sl-thumb { @apply tw:absolute tw:rounded-full tw:bg-fg tw:border tw:border-line; width: 14px; height: 14px; top: 50%; transform: translate(-50%, -50%); box-shadow: 0 1px 3px rgba(0, 0, 0, .5); }
+#snake .sl:hover .sl-thumb, #snake .sl:focus-visible .sl-thumb { @apply tw:border-accent; }
+#snake .sl-out { @apply tw:font-mono tw:shrink-0 tw:text-right; font-size: 12px; min-width: 34px; }
+#snake .sl[aria-disabled=true] { @apply tw:opacity-50; }
+/* number field with its own - and + */
+#snake .num { @apply tw:inline-flex tw:items-stretch tw:max-w-full tw:align-middle; width: 132px; }
+#snake .num input[type=number] { @apply tw:grow tw:min-w-0 tw:w-0 tw:rounded-none tw:text-right; appearance: textfield; -moz-appearance: textfield; }
+#snake .num input[type=number]::-webkit-inner-spin-button, #snake .num input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+#snake .num-b { @apply tw:bg-panel2 tw:text-fg tw:border tw:border-line tw:cursor-pointer tw:px-0 tw:shrink-0; width: 22px; font: 13px/1 var(--tw-font-mono); }
+#snake .num-b:first-child { @apply tw:rounded-l-[3px] tw:border-r-0; }
+#snake .num-b:last-child { @apply tw:rounded-r-[3px] tw:border-l-0; }
+#snake .num-b:hover { @apply tw:text-accent; }
+/* password field with show / hide, filter field with clear */
+#snake .pw, #snake .srch { @apply tw:relative tw:inline-flex tw:items-center tw:max-w-full tw:align-middle; }
+#snake .pw input, #snake .srch input { @apply tw:grow tw:min-w-0; }
+#snake .pw input { padding-right: 44px; }
+#snake .srch input { padding-right: 22px; }
+#snake .pw-b { @apply tw:absolute tw:right-1 tw:bg-transparent tw:border-0 tw:text-info tw:cursor-pointer tw:px-1 tw:py-0; font: 11px/1.4 var(--tw-font-sans); }
+/* dialogs */
+#snake dialog.dlg { @apply tw:bg-panel tw:text-fg tw:border tw:border-line tw:rounded-md tw:p-0 tw:font-sans; width: 460px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); font-size: 13px; line-height: 1.45; box-shadow: 0 10px 40px rgba(0, 0, 0, .6); }
+#snake dialog.dlg::backdrop { background: rgba(10, 16, 18, .6); }
+#snake .dlg-box { @apply tw:p-4; }
+#snake .dlg-h { @apply tw:font-bold tw:mb-2; font-size: 14px; overflow-wrap: anywhere; }
+#snake .dlg-p { @apply tw:text-muted tw:mt-0 tw:mb-2 tw:whitespace-pre-line; overflow-wrap: anywhere; }
+#snake .dlg-field { @apply tw:my-2; }
+#snake .dlg-field > * { @apply tw:flex tw:w-full; }
+#snake .dlg-btns { @apply tw:flex tw:justify-end tw:gap-2 tw:mt-3; }
+/* tooltip */
+#snake .tip { @apply tw:fixed tw:z-[10001] tw:bg-code tw:text-fg tw:border tw:border-line tw:rounded tw:px-2 tw:py-1 tw:pointer-events-none tw:font-sans tw:whitespace-pre-line; font-size: 11px; line-height: 1.4; max-width: min(320px, calc(100vw - 8px)); overflow-wrap: anywhere; box-shadow: 0 2px 8px rgba(0, 0, 0, .5); }
 
 /* banners, errors, toasts */
 #snake .banner { @apply tw:border tw:border-warn tw:px-2.5 tw:py-2 tw:rounded tw:mb-2.5 tw:flex tw:justify-between tw:items-center tw:gap-2 tw:flex-wrap; background: #6b4a12; }
