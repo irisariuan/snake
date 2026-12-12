@@ -64,7 +64,7 @@ async function choices(dd) {
   await dd.click();
   const list = dd.page().locator('#snake .dd-pop');
   await expect(list).toBeVisible();
-  const out = await list.evaluate((pop) => [...pop.children].map((c) => c.getAttribute('role') === 'group'
+  const out = await list.locator('.dd-list').evaluate((pop) => [...pop.children].map((c) => c.getAttribute('role') === 'group'
     ? c.getAttribute('aria-label') + ': ' + [...c.querySelectorAll('[role=option]')].map((o) => o.dataset.value).join(' ')
     : c.dataset.value));
   await dd.press('Escape');
@@ -505,7 +505,7 @@ test('A dropdown works from the keyboard', async ({ page }) => {
   await dd.focus();
   await dd.press('ArrowDown');
   const list = page.locator('#snake .dd-pop');
-  await expect(list).toHaveRole('listbox');
+  await expect(list.locator('.dd-list')).toHaveRole('listbox');
   await expect(dd).toHaveAttribute('aria-expanded', 'true');
   // The choice in use is the one the keys start from.
   await expect(list.locator('.act')).toHaveText('A');
@@ -650,4 +650,52 @@ test('A dialog stays open while the page redraws', async ({ page }) => {
   await expect(dlg).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Emergency disable' })).toBeVisible();
   await expect(page.locator('#snake')).not.toContainText('snake is DISABLED');
+});
+
+test('A long dropdown is searchable, a short one is not', async ({ page }) => {
+  await open(page);
+  await go(page, 'Diagnostics');
+  const pop = page.locator('#snake .dd-pop');
+  // Two or three paths: no search field.
+  await page.getByLabel('Path').click();
+  await expect(pop).toBeVisible();
+  await expect(pop.getByRole('combobox')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(pop).toHaveCount(0);
+  // Eleven record types: the list opens with the search field focused.
+  const dd = page.getByLabel('Record type', { exact: true });
+  await dd.click();
+  const q = pop.getByRole('combobox', { name: 'Filter choices' });
+  await expect(q).toBeFocused();
+  await expect(pop.getByRole('option')).toHaveCount(11);
+  await q.pressSequentially('a');
+  await expect(pop.getByRole('option')).toHaveText(['A', 'AAAA', 'CNAME', 'SOA', 'CAA']);
+  await q.pressSequentially('aa');
+  await expect(pop.getByRole('option')).toHaveText(['AAAA']);
+  // Enter takes the first match; the focus returns to the dropdown.
+  await page.keyboard.press('Enter');
+  await expect(pop).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', 'AAAA');
+  await expect(dd).toBeFocused();
+  // Arrow keys move through the matches only; no match says so.
+  await dd.click();
+  await q.fill('s');
+  await expect(pop.getByRole('option')).toHaveText(['NS', 'SOA', 'SRV', 'HTTPS']);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(pop.locator('.act')).toHaveText('SRV');
+  await q.fill('zzz');
+  await expect(pop.getByRole('option')).toHaveCount(0);
+  await expect(pop).toContainText('Nothing matches');
+  await page.keyboard.press('Enter');
+  await expect(pop).toBeVisible();
+  await q.fill('srv');
+  await pop.getByRole('option', { name: 'SRV' }).click();
+  await expect(dd).toHaveAttribute('data-value', 'SRV');
+  // A click elsewhere closes it and keeps the value.
+  await dd.click();
+  await expect(q).toBeFocused();
+  await page.locator('#snake h2').click();
+  await expect(pop).toHaveCount(0);
+  await expect(dd).toHaveAttribute('data-value', 'SRV');
 });
