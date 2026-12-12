@@ -210,12 +210,12 @@
 #snake .savebar { @apply tw:sticky tw:z-[50]; bottom: 8px; }
 #snake .savebar .banner { @apply tw:mb-0 tw:mt-2.5; box-shadow: 0 2px 10px rgba(0, 0, 0, .5); }
 /* update progress: status line, bar, steps */
-#snake .banner.upd { @apply tw:block tw:border-info tw:bg-panel2; }
+#snake .banner.upd { @apply tw:block tw:border-accent tw:bg-panel2; }
 #snake .banner.upd.failed { @apply tw:border-bad; background: #6d2323; }
 #snake .upd-row { @apply tw:flex tw:justify-between tw:items-center tw:gap-2 tw:flex-wrap; }
 #snake .upd-text { overflow-wrap: anywhere; }
 #snake .upd-track { @apply tw:mt-1.5 tw:rounded tw:overflow-hidden tw:bg-code; height: 8px; }
-#snake .upd-fill { @apply tw:h-full tw:bg-info; transition: width .4s ease; }
+#snake .upd-fill { @apply tw:h-full tw:bg-accent; transition: width .4s ease; }
 #snake .upd.failed .upd-fill { @apply tw:bg-bad; }
 #snake .upd-track.busy .upd-fill { background-image: linear-gradient(45deg, rgba(255, 255, 255, .28) 25%, transparent 25%, transparent 50%, rgba(255, 255, 255, .28) 50%, rgba(255, 255, 255, .28) 75%, transparent 75%); background-size: 16px 16px; animation: snake-upd 1s linear infinite; }
 @keyframes snake-upd { from { background-position: 0 0; } to { background-position: 16px 0; } }
