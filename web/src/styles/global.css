@@ -157,7 +157,13 @@
 #snake .card > button.dd { @apply tw:flex tw:w-full; }
 #snake .dd-val { @apply tw:truncate tw:min-w-0; }
 #snake .dd-caret { @apply tw:shrink-0; width: 0; height: 0; border: 4px solid transparent; border-top-color: var(--tw-color-muted); border-bottom-width: 0; }
-#snake .dd-pop { @apply tw:fixed tw:z-[10000] tw:bg-field tw:text-fg tw:border tw:border-accent tw:rounded-[3px] tw:overflow-y-auto tw:py-0.5; font: 12px/1.4 var(--tw-font-mono); max-width: min(560px, calc(100vw - 8px)); box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
+#snake .dd-pop { @apply tw:fixed tw:z-[10000] tw:bg-field tw:text-fg tw:border tw:border-accent tw:rounded-[3px] tw:overflow-hidden tw:py-0.5; font: 12px/1.4 var(--tw-font-mono); max-width: min(560px, calc(100vw - 8px)); box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
+#snake .dd-pop { display: flex; flex-direction: column; }
+#snake .dd-list { @apply tw:overflow-y-auto tw:min-h-0; }
+#snake .dd-qbox { @apply tw:p-1 tw:border-b tw:border-line tw:shrink-0; }
+#snake .dd-qbox input { @apply tw:w-full; }
+#snake .dd-none { @apply tw:px-2 tw:py-1.5 tw:text-muted tw:font-sans; font-size: 11px; }
+#snake .dd-pop [hidden] { display: none; }
 #snake .dd-opt { @apply tw:px-2 tw:py-1 tw:cursor-pointer; overflow-wrap: anywhere; }
 #snake .dd-opt.act { @apply tw:bg-panel2; }
 #snake .dd-opt.sel { @apply tw:text-accent; }

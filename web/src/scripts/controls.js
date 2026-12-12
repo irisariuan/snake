@@ -32,7 +32,7 @@ function fire(node, type) { node.dispatchEvent(new Event(type, { bubbles: true }
 // Places a fixed popup under (or, without room, above) its anchor.
 function place(pop, anchor, opt) {
   var r = anchor.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = window.innerHeight;
-  if (opt && opt.matchWidth) pop.style.minWidth = r.width + 'px';
+  if (opt && opt.matchWidth) pop.style.minWidth = Math.max(r.width, opt.min || 0) + 'px';
   pop.style.maxHeight = '';
   var h = pop.offsetHeight, w = pop.offsetWidth, gap = 3;
   var below = vh - r.bottom - gap - 6, above = r.top - gap - 6;
@@ -58,15 +58,20 @@ var openDD = null; // the dropdown whose list is showing
  * read and not shown. Returns a button with .value (get and set),
  * .addOption(value, label) and a 'change' event whose target is the
  * button, so handlers written for a <select> (e.target.value) work.
+ *
+ * A long list (SEARCH_FROM choices or more) opens with a search field
+ * that narrows it as you type; search: true / false in attrs forces it.
  */
+var SEARCH_FROM = 8;
 export function select(attrs) {
   var items = []; // { value, label, disabled, group, node }
-  var value = '', open = false, active = -1, pop = null, typed = '', typedAt = 0;
+  var value = '', open = false, active = -1, pop = null, list = null, q = null, none = null, typed = '', typedAt = 0;
   var id = (attrs && attrs.id) || uid('dd');
   var text = el('span', { class: 'dd-val' });
   var a = withClass(attrs, 'dd');
   a.type = 'button'; a.id = id; a.role = 'combobox'; a['aria-haspopup'] = 'listbox'; a['aria-expanded'] = 'false';
   var wanted = a.value; delete a.value;
+  var search = a.search; delete a.search;
   var b = el('button', a, text, el('span', { class: 'dd-caret', 'aria-hidden': 'true' }));
 
   function read(node, group) {
@@ -92,15 +97,16 @@ export function select(attrs) {
     if (!pop) return;
     if (active >= 0 && items[active].node) items[active].node.classList.remove('act');
     active = i;
-    if (i < 0) { b.removeAttribute('aria-activedescendant'); return; }
+    if (i < 0) { b.removeAttribute('aria-activedescendant'); if (q) q.removeAttribute('aria-activedescendant'); return; }
     var n = items[i].node;
     n.classList.add('act');
     b.setAttribute('aria-activedescendant', n.id);
+    if (q) q.setAttribute('aria-activedescendant', n.id);
     if (n.scrollIntoView) n.scrollIntoView({ block: 'nearest' });
   }
   // The next choice that can be picked from i in direction d (no wrap).
   function step(i, d) {
-    for (var j = i + d; j >= 0 && j < items.length; j += d) if (!items[j].disabled) return j;
+    for (var j = i + d; j >= 0 && j < items.length; j += d) if (!items[j].disabled && !items[j].hidden) return j;
     return i;
   }
   function edge(d) { return step(d > 0 ? -1 : items.length, d); }
@@ -116,49 +122,85 @@ export function select(attrs) {
     if (!b.isConnected) { close(); return; }
     if (e.type === 'resize') { close(); return; }
     if (pop && (pop.contains(e.target) || (e.type === 'pointerdown' && b.contains(e.target)))) return;
-    if (e.type === 'scroll') { place(pop, b, { matchWidth: true }); return; }
+    if (e.type === 'scroll') { fit(); return; }
     close();
   }
   function close() {
     if (!open) return;
     open = false; active = -1;
     if (openDD === b) openDD = null;
-    if (pop) pop.remove();
-    pop = null;
-    items.forEach(function (it) { it.node = null; });
+    // The focus was in the search field: it goes back to the button.
+    var back = q && document.activeElement === q;
+    var old = pop;
+    pop = list = q = none = null;
+    if (old) old.remove();
+    if (back && b.isConnected) b.focus();
+    items.forEach(function (it) { it.node = null; it.hidden = false; });
     b.setAttribute('aria-expanded', 'false');
     b.removeAttribute('aria-activedescendant'); b.removeAttribute('aria-controls');
     document.removeEventListener('pointerdown', outside, true);
     window.removeEventListener('scroll', outside, true);
     window.removeEventListener('resize', outside);
   }
+  function fit() { if (pop) place(pop, b, { matchWidth: true, min: q ? 200 : 0 }); }
+  // Narrows the list to the choices that hold every word typed.
+  function filter() {
+    var words = q.value.toLowerCase().split(/\s+/).filter(Boolean), shown = 0;
+    items.forEach(function (it) {
+      var hay = (it.label + ' ' + it.value + ' ' + it.group).toLowerCase();
+      it.hidden = !words.every(function (w) { return hay.indexOf(w) >= 0; });
+      it.node.hidden = it.hidden;
+      if (!it.hidden) shown++;
+    });
+    [].forEach.call(list.querySelectorAll('[role=group]'), function (g) { g.hidden = !g.querySelector('.dd-opt:not([hidden])'); });
+    none.hidden = shown > 0;
+    var at = index(value);
+    setActive(-1);
+    setActive(!words.length && at >= 0 && !items[at].disabled ? at : edge(1) >= 0 && edge(1) < items.length ? edge(1) : -1);
+    fit();
+  }
   function doOpen() {
     if (open || b.disabled || !items.length) return;
     if (openDD) openDD.closeList();
     open = true; openDD = b;
-    pop = el('div', { class: 'dd-pop', role: 'listbox', id: id + '-list', tabindex: '-1' });
-    var box = pop, cur = '';
+    list = el('div', { class: 'dd-list', role: 'listbox', id: id + '-list', tabindex: '-1' });
+    pop = el('div', { class: 'dd-pop' });
+    if (search === true || (search !== false && items.length >= SEARCH_FROM)) {
+      q = el('input', { type: 'text', class: 'in dd-q', placeholder: 'Search', 'aria-label': 'Filter choices', role: 'combobox', 'aria-expanded': 'true',
+        'aria-controls': list.id, 'aria-autocomplete': 'list', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', oninput: filter,
+        onkeydown: function (e) { keys(e, true); },
+        // Leaving for anything but the dropdown's own button closes the list.
+        onblur: function (e) { if (e.relatedTarget !== b) close(); } });
+      none = el('div', { class: 'dd-none', hidden: true }, 'Nothing matches');
+      pop.appendChild(el('div', { class: 'dd-qbox' }, q));
+    }
+    pop.appendChild(list);
+    if (none) pop.appendChild(none);
+    var box = list, cur = '';
     items.forEach(function (it, i) {
+      it.hidden = false;
       if (it.group !== cur) {
-        cur = it.group; box = pop;
-        if (cur) { box = el('div', { role: 'group', 'aria-label': cur }, el('div', { class: 'dd-grp', 'aria-hidden': 'true' }, cur)); pop.appendChild(box); }
+        cur = it.group; box = list;
+        if (cur) { box = el('div', { role: 'group', 'aria-label': cur }, el('div', { class: 'dd-grp', 'aria-hidden': 'true' }, cur)); list.appendChild(box); }
       }
       it.node = el('div', { class: 'dd-opt' + (it.value === value ? ' sel' : ''), role: 'option', id: id + '-o' + i, 'data-value': it.value,
         'aria-selected': String(it.value === value), 'aria-disabled': it.disabled ? 'true' : null,
         onpointermove: function () { if (!it.disabled && active !== i) setActive(i); },
-        onclick: function () { choose(i); b.focus(); } }, it.label || ' ');
+        onclick: function () { choose(i); b.focus(); } }, it.label || '\u00a0');
       box.appendChild(it.node);
     });
-    // The button keeps the focus: a press on the list must not take it.
-    pop.addEventListener('pointerdown', function (e) { e.preventDefault(); });
+    // The focus stays where it is (the button or the search field): a
+    // press on the list must not take it.
+    pop.addEventListener('pointerdown', function (e) { if (e.target !== q) e.preventDefault(); });
     host(b).appendChild(pop);
-    place(pop, b, { matchWidth: true });
-    b.setAttribute('aria-expanded', 'true'); b.setAttribute('aria-controls', pop.id);
+    fit();
+    b.setAttribute('aria-expanded', 'true'); b.setAttribute('aria-controls', list.id);
     var at = index(value);
     setActive(at >= 0 && !items[at].disabled ? at : edge(1));
     document.addEventListener('pointerdown', outside, true);
     window.addEventListener('scroll', outside, true);
     window.addEventListener('resize', outside);
+    if (q) q.focus();
   }
   // Typing letters goes to the next choice that starts with them.
   function type(ch) {
@@ -177,31 +219,34 @@ export function select(attrs) {
     }
   }
   b.addEventListener('click', function () { if (open) close(); else doOpen(); });
-  b.addEventListener('blur', function () { close(); });
-  b.addEventListener('keydown', function (e) {
+  b.addEventListener('blur', function (e) { if (pop && e.relatedTarget && pop.contains(e.relatedTarget)) return; close(); });
+  b.addEventListener('keydown', function (e) { keys(e, false); });
+  // inSearch: typed in the search field, where letters, Space, Home and
+  // End belong to the text.
+  function keys(e, inSearch) {
     var k = e.key;
     if (k === 'ArrowDown' || k === 'ArrowUp') {
       e.preventDefault();
       if (!open) { doOpen(); return; }
       setActive(active < 0 ? edge(k === 'ArrowDown' ? 1 : -1) : step(active, k === 'ArrowDown' ? 1 : -1));
-    } else if (k === 'Home' || k === 'End' || k === 'PageUp' || k === 'PageDown') {
+    } else if (k === 'PageUp' || k === 'PageDown' || (!inSearch && (k === 'Home' || k === 'End'))) {
       if (!open) return;
       e.preventDefault();
       setActive(edge(k === 'Home' || k === 'PageUp' ? 1 : -1));
-    } else if (k === 'Enter' || k === ' ') {
+    } else if (k === 'Enter' || (k === ' ' && !inSearch)) {
       // Closed: the click that follows opens the list.
       if (!open) { if (k === 'Enter') { e.preventDefault(); doOpen(); } return; }
       e.preventDefault();
-      if (active >= 0) choose(active); else close();
+      if (active >= 0) choose(active); else if (!inSearch) close();
     } else if (k === 'Escape') {
       if (open) { e.preventDefault(); e.stopPropagation(); close(); }
     } else if (k === 'Tab') {
       if (open && active >= 0) choose(active);
-    } else if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    } else if (!inSearch && k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       type(k);
     }
-  });
+  }
   // Space is a key that types in the list and a key that clicks a button.
   b.addEventListener('keyup', function (e) { if (e.key === ' ' && open) e.preventDefault(); });
 
