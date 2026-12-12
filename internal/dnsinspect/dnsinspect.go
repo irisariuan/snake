@@ -37,6 +37,10 @@ type Rules struct {
 	Set4, Set6  string // target ipsets ("" to skip a family)
 	// DropSet4/6 receive the addresses of answers matching drop: rules.
 	DropSet4, DropSet6 string
+	// HoldSet4/6 receive them instead for drop: rules that pretend: their
+	// type= option, or without one DropPretend (the policy's drop mode).
+	HoldSet4, HoldSet6 string
+	DropPretend        bool
 	// Session starts sessions for answers matching session: rules: the
 	// addresses are routed for the device that asked only, not added to
 	// the sets. nil: session: rules are treated as plain rules.
@@ -526,6 +530,9 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 	if res.Drop {
 		// Blocked: the addresses go to the drop sets instead.
 		r.Set4, r.Set6 = r.DropSet4, r.DropSet6
+		if match.Pretends(res.DropType, r.DropPretend) {
+			r.Set4, r.Set6 = r.HoldSet4, r.HoldSet6
+		}
 		atomic.AddUint64(&i.stats.Dropped, 1)
 	}
 	atomic.AddUint64(&i.stats.Matched, 1)

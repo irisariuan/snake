@@ -122,10 +122,13 @@ func Normalize(s string) string {
 	}
 	if opts, has, rest, ok := splitCmd(s, "drop"); ok && has {
 		// drop[options]: a drop session (domain rules only).
+		// The rule after the options is normalised like a drop: rule's
+		// (drop[type=...]: takes asn: and cidr: too).
+		inner := strings.TrimPrefix(Normalize(DropPrefix+strings.TrimSpace(rest)), DropPrefix)
 		if o, err := parseOpts(opts); err == nil {
-			return neg + cmdPrefix("drop", o) + Normalize(strings.TrimSpace(rest))
+			return neg + cmdPrefix("drop", o) + inner
 		}
-		return neg + "drop[" + opts + "]:" + Normalize(strings.TrimSpace(rest))
+		return neg + "drop[" + opts + "]:" + inner
 	}
 	if len(s) >= len(DropPrefix) && strings.EqualFold(s[:len(DropPrefix)], DropPrefix) {
 		inner := strings.TrimSpace(s[len(DropPrefix):])
@@ -271,8 +274,8 @@ func parseDrop(s string) (Pattern, error) {
 			return Pattern{Raw: s, Drop: true}, fmt.Errorf("drop[...]: %v", err)
 		}
 		lo := strings.ToLower(rest)
-		if strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:") {
-			return Pattern{Raw: s, Drop: true}, fmt.Errorf("drop[...] options need a domain rule (a drop session starts with a DNS lookup); drop:asn:/cidr: block for every device")
+		if !o.Plain() && (strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:")) {
+			return Pattern{Raw: s, Drop: true}, fmt.Errorf("drop[...] session options need a domain rule (a drop session starts with a DNS lookup); drop:asn:/cidr: block for every device and take type= only")
 		}
 		q, err := parseDrop(DropPrefix + rest)
 		if err != nil {
@@ -338,6 +341,9 @@ func parseSession(s string) (Pattern, error) {
 	}
 	if o.Permanent() {
 		return p, fmt.Errorf("session[...]: a negative ttl and set= are for route and drop actions")
+	}
+	if o.Type != "" {
+		return p, fmt.Errorf("session[...]: type= is for drop rules and drop actions")
 	}
 	q.Raw, q.Session, q.Opts = s, true, o
 	return q, nil
@@ -450,6 +456,9 @@ type Set struct {
 	Steps     []Step
 	DropASNs  []int    // drop:asn:
 	DropCIDRs []string // drop:cidr:
+	// DropASNTypes and DropCIDRTypes are the type= option of each entry
+	// of DropASNs and DropCIDRs ("" = the policy's drop mode).
+	DropASNTypes, DropCIDRTypes []string
 }
 
 // LineError is a parse error for one rule.
@@ -490,11 +499,13 @@ func Compile(rules []string) (*Set, []LineError) {
 		case p.Kind == ASN:
 			n, _ := strconv.Atoi(p.Value)
 			s.DropASNs = append(s.DropASNs, n)
+			s.DropASNTypes = append(s.DropASNTypes, p.Opts.Type)
 		case p.Kind == CIDR:
 			s.DropCIDRs = append(s.DropCIDRs, p.Value)
+			s.DropCIDRTypes = append(s.DropCIDRTypes, p.Opts.Type)
 		case p.Drop:
 			s.Drop = append(s.Drop, p)
-			if !p.Opts.IsZero() {
+			if !p.Opts.Plain() {
 				q := p
 				s.Steps = append(s.Steps, Step{Line: i, Drop: &q})
 			}
@@ -570,10 +581,12 @@ func MustCompile(rules []string) *Set {
 // Result explains a match decision.
 type Result struct {
 	Matched bool   `json:"matched"`
-	Name    string `json:"name,omitempty"`    // the name in the chain that matched
-	Rule    string `json:"rule,omitempty"`    // the include (or drop) rule that matched
-	Drop    bool   `json:"drop,omitempty"`    // a drop: rule matched: block, do not route
-	Session bool   `json:"session,omitempty"` // a session: rule matched: route for the asking device only
+	Name    string `json:"name,omitempty"` // the name in the chain that matched
+	Rule    string `json:"rule,omitempty"` // the include (or drop) rule that matched
+	Drop    bool   `json:"drop,omitempty"` // a drop: rule matched: block, do not route
+	// DropType is the drop: rule's type= option ("" = the policy's drop mode).
+	DropType string `json:"drop_type,omitempty"`
+	Session  bool   `json:"session,omitempty"` // a session: rule matched: route for the asking device only
 	// Route: route/drop session rules matched (Set.StepsFor lists them; the
 	// device's conditions pick their actions); Rule is the first.
 	Route bool `json:"route,omitempty"`
@@ -599,7 +612,7 @@ func (s *Set) MatchAny(names ...string) Result {
 	}
 	for _, n := range names {
 		if i := s.drp.first(n); i >= 0 {
-			return Result{Matched: true, Drop: true, Name: n, Rule: s.plainDrop[i].Raw}
+			return Result{Matched: true, Drop: true, Name: n, Rule: s.plainDrop[i].Raw, DropType: s.plainDrop[i].Opts.Type}
 		}
 	}
 	// drop[...] rules: they and every other route/drop rule matching
@@ -714,7 +727,7 @@ func (x *index) first(name string) int {
 
 func (s *Set) build() {
 	for _, p := range s.Drop {
-		if p.Opts.IsZero() {
+		if p.Opts.Plain() {
 			s.plainDrop = append(s.plainDrop, p)
 		}
 	}
@@ -773,21 +786,88 @@ func (s *Set) HasDrops() bool {
 	return s != nil && len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs) > 0
 }
 
-// DropSuffixes returns the plain drop: suffix rules dnsmasq can add to the
-// drop set by itself. With exclusions there are none unless degraded (no
-// DNS inspector), since dnsmasq cannot honour them. Extra drop entries are
-// safe otherwise: a drop beats include rules anyway.
-func (s *Set) DropSuffixes(degraded bool) []string {
+// DropSuffixes returns the plain drop: suffix rules dnsmasq can add to a
+// drop set by itself: those that pretend (see Pretends; def is the
+// policy's drop mode) or those that refuse. With exclusions there are none
+// unless degraded (no DNS inspector), since dnsmasq cannot honour them.
+// Extra drop entries are safe otherwise: a drop beats include rules anyway.
+func (s *Set) DropSuffixes(degraded, pretend, def bool) []string {
 	if len(s.Exclude) > 0 && !degraded {
 		return nil
 	}
 	var out []string
 	for _, p := range s.Drop {
-		if p.Kind == Suffix && p.Opts.IsZero() { // drop sessions are per device
+		if p.Kind == Suffix && p.Opts.Plain() && Pretends(p.Opts.Type, def) == pretend { // drop sessions are per device
 			out = append(out, p.Value)
 		}
 	}
 	return out
+}
+
+// DropNets returns the drop:asn: and drop:cidr: entries that pretend, or
+// those that refuse (def is the policy's drop mode).
+func (s *Set) DropNets(pretend, def bool) (asns []int, cidrs []string) {
+	for i, n := range s.DropASNs {
+		if Pretends(s.DropASNTypes[i], def) == pretend {
+			asns = append(asns, n)
+		}
+	}
+	for i, c := range s.DropCIDRs {
+		if Pretends(s.DropCIDRTypes[i], def) == pretend {
+			cidrs = append(cidrs, c)
+		}
+	}
+	return asns, cidrs
+}
+
+// DropKinds reports which kinds of block the rules that block for every
+// device use (def is the policy's drop mode): refusing ones, pretending
+// ones.
+func (s *Set) DropKinds(def bool) (reject, pretend bool) {
+	if s == nil {
+		return false, false
+	}
+	note := func(typ string) {
+		if Pretends(typ, def) {
+			pretend = true
+		} else {
+			reject = true
+		}
+	}
+	for _, p := range s.Drop {
+		if p.Opts.Plain() {
+			note(p.Opts.Type)
+		}
+	}
+	for _, t := range s.DropASNTypes {
+		note(t)
+	}
+	for _, t := range s.DropCIDRTypes {
+		note(t)
+	}
+	return reject, pretend
+}
+
+// SessionsPretend reports whether a drop session of the rules can pretend
+// (def is the policy's drop mode): a drop[...] rule or a drop action whose
+// type, or the policy's mode, says so.
+func (s *Set) SessionsPretend(def bool) bool {
+	if s == nil {
+		return false
+	}
+	for _, p := range s.Drop {
+		if !p.Opts.Plain() && Pretends(p.Opts.Type, def) {
+			return true
+		}
+	}
+	for _, r := range s.Routes {
+		for _, a := range r.Branches() {
+			if a.Kind == ActDrop && Pretends(a.Opts.Type, def) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // HasDropSessions reports whether some drop: rules have options (drop
@@ -799,7 +879,7 @@ func (s *Set) HasDropSessions() bool {
 		}
 	}
 	for _, p := range s.Drop {
-		if !p.Opts.IsZero() {
+		if !p.Opts.Plain() {
 			return true
 		}
 	}
@@ -848,7 +928,7 @@ func (s *Set) NeedsInspector() bool {
 		}
 	}
 	for _, p := range s.Drop {
-		if p.Kind != Suffix || !p.Opts.IsZero() {
+		if p.Kind != Suffix || !p.Opts.Plain() {
 			return true
 		}
 	}

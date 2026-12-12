@@ -638,6 +638,7 @@ One rule per line:
 | `drop:asn:1234`, `drop:cidr:198.51.100.0/24` | **block** an autonomous system or an address range / single IP (`drop:ip:` also works) |
 | `session:**.akamaized.net` | **device session**: any domain rule after `session:`; its answers are routed only for the device that looked the name up ([below](#device-sessions)) |
 | `session[ttl=10m;onlookup=1]:x.example` | session with [options](#session-options) |
+| `drop[type=pretend]:ads.example.com`, `drop[type=reject]:cidr:198.51.100.0/24` | **block, choosing the drop mode for this rule**: `pretend` = the connection opens and is never answered, `reject` = refused at once (see "Drop mode" below); without `type=` the policy's setting applies |
 | `drop[share=kids]:ads.example.com` | **drop session**: blocked only for the device that looked the name up, plus the `share=` devices ([options](#session-options)) |
 | `if:netflix.com;then:route:**.akamaized.net;else:drop:**.akamaized.net` | **conditional rule**: route or drop sessions per device ([below](#conditional-rules-if-then-else-finally)) |
 | `com` | rejected: a bare top-level domain would route everything (`**.com` if you really mean it) |
@@ -674,11 +675,19 @@ One rule per line:
     allowed one is blocked for both.
   * Plain `drop:` domains are also handled by dnsmasq; wildcards, keywords,
     regexes and CNAME matches need the DNS inspector.
-  * **Drop mode** (per policy, "Blocked connections" under Rules, `drop_mode`
-    in the configuration): what the device sees of a blocked connection.
+  * **Drop mode**: what the device sees of a blocked connection. Each rule
+    can choose with the `type=` option, `drop[type=pretend]:ads.example.com`
+    or `drop[type=reject]:...` (domain rules, `asn:` and `cidr:`; also with
+    the drop session options, `drop[ttl=10m;type=pretend]:...`, and on drop
+    actions of conditional rules). A rule without `type=` follows the
+    policy's "Blocked connections" setting under Rules (`drop_mode` in the
+    configuration). `type=` alone does not make a rule a drop session: it
+    still blocks for every device.
     * `reject` (the default): refused at once, as described above.
-    * `pretend`: the connection is **created and then stays silent**. New TCP
-      connections to the policy's drop sets and drop sessions are redirected
+    * `pretend`: the connection is **created and then stays silent**. The
+      addresses of rules that pretend go into the policy's hold sets
+      (`SNK_<id>_h4/6`, ranges `SNK_<id>_k4/6`) instead of its drop sets. New
+      TCP connections to them and to drop sessions that pretend are redirected
       (nat `SNAKE_K<id>`) to the daemon's drop sink, a listener on the port
       after `sni_proxy_port` (5341). It completes the handshake, reads and
       discards what the device sends, and never answers, so the app waits
@@ -692,6 +701,8 @@ One rule per line:
       NAT, and during one-shot applies (firewall restarts, until the daemon
       applies again within 30 seconds), blocked connections are discarded
       without any answer.
+    * Blocking is by address: an address that one rule refuses and another
+      pretends for is in both sets, and pretending wins for TCP.
 * **CNAME chains**: when on (the default, per-policy toggle), a rule also
   matches when any name in the answer's CNAME chain matches. For example,
   `play.partner.tv → x1.cdn.nflxvideo.net` is caught by `**.nflxvideo.net`, and

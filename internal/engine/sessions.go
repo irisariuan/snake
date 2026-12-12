@@ -70,6 +70,9 @@ type Session struct {
 	// Permanent sessions (ttl=-1) never expire: a set=0 or set=toggle
 	// lookup ends them. They are saved across restarts.
 	Permanent bool `json:"permanent,omitempty"`
+	// Type (drop sessions): the rule's type= option, match.TypeReject or
+	// match.TypePretend; "" is the policy's drop mode.
+	Type string `json:"type,omitempty"`
 }
 
 func (se *Session) ttl(def time.Duration) time.Duration {
@@ -98,11 +101,10 @@ type sessionStore struct {
 type sessionChains struct {
 	Route, Drop [2]bool
 	Excluded    []string
-	// Pretend: the policy's drop mode holds blocked connections instead
-	// of refusing them. Sink is the drop sink's port in each family whose
-	// nat table has the policy's drop session chain too (0: none).
-	Pretend bool
-	Sink    [2]int
+	// Sink is the drop sink's port in each family whose nat table has
+	// the policy's drop session chain too, for the sessions that pretend
+	// (0: none).
+	Sink [2]int
 }
 
 func (s *sessionStore) init() {
@@ -191,11 +193,14 @@ func (e *Engine) AddSessions(policy int, client string, addrs []string, source, 
 					se.Share = append([]string(nil), opts.Share...)
 					changed = true // the chain changes
 				}
+				if se.Type != opts.Type {
+					se.Type, changed = opts.Type, true
+				}
 			}
 			continue
 		}
 		ns := &Session{Policy: policy, Client: client, Addr: k.Addr, Source: source, Rule: rule, Name: name, Created: now, Seen: now, Expires: exp,
-			TTL: opts.TTL, OnLookup: opts.OnLookup, Share: append([]string(nil), opts.Share...)}
+			TTL: opts.TTL, OnLookup: opts.OnLookup, Share: append([]string(nil), opts.Share...), Type: opts.Type}
 		if opts.Permanent() {
 			ns.Permanent, ns.Expires = true, time.Time{}
 		}
@@ -267,8 +272,57 @@ func (s *sessionStore) trim(policy int) {
 // of the policy).
 func (e *Engine) sessionPairs(id int, v6 bool) [][2]string { return e.pairsOf(id, v6, false) }
 
-// dropPairs lists the rules of a policy's drop session chain, like sessionPairs.
-func (e *Engine) dropPairs(id int, v6 bool) [][2]string { return e.pairsOf(id, v6, true) }
+// dropPairs lists the rules of a policy's drop session chain, like
+// sessionPairs, each with whether it pretends (the session's type, or the
+// policy's drop mode). A rule two sessions share pretends if either does.
+func (e *Engine) dropPairs(id int, v6 bool) []netfilter.DropPair {
+	def := e.policyPretends(id)
+	groups := e.groupMembers()
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pretend := map[[2]string]bool{}
+	for k, se := range s.m {
+		if k.Policy != id || isV6(k.Addr) != v6 || se.Source != SessionDrop {
+			continue
+		}
+		for _, spec := range shareSpecs(se, v6, groups) {
+			pr := [2]string{spec, k.Addr}
+			pretend[pr] = pretend[pr] || match.Pretends(se.Type, def)
+		}
+	}
+	out := make([]netfilter.DropPair, 0, len(pretend))
+	for pr, p := range pretend {
+		out = append(out, netfilter.DropPair{Src: pr[0], Addr: pr[1], Pretend: p})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Addr+" "+out[i].Src < out[j].Addr+" "+out[j].Src })
+	return out
+}
+
+// policyPretends reports whether a policy's drop mode is "pretend".
+func (e *Engine) policyPretends(id int) bool {
+	if cfg := e.runtime(); cfg != nil {
+		for _, p := range cfg.Policies {
+			if p.ID == id {
+				return p.Pretends()
+			}
+		}
+	}
+	return false
+}
+
+// sessionPretends reports whether the device's drop session for an address
+// pretends (without one: the policy's drop mode).
+func (e *Engine) sessionPretends(policy int, client, addr string) bool {
+	def := e.policyPretends(policy)
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if se, ok := s.m[sessionKey{policy, client, addr}]; ok && se.Source == SessionDrop {
+		return match.Pretends(se.Type, def)
+	}
+	return def
+}
 
 func (e *Engine) pairsOf(id int, v6, drop bool) [][2]string {
 	groups := e.groupMembers()
@@ -452,7 +506,7 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 				dc := netfilter.DropSessionChain(id)
 				fl.WriteString(":" + dc + " - [0:0]\n")
 				pairs := e.dropPairs(id, v6)
-				for _, r := range netfilter.DropSessionRules(ch.Excluded, pairs, v6, ch.Pretend) {
+				for _, r := range netfilter.DropSessionRules(ch.Excluded, pairs, v6) {
 					fl.WriteString("-A " + dc + " " + r + "\n")
 				}
 				if port := ch.Sink[b2i(v6)]; port > 0 {

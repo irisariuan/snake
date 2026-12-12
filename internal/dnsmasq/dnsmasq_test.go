@@ -204,3 +204,24 @@ func TestNoPrivateRelay(t *testing.T) {
 		}
 	}
 }
+
+// Plain drop: suffixes go to the drop set or, when they pretend (type= or
+// the policy's drop mode), to the hold set.
+func TestDropTypeSets(t *testing.T) {
+	c := config.Default()
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "a", Enabled: true, Domains: []string{"drop:ads.example", "drop[type=pretend]:spy.example"}},
+		{ID: 2, Name: "b", Enabled: true, DropMode: config.DropPretend, Domains: []string{"drop:ads.example", "drop[type=reject]:loud.example"}},
+	}
+	out := GenerateWith(c, true, Options{})
+	for _, want := range []string{
+		"ipset=/ads.example/SNK_1_x4,SNK_1_x6\n",
+		"ipset=/spy.example/SNK_1_h4,SNK_1_h6\n",
+		"ipset=/ads.example/SNK_2_h4,SNK_2_h6\n",
+		"ipset=/loud.example/SNK_2_x4,SNK_2_x6\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}
