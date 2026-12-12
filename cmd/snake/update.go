@@ -89,10 +89,16 @@ func hookRestartVerify() error {
 	time.Sleep(2 * time.Second) // let the API response reach the browser
 	_ = stop(false)
 	time.Sleep(time.Second)
-	if err := start(); err == nil && daemonHealthy(60*time.Second) {
+	err := start()
+	// The Addons page first: a browser that watched the update reloads as
+	// soon as the new daemon answers, and must get the new interface. If
+	// this version does not stay up, the page is written again below.
+	if err == nil {
+		remountWebUI()
+	}
+	if err == nil && daemonHealthy(60*time.Second) {
 		v, _ := update.BinaryVersion(binPath)
 		logx.Infof("update: daemon %s is running", v)
-		remountWebUI()
 		return nil
 	}
 	u := newUpdater(repoFromConfig)
@@ -229,6 +235,7 @@ func updateOnce(ctx context.Context, e *engine.Engine, u *update.Updater) (avail
 	logx.Infof("auto-update: installed %s (was %s), restarting", v, in.Current)
 	if err := restartVerified(); err != nil {
 		logx.Errorf("auto-update: restart: %v", err)
+		u.ClearProgress()
 	}
 	return true, true
 }

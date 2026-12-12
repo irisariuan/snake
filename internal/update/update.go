@@ -47,6 +47,10 @@ type Info struct {
 	Error      string    `json:"error,omitempty"`
 	Previous   string    `json:"previous,omitempty"` // version a rollback would restore
 	Busy       bool      `json:"busy"`
+	// Progress is the update, version change or rollback that is running,
+	// or that has put a binary in place and waits for the restart. Nil
+	// when nothing runs.
+	Progress *Progress `json:"progress,omitempty"`
 	// Notices is the state of the release notice subscription (off,
 	// connecting, connected); empty when nothing listens (the CLI).
 	Notices string `json:"notices,omitempty"`
@@ -112,6 +116,28 @@ type release struct {
 	} `json:"assets"`
 }
 
+// Steps of an install, in order. A rollback only has StepInstalling and
+// StepRestarting.
+const (
+	StepChecking    = "checking"    // asking GitHub for the release
+	StepDownloading = "downloading" // Done of Total bytes of the binary
+	StepVerifying   = "verifying"   // checksum, and a run of the new binary
+	StepInstalling  = "installing"  // swapping the binaries
+	StepRestarting  = "restarting"  // in place; the daemon restarts
+)
+
+// Progress is where a running install is.
+type Progress struct {
+	Step    string `json:"step"`
+	Version string `json:"version,omitempty"` // version being installed, once known
+	Done    int64  `json:"done"`              // bytes of the binary received
+	Total   int64  `json:"total,omitempty"`   // its size; 0 while unknown
+	// Rollback: the previous binary is being put back, nothing is
+	// downloaded.
+	Rollback bool      `json:"rollback,omitempty"`
+	Started  time.Time `json:"started"`
+}
+
 // Updater manages the installed binary at Bin; Bin+".prev" is the rollback
 // copy.
 type Updater struct {
@@ -126,6 +152,7 @@ type Updater struct {
 	info Info
 	rel  *release
 	busy bool
+	prog *Progress
 }
 
 // SetNotices records the state of the release notice subscription for
@@ -167,6 +194,10 @@ func (u *Updater) Info() Info {
 	u.imu.Lock()
 	in := u.info
 	in.Busy = u.busy
+	if u.prog != nil {
+		p := *u.prog
+		in.Progress = &p
+	}
 	u.imu.Unlock()
 	in.Current = u.Current
 	in.Asset = Asset()
@@ -354,24 +385,86 @@ func (r *release) assets() (bin, sums string) {
 	return bin, sums
 }
 
-func (u *Updater) setBusy(b bool) bool {
+// begin marks an install as running and starts its progress; false when
+// one runs already.
+func (u *Updater) begin(step string, rollback bool) bool {
 	u.imu.Lock()
 	defer u.imu.Unlock()
-	if b && u.busy {
+	if u.busy {
 		return false
 	}
-	u.busy = b
+	u.busy = true
+	u.prog = &Progress{Step: step, Rollback: rollback, Started: time.Now()}
 	return true
+}
+
+// end closes an install. A failed one leaves no progress behind (the
+// caller has the error); a finished one stays at StepRestarting until the
+// daemon restarts, or until ClearProgress when the restart could not be
+// started.
+func (u *Updater) end(err error) {
+	u.imu.Lock()
+	defer u.imu.Unlock()
+	u.busy = false
+	if err != nil {
+		u.prog = nil
+	} else if u.prog != nil {
+		u.prog.Step = StepRestarting
+	}
+}
+
+// Progress is the running install (nil: none). Unlike Info it reads no
+// file and starts no process, so a page can ask often.
+func (u *Updater) Progress() *Progress {
+	u.imu.Lock()
+	defer u.imu.Unlock()
+	if u.prog == nil {
+		return nil
+	}
+	p := *u.prog
+	return &p
+}
+
+// ClearProgress forgets a finished install whose restart did not happen.
+func (u *Updater) ClearProgress() {
+	u.imu.Lock()
+	defer u.imu.Unlock()
+	if !u.busy {
+		u.prog = nil
+	}
+}
+
+// step moves the running install on; an empty version keeps the one set.
+func (u *Updater) step(step, version string) {
+	u.imu.Lock()
+	defer u.imu.Unlock()
+	if u.prog == nil {
+		return
+	}
+	u.prog.Step = step
+	if version != "" {
+		u.prog.Version = version
+	}
+}
+
+// received records the download's state.
+func (u *Updater) received(done, total int64) {
+	u.imu.Lock()
+	defer u.imu.Unlock()
+	if u.prog == nil {
+		return
+	}
+	u.prog.Done, u.prog.Total = done, total
 }
 
 // Install downloads the latest release, verifies its checksum and that it
 // runs, keeps the current binary as the rollback copy and puts the new one
 // in place. The caller restarts the daemon. Returns the installed version.
-func (u *Updater) Install(ctx context.Context) (string, error) {
-	if !u.setBusy(true) {
+func (u *Updater) Install(ctx context.Context) (v string, err error) {
+	if !u.begin(StepChecking, false) {
 		return "", errors.New("an update is already in progress")
 	}
-	defer u.setBusy(false)
+	defer func() { u.end(err) }()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
@@ -390,14 +483,14 @@ func (u *Updater) Install(ctx context.Context) (string, error) {
 // InstallVersion installs a chosen release, older or newer than the
 // running one, like Install: verified, and the current binary is kept as
 // the rollback copy.
-func (u *Updater) InstallVersion(ctx context.Context, version string) (string, error) {
+func (u *Updater) InstallVersion(ctx context.Context, version string) (v string, err error) {
 	if _, ok := parseVersion(version); !ok {
 		return "", fmt.Errorf("%q is not a release version (vX.Y.Z)", version)
 	}
-	if !u.setBusy(true) {
+	if !u.begin(StepChecking, false) {
 		return "", errors.New("an update is already in progress")
 	}
-	defer u.setBusy(false)
+	defer func() { u.end(err) }()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	var rel release
@@ -405,6 +498,7 @@ func (u *Updater) InstallVersion(ctx context.Context, version string) (string, e
 	if !strings.HasPrefix(tag, "v") {
 		tag = "v" + tag
 	}
+	u.step(StepChecking, tag)
 	if err := u.get(ctx, "/releases/tags/"+url.PathEscape(tag), &rel, "release "+tag+" not found in "+u.repo()); err != nil {
 		return "", err
 	}
@@ -422,7 +516,8 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 	if sumsURL == "" {
 		return "", fmt.Errorf("release %s has no %s asset", rel.TagName, SumsAsset)
 	}
-	sums, err := u.download(ctx, sumsURL, 1<<20)
+	u.step(StepChecking, rel.TagName)
+	sums, err := u.download(ctx, sumsURL, 1<<20, nil)
 	if err != nil {
 		return "", err
 	}
@@ -430,10 +525,12 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 	if want == "" {
 		return "", fmt.Errorf("%s has no checksum for %s", SumsAsset, Asset())
 	}
-	bin, err := u.download(ctx, binURL, 100<<20)
+	u.step(StepDownloading, "")
+	bin, err := u.download(ctx, binURL, 100<<20, u.received)
 	if err != nil {
 		return "", err
 	}
+	u.step(StepVerifying, "")
 	got := sha256.Sum256(bin)
 	if hex.EncodeToString(got[:]) != want {
 		return "", fmt.Errorf("checksum mismatch for %s: download corrupted", Asset())
@@ -448,6 +545,7 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 		os.Remove(tmp)
 		return "", fmt.Errorf("downloaded binary does not run on this router: %w", err)
 	}
+	u.step(StepInstalling, v)
 	if err := u.swapIn(tmp); err != nil {
 		os.Remove(tmp)
 		return "", err
@@ -492,17 +590,18 @@ func (u *Updater) PreviousVersion() string {
 // Rollback swaps the installed binary with the previous one (so a second
 // rollback undoes the first). The caller restarts the daemon. Returns the
 // version now installed.
-func (u *Updater) Rollback() (string, error) {
-	if !u.setBusy(true) {
+func (u *Updater) Rollback() (v string, err error) {
+	if !u.begin(StepInstalling, true) {
 		return "", errors.New("an update is already in progress")
 	}
-	defer u.setBusy(false)
+	defer func() { u.end(err) }()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if !u.CanRollback() {
 		return "", errors.New("no previous version to roll back to")
 	}
-	v, _ := BinaryVersion(u.prev())
+	v, _ = BinaryVersion(u.prev())
+	u.step(StepInstalling, v)
 	tmp := u.Bin + ".rollback"
 	if err := os.Rename(u.prev(), tmp); err != nil {
 		return "", err
@@ -514,7 +613,10 @@ func (u *Updater) Rollback() (string, error) {
 	return v, nil
 }
 
-func (u *Updater) download(ctx context.Context, url string, max int64) ([]byte, error) {
+// download fetches url, at most max bytes. progress, when set, is told how
+// many bytes have arrived and how many the server announced (0 when it did
+// not say).
+func (u *Updater) download(ctx context.Context, url string, max int64, progress func(done, total int64)) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -528,7 +630,16 @@ func (u *Updater) download(ctx context.Context, url string, max int64) ([]byte, 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: %s", url, resp.Status)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	var body io.Reader = io.LimitReader(resp.Body, max+1)
+	if progress != nil {
+		total := resp.ContentLength
+		if total < 0 {
+			total = 0
+		}
+		progress(0, total)
+		body = &countReader{r: body, total: total, tell: progress}
+	}
+	b, err := io.ReadAll(body)
 	if err != nil {
 		return nil, fmt.Errorf("download: %w", err)
 	}
@@ -536,6 +647,23 @@ func (u *Updater) download(ctx context.Context, url string, max int64) ([]byte, 
 		return nil, fmt.Errorf("download %s: too large", url)
 	}
 	return b, nil
+}
+
+// countReader reports the bytes read through it.
+type countReader struct {
+	r     io.Reader
+	done  int64
+	total int64
+	tell  func(done, total int64)
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.done += int64(n)
+		c.tell(c.done, c.total)
+	}
+	return n, err
 }
 
 // checksumFor finds name in sha256sum output ("<hex>  <name>").

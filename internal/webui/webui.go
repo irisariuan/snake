@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"regexp"
@@ -103,13 +104,16 @@ func notBuilt(err error) string {
 }
 
 // ASP renders the Addons page; {{PAGE}} is filled in by the mount script.
-func ASP(apiPort int) []byte {
+// version is the version this interface belongs to: after an update the
+// open page waits for the page with the new version before it reloads
+// (pageIsVersion in web/src/scripts/app.js).
+func ASP(apiPort int, version string) []byte {
 	s := Built()
 	css, js := s.CSS, s.JS
 	if s.Err != nil {
 		css, js = "", "document.getElementById('snake').innerHTML = "+strconv.Quote(notBuilt(s.Err))+";"
 	}
-	r := strings.NewReplacer("{{CSS}}", css, "{{PORT}}", strconv.Itoa(apiPort))
+	r := strings.NewReplacer("{{CSS}}", css, "{{PORT}}", strconv.Itoa(apiPort), "{{VERSION}}", jsString(version))
 	out := r.Replace(pageASP)
 	// JS last so nothing inside it is substituted.
 	return []byte(strings.Replace(out, "{{JS}}", js, 1))
@@ -142,3 +146,10 @@ func MountScript() string { return mountSH }
 
 // UnmountScript removes the Addons page.
 func UnmountScript() string { return unmountSH }
+
+// jsString is s as a JavaScript string literal, safe inside a <script>
+// (json.Marshal escapes <, > and &).
+func jsString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
