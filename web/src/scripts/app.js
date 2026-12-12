@@ -127,8 +127,9 @@ function save() {
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast('Finish the policy you are editing first ("' + (state.edit.idx < 0 ? 'Add policy' : 'Update policy') + '" or "Cancel")'); return Promise.resolve(); }
   return api('PUT', '/api/config', state.cfg).then(function (c) {
-    state.cfg = fixCfg(c); state.dirty = false; state.edit = null; toast('Saved and applied');
-    return load();
+    state.cfg = fixCfg(c); state.dirty = false; state.edit = null;
+    // The redraw in load() empties the page, a toast shown before it included.
+    return load().then(function () { toast('Saved and applied'); });
   }).catch(function (e) { state.error = e.message; render(); });
 }
 // Redraw only on the first change: a text field's change event fires on
@@ -824,14 +825,41 @@ function freeClientTag(p) {
   for (var i = 0; i < CLIENT_TAGS.length; i++) if (!used[CLIENT_TAGS[i]]) return CLIENT_TAGS[i];
   return 0;
 }
+// The short form of the key this router signs its answers to the snake
+// app with: the first 8 bytes in hex, as the app shows it. The person
+// compares the two before choosing this router as home in the app.
+var keyPrint = null;
+function routerKeyPrint() {
+  if (!keyPrint) {
+    var nonce = '';
+    var rnd = crypto.getRandomValues(new Uint8Array(16));
+    for (var i = 0; i < rnd.length; i++) nonce += ('0' + rnd[i].toString(16)).slice(-2);
+    keyPrint = api('GET', '/api/client/hello?nonce=' + nonce).then(function (h) {
+      var raw = atob(h.key), hex = '';
+      for (var j = 0; j < 8; j++) hex += ('0' + raw.charCodeAt(j).toString(16)).slice(-2) + (j % 2 && j < 7 ? ' ' : '');
+      return hex;
+    });
+    keyPrint.catch(function () { keyPrint = null; });
+  }
+  return keyPrint;
+}
 function clientTagRow(p) {
   var note = el('div', { class: 'small muted' });
+  var print = el('div', { class: 'small muted', id: 'client-key' });
+  function showPrint() {
+    print.textContent = '';
+    if (!p.client_tag) return;
+    routerKeyPrint().then(function (hex) {
+      if (p.client_tag) print.textContent = 'This router\'s key fingerprint: ' + hex + '. The app shows the same one when it finds this router.';
+    }, function () {});
+  }
   function text() {
     note.textContent = p.client_tag
       ? 'The snake app on a device can send connections it picks (by app, for instance) through this policy. With devices listed below, only those devices can. The app never receives the tunnel\'s keys. Tag ' + p.client_tag + '.'
       : 'Lets the snake app on a device send connections it picks (by app, for instance) through this policy. The app never receives the tunnel\'s keys.';
   }
   text();
+  showPrint();
   var box = el('input', { type: 'checkbox', checked: !!p.client_tag, onchange: function (e) {
     if (e.target.checked) {
       p.client_tag = freeClientTag(p);
@@ -844,8 +872,9 @@ function clientTagRow(p) {
       delete p.client_tag;
     }
     text();
+    showPrint();
   } });
-  return el('label', { class: 'chk', id: 'client-tag' }, box, el('span', null, 'Offer to the snake app on devices', note));
+  return el('label', { class: 'chk', id: 'client-tag' }, box, el('span', null, 'Offer to the snake app on devices', note, print));
 }
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
