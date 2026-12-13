@@ -13,13 +13,16 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
+	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/shape"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
 	"github.com/irisariuan/snakey-protocol/snakey/tun"
@@ -33,6 +36,9 @@ type ServerDevice struct {
 	Name    string
 	Pin     string
 	Address netip.Addr // its tunnel address
+	// MambaKey is the device's Mamba public key; empty keeps the device
+	// off Mamba.
+	MambaKey string
 }
 
 // ServerConf is everything the inbound server runs with.
@@ -42,11 +48,19 @@ type ServerConf struct {
 	// path's knock secret.
 	Cert, Key string
 	KnockKey  string
-	// Port is the UDP port of the fast path and, with WS, the TCP port of
-	// the WebSocket transport (served over TLS with the server's key).
-	Port   int
-	WS     bool
-	WSPath string
+	// Port is the UDP port of Viper (the HTTP/3 path) and, with WS, the
+	// TCP port of Boa (the WebSocket, served over TLS with the server's
+	// key). NoViper leaves Viper off.
+	Port    int
+	NoViper bool
+	WS      bool
+	WSPath  string
+	// MambaPort is Mamba's UDP port; 0 leaves Mamba off. MambaKey is the
+	// server's Mamba private key.
+	MambaPort int
+	MambaKey  string
+	// MambaNoOffload turns off UDP offload (GSO and GRO) on Mamba.
+	MambaNoOffload bool
 	// Address is the server's own tunnel address with the tunnel
 	// network's prefix length, e.g. 10.99.0.1/24.
 	Address netip.Prefix
@@ -73,6 +87,21 @@ func NewKnockKey() (string, error) {
 		return "", err
 	}
 	return k.String(), nil
+}
+
+// NewMambaKey makes a Mamba private key.
+func NewMambaKey() (string, error) {
+	priv, _, err := mamba.GenerateKey()
+	if err != nil {
+		return "", err
+	}
+	return priv.String(), nil
+}
+
+// ValidMambaKey reports whether s is a Mamba key as devices show it.
+func ValidMambaKey(s string) bool {
+	_, err := mamba.ParseKey(s)
+	return err == nil
 }
 
 // NewWSPath makes a long random path for the WebSocket transport.
@@ -109,10 +138,21 @@ type built struct {
 	cc     transport.Congestion
 	allow  *auth.AllowList
 	params map[string]tunnel.Params // by pin
+	mkey   mamba.Key
+	mdevs  map[mamba.Key]auth.Device
+	devs   []auth.Device
+	// byName is each device as configured, with its session parameters,
+	// to tell which devices a change of the list touches.
+	byName map[string]deviceEntry
+}
+
+type deviceEntry struct {
+	dev    ServerDevice
+	params tunnel.Params
 }
 
 func (c *ServerConf) build() (*built, error) {
-	b := &built{params: map[string]tunnel.Params{}}
+	b := &built{params: map[string]tunnel.Params{}, byName: map[string]deviceEntry{}}
 	var err error
 	if b.id, err = tls.X509KeyPair([]byte(c.Cert), []byte(c.Key)); err != nil {
 		return nil, fmt.Errorf("the server's key: %w", err)
@@ -129,6 +169,21 @@ func (c *ServerConf) build() (*built, error) {
 	if c.Port < 1 || c.Port > 65535 {
 		return nil, fmt.Errorf("port %d is outside 1..65535", c.Port)
 	}
+	if c.NoViper && !c.WS && c.MambaPort == 0 {
+		return nil, errors.New("turn on at least one protocol: Viper, Boa or Mamba")
+	}
+	if c.MambaPort != 0 {
+		if c.MambaPort < 1 || c.MambaPort > 65535 {
+			return nil, fmt.Errorf("Mamba port %d is outside 1..65535", c.MambaPort)
+		}
+		if !c.NoViper && c.MambaPort == c.Port {
+			return nil, fmt.Errorf("Viper already uses UDP port %d: give Mamba another port", c.Port)
+		}
+		if b.mkey, err = mamba.ParseKey(c.MambaKey); err != nil {
+			return nil, errors.New("no valid Mamba key for the server")
+		}
+	}
+	b.mdevs = map[mamba.Key]auth.Device{}
 	if c.WS && (len(c.WSPath) < 2 || c.WSPath[0] != '/') {
 		return nil, errors.New("the WebSocket transport has no path")
 	}
@@ -165,12 +220,24 @@ func (c *ServerConf) build() (*built, error) {
 		}
 		used[d.Address] = "device " + d.Name
 		devs = append(devs, auth.Device{Name: d.Name, Pin: d.Pin})
+		if d.MambaKey != "" {
+			k, err := mamba.ParseKey(d.MambaKey)
+			if err != nil {
+				return nil, fmt.Errorf("device %q: the Mamba key is not valid (copy it as the device shows it)", d.Name)
+			}
+			if other, dup := b.mdevs[k]; dup {
+				return nil, fmt.Errorf("devices %q and %q have the same Mamba key", other.Name, d.Name)
+			}
+			b.mdevs[k] = auth.Device{Name: d.Name, Pin: d.Pin}
+		}
 		b.params[d.Pin] = tunnel.Params{
 			Addresses: []netip.Prefix{netip.PrefixFrom(d.Address, d.Address.BitLen())},
 			Routes:    routes,
 			DNS:       c.DNS,
 		}
+		b.byName[d.Name] = deviceEntry{dev: d, params: b.params[d.Pin]}
 	}
+	b.devs = devs
 	if b.allow, err = auth.NewAllowList(devs); err != nil {
 		return nil, err
 	}
@@ -214,13 +281,30 @@ func (c *ServerConf) Invite(host string) (string, error) {
 		return "", errors.New("no host name: enter the name or address devices reach this router at")
 	}
 	hp := net.JoinHostPort(host, strconv.Itoa(c.Port))
-	inv := Invite{Version: 1, ServerPin: pin, KnockKey: c.KnockKey}
-	inv.Endpoints.QUICAddr = hp
-	inv.Endpoints.Order = []string{"quic"}
+	inv := Invite{Version: 1, ServerPin: pin}
+	inv.Endpoints.Order = []string{}
+	if c.MambaPort != 0 {
+		k, err := mamba.ParseKey(c.MambaKey)
+		if err != nil {
+			return "", errors.New("no valid Mamba key for the server")
+		}
+		pub, err := mamba.PublicKey(k)
+		if err != nil {
+			return "", err
+		}
+		inv.MambaKey = pub.String()
+		inv.Endpoints.MambaAddr = net.JoinHostPort(host, strconv.Itoa(c.MambaPort))
+		inv.Endpoints.Order = append(inv.Endpoints.Order, MambaUDP)
+	}
+	if !c.NoViper {
+		inv.KnockKey = c.KnockKey
+		inv.Endpoints.QUICAddr = hp
+		inv.Endpoints.Order = append(inv.Endpoints.Order, Viper)
+	}
 	if c.WS {
 		inv.Endpoints.WSURL = "wss://" + hp + c.WSPath
 		inv.Endpoints.PinOuter = true
-		inv.Endpoints.Order = append(inv.Endpoints.Order, "ws")
+		inv.Endpoints.Order = append(inv.Endpoints.Order, Boa)
 	}
 	return inv.String(), nil
 }
@@ -235,10 +319,15 @@ type Session struct {
 
 // ServerStatus is the state of the inbound server.
 type ServerStatus struct {
-	Running  bool      `json:"running"`
-	Iface    string    `json:"iface,omitempty"`
-	Port     int       `json:"port,omitempty"`
-	WS       bool      `json:"ws,omitempty"`
+	Running bool   `json:"running"`
+	Iface   string `json:"iface,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	Viper   bool   `json:"viper,omitempty"`
+	WS      bool   `json:"ws,omitempty"`
+	Mamba   int    `json:"mamba_port,omitempty"`
+	// GSO and GRO say whether Mamba's UDP offload is working.
+	GSO      bool      `json:"gso,omitempty"`
+	GRO      bool      `json:"gro,omitempty"`
 	Error    string    `json:"error,omitempty"`
 	Sessions []Session `json:"sessions"`
 }
@@ -250,6 +339,10 @@ type Server struct {
 
 	mu       sync.Mutex
 	hash     string
+	base     string // hash of what needs a restart to change (not the devices)
+	live     atomic.Pointer[built]
+	allow    *auth.AllowList // the running server's, changed in place
+	offload  [2]bool         // Mamba's GSO and GRO, as the kernel took them
 	stop     func()
 	err      string
 	conf     *ServerConf
@@ -271,17 +364,22 @@ func (s *Server) Apply(c *ServerConf) (bool, error) {
 	defer s.mu.Unlock()
 	if c == nil {
 		s.halt()
-		s.hash, s.err, s.conf = "", "", nil
+		s.hash, s.base, s.err, s.conf = "", "", "", nil
 		return false, nil
 	}
-	raw, _ := json.Marshal(c)
-	sum := sha256.Sum256(raw)
-	h := hex.EncodeToString(sum[:])
+	h, base := serverHash(c, false), serverHash(c, true)
 	if s.stop != nil && s.hash == h {
 		return false, nil
 	}
+	if s.stop != nil && s.base == base {
+		// Only the devices, their routes or DNS changed: the server keeps
+		// running, and only the devices the change touches are cut off.
+		// A restart would cut every device off for a few seconds (a Mamba
+		// device runs a new handshake once its packets go unanswered).
+		return false, s.update(c, h)
+	}
 	s.halt()
-	s.hash, s.conf = h, c
+	s.hash, s.base, s.conf = h, base, c
 	stop, err := s.start(c)
 	if err != nil {
 		// Tried again at the next apply (the hash only matches a
@@ -291,6 +389,52 @@ func (s *Server) Apply(c *ServerConf) (bool, error) {
 	}
 	s.stop, s.err = stop, ""
 	return true, nil
+}
+
+// serverHash is a hash of the configuration; without the devices, their
+// routes and DNS when base.
+func serverHash(c *ServerConf, base bool) string {
+	cc := *c
+	if base {
+		cc.Devices, cc.Routes, cc.DNS = nil, nil, nil
+	}
+	raw, _ := json.Marshal(cc)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// update changes the device list of the running server. s.mu is held.
+func (s *Server) update(c *ServerConf, h string) error {
+	nb, err := c.build()
+	if err != nil {
+		// The running server keeps its devices.
+		s.err = err.Error()
+		return fmt.Errorf("snakey server: %w", err)
+	}
+	old := s.live.Load()
+	if err := s.allow.Replace(nb.devs); err != nil {
+		s.err = err.Error()
+		return fmt.Errorf("snakey server: %w", err)
+	}
+	s.live.Store(nb)
+	s.hash, s.conf, s.err = h, c, ""
+	var cut []tunnel.Session
+	for ts, se := range s.sessions {
+		was, ok1 := old.byName[se.Device]
+		now, ok2 := nb.byName[se.Device]
+		if !ok1 || !ok2 || !reflect.DeepEqual(was, now) {
+			cut = append(cut, ts)
+		}
+	}
+	if len(cut) > 0 {
+		s.mu.Unlock()
+		for _, ts := range cut {
+			ts.Close()
+		}
+		s.mu.Lock()
+	}
+	s.log().Info("snakey server: devices changed", "devices", len(c.Devices), "cut_off", len(cut))
+	return nil
 }
 
 // halt stops the running server. s.mu is held.
@@ -324,11 +468,13 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		return nil, err
 	}
 	router := tunnel.NewRouter(dev, log)
+	s.live.Store(b)
+	s.allow = b.allow
 	ep := &tunnel.Endpoint{
 		Identity: b.id,
 		Allow:    b.allow,
 		Lookup: func(d auth.Device) (tunnel.Params, bool) {
-			p, ok := b.params[d.Pin]
+			p, ok := s.live.Load().params[d.Pin]
 			return p, ok
 		},
 		Gateways: []netip.Addr{c.Address.Addr()},
@@ -356,19 +502,43 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 	}
 	go router.Run()
 
+	var closers []func()
+	closeAll := func() {
+		for i := len(closers) - 1; i >= 0; i-- {
+			closers[i]()
+		}
+	}
 	addr := ":" + strconv.Itoa(c.Port)
-	fast, err := transport.ListenFast(addr, b.knock, ep, b.cc)
-	if err != nil {
-		dev.Close()
-		return nil, fmt.Errorf("UDP port %d: %w", c.Port, err)
+	if !c.NoViper {
+		fast, err := transport.ListenFast(addr, b.knock, ep, b.cc)
+		if err != nil {
+			dev.Close()
+			return nil, fmt.Errorf("UDP port %d (Viper): %w", c.Port, err)
+		}
+		closers = append(closers, func() { fast.Close() })
+	}
+	if c.MambaPort != 0 {
+		ms, err := mamba.Listen(":"+strconv.Itoa(c.MambaPort), mamba.Config{Key: b.mkey, NoOffload: c.MambaNoOffload, Device: func(pub mamba.Key) (auth.Device, bool) {
+			d, ok := s.live.Load().mdevs[pub]
+			return d, ok
+		}}, ep)
+		if err != nil {
+			closeAll()
+			dev.Close()
+			return nil, fmt.Errorf("UDP port %d (Mamba): %w", c.MambaPort, err)
+		}
+		closers = append(closers, func() { ms.Close() })
+		gso, gro := ms.Offload()
+		s.offload = [2]bool{gso, gro}
+		log.Info("snakey server: Mamba listening", "port", c.MambaPort, "gso", gso, "gro", gro)
 	}
 	var hs *http.Server
 	if c.WS {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			fast.Close()
+			closeAll()
 			dev.Close()
-			return nil, fmt.Errorf("TCP port %d: %w", c.Port, err)
+			return nil, fmt.Errorf("TCP port %d (Boa): %w", c.Port, err)
 		}
 		// Outer TLS with the server's own key and no client
 		// certificate; the device proves itself in the inner session.
@@ -384,12 +554,12 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		}
 		go hs.Serve(ln)
 	}
-	log.Info("snakey server listening", "iface", dev.Name(), "port", c.Port, "ws", c.WS, "devices", len(c.Devices))
+	log.Info("snakey server listening", "iface", dev.Name(), "port", c.Port, "viper", !c.NoViper, "boa", c.WS, "mamba_port", c.MambaPort, "devices", len(c.Devices))
 	return func() {
 		if hs != nil {
 			hs.Close()
 		}
-		fast.Close()
+		closeAll()
 		// Sessions end when their transport closes; close what is left
 		// (hijacked WebSocket connections outlive http.Server.Close).
 		s.mu.Lock()
@@ -412,6 +582,10 @@ func (s *Server) Status() ServerStatus {
 	st := ServerStatus{Running: s.stop != nil, Error: s.err, Sessions: []Session{}}
 	if s.conf != nil {
 		st.Iface, st.Port, st.WS = s.conf.Iface, s.conf.Port, s.conf.WS
+		st.Viper, st.Mamba = !s.conf.NoViper, s.conf.MambaPort
+		if s.stop != nil && s.conf.MambaPort != 0 {
+			st.GSO, st.GRO = s.offload[0], s.offload[1]
+		}
 	}
 	for _, se := range s.sessions {
 		st.Sessions = append(st.Sessions, se)

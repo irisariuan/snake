@@ -155,7 +155,11 @@ func (e *Engine) snakeyFirewall(c *config.Config) *netfilter.SnakeyServer {
 		return nil
 	}
 	mtu, _ := snakey.CheckMTU(c.SnakeyServer.MTU)
-	return &netfilter.SnakeyServer{Iface: config.SnakeyServerIface, Port: c.SnakeyServer.Port, WS: c.SnakeyServer.WS, Net: gw.Masked().String(), MTU: mtu}
+	fw := &netfilter.SnakeyServer{Iface: config.SnakeyServerIface, Port: c.SnakeyServer.Port, NoViper: c.SnakeyServer.NoViper, WS: c.SnakeyServer.WS, Net: gw.Masked().String(), MTU: mtu}
+	if c.SnakeyServer.Mamba {
+		fw.MambaPort = c.SnakeyServer.MambaPort
+	}
+	return fw
 }
 
 // SnakeyStatus is the state of the snakey tunnels.

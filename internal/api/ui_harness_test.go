@@ -40,13 +40,16 @@ func TestUIHarness(t *testing.T) {
 	// the router's own snakey server with one device.
 	if cert, key, _, err := snakey.NewIdentity("far"); err == nil {
 		knock, _ := snakey.NewKnockKey()
-		far := snakey.ServerConf{Cert: cert, Key: key, KnockKey: knock, Port: 4443}
+		mk, _ := snakey.NewMambaKey()
+		far := snakey.ServerConf{Cert: cert, Key: key, KnockKey: knock, Port: 4443, MambaPort: 7443, MambaKey: mk}
 		if invite, err := far.Invite("office.example.net"); err == nil {
 			c.Snakey = []config.Snakey{{Name: "Office", Enabled: true, Conf: invite}}
 		}
 	}
 	if _, _, pin, err := snakey.NewIdentity("phone"); err == nil {
-		c.SnakeyServer = config.SnakeyServer{Enabled: true, Host: "home.example.net", Devices: []config.SnakeyDevice{{Name: "phone", Pin: pin}}}
+		// The phone's Mamba public key (any valid key does here).
+		phoneMamba, _ := snakey.NewMambaKey()
+		c.SnakeyServer = config.SnakeyServer{Enabled: true, Host: "home.example.net", Mamba: true, Devices: []config.SnakeyDevice{{Name: "phone", Pin: pin, MambaKey: phoneMamba}}}
 	}
 	c.WireGuard = []config.WireGuard{{ID: "wgx1", Name: "Tokyo", Enabled: true, Conf: "[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAddress = 10.64.1.2/32\nDNS = 10.64.0.1\n\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nEndpoint = jp-tyo.example.net:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"}}
 	c.OpenVPN = []config.OpenVPN{{ID: "ovx1", Name: "Paris", Enabled: true, Username: "alice", Password: "pw",

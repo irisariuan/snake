@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -133,6 +135,14 @@ func TestSnakeyServerConfig(t *testing.T) {
 	if oconf, err := oc.SnakeyServer.Conf(nil); err != nil || oc.SnakeyServer.DNSMode != SnakeyDNSCustom || len(oconf.DNS) != 1 || oconf.DNS[0].String() != "9.9.9.9" || oc.SnakeyServer.RouterDNS() {
 		t.Fatalf("an old list: %+v %v", oc.SnakeyServer, err)
 	}
+	// With only the home network in the tunnel, a DNS server outside it
+	// gets its own route; one inside does not.
+	oc.SnakeyServer.Reach = SnakeyReachLAN
+	oc.SnakeyServer.DNS = []string{"9.9.9.9", "192.168.50.2", "10.99.0.1"}
+	if oconf, err := oc.SnakeyServer.Conf([]netip.Prefix{netip.MustParsePrefix("192.168.50.0/24")}); err != nil ||
+		fmt.Sprint(oconf.Routes) != "[10.99.0.0/24 192.168.50.0/24 9.9.9.9/32]" {
+		t.Fatalf("routes for DNS servers: %v %v", oconf, err)
+	}
 	// A new invite: the knock key and the fallback's path are made again
 	// when they are cleared; the server's key and the devices stay.
 	re := *c
@@ -167,5 +177,40 @@ func TestSnakeyServerConfig(t *testing.T) {
 	conf, _ = c.SnakeyServer.Conf(nil)
 	if len(conf.Routes) != 1 || conf.Routes[0].String() != "10.99.0.0/24" {
 		t.Fatalf("%+v", conf.Routes)
+	}
+}
+
+func TestSnakeyServerMamba(t *testing.T) {
+	c := load(t)
+	_, _, pin, _ := snakey.NewIdentity("a")
+	c.SnakeyServer = SnakeyServer{Enabled: true, Devices: []SnakeyDevice{{Name: "phone", Pin: pin, MambaKey: " not-a-key "}}}
+	c.Normalize()
+	if c.SnakeyServer.MambaKey != "" || c.SnakeyServer.MambaPort != DefaultMambaPort {
+		t.Fatalf("Mamba off: %+v", c.SnakeyServer)
+	}
+	if conf, err := c.SnakeyServer.Conf(nil); err != nil || conf.MambaPort != 0 {
+		t.Fatalf("Mamba off runs Mamba: %+v %v", conf, err)
+	}
+	c.SnakeyServer.Mamba = true
+	c.Normalize()
+	if !snakey.ValidMambaKey(c.SnakeyServer.MambaKey) || c.SnakeyServer.Devices[0].MambaKey != "not-a-key" {
+		t.Fatalf("Mamba on: %+v", c.SnakeyServer)
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "snakey server") || !strings.Contains(err.Error(), "Mamba key") {
+		t.Fatalf("a bad device key: %v", err)
+	}
+	k, _ := snakey.NewMambaKey()
+	c.SnakeyServer.Devices[0].MambaKey = k
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	conf, _ := c.SnakeyServer.Conf(nil)
+	if conf.MambaPort != DefaultMambaPort || conf.MambaKey != c.SnakeyServer.MambaKey || conf.Devices[0].MambaKey != k {
+		t.Fatalf("conf: %+v", conf)
+	}
+	// Nothing offered.
+	c.SnakeyServer.Mamba, c.SnakeyServer.NoViper, c.SnakeyServer.WS = false, true, false
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "at least one protocol") {
+		t.Fatalf("no protocol: %v", err)
 	}
 }

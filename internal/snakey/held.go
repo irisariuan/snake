@@ -90,3 +90,68 @@ func (v *deviceView) Write(b []byte) (int, error) { return v.h.dev.Write(b) }
 
 // Close does nothing: the interface belongs to the tunnel's runner.
 func (v *deviceView) Close() error { return nil }
+
+// newest takes every packet queued so far and returns a copy of the last
+// one, or nil (snakey-protocol cmd/snakey/held.go). The older ones are
+// dropped, as view would drop them: the newest is the one most likely
+// still wanted (a connection attempt or a name lookup).
+func (h *heldDevice) newest() []byte {
+	var last []byte
+	for {
+		select {
+		case p, ok := <-h.pkts:
+			if !ok {
+				return last
+			}
+			if len(p) > 0 && (p[0]>>4 == 4 || p[0]>>4 == 6) {
+				last = append(last[:0], p...)
+			}
+			h.pool.Put(p[:cap(p)])
+			continue
+		default:
+		}
+		return last
+	}
+}
+
+// ReadBatch waits for one packet, then takes whatever else is queued
+// (snakey-protocol cmd/snakey/held.go). With it the view is a
+// tunnel.BatchDevice, and Mamba moves packets in batches.
+func (v *deviceView) ReadBatch(bufs [][]byte, sizes []int) (int, error) {
+	n, err := v.Read(bufs[0])
+	if err != nil {
+		return 0, err
+	}
+	sizes[0] = n
+	k := 1
+	for k < len(bufs) {
+		select {
+		case p, ok := <-v.h.pkts:
+			if !ok {
+				return k, nil
+			}
+			if len(p) > 0 && (p[0]>>4 == 4 && v.v4 || p[0]>>4 == 6 && v.v6) {
+				sizes[k] = copy(bufs[k], p)
+				k++
+			}
+			v.h.pool.Put(p[:cap(p)])
+		default:
+			return k, nil
+		}
+	}
+	return k, nil
+}
+
+// WriteBatch passes a batch through to the interface when it takes
+// batches.
+func (v *deviceView) WriteBatch(pkts [][]byte) error {
+	if bd, ok := v.h.dev.(tunnel.BatchDevice); ok {
+		return bd.WriteBatch(pkts)
+	}
+	for _, p := range pkts {
+		if _, err := v.h.dev.Write(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}

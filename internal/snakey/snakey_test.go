@@ -198,3 +198,106 @@ func TestManagerUpWithoutTunnel(t *testing.T) {
 	m.Stop("skx1")
 	m.StopAll()
 }
+
+// Mamba in an invite: the router makes its own Mamba key pair, the order
+// starts with Mamba, and a server can offer Mamba alone.
+func TestInviteWithMamba(t *testing.T) {
+	sc := testServer(t)
+	sc.MambaPort = 7443
+	var err error
+	if sc.MambaKey, err = NewMambaKey(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := sc.Invite("home.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := ParseInvite(line)
+	if inv.Endpoints.MambaAddr != "home.example.net:7443" || !ValidMambaKey(inv.MambaKey) || strings.Join(inv.Endpoints.Order, ",") != "mamba,quic,ws" {
+		t.Fatalf("invite: %+v", inv)
+	}
+	c, err := Import(line, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Mamba == nil || c.Mamba.ServerKey != inv.MambaKey || c.MambaPublic() == "" || c.Mamba.Public != c.MambaPublic() || c.MambaPublic() == inv.MambaKey {
+		t.Fatalf("mamba: %+v", c.Mamba)
+	}
+	if got := strings.Join(c.Available(), ","); got != "mamba,quic,ws" {
+		t.Fatalf("available: %s", got)
+	}
+	// Snake names work as well as config names; an unknown one does not.
+	for names, want := range map[string]string{"Viper": "quic", "boa": "ws", "MAMBA": "mamba"} {
+		c.Transports = []string{names}
+		if _, targets, err := c.build(); err != nil || len(targets) != 1 || targets[0].Name() != want {
+			t.Errorf("%s: %v %v", names, targets, err)
+		}
+	}
+	c.Transports = []string{"cobra"}
+	if _, err := Parse(c.Text()); err == nil {
+		t.Error("an unknown protocol was accepted")
+	}
+	// A Mamba key that does not match its public half is refused.
+	c.Transports = nil
+	c.Mamba.Public = inv.MambaKey
+	if _, err := Parse(c.Text()); err == nil {
+		t.Error("a wrong Mamba public key was accepted")
+	}
+
+	// Mamba alone: no Viper, no Boa.
+	sc.NoViper, sc.WS = true, false
+	line, err = sc.Invite("home.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ = ParseInvite(line)
+	if inv.Endpoints.QUICAddr != "" || inv.KnockKey != "" || inv.Endpoints.WSURL != "" || strings.Join(inv.Endpoints.Order, ",") != "mamba" {
+		t.Fatalf("Mamba-only invite: %+v", inv)
+	}
+	if c, err := Import(line, ""); err != nil || c.QUIC != nil || c.Server() != "home.example.net:7443" {
+		t.Fatalf("Mamba-only import: %+v %v", c, err)
+	}
+}
+
+func TestServerConfMamba(t *testing.T) {
+	sc := testServer(t)
+	mk, _ := NewMambaKey()
+	devKey, _ := NewMambaKey()
+	_, _, pin, _ := NewIdentity("phone")
+	sc.Devices = []ServerDevice{{Name: "phone", Pin: pin, Address: netip.MustParseAddr("10.99.0.2"), MambaKey: devKey}}
+	sc.MambaPort, sc.MambaKey = 7443, mk
+	if err := sc.Check(); err != nil {
+		t.Fatal(err)
+	}
+	for name, breakIt := range map[string]func(c *ServerConf){
+		"no protocol":   func(c *ServerConf) { c.NoViper, c.WS, c.MambaPort = true, false, 0 },
+		"same UDP port": func(c *ServerConf) { c.MambaPort = c.Port },
+		"server key":    func(c *ServerConf) { c.MambaKey = "short" },
+		"device key":    func(c *ServerConf) { c.Devices[0].MambaKey = "short" },
+		"Mamba port":    func(c *ServerConf) { c.MambaPort = 70000 },
+		"same device key": func(c *ServerConf) {
+			c.Devices = append(c.Devices, ServerDevice{Name: "tv", Pin: pin2(t), Address: netip.MustParseAddr("10.99.0.3"), MambaKey: devKey})
+		},
+	} {
+		bad := *sc
+		bad.Devices = append([]ServerDevice(nil), sc.Devices...)
+		breakIt(&bad)
+		if err := bad.Check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Viper off frees its UDP port for Mamba.
+	ok := *sc
+	ok.NoViper, ok.MambaPort = true, sc.Port
+	if err := ok.Check(); err != nil {
+		t.Errorf("Mamba on Viper's port with Viper off: %v", err)
+	}
+}
+
+func pin2(t *testing.T) string {
+	_, _, pin, err := NewIdentity("tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pin
+}

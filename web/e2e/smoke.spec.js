@@ -227,6 +227,28 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   const pin = (await body.locator('[data-snakey-pin="skx1"]').textContent()).trim();
   expect(pin.length).toBeGreaterThan(20);
   await expect(page.getByLabel('snakey configuration of skx1')).toBeHidden();
+  // The server offers Mamba and Viper: the router shows its Mamba key
+  // too, and the protocol can be chosen.
+  const mk = (await body.locator('[data-snakey-mamba="skx1"]').textContent()).trim();
+  expect(mk).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+  // One device code carries both, for the server's owner to paste.
+  const code = (await body.locator('[data-snakey-code="skx1"]').textContent()).trim();
+  expect(code).toMatch(/^snakey-device:[A-Za-z0-9_-]+$/);
+  const decoded = JSON.parse(Buffer.from(code.slice('snakey-device:'.length), 'base64url').toString());
+  expect(decoded).toMatchObject({ v: 1, pin, mamba_key: mk });
+  const proto = page.getByLabel('Protocol of skx1');
+  await expect(proto).toHaveAttribute('data-value', 'auto');
+  expect(await labels(proto)).toEqual(['Automatic: Mamba, then Viper', 'Mamba only', 'Viper only']);
+  await choose(proto, 'quic');
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'quic');
+  await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/"transports": \[\s*"quic"\s*\]/);
+  await page.getByRole('button', { name: 'Discard' }).click();
+  // UDP offload is on by default; turning it off writes no_offload.
+  await expect(page.getByLabel('UDP offload of skx1')).toBeChecked();
+  await page.getByLabel('UDP offload of skx1').click();
+  await expect(page.getByLabel('UDP offload of skx1')).not.toBeChecked();
+  await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/"no_offload": true/);
+  await page.getByRole('button', { name: 'Discard' }).click();
 
   // The server: its settings, the device, and the invite for devices.
   const card = body.locator('[data-snakey-server]');
@@ -235,6 +257,14 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(card.locator('table')).toContainText('phone');
   await expect(card.locator('table')).toContainText('10.99.0.2');
   await expect(card.locator('table')).toContainText('not connected');
+  // Its protocols: Mamba (on its own port) and Viper; Boa is off.
+  await expect(page.getByLabel('Offer Mamba')).toBeChecked();
+  await expect(page.getByLabel('Offer Viper')).toBeChecked();
+  await expect(page.getByLabel('Offer Boa')).not.toBeChecked();
+  await expect(page.getByRole('spinbutton', { name: 'Mamba port' })).toHaveValue('7443');
+  await expect(page.getByLabel('Mamba UDP offload')).toBeChecked();
+  await expect(page.getByLabel('Mamba key of phone')).toHaveValue(/^[A-Za-z0-9+/]{43}=$/);
+  await expect(page.getByLabel('New device Mamba key')).toBeVisible();
   await page.getByRole('button', { name: 'Show the invite' }).click();
   await expect(page.getByLabel('Invite', { exact: true })).toHaveValue(/^snakey-invite:[A-Za-z0-9_-]{100,}$/);
   await expect(card).toContainText('For home.example.net');
@@ -249,10 +279,21 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: '+ Add device' }).click();
   await expect(card.locator('table')).toContainText('laptop');
   await expect(card.locator('table')).toContainText('assigned on save');
+  // A device code fills in the pin and the Mamba key in one paste.
+  await page.getByLabel('New device name').fill('office');
+  await page.getByLabel('New device pin').fill(code);
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(card.locator('table')).toContainText(pin);
+  await expect(page.getByLabel('Mamba key of office')).toHaveValue(mk);
+  // A pin alone on a Mamba server: added, with a warning.
+  await page.getByLabel('New device name').fill('nomamba');
+  await page.getByLabel('New device pin').fill(pin);
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'nomamba has no Mamba key' })).toContainText('Mamba refuses it');
   await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
   // With unsaved changes the invite is not shown: it could be out of date.
   await page.getByRole('button', { name: 'Show the invite' }).click();
-  await expect(page.locator('#snake .toast')).toContainText('Save or discard');
+  await expect(page.locator('#snake .toast', { hasText: 'Save or discard' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Discard' }).click();
 
@@ -322,6 +363,30 @@ test('Diagnostics offers domain and DNS tests', async ({ page }) => {
   await expect(body).toContainText('DNS lookup');
   await expect(body).toContainText('Generated firewall rules');
   expect(await labels(page.getByLabel('Path'))).toContain('Tunnel wgc1 (US)');
+});
+
+test('Diagnostics tests an IP address and tries connecting', async ({ page }) => {
+  await open(page);
+  await go(page, 'Diagnostics');
+  const card = page.locator('#route-test');
+  await expect(card).toContainText('Test a domain or IP address');
+  await expect(card.getByRole('spinbutton', { name: 'Port' })).toHaveValue('443');
+  await card.getByLabel('Domain or IP address').fill('54.155.178.5');
+  await card.getByRole('button', { name: 'Test', exact: true }).click();
+  const res = card.locator('[data-test-result]');
+  await expect(res).toContainText('IP address');
+  await expect(res).toContainText('Netflix US');
+  await expect(res).not.toContainText('CNAME chain');
+  // One connection attempt for the address, over the policy's tunnel.
+  const rows = card.locator('[data-probes] tr');
+  await expect(rows).toHaveCount(2, { timeout: 10000 });
+  await expect(rows.nth(1)).toContainText('54.155.178.5');
+  await expect(rows.nth(1)).toContainText('Tunnel wgc1');
+  // Without the tick box no connection is tried.
+  await card.getByLabel('Try connecting from the router').uncheck();
+  await card.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(card.locator('[data-probes]')).toHaveCount(0);
+  await expect(res).toContainText('Netflix US');
 });
 
 test('Settings shows health options and the update from the fake releases', async ({ page }) => {

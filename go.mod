@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/florianl/go-nfqueue/v2 v2.1.0
-	github.com/irisariuan/snakey-protocol v0.0.0-20261212164702-7fc47cdabcef
+	github.com/irisariuan/snakey-protocol v0.0.0-20261213143136-77b12fba8b49
 	github.com/klauspost/compress v1.20.5
 	github.com/mdlayher/netlink v1.11.2
 	golang.org/x/net v0.62.0
@@ -15,6 +15,7 @@ require (
 require (
 	github.com/coder/websocket v1.8.16 // indirect
 	github.com/dunglas/httpsfv v1.1.1 // indirect
+	github.com/flynn/noise v1.1.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/mdlayher/socket v0.8.0 // indirect
 	github.com/quic-go/connect-ip-go v0.8.0 // indirect
@@ -28,4 +29,4 @@ require (
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee // indirect
 )
 
-replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261212164702-7fc47cdabcef
+replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261213143136-77b12fba8b49

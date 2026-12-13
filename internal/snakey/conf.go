@@ -14,10 +14,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
+	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/shape"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
 	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
@@ -38,11 +40,14 @@ type Conf struct {
 	Key  string `json:"key"`
 	// ServerPin is the only server key accepted.
 	ServerPin string `json:"server_pin"`
-	// Transports is the order to try: "quic", "ws". Empty means every
-	// configured transport, fast path first.
+	// Transports is the order to try. Each protocol has a config name
+	// and a snake name, and either works: "mamba", "quic" or "viper",
+	// "ws" or "boa". Empty means every configured one, in the order
+	// Mamba, Viper, Boa (as the snakey program).
 	Transports []string `json:"transports,omitempty"`
 	QUIC       *QUIC    `json:"quic,omitempty"`
 	WS         *WS      `json:"ws,omitempty"`
+	Mamba      *Mamba   `json:"mamba,omitempty"`
 	// MTU must match the server's. 0 means the protocol's default.
 	MTU int `json:"mtu,omitempty"`
 	// Congestion is the congestion control for what this router sends
@@ -57,6 +62,47 @@ type QUIC struct {
 	ServerName string `json:"server_name,omitempty"`
 	KnockKey   string `json:"knock_key"`
 }
+
+// Mamba is Noise over plain UDP.
+type Mamba struct {
+	Addr string `json:"addr"`
+	// ServerKey is the server's Mamba public key.
+	ServerKey string `json:"server_key"`
+	// Key is this router's Mamba private key.
+	Key string `json:"key"`
+	// Public is Key's public half, kept for display: the server's owner
+	// adds it next to the router's pin.
+	Public string `json:"public,omitempty"`
+	// NoOffload turns off UDP offload (the kernel joining and splitting
+	// datagrams: GSO and GRO). On by default where the kernel has it.
+	NoOffload bool `json:"no_offload,omitempty"`
+}
+
+// The protocols, by config name. Viper is HTTP/3 with CONNECT-IP over
+// QUIC, Boa a WebSocket over TLS (TCP), Mamba Noise over plain UDP.
+const (
+	Viper    = "quic"
+	Boa      = "ws"
+	MambaUDP = "mamba"
+)
+
+// DefaultOrder is the order tried when a configuration names none.
+var DefaultOrder = []string{MambaUDP, Viper, Boa}
+
+// TransportName turns a protocol's snake name into its config name:
+// "Viper" is "quic", "Boa" is "ws". Other names come back lower case.
+func TransportName(s string) string {
+	switch s = strings.ToLower(strings.TrimSpace(s)); s {
+	case "viper":
+		return Viper
+	case "boa":
+		return Boa
+	}
+	return s
+}
+
+// ProtocolName is the snake name of a transport: Viper, Boa or Mamba.
+func ProtocolName(transportName string) string { return transport.ProtocolName(transportName) }
 
 // WS is the WebSocket transport over TCP.
 type WS struct {
@@ -73,18 +119,21 @@ const InvitePrefix = "snakey-invite:"
 
 // Invite is the content of an invite line.
 type Invite struct {
-	Version   int       `json:"v"`
-	ServerPin string    `json:"server_pin"`
-	KnockKey  string    `json:"knock_key,omitempty"`
+	Version   int    `json:"v"`
+	ServerPin string `json:"server_pin"`
+	KnockKey  string `json:"knock_key,omitempty"`
+	// MambaKey is the server's Mamba public key.
+	MambaKey  string    `json:"mamba_key,omitempty"`
 	Endpoints Endpoints `json:"endpoints"`
 }
 
 // Endpoints says how devices reach a server.
 type Endpoints struct {
-	QUICAddr string   `json:"quic_addr,omitempty"`
-	WSURL    string   `json:"ws_url,omitempty"`
-	PinOuter bool     `json:"pin_outer,omitempty"`
-	Order    []string `json:"order"`
+	QUICAddr  string   `json:"quic_addr,omitempty"`
+	MambaAddr string   `json:"mamba_addr,omitempty"`
+	WSURL     string   `json:"ws_url,omitempty"`
+	PinOuter  bool     `json:"pin_outer,omitempty"`
+	Order     []string `json:"order"`
 }
 
 // String is the invite as one line to copy.
@@ -134,9 +183,18 @@ func Import(inviteLine, name string) (*Conf, error) {
 	if inv.Endpoints.WSURL != "" {
 		c.WS = &WS{URL: inv.Endpoints.WSURL, PinOuter: inv.Endpoints.PinOuter}
 	}
+	if inv.Endpoints.MambaAddr != "" {
+		// This router's own Mamba key pair; its public half is what the
+		// server's owner adds next to the pin.
+		priv, pub, err := mamba.GenerateKey()
+		if err != nil {
+			return nil, err
+		}
+		c.Mamba = &Mamba{Addr: inv.Endpoints.MambaAddr, ServerKey: inv.MambaKey, Key: priv.String(), Public: pub.String()}
+	}
 	// The server's preferred order, kept to what the invite offers.
 	for _, t := range inv.Endpoints.Order {
-		if (t == "quic" && c.QUIC != nil) || (t == "ws" && c.WS != nil) {
+		if t = TransportName(t); c.has(t) && !slices.Contains(c.Transports, t) {
 			c.Transports = append(c.Transports, t)
 		}
 	}
@@ -149,6 +207,48 @@ func Import(inviteLine, name string) (*Conf, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// has reports whether the configuration can use a transport.
+func (c *Conf) has(t string) bool {
+	switch t {
+	case Viper:
+		return c.QUIC != nil
+	case Boa:
+		return c.WS != nil
+	case MambaUDP:
+		return c.Mamba != nil
+	}
+	return false
+}
+
+// Available lists the transports the configuration can use, in the
+// default order.
+func (c *Conf) Available() []string {
+	var out []string
+	for _, t := range DefaultOrder {
+		if c.has(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// MambaPublic is this router's Mamba public key, which the server must
+// list for the router's device; empty without Mamba.
+func (c *Conf) MambaPublic() string {
+	if c.Mamba == nil {
+		return ""
+	}
+	k, err := mamba.ParseKey(c.Mamba.Key)
+	if err != nil {
+		return ""
+	}
+	pub, err := mamba.PublicKey(k)
+	if err != nil {
+		return ""
+	}
+	return pub.String()
 }
 
 // Parse reads a tunnel's conf text and checks it.
@@ -231,13 +331,31 @@ func (c *Conf) build() (*tunnel.Dialer, []transport.Target, error) {
 		}
 		byName["ws"] = transport.Target{WS: t}
 	}
+	if c.Mamba != nil {
+		var t mamba.Target
+		if c.Mamba.Addr == "" {
+			return nil, nil, errors.New("mamba has no address")
+		}
+		if t.ServerKey, err = mamba.ParseKey(c.Mamba.ServerKey); err != nil {
+			return nil, nil, fmt.Errorf("mamba server_key: %w", err)
+		}
+		if t.Key, err = mamba.ParseKey(c.Mamba.Key); err != nil {
+			return nil, nil, fmt.Errorf("mamba key: %w", err)
+		}
+		if pub, err := mamba.PublicKey(t.Key); err != nil || (c.Mamba.Public != "" && c.Mamba.Public != pub.String()) {
+			return nil, nil, errors.New("mamba public does not belong to key")
+		}
+		t.Addr = c.Mamba.Addr
+		t.NoOffload = c.Mamba.NoOffload
+		byName[MambaUDP] = transport.Target{Mamba: &t}
+	}
 	order := c.Transports
 	if len(order) == 0 {
-		order = []string{"quic", "ws"}
+		order = DefaultOrder
 	}
 	var targets []transport.Target
 	for _, name := range order {
-		if t, ok := byName[name]; ok {
+		if t, ok := byName[TransportName(name)]; ok {
 			targets = append(targets, t)
 		} else if len(c.Transports) > 0 {
 			return nil, nil, fmt.Errorf("transport %q is listed but not configured", name)
@@ -254,6 +372,8 @@ func (c *Conf) Server() string {
 	switch {
 	case c.QUIC != nil:
 		return c.QUIC.Addr
+	case c.Mamba != nil:
+		return c.Mamba.Addr
 	case c.WS != nil:
 		return c.WS.URL
 	}
