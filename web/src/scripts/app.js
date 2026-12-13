@@ -1422,27 +1422,56 @@ function viewDevices(b) {
 
 // ---------- diagnostics ----------
 function viewDiag(b) {
-  // test domain
-  var inp = textInput({ placeholder: 'www.netflix.com', size: 30 });
-  var out = el('div');
+  // test a domain or an IP address, optionally trying a connection
+  var inp = textInput({ placeholder: 'www.netflix.com or 203.0.113.7', size: 30, 'aria-label': 'Domain or IP address' });
+  var tryIt = checkbox({ checked: true, 'aria-label': 'Try connecting from the router' });
+  var port = numberInput({ min: 1, max: 65535, value: 443, 'aria-label': 'Port' });
+  var out = el('div', { class: 'tw:mt-2' });
+  var PROBE_BADGE = { connected: 'ok', refused: 'bad', timeout: 'bad', unreachable: 'bad', error: 'bad', skipped: 'warn' };
+  function probeLabel(x) { return x.result === 'timeout' ? 'timed out' : x.result; }
   function run() {
-    out.innerHTML = 'Testing...';
-    api('GET', '/api/test?domain=' + encodeURIComponent(inp.value.trim())).then(function (r) {
+    var target = inp.value.trim();
+    if (!target) { inp.focus(); return; }
+    var q = '/api/test?target=' + encodeURIComponent(target);
+    var p = parseInt(port.input.value, 10);
+    if (tryIt.checked && p >= 1 && p <= 65535) q += '&port=' + p;
+    out.textContent = tryIt.checked ? 'Testing (trying connections takes up to 4 s)...' : 'Testing...';
+    api('GET', q).then(function (r) {
       out.innerHTML = '';
-      out.appendChild(el('div', { class: 'kv' },
-        el('span', null, 'Domain'), el('span', null, r.domain),
-        el('span', null, 'CNAME chain'), el('span', { class: 'mono' }, (r.chain || []).length ? r.domain + ' → ' + r.chain.join(' → ') : 'none'),
-        el('span', null, 'Policy'), el('span', null, r.policy ? r.policy + ' (rule ' + r.matched + (r.matched_via && r.matched_via !== r.domain ? ' via ' + r.matched_via : '') + ')' : 'none',
+      var rule = r.ip ? (r.matched ? 'address in ' + r.matched : '') : 'rule ' + r.matched + (r.matched_via && r.matched_via !== r.domain ? ' via ' + r.matched_via : '');
+      out.appendChild(el('div', { class: 'kv', 'data-test-result': '' },
+        el('span', null, r.ip ? 'IP address' : 'Domain'), el('span', { class: 'mono' }, r.domain),
+        r.ip ? null : [el('span', null, 'CNAME chain'), el('span', { class: 'mono' }, (r.chain || []).length ? r.domain + ' → ' + r.chain.join(' → ') : 'none')],
+        el('span', null, 'Policy'), el('span', null, r.policy ? r.policy + (rule ? ' (' + rule + ')' : '') : 'none',
           r.blocked ? [' ', badge('blocked', 'bad')] : null),
         (r.excluded || []).length ? [el('span', null, 'Excluded by'), el('span', null, r.excluded.join(', '))] : null,
-        el('span', null, 'Tunnel'), el('span', null, r.tunnel ? r.tunnel + ' ' + (r.country || '') : '-'),
-        el('span', null, 'Addresses'), el('span', null, (r.addrs || []).map(function (a) { return el('div', { class: 'mono' }, a.ip + (a.blocked_by ? '  ⛔ ' + a.blocked_by : '') + (a.in_set ? '  ✓ ' + a.in_set : (a.blocked_by ? '' : '  ✗ not in a set'))); })),
+        el('span', null, 'Tunnel'), el('span', null, r.tunnel ? tunLabel(r.tunnel) + ' ' + (r.country || '') : r.policy ? 'none' : '- (WAN)'),
+        r.ip ? null : [el('span', null, 'Addresses'), el('span', null, (r.addrs || []).length ? r.addrs.map(function (a) { return el('div', { class: 'mono' }, a.ip + (a.blocked_by ? '  ⛔ ' + a.blocked_by : '') + (a.in_set ? '  ✓ ' + a.in_set : (a.blocked_by ? '' : '  ✗ not in a set'))); }) : 'none')],
         r.error ? [el('span', null, 'Error'), el('span', null, r.error)] : null));
       (r.notes || []).forEach(function (n) { out.appendChild(el('div', { class: 'small tw:text-warn' }, n)); });
+      if ((r.probes || []).length) {
+        out.appendChild(el('div', { class: 'small muted tw:mt-2' }, 'Connection from the router over the same path (TCP port ' + r.probes[0].port + ')'));
+        out.appendChild(el('div', { class: 'scroll' }, el('table', { 'data-probes': '' },
+          el('tr', null, ['Address', 'Path', 'Result', 'Time', 'Detail'].map(function (h) { return el('th', null, h); })),
+          r.probes.map(function (x) {
+            return el('tr', null, el('td', { class: 'mono' }, x.ip),
+              el('td', null, !x.path ? '-' : x.path === 'wan' ? 'WAN' : 'Tunnel ' + tunLabel(x.path.slice(7))),
+              el('td', null, badge(probeLabel(x), PROBE_BADGE[x.result] || 'warn')),
+              el('td', null, x.took_ms != null && x.result !== 'skipped' ? fmtMs(x.took_ms) : ''),
+              el('td', { class: 'small' }, x.detail || ''));
+          }))));
+        out.appendChild(el('div', { class: 'small muted' }, 'Sent by the router itself, so drop rules, device limits and the device\'s own DNS do not apply to it: a refusal here comes from the far end or the network on the way.'));
+      } else if (tryIt.checked && !(r.addrs || []).length) {
+        out.appendChild(el('div', { class: 'small muted tw:mt-1.5' }, 'No addresses to try.'));
+      }
     }).catch(function (e) { out.textContent = e.message; });
   }
   inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
-  b.appendChild(el('div', { class: 'card' }, el('b', null, 'Test a domain'), el('div', { class: 'row tw:my-1.5' }, inp, btn('Test', run, 'pri')), out));
+  b.appendChild(el('div', { class: 'card', id: 'route-test' }, el('b', null, 'Test a domain or IP address'),
+    el('div', { class: 'small muted' }, 'Shows which policy and tunnel traffic to it takes. A domain is looked up through the router\'s dnsmasq, as LAN devices do.'),
+    el('div', { class: 'row tw:my-1.5' }, inp, btn('Test', run, 'pri')),
+    el('div', { class: 'row small' }, el('label', { class: 'chk' }, tryIt, ' Try connecting from the router on port'), port),
+    out));
 
   b.appendChild(dnsLookupCard(function (name) { inp.value = name; run(); inp.scrollIntoView({ block: 'center' }); }));
 
