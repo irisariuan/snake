@@ -113,3 +113,45 @@ func (h *heldDevice) newest() []byte {
 		return last
 	}
 }
+
+// ReadBatch waits for one packet, then takes whatever else is queued
+// (snakey-protocol cmd/snakey/held.go). With it the view is a
+// tunnel.BatchDevice, and Mamba moves packets in batches.
+func (v *deviceView) ReadBatch(bufs [][]byte, sizes []int) (int, error) {
+	n, err := v.Read(bufs[0])
+	if err != nil {
+		return 0, err
+	}
+	sizes[0] = n
+	k := 1
+	for k < len(bufs) {
+		select {
+		case p, ok := <-v.h.pkts:
+			if !ok {
+				return k, nil
+			}
+			if len(p) > 0 && (p[0]>>4 == 4 && v.v4 || p[0]>>4 == 6 && v.v6) {
+				sizes[k] = copy(bufs[k], p)
+				k++
+			}
+			v.h.pool.Put(p[:cap(p)])
+		default:
+			return k, nil
+		}
+	}
+	return k, nil
+}
+
+// WriteBatch passes a batch through to the interface when it takes
+// batches.
+func (v *deviceView) WriteBatch(pkts [][]byte) error {
+	if bd, ok := v.h.dev.(tunnel.BatchDevice); ok {
+		return bd.WriteBatch(pkts)
+	}
+	for _, p := range pkts {
+		if _, err := v.h.dev.Write(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}

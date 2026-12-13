@@ -402,11 +402,12 @@ func TestIntegrationSnakey(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The DNS servers announced to every device changed, so every
-	// session is cut off. A Mamba device notices after mamba.DeadAfter
-	// (35 s) without an answer, and connects again.
+	// session is cut off. A Mamba device notices within a few seconds
+	// that its packets go unanswered (mamba.UnansweredAfter), and runs a
+	// new handshake.
 	start := time.Now()
 	for got := ""; !strings.HasPrefix(got, "OK"); got = ask("sh ping -c 1 -W 2 10.99.0.1") {
-		if time.Since(start) > 60*time.Second {
+		if time.Since(start) > 20*time.Second {
 			t.Fatalf("the device did not come back after the change: %s", got)
 		}
 	}

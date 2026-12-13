@@ -73,6 +73,9 @@ type Mamba struct {
 	// Public is Key's public half, kept for display: the server's owner
 	// adds it next to the router's pin.
 	Public string `json:"public,omitempty"`
+	// NoOffload turns off UDP offload (the kernel joining and splitting
+	// datagrams: GSO and GRO). On by default where the kernel has it.
+	NoOffload bool `json:"no_offload,omitempty"`
 }
 
 // The protocols, by config name. Viper is HTTP/3 with CONNECT-IP over
@@ -343,6 +346,7 @@ func (c *Conf) build() (*tunnel.Dialer, []transport.Target, error) {
 			return nil, nil, errors.New("mamba public does not belong to key")
 		}
 		t.Addr = c.Mamba.Addr
+		t.NoOffload = c.Mamba.NoOffload
 		byName[MambaUDP] = transport.Target{Mamba: &t}
 	}
 	order := c.Transports

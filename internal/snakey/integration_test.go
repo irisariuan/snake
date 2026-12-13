@@ -325,15 +325,13 @@ func TestIntegrationTunnels(t *testing.T) {
 	waitUp("skx1", true)
 	waitUp("skx2", true)
 	sh("ping -c 1 -W 3 -I skx2 10.99.0.1")
-	// Mamba, like WireGuard, has no message that says the server went
-	// away: the tunnel gives its session up after mamba.DeadAfter (35 s)
-	// without an answer, and connects again.
+	// Mamba has no message that says the server went away. The client
+	// notices that its packets go unanswered (mamba.UnansweredAfter) and
+	// runs a new handshake on the same socket: the tunnel stays up.
 	start := time.Now()
-	for got := ""; got != "skx3 true"; {
-		select {
-		case got = <-changes:
-		case <-time.After(60 * time.Second):
-			t.Fatal("skx3 did not connect again after the server restarted")
+	for exec.Command("ping", "-c", "1", "-W", "1", "-I", "skx3", "10.99.0.1").Run() != nil {
+		if time.Since(start) > 20*time.Second {
+			t.Fatal("Mamba did not come back after the server restarted")
 		}
 	}
 	t.Logf("Mamba was back %s after the server restarted", time.Since(start).Round(time.Second))

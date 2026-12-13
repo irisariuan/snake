@@ -674,9 +674,14 @@ device that joined with it must be set up again with the new invite
 a name or address that reaches it from outside (the DDNS name is used
 when there is one). Connected devices show as `snakey: <name>` in the
 device picker, so policies apply to them. Adding or removing a device
-keeps the others connected; other changes restart the server. A Mamba
-device, like a WireGuard one, only notices a restart when it hears
-nothing for 35 seconds, then connects again.
+keeps the others connected; other changes restart the server, and
+devices connect again within a few seconds (a Mamba device runs a new
+handshake once its packets go unanswered). **UDP offload** (on by
+default, also on each outgoing tunnel that has Mamba) lets the kernel
+join and split Mamba's packets (UDP GSO/GRO), about 20% faster. The
+server card shows what the kernel took: the RT-AX models' Linux 4.19
+can join outgoing packets but not incoming ones, and snakey falls back
+by itself.
 
 Limits: tunnels live inside the daemon, so they reconnect when it
 restarts or updates, and a one-shot `snake apply` does not run them.

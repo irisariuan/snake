@@ -59,6 +59,8 @@ type ServerConf struct {
 	// server's Mamba private key.
 	MambaPort int
 	MambaKey  string
+	// MambaNoOffload turns off UDP offload (GSO and GRO) on Mamba.
+	MambaNoOffload bool
 	// Address is the server's own tunnel address with the tunnel
 	// network's prefix length, e.g. 10.99.0.1/24.
 	Address netip.Prefix
@@ -317,12 +319,15 @@ type Session struct {
 
 // ServerStatus is the state of the inbound server.
 type ServerStatus struct {
-	Running  bool      `json:"running"`
-	Iface    string    `json:"iface,omitempty"`
-	Port     int       `json:"port,omitempty"`
-	Viper    bool      `json:"viper,omitempty"`
-	WS       bool      `json:"ws,omitempty"`
-	Mamba    int       `json:"mamba_port,omitempty"`
+	Running bool   `json:"running"`
+	Iface   string `json:"iface,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	Viper   bool   `json:"viper,omitempty"`
+	WS      bool   `json:"ws,omitempty"`
+	Mamba   int    `json:"mamba_port,omitempty"`
+	// GSO and GRO say whether Mamba's UDP offload is working.
+	GSO      bool      `json:"gso,omitempty"`
+	GRO      bool      `json:"gro,omitempty"`
 	Error    string    `json:"error,omitempty"`
 	Sessions []Session `json:"sessions"`
 }
@@ -337,6 +342,7 @@ type Server struct {
 	base     string // hash of what needs a restart to change (not the devices)
 	live     atomic.Pointer[built]
 	allow    *auth.AllowList // the running server's, changed in place
+	offload  [2]bool         // Mamba's GSO and GRO, as the kernel took them
 	stop     func()
 	err      string
 	conf     *ServerConf
@@ -368,8 +374,8 @@ func (s *Server) Apply(c *ServerConf) (bool, error) {
 	if s.stop != nil && s.base == base {
 		// Only the devices, their routes or DNS changed: the server keeps
 		// running, and only the devices the change touches are cut off.
-		// A restart would cut every device off, and a Mamba device only
-		// notices that after mamba.DeadAfter (35 s).
+		// A restart would cut every device off for a few seconds (a Mamba
+		// device runs a new handshake once its packets go unanswered).
 		return false, s.update(c, h)
 	}
 	s.halt()
@@ -512,7 +518,7 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		closers = append(closers, func() { fast.Close() })
 	}
 	if c.MambaPort != 0 {
-		ms, err := mamba.Listen(":"+strconv.Itoa(c.MambaPort), mamba.Config{Key: b.mkey, Device: func(pub mamba.Key) (auth.Device, bool) {
+		ms, err := mamba.Listen(":"+strconv.Itoa(c.MambaPort), mamba.Config{Key: b.mkey, NoOffload: c.MambaNoOffload, Device: func(pub mamba.Key) (auth.Device, bool) {
 			d, ok := s.live.Load().mdevs[pub]
 			return d, ok
 		}}, ep)
@@ -522,6 +528,9 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 			return nil, fmt.Errorf("UDP port %d (Mamba): %w", c.MambaPort, err)
 		}
 		closers = append(closers, func() { ms.Close() })
+		gso, gro := ms.Offload()
+		s.offload = [2]bool{gso, gro}
+		log.Info("snakey server: Mamba listening", "port", c.MambaPort, "gso", gso, "gro", gro)
 	}
 	var hs *http.Server
 	if c.WS {
@@ -574,6 +583,9 @@ func (s *Server) Status() ServerStatus {
 	if s.conf != nil {
 		st.Iface, st.Port, st.WS = s.conf.Iface, s.conf.Port, s.conf.WS
 		st.Viper, st.Mamba = !s.conf.NoViper, s.conf.MambaPort
+		if s.stop != nil && s.conf.MambaPort != 0 {
+			st.GSO, st.GRO = s.offload[0], s.offload[1]
+		}
 	}
 	for _, se := range s.sessions {
 		st.Sessions = append(st.Sessions, se)

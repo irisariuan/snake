@@ -90,6 +90,10 @@ type SnakeyServer struct {
 	// Mamba turns on Mamba (Noise over plain UDP) on MambaPort.
 	Mamba     bool `json:"mamba,omitempty"`
 	MambaPort int  `json:"mamba_port,omitempty"`
+	// MambaNoOffload turns off UDP offload (GSO/GRO) on Mamba, which is
+	// on by default: about 20% less speed, slightly lower delay under
+	// load.
+	MambaNoOffload bool `json:"mamba_no_offload,omitempty"`
 	// Network is the router's own tunnel address with the tunnel
 	// network's prefix length.
 	Network string `json:"network"`
@@ -137,7 +141,7 @@ func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 		Port: s.Port, NoViper: s.NoViper, WS: s.WS, WSPath: s.WSPath, MTU: s.MTU, Congestion: s.Congestion,
 	}
 	if s.Mamba {
-		c.MambaPort, c.MambaKey = s.MambaPort, s.MambaKey
+		c.MambaPort, c.MambaKey, c.MambaNoOffload = s.MambaPort, s.MambaKey, s.MambaNoOffload
 	}
 	var err error
 	if c.Address, err = netip.ParsePrefix(s.Network); err != nil {
