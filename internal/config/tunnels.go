@@ -52,6 +52,9 @@ type SnakeyDevice struct {
 	Pin string `json:"pin"`
 	// Address is the device's tunnel address; empty takes the next free one.
 	Address string `json:"address"`
+	// MambaKey is the device's Mamba public key, as the device shows it.
+	// Empty keeps the device off Mamba.
+	MambaKey string `json:"mamba_key,omitempty"`
 }
 
 // What devices of the inbound snakey server send through the tunnel.
@@ -67,6 +70,7 @@ const (
 // Defaults of the inbound snakey server.
 const (
 	DefaultSnakeyPort    = 4443
+	DefaultMambaPort     = 7443 // as the snakey program's setup
 	DefaultSnakeyNetwork = "10.99.0.1/24"
 )
 
@@ -78,10 +82,14 @@ type SnakeyServer struct {
 	// Host is the name or address devices dial, written into invites.
 	// Empty uses the router's DDNS name.
 	Host string `json:"host"`
-	// Port is the UDP port of the fast path and, with WS, also the TCP
-	// port of the WebSocket fallback.
-	Port int  `json:"port"`
-	WS   bool `json:"ws"`
+	// Port is the UDP port of Viper (HTTP/3) and, with WS, also the TCP
+	// port of Boa (the WebSocket fallback). NoViper turns Viper off.
+	Port    int  `json:"port"`
+	NoViper bool `json:"no_viper,omitempty"`
+	WS      bool `json:"ws"`
+	// Mamba turns on Mamba (Noise over plain UDP) on MambaPort.
+	Mamba     bool `json:"mamba,omitempty"`
+	MambaPort int  `json:"mamba_port,omitempty"`
 	// Network is the router's own tunnel address with the tunnel
 	// network's prefix length.
 	Network string `json:"network"`
@@ -99,10 +107,13 @@ type SnakeyServer struct {
 	// Cert, Key, KnockKey and WSPath are made when the server is first
 	// enabled. Changing them cuts every device off until it gets a new
 	// invite.
-	Cert     string         `json:"cert,omitempty"`
-	Key      string         `json:"key,omitempty"`
-	KnockKey string         `json:"knock_key,omitempty"`
-	WSPath   string         `json:"ws_path,omitempty"`
+	Cert     string `json:"cert,omitempty"`
+	Key      string `json:"key,omitempty"`
+	KnockKey string `json:"knock_key,omitempty"`
+	WSPath   string `json:"ws_path,omitempty"`
+	// MambaKey is the server's Mamba private key, made when Mamba is
+	// first turned on; a new invite makes a new one.
+	MambaKey string         `json:"mamba_key,omitempty"`
 	Devices  []SnakeyDevice `json:"devices"`
 }
 
@@ -123,7 +134,10 @@ func (s SnakeyServer) Prefix() (netip.Prefix, bool) {
 func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 	c := &snakey.ServerConf{
 		Iface: SnakeyServerIface, Cert: s.Cert, Key: s.Key, KnockKey: s.KnockKey,
-		Port: s.Port, WS: s.WS, WSPath: s.WSPath, MTU: s.MTU, Congestion: s.Congestion,
+		Port: s.Port, NoViper: s.NoViper, WS: s.WS, WSPath: s.WSPath, MTU: s.MTU, Congestion: s.Congestion,
+	}
+	if s.Mamba {
+		c.MambaPort, c.MambaKey = s.MambaPort, s.MambaKey
 	}
 	var err error
 	if c.Address, err = netip.ParsePrefix(s.Network); err != nil {
@@ -168,7 +182,7 @@ func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 		if err != nil {
 			return nil, errString("device " + d.Name + ": no valid address")
 		}
-		c.Devices = append(c.Devices, snakey.ServerDevice{Name: d.Name, Pin: d.Pin, Address: a})
+		c.Devices = append(c.Devices, snakey.ServerDevice{Name: d.Name, Pin: d.Pin, Address: a, MambaKey: d.MambaKey})
 	}
 	return c, nil
 }
@@ -292,6 +306,7 @@ func (c *Config) normalizeSnakeyServer() {
 	for i := range s.Devices {
 		d := &s.Devices[i]
 		d.Name, d.Pin, d.Address = strings.TrimSpace(d.Name), strings.TrimSpace(d.Pin), strings.TrimSpace(d.Address)
+		d.MambaKey = strings.TrimSpace(d.MambaKey)
 	}
 	if !s.Enabled {
 		return
@@ -315,6 +330,12 @@ func (c *Config) normalizeSnakeyServer() {
 	}
 	if s.WSPath == "" {
 		s.WSPath, _ = snakey.NewWSPath()
+	}
+	if s.MambaPort == 0 {
+		s.MambaPort = DefaultMambaPort
+	}
+	if s.Mamba && s.MambaKey == "" {
+		s.MambaKey, _ = snakey.NewMambaKey()
 	}
 	if gw, ok := s.Prefix(); ok {
 		var used []netip.Addr

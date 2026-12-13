@@ -151,7 +151,10 @@ func TestIntegrationSnakey(t *testing.T) {
 		t.Fatal(err)
 	}
 	knock, _ := snakey.NewKnockKey()
-	far := snakey.ServerConf{Iface: "sks1", Cert: cert, Key: key, KnockKey: knock, Port: 4443,
+	farMamba, _ := snakey.NewMambaKey()
+	// The far end offers Mamba and Viper; the router's tunnel takes Mamba
+	// (first in the invite's order).
+	far := snakey.ServerConf{Iface: "sks1", Cert: cert, Key: key, KnockKey: knock, Port: 4443, MambaPort: 7443, MambaKey: farMamba,
 		Address: netip.MustParsePrefix("10.98.0.1/24"), Routes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}
 	farInvite, err := far.Invite("198.18.0.2")
 	if err != nil {
@@ -162,7 +165,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	c := config.Default()
 	// As in the web UI: the invite is pasted, saving makes the key.
 	c.Snakey = []config.Snakey{{Name: "far", Enabled: true, Conf: farInvite}}
-	c.SnakeyServer = config.SnakeyServer{Enabled: true, Host: "198.18.0.1", Port: 4444, WS: true, Reach: config.SnakeyReachLAN}
+	c.SnakeyServer = config.SnakeyServer{Enabled: true, Host: "198.18.0.1", Port: 4444, WS: true, Mamba: true, MambaPort: 4445, Reach: config.SnakeyReachLAN}
 	c.Policies = []config.Policy{{ID: 1, Name: "far", Enabled: true, Tunnels: []string{"skx1"}, Devices: []string{"192.168.77.10"},
 		CIDRs: []string{"203.0.113.80/32"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
@@ -175,7 +178,10 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the saved tunnel: %v", err)
 	}
-	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, Address: netip.MustParseAddr("10.98.0.2")}}
+	if mine.MambaPublic() == "" {
+		t.Fatal("the saved tunnel has no Mamba key")
+	}
+	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, MambaKey: mine.MambaPublic(), Address: netip.MustParseAddr("10.98.0.2")}}
 	if !strings.Contains(c.Settings.LANInterfaces, config.SnakeyServerIface) {
 		t.Fatalf("the server's interface is not a client interface: %q", c.Settings.LANInterfaces)
 	}
@@ -192,7 +198,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin}}
+	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin, MambaKey: phone.MambaPublic()}}
 	c.Normalize()
 	if got := c.SnakeyServer.Devices[0].Address; got != "10.99.0.2" {
 		t.Fatalf("device address %q", got)
@@ -289,7 +295,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	if r := sh(t, "ip -4 route show table 1001"); !strings.Contains(r, "default dev skx1") {
 		t.Fatalf("policy table: %s", r)
 	}
-	if got := ask("sessions"); got != "OK router/quic" {
+	if got := ask("sessions"); got != "OK router/mamba" {
 		t.Fatalf("far end's sessions: %s", got)
 	}
 
@@ -314,9 +320,9 @@ func TestIntegrationSnakey(t *testing.T) {
 	if got != "OK 10.99.0.2/32" {
 		t.Fatalf("the device did not connect to the router's server: %s\n%s", got, sh(t, "iptables-save -c -t filter"))
 	}
-	if st := e.Status().Snakey; st == nil || st.Server == nil || !st.Server.Running || len(st.Server.Sessions) != 1 || st.Server.Sessions[0].Device != "phone" {
+	if st := e.Status().Snakey; st == nil || st.Server == nil || !st.Server.Running || len(st.Server.Sessions) != 1 || st.Server.Sessions[0].Device != "phone" || st.Server.Sessions[0].Transport != "mamba" {
 		t.Fatalf("status: %+v", st)
-	} else if cl := st.Tunnels["skx1"]; !cl.Up || cl.Transport != "quic" {
+	} else if cl := st.Tunnels["skx1"]; !cl.Up || cl.Transport != "mamba" {
 		t.Fatalf("status of skx1: %+v", cl)
 	}
 	// The device was told the home network is behind the tunnel; the
@@ -338,6 +344,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	for _, want := range []string{
 		"-A SNAKE_IN -p udp -m udp --dport 4444 -j ACCEPT",
 		"-A SNAKE_IN -p tcp -m tcp --dport 4444 -j ACCEPT",
+		"-A SNAKE_IN -p udp -m udp --dport 4445 -j ACCEPT",
 		"-A SNAKE_NAT -s 10.99.0.0/24 -o br0 -j RETURN",
 		"-A SNAKE_NAT -s 10.99.0.0/24 -j MASQUERADE",
 		"-A PREROUTING -i sks1 -j SNAKE",
@@ -394,20 +401,43 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err := e.Apply("snakey test: no DNS for devices"); err != nil {
 		t.Fatal(err)
 	}
-	if got := ask("wait"); !strings.HasPrefix(got, "OK") {
-		t.Fatalf("the device did not come back after the server's restart: %s", got)
+	// The DNS servers announced to every device changed, so every
+	// session is cut off. A Mamba device notices after mamba.DeadAfter
+	// (35 s) without an answer, and connects again.
+	start := time.Now()
+	for got := ""; !strings.HasPrefix(got, "OK"); got = ask("sh ping -c 1 -W 2 10.99.0.1") {
+		if time.Since(start) > 60*time.Second {
+			t.Fatalf("the device did not come back after the change: %s", got)
+		}
 	}
+	t.Logf("the Mamba device was back after %s", time.Since(start).Round(time.Second))
 	d = startDNS()
-	if got := ask("sh ping -c 1 -W 2 10.99.0.1"); !strings.HasPrefix(got, "OK") {
-		t.Fatalf("the device did not reach the router: %s", got)
-	}
 	if got := ask("dns 10.99.0.1 nas.home.test"); strings.HasPrefix(got, "OK") {
 		t.Errorf("the router's DNS answered in the tunnel with the option off: %s", got)
 	}
 	_ = d.Process.Kill()
 	_ = d.Wait()
 
-	// Removing the device ends its access: the server restarts without it.
+	// Adding a device leaves the server running: the connected device
+	// keeps its session and is not cut off.
+	_, _, otherPin, _ := snakey.NewIdentity("tablet")
+	if _, err := e.UpdateConfig(func(c *config.Config) error {
+		c.SnakeyServer.Devices = append(c.SnakeyServer.Devices, config.SnakeyDevice{Name: "tablet", Pin: otherPin})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("snakey test: device added"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask("sh ping -c 1 -W 2 192.168.77.10"); !strings.HasPrefix(got, "OK") {
+		t.Errorf("adding a device cut the connected one off: %s", got)
+	}
+	if ss := e.Status().Snakey.Server.Sessions; len(ss) != 1 || ss[0].Device != "phone" {
+		t.Errorf("sessions after a device was added: %+v", ss)
+	}
+
+	// Removing the device ends its access: its session is cut off.
 	if _, err := e.UpdateConfig(func(c *config.Config) error { c.SnakeyServer.Devices = nil; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +463,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err := e.Apply("snakey test: server off"); err != nil {
 		t.Fatal(err)
 	}
-	if save := sh(t, "iptables-save"); strings.Contains(save, "--dport 4444") || strings.Contains(save, "10.99.0.0/24") {
+	if save := sh(t, "iptables-save"); strings.Contains(save, "--dport 4444") || strings.Contains(save, "--dport 4445") || strings.Contains(save, "10.99.0.0/24") {
 		t.Errorf("rules of the stopped server remain:\n%s", save)
 	}
 	if out, _ := exec.Command("ip", "link", "show", "dev", "sks1").CombinedOutput(); !strings.Contains(string(out), "does not exist") {

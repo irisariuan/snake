@@ -275,6 +275,9 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 	}
 	defer dev.Close()
 	held := hold(dev)
+	// Mamba carries the newest waiting packet in its first message, so
+	// it arrives a round trip sooner.
+	dialer.Early = held.newest
 
 	backoff = minBackoff
 	for ctx.Err() == nil {

@@ -227,6 +227,17 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   const pin = (await body.locator('[data-snakey-pin="skx1"]').textContent()).trim();
   expect(pin.length).toBeGreaterThan(20);
   await expect(page.getByLabel('snakey configuration of skx1')).toBeHidden();
+  // The server offers Mamba and Viper: the router shows its Mamba key
+  // too, and the protocol can be chosen.
+  const mk = (await body.locator('[data-snakey-mamba="skx1"]').textContent()).trim();
+  expect(mk).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+  const proto = page.getByLabel('Protocol of skx1');
+  await expect(proto).toHaveAttribute('data-value', 'auto');
+  expect(await labels(proto)).toEqual(['Automatic: Mamba, then Viper', 'Mamba only', 'Viper only']);
+  await choose(proto, 'quic');
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'quic');
+  await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/"transports": \[\s*"quic"\s*\]/);
+  await page.getByRole('button', { name: 'Discard' }).click();
 
   // The server: its settings, the device, and the invite for devices.
   const card = body.locator('[data-snakey-server]');
@@ -235,6 +246,13 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(card.locator('table')).toContainText('phone');
   await expect(card.locator('table')).toContainText('10.99.0.2');
   await expect(card.locator('table')).toContainText('not connected');
+  // Its protocols: Mamba (on its own port) and Viper; Boa is off.
+  await expect(page.getByLabel('Offer Mamba')).toBeChecked();
+  await expect(page.getByLabel('Offer Viper')).toBeChecked();
+  await expect(page.getByLabel('Offer Boa')).not.toBeChecked();
+  await expect(page.getByRole('spinbutton', { name: 'Mamba port' })).toHaveValue('7443');
+  await expect(page.getByLabel('Mamba key of phone')).toHaveValue(/^[A-Za-z0-9+/]{43}=$/);
+  await expect(page.getByLabel('New device Mamba key')).toBeVisible();
   await page.getByRole('button', { name: 'Show the invite' }).click();
   await expect(page.getByLabel('Invite', { exact: true })).toHaveValue(/^snakey-invite:[A-Za-z0-9_-]{100,}$/);
   await expect(card).toContainText('For home.example.net');
