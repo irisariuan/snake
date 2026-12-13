@@ -55,11 +55,17 @@ func TestClientEndpoints(t *testing.T) {
 	if !key.Equal(again) {
 		t.Fatal("the client key changed on the second load")
 	}
-	h := (&Server{E: e, Token: strings.Repeat("t", 48), ClientKey: key}).routes(true)
+	tok := strings.Repeat("t", 48)
+	h := (&Server{E: e, Token: tok, ClientKey: key}).routes(true)
 	do := func(method, path, body string, hdr ...string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.RemoteAddr = "192.168.50.23:51000"
+		req.Host = "192.168.50.1:8444" // the app asks by address
 		for i := 0; i+1 < len(hdr); i += 2 {
+			if hdr[i] == "Host" {
+				req.Host = hdr[i+1]
+				continue
+			}
 			req.Header.Set(hdr[i], hdr[i+1])
 		}
 		rr := httptest.NewRecorder()
@@ -114,7 +120,35 @@ func TestClientEndpoints(t *testing.T) {
 		}
 	}
 
-	// Policies to copy: rules and options, signed, nothing secret.
+	// Policies to copy: refused until the owner opens copying with the
+	// token, and refused to a name (DNS rebinding) even while open.
+	if rr := do("GET", "/api/client/policies?nonce="+nonce, ""); rr.Code != 403 || !strings.Contains(rr.Body.String(), "Let a device copy") {
+		t.Fatalf("policies while closed: %d %s, want 403", rr.Code, rr.Body)
+	}
+	if rr := do("POST", "/api/copy-window", `{"minutes":10}`); rr.Code != 401 {
+		t.Fatalf("opening copying without the token: %d, want 401", rr.Code)
+	}
+	bearer := "Bearer " + tok
+	if rr := do("POST", "/api/copy-window", `{"minutes":61}`, "Authorization", bearer); rr.Code != 400 {
+		t.Fatalf("61 minutes: %d, want 400", rr.Code)
+	}
+	if rr := do("POST", "/api/copy-window", `{"minutes":10}`, "Authorization", bearer); rr.Code != 200 || !strings.Contains(rr.Body.String(), `"open":true`) {
+		t.Fatalf("open copying: %d %s", rr.Code, rr.Body)
+	}
+	if rr := do("GET", "/api/copy-window", "", "Authorization", bearer); !strings.Contains(rr.Body.String(), `"until":"`) {
+		t.Fatalf("copy window: %s", rr.Body)
+	}
+	for _, host := range []string{"rebind.example.com", "rebind.example.com:8444", "router.asus.com"} {
+		if rr := do("GET", "/api/client/policies?nonce="+nonce, "", "Host", host); rr.Code != 403 {
+			t.Errorf("policies with Host %s: %d, want 403", host, rr.Code)
+		}
+	}
+	for _, host := range []string{"192.168.50.1", "[fe80::1%25br0]:8444", "[2001:db8::1]:8444"} {
+		if rr := do("GET", "/api/client/policies?nonce="+nonce, "", "Host", host); rr.Code != 200 {
+			t.Errorf("policies with Host %s: %d %s, want 200", host, rr.Code, rr.Body)
+		}
+	}
+	// Signed, rules and options only.
 	rr = do("GET", "/api/client/policies?nonce="+nonce, "")
 	if rr.Code != 200 {
 		t.Fatalf("policies: %d %s", rr.Code, rr.Body)
@@ -140,6 +174,12 @@ func TestClientEndpoints(t *testing.T) {
 	}
 	if rr := do("GET", "/api/client/policies?nonce=ab", ""); rr.Code != 400 {
 		t.Errorf("short nonce: %d", rr.Code)
+	}
+	if rr := do("POST", "/api/copy-window", `{"minutes":0}`, "Authorization", bearer); rr.Code != 200 || strings.Contains(rr.Body.String(), `"open":true`) {
+		t.Fatalf("close copying: %d %s", rr.Code, rr.Body)
+	}
+	if rr := do("GET", "/api/client/policies?nonce="+nonce, ""); rr.Code != 403 {
+		t.Errorf("policies after closing: %d, want 403", rr.Code)
 	}
 
 	flow := `{"flows":[{"policy":1,"proto":"tcp","port":51234,"dst":"203.0.113.9"}]}`

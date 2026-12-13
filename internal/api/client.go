@@ -15,21 +15,28 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// Endpoints for the snake app on a device (connected mode). They need no
-// token: "pairing" is a request to the router and nothing else. What they
-// give is small on purpose: the names of the policies that carry a client
-// tag, and a way for a device to say which of its own connections belong
-// to one of them. No tunnel settings or keys, no change to the
-// configuration, nothing about other devices.
+// Endpoints for the snake app on a device (connected mode). hello and
+// flows need no token: "pairing" is a request to the router and nothing
+// else. What they give is small on purpose: the names of the policies
+// that carry a client tag, and a way for a device to say which of its own
+// connections belong to one of them. No tunnel settings or keys, no
+// change to the configuration, nothing about other devices.
 //
-//	GET  /api/client/hello?nonce=<hex>   who the router is, what it offers
-//	POST /api/client/flows               register connections of the caller
+//	GET  /api/client/hello?nonce=<hex>    who the router is, what it offers
+//	POST /api/client/flows                register connections of the caller
 //	GET  /api/client/policies?nonce=<hex> the policies' rules, to copy
 //
-// policies lets the app copy the router's policies into its own: rules
-// and options only (engine.CopyPolicy), never devices or tunnel keys.
+// policies gives more: every policy's rules (sites, ASNs, address ranges)
+// and options, never devices or tunnel keys (engine.CopyPolicy). So it
+// answers only while the router's owner has opened copying from the web
+// UI (POST /api/copy-window, which needs the token) for a few minutes, and
+// only to a request addressed to the router by IP address: a web page that
+// rebinds its own name to the router (DNS rebinding) sends its name as
+// Host and is refused.
+//
 // hello is signed with the router's client key, so an app that has seen
 // the router once can tell its home network from one that merely looks
 // like it (and keep its own tunnels up there).
@@ -155,6 +162,14 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 		})
 	})
 	mux.HandleFunc("GET /api/client/policies", func(w http.ResponseWriter, r *http.Request) {
+		if !hostIsIP(r.Host) {
+			writeErr(w, 403, errors.New("ask the router by its IP address"))
+			return
+		}
+		if !s.copyOpen(time.Now()) {
+			writeErr(w, 403, errors.New(copyClosed))
+			return
+		}
 		nonce := r.URL.Query().Get("nonce")
 		if b, err := hex.DecodeString(nonce); err != nil || len(b) < 16 || len(b) > 64 {
 			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
@@ -170,6 +185,32 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			Key:      base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
 			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, policiesMessage(nonce, string(body)))),
 		})
+	})
+	// The copy window (token needed, like every path outside
+	// /api/client/): GET tells whether copying is open and until when;
+	// POST {"minutes": 1-60} opens it, {"minutes": 0} closes it.
+	mux.HandleFunc("GET /api/copy-window", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, s.copyWindow(time.Now()))
+	})
+	mux.HandleFunc("POST /api/copy-window", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Minutes int `json:"minutes"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if req.Minutes < 0 || req.Minutes > 60 {
+			writeErr(w, 400, errors.New("minutes: 0 (close) to 60"))
+			return
+		}
+		now := time.Now()
+		if req.Minutes == 0 {
+			s.copyUntil.Store(0)
+		} else {
+			s.copyUntil.Store(now.Add(time.Duration(req.Minutes) * time.Minute).UnixNano())
+		}
+		writeJSON(w, s.copyWindow(now))
 	})
 	mux.HandleFunc("POST /api/client/flows", func(w http.ResponseWriter, r *http.Request) {
 		// A header a web page cannot send to another site without that
@@ -213,4 +254,41 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 	})
+}
+
+// copyClosed is what a device is told while copying is closed; the app
+// shows it to the person as it is.
+const copyClosed = "copying is closed on the router: on the router's snake page, open Policies, press \"Let a device copy\" and try again within 10 minutes"
+
+// CopyWindow is the answer to /api/copy-window.
+type CopyWindow struct {
+	Open  bool   `json:"open"`
+	Until string `json:"until,omitempty"` // RFC 3339, while open
+}
+
+func (s *Server) copyOpen(now time.Time) bool {
+	return now.UnixNano() < s.copyUntil.Load()
+}
+
+func (s *Server) copyWindow(now time.Time) CopyWindow {
+	if !s.copyOpen(now) {
+		return CopyWindow{}
+	}
+	return CopyWindow{Open: true, Until: time.Unix(0, s.copyUntil.Load()).UTC().Format(time.RFC3339)}
+}
+
+// hostIsIP tells whether a Host header names an IP address (with or
+// without a port), not a name: the snake app always asks by address, and
+// a name is what a DNS rebinding page would send.
+func hostIsIP(host string) bool {
+	h := host
+	if hh, _, err := net.SplitHostPort(host); err == nil {
+		h = hh
+	}
+	h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	if i := strings.IndexByte(h, '%'); i >= 0 {
+		h = h[:i] // zone of a link-local IPv6 address
+	}
+	_, err := netip.ParseAddr(h)
+	return err == nil
 }
