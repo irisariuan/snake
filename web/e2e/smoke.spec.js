@@ -180,6 +180,19 @@ test('A policy can be offered to the snake app on devices', async ({ page }) => 
   await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
 });
 
+// Devices may copy the policies only while the owner has opened copying
+// here for a few minutes; it can be closed again.
+test('Policies can be opened for a device to copy, then closed', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const box = page.locator('#snake #copy-window');
+  await expect(box).toContainText('Opens for 10 minutes');
+  await box.getByRole('button', { name: 'Let a device copy' }).click();
+  await expect(box).toContainText(/can copy these policies until/);
+  await box.getByRole('button', { name: 'Stop copying' }).click();
+  await expect(box.getByRole('button', { name: 'Let a device copy' })).toBeVisible();
+});
+
 // With unsaved changes pending, "Save & apply" while a policy is open in
 // the editor must not close the editor and lose what was typed there.
 test('Save & apply keeps an open policy editor and its rule text', async ({ page }) => {

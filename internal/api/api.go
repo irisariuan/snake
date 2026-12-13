@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -39,6 +40,9 @@ type Server struct {
 	Restart func() error
 	// ClientKey signs the answers to client apps (see client.go).
 	ClientKey ed25519.PrivateKey
+	// copyUntil is when the window for devices to copy the policies
+	// closes, in Unix nanoseconds; 0 or past: closed (see client.go).
+	copyUntil atomic.Int64
 }
 
 // LoadToken reads or creates the API token.

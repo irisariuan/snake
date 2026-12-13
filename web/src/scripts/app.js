@@ -1039,11 +1039,34 @@ function defaultPolicy() {
   return { id: 0, name: '', enabled: true, tunnels: [], selection: 'priority', kill_switch: true, stop_idle: false, expected_country: '', domains: [], lists: [], ignore_cname: false, asns: [], cidrs: [], devices: [], exclude_devices: [],
     leak: { dns_via_tunnel: true, dns_server: '9.9.9.9', dns_protocol: 'udp', hijack_dns: true, block_dot: true, block_doh: true, block_quic: false, sniff_sni: false, ech: 'relay', ipv6: 'tunnel', webrtc: 'track' } };
 }
+// The snake app on a device can copy these policies (their rules and
+// options, never devices or keys) only while copying is open: a few
+// minutes after the owner presses the button here.
+function copyWindowCtl() {
+  var box = el('span', { class: 'row', id: 'copy-window' });
+  function show(w) {
+    box.textContent = '';
+    if (w && w.open) {
+      var t = new Date(w.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      box.appendChild(el('span', { class: 'small' }, 'The snake app on your devices can copy these policies until ' + t + '.'));
+      box.appendChild(btn('Stop copying', function () { set(0); }));
+    } else {
+      box.appendChild(btn('Let a device copy', function () { set(10); }));
+      box.appendChild(el('span', { class: 'small muted' }, 'Opens for 10 minutes, so the snake app on a device can copy these policies.'));
+    }
+  }
+  function set(m) {
+    api('POST', '/api/copy-window', { minutes: m }).then(show).catch(function (e) { toast(e.message); });
+  }
+  api('GET', '/api/copy-window').then(show).catch(function () { show(null); });
+  return box;
+}
 function viewPolicies(b) {
   if (state.edit) return viewEditor(b);
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
-    btn('+ New policy', function () { state.edit = { idx: -1, p: defaultPolicy() }; render(); }, 'pri')));
+    btn('+ New policy', function () { state.edit = { idx: -1, p: defaultPolicy() }; render(); }, 'pri'),
+    copyWindowCtl()));
   if (!pols.length) { b.appendChild(el('p', { class: 'muted' }, 'No policies yet.')); return; }
   b.appendChild(el('p', { class: 'muted small' }, 'Policies are evaluated top to bottom; the first match wins.'));
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
