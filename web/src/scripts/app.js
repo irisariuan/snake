@@ -8,6 +8,7 @@ import DeviceSelector from '../components/DeviceSelector.jsx';
 import TunnelPicker from '../components/TunnelPicker.jsx';
 import ChecklistPicker from '../components/ChecklistPicker.jsx';
 import { el, add } from './dom.js';
+import { deviceCode, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, installTooltips, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
@@ -323,6 +324,10 @@ function savedTunnels() {
 function snakeyConf(w) {
   try { var c = JSON.parse(w.conf || ''); return c && c.pin ? c : null; } catch (e) { return null; }
 }
+// The device code of a saved snakey tunnel: what the server's owner adds.
+function snakeyCode(sc) {
+  return deviceCode(sc.name || 'router', sc.pin, sc.mamba && sc.mamba.public);
+}
 // The snakey protocols, by config name, with their snake names.
 var SNAKEY_PROTOS = [['mamba', 'Mamba'], ['quic', 'Viper'], ['ws', 'Boa']];
 function protoName(t) {
@@ -434,7 +439,7 @@ function takeoverCard(b) {
 function tunnelSection(b, kind) {
   var k = KINDS[kind], list = state.cfg[kind], st = state.status || {};
   b.appendChild(el('h3', null, k.label + ' (' + list.length + ' of ' + k.max + ')'));
-  if (kind === 'snakey') b.appendChild(el('p', { class: 'muted small' }, 'Tunnels to a snakey server (someone else\'s, or another router of yours): this router connects to it as one of its devices. Paste the server\'s invite and save; the router then makes its own key and shows its pin, which the server\'s owner must allow before the tunnel connects. These tunnels run inside snake: they reconnect when snake restarts or updates. On this router\'s processor snakey is slower than WireGuard.'));
+  if (kind === 'snakey') b.appendChild(el('p', { class: 'muted small' }, 'Tunnels to a snakey server (someone else\'s, or another router of yours): this router connects to it as one of its devices. Paste the server\'s invite and save; the router then makes its own key and shows its device code, which the server\'s owner adds before the tunnel connects. These tunnels run inside snake: they reconnect when snake restarts or updates. On this router\'s processor snakey is slower than WireGuard.'));
   else if (kind === 'wireguard') b.appendChild(el('p', { class: 'muted small' }, 'Keep AllowedIPs = 0.0.0.0/0, ::/0: it limits what the tunnel accepts. PersistentKeepalive defaults to 25 seconds.'));
   else b.appendChild(el('p', { class: 'muted small' }, 'Certificates and keys must be inline (<ca>…</ca>, <tls-auth>…</tls-auth>), as in the files most providers hand out; only tun (routed) servers work.'));
   list.forEach(function (w, i) {
@@ -466,12 +471,13 @@ function tunnelSection(b, kind) {
           if (e.target.checked) delete c.mamba.no_offload; else c.mamba.no_offload = true;
           w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
         } }), el('span', null, 'On')), el('span', { class: 'small muted' }, OFFLOAD_HELP)) : null,
+        el('span', null, 'Device code'), el('span', { class: 'row' }, el('code', { class: 'small tw:break-all', 'data-snakey-code': w.id }, snakeyCode(sc)), copyBtn(snakeyCode(sc), 'Copy the device code')),
+        el('span', null, ''), el('span', { class: 'small muted' }, 'Give this one line to the server\'s owner. It holds this router\'s pin' + (sc.mamba && sc.mamba.public ? ' and its Mamba key' : '') + ', nothing secret. With the snakey program: "snakey device add -name ' + (sc.name || 'router') + '", paste it, restart the server. On another snake router: paste it into its snakey server\'s "+ Add device".' + (sc.mamba && sc.mamba.public ? ' If only the pin is added, Mamba refuses this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.' : '')),
         el('span', null, 'This router\'s pin'), el('span', { class: 'row' }, el('code', { 'data-snakey-pin': w.id }, sc.pin), copyBtn(sc.pin)),
         sc.mamba && sc.mamba.public ? el('span', null, 'This router\'s Mamba key') : null,
-        sc.mamba && sc.mamba.public ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, sc.mamba.public), copyBtn(sc.mamba.public)) : null,
-        el('span', null, ''), el('span', { class: 'small muted' }, 'On the server, allow this pin' + (sc.mamba ? ' and, for Mamba, the Mamba key' : '') + ' (with the snakey program: "snakey device add -name ' + (sc.name || 'router') + '", paste them, restart the server; on another snake router: add them under its snakey server\'s devices).')) : null,
+        sc.mamba && sc.mamba.public ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, sc.mamba.public), copyBtn(sc.mamba.public)) : null) : null,
       sc ? el('details', { class: 'tw:my-1.5' }, el('summary', { class: 'small muted' }, 'Configuration (holds this router\'s private key; replace it with a new invite to start over)'), ta)
-        : [kind === 'snakey' ? el('div', { class: 'small muted tw:my-1' }, 'Paste the server\'s invite line, then "Save & apply".') : null, ta],
+        : [kind === 'snakey' ? el('div', { class: 'small muted tw:my-1' }, 'Paste the server\'s invite line (snakey-invite:…), then "Save & apply". The router then shows its device code for the server.') : null, ta],
       el('div', { class: 'row tw:mt-1.5' },
         k.file ? btn('Load ' + k.file + ' file…', function () { pickFile(function (text, name) {
           w.conf = text; ta.value = text;
@@ -573,7 +579,7 @@ function snakeyServerSection(b) {
   }
 
   box.appendChild(el('h4', { class: 'tw:mt-3' }, 'Devices (' + sv.devices.length + ')'));
-  box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key and shows its pin' + (sv.mamba ? ' and its Mamba key' : '') + '. 1. Give the device the invite below. 2. Add the device here with what it shows. 3. Save & apply.'));
+  box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key. 1. Give the device the invite below ("Show the invite"). 2. The device then shows its device code (snakey-device:…): paste it here and add the device. 3. Save & apply.'));
   if (sv.devices.length) box.appendChild(el('div', { class: 'scroll' }, el('table', null,
     el('tr', null, el('th', null, 'Name'), el('th', null, 'Pin'), sv.mamba ? el('th', null, 'Mamba key') : null, el('th', null, 'Address'), el('th', null, 'Now'), el('th', null, '')),
     sv.devices.map(function (d) {
@@ -588,15 +594,22 @@ function snakeyServerSection(b) {
         }, 'danger')));
     }))));
   var nameIn = textInput({ size: 16, maxlength: 40, placeholder: 'Name, e.g. phone', 'aria-label': 'New device name' });
-  var pinIn = textInput({ size: 46, placeholder: 'Pin shown by the device', spellcheck: 'false', 'aria-label': 'New device pin' });
+  var pinIn = textInput({ size: 46, placeholder: 'Device code (or pin) shown by the device', spellcheck: 'false', 'aria-label': 'New device pin' });
   var mkIn = sv.mamba ? textInput({ size: 30, placeholder: 'Mamba key (optional)', spellcheck: 'false', 'aria-label': 'New device Mamba key' }) : null;
   box.appendChild(el('div', { class: 'row tw:my-1.5' }, nameIn, pinIn, mkIn, btn('+ Add device', function () {
-    var name = nameIn.value.trim(), pin = pinIn.value.trim();
-    if (!name || !pin) { toast('Enter the device\'s name and the pin it shows'); return; }
+    var name = nameIn.value.trim(), pin = pinIn.value.trim(), mk = mkIn ? mkIn.value.trim() : '';
+    if (isDeviceCode(pin)) {
+      // One paste brings the pin and the Mamba key.
+      var code = parseDeviceCode(pin);
+      if (code.error) { toast(code.error); return; }
+      pin = code.pin; name = name || code.name; mk = code.mamba_key || mk;
+    }
+    if (!name || !pin) { toast('Enter the device\'s name and the device code it shows'); return; }
     if (sv.devices.some(function (d) { return d.name === name; })) { toast('A device named ' + name + ' exists already'); return; }
     var dev = { name: name, pin: pin, address: '' };
-    if (mkIn && mkIn.value.trim()) dev.mamba_key = mkIn.value.trim();
+    if (mk) dev.mamba_key = mk;
     sv.devices.push(dev); markDirty(); render();
+    if (sv.mamba && !mk) toast(name + ' has no Mamba key: Mamba refuses it. Add its key, or set the device to Viper or Boa.');
   }, 'pri')));
 
   var out = el('div', { class: 'tw:mt-2' });

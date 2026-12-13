@@ -231,6 +231,11 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   // too, and the protocol can be chosen.
   const mk = (await body.locator('[data-snakey-mamba="skx1"]').textContent()).trim();
   expect(mk).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+  // One device code carries both, for the server's owner to paste.
+  const code = (await body.locator('[data-snakey-code="skx1"]').textContent()).trim();
+  expect(code).toMatch(/^snakey-device:[A-Za-z0-9_-]+$/);
+  const decoded = JSON.parse(Buffer.from(code.slice('snakey-device:'.length), 'base64url').toString());
+  expect(decoded).toMatchObject({ v: 1, pin, mamba_key: mk });
   const proto = page.getByLabel('Protocol of skx1');
   await expect(proto).toHaveAttribute('data-value', 'auto');
   expect(await labels(proto)).toEqual(['Automatic: Mamba, then Viper', 'Mamba only', 'Viper only']);
@@ -274,10 +279,21 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: '+ Add device' }).click();
   await expect(card.locator('table')).toContainText('laptop');
   await expect(card.locator('table')).toContainText('assigned on save');
+  // A device code fills in the pin and the Mamba key in one paste.
+  await page.getByLabel('New device name').fill('office');
+  await page.getByLabel('New device pin').fill(code);
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(card.locator('table')).toContainText(pin);
+  await expect(page.getByLabel('Mamba key of office')).toHaveValue(mk);
+  // A pin alone on a Mamba server: added, with a warning.
+  await page.getByLabel('New device name').fill('nomamba');
+  await page.getByLabel('New device pin').fill(pin);
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'nomamba has no Mamba key' })).toContainText('Mamba refuses it');
   await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
   // With unsaved changes the invite is not shown: it could be out of date.
   await page.getByRole('button', { name: 'Show the invite' }).click();
-  await expect(page.locator('#snake .toast')).toContainText('Save or discard');
+  await expect(page.locator('#snake .toast', { hasText: 'Save or discard' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Discard' }).click();
 
