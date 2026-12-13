@@ -635,25 +635,34 @@ first. A client taken over twice is not copied twice.
 
 ## snakey tunnels (experimental)
 
-[snakey](https://github.com/irisariuan/snakey-protocol) is a tunnel that
-looks like ordinary HTTPS: QUIC on UDP first, a WebSocket over TLS on TCP
-as the fallback. snake carries it inside the daemon, in both directions,
-on the Tunnels tab.
+[snakey](https://github.com/irisariuan/snakey-protocol) is a family of
+three tunnel protocols, named after snakes. snake carries it inside the
+daemon, in both directions, on the Tunnels tab.
+
+| Protocol | Underneath | Good for |
+| --- | --- | --- |
+| **Mamba** | Noise over plain UDP, like WireGuard | the fastest to connect: its first packet already carries data |
+| **Viper** | HTTP/3 (QUIC) over UDP | looking like ordinary web traffic |
+| **Boa** | a WebSocket over TLS, on TCP | networks that block UDP; slower |
 
 **Out: the router connects to a snakey server.** Up to 4 saved tunnels
 (`skx1`–`skx4`). Paste the server's invite line (`snakey-invite:...`) as
 the configuration and save: the router makes its own key pair and shows
-its **pin**, which the server's owner must allow (`snakey device add
--name <name>` there, then paste the pin). A policy then uses the tunnel like any saved
-tunnel. While it is not connected its health is "down", so a policy's
+its **pin** (and, when the server offers Mamba, its **Mamba key**),
+which the server's owner must allow (`snakey device add -name <name>`
+there, then paste them). **Protocol** picks what the tunnel uses:
+**Automatic** tries what the server offers in its order, or one protocol
+only. A policy then uses the tunnel like any saved tunnel. While it is not connected its health is "down", so a policy's
 fallbacks take over. Add `"congestion": "bbr"` to the configuration for
 BBR on what the router sends; the default is none, like WireGuard.
 
-**In: devices connect back to the router** (`snakey_server`). The router
-listens on UDP port 4443 (and the same TCP port with **TCP fallback**),
-gives each allowed device an address in `10.99.0.1/24`, and lets it
+**In: devices connect back to the router** (`snakey_server`). Choose
+the protocols the router offers: **Viper** on UDP port 4443 (on by
+default), **Boa** on the same TCP port, **Mamba** on UDP port 7443. Devices
+try them in the order Mamba, Viper, Boa. The router gives each allowed device an address in `10.99.0.1/24`, and lets it
 reach the home network and, with **Devices send: everything**, the
-internet through the router. Add a device by its name and pin, then
+internet through the router. Add a device by its name and pin (and its
+Mamba key, for Mamba), then
 **Show the invite** and give that line to the device. **DNS for
 devices** is **Use router DNS** by default: devices are told to ask the
 router at its tunnel address, and the router's dnsmasq answers on the
@@ -664,7 +673,10 @@ device that joined with it must be set up again with the new invite
 (the devices in the list stay allowed). The router needs
 a name or address that reaches it from outside (the DDNS name is used
 when there is one). Connected devices show as `snakey: <name>` in the
-device picker, so policies apply to them.
+device picker, so policies apply to them. Adding or removing a device
+keeps the others connected; other changes restart the server. A Mamba
+device, like a WireGuard one, only notices a restart when it hears
+nothing for 35 seconds, then connects again.
 
 Limits: tunnels live inside the daemon, so they reconnect when it
 restarts or updates, and a one-shot `snake apply` does not run them.

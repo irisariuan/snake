@@ -179,3 +179,38 @@ func TestSnakeyServerConfig(t *testing.T) {
 		t.Fatalf("%+v", conf.Routes)
 	}
 }
+
+func TestSnakeyServerMamba(t *testing.T) {
+	c := load(t)
+	_, _, pin, _ := snakey.NewIdentity("a")
+	c.SnakeyServer = SnakeyServer{Enabled: true, Devices: []SnakeyDevice{{Name: "phone", Pin: pin, MambaKey: " not-a-key "}}}
+	c.Normalize()
+	if c.SnakeyServer.MambaKey != "" || c.SnakeyServer.MambaPort != DefaultMambaPort {
+		t.Fatalf("Mamba off: %+v", c.SnakeyServer)
+	}
+	if conf, err := c.SnakeyServer.Conf(nil); err != nil || conf.MambaPort != 0 {
+		t.Fatalf("Mamba off runs Mamba: %+v %v", conf, err)
+	}
+	c.SnakeyServer.Mamba = true
+	c.Normalize()
+	if !snakey.ValidMambaKey(c.SnakeyServer.MambaKey) || c.SnakeyServer.Devices[0].MambaKey != "not-a-key" {
+		t.Fatalf("Mamba on: %+v", c.SnakeyServer)
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "snakey server") || !strings.Contains(err.Error(), "Mamba key") {
+		t.Fatalf("a bad device key: %v", err)
+	}
+	k, _ := snakey.NewMambaKey()
+	c.SnakeyServer.Devices[0].MambaKey = k
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	conf, _ := c.SnakeyServer.Conf(nil)
+	if conf.MambaPort != DefaultMambaPort || conf.MambaKey != c.SnakeyServer.MambaKey || conf.Devices[0].MambaKey != k {
+		t.Fatalf("conf: %+v", conf)
+	}
+	// Nothing offered.
+	c.SnakeyServer.Mamba, c.SnakeyServer.NoViper, c.SnakeyServer.WS = false, true, false
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "at least one protocol") {
+		t.Fatalf("no protocol: %v", err)
+	}
+}

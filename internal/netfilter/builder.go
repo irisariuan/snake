@@ -250,10 +250,14 @@ func Build(s config.Settings, states []PolicyState, opt Options) Plan {
 // network and the Internet.
 type SnakeyServer struct {
 	Iface string // sks1
-	Port  int    // UDP, and TCP with WS
-	WS    bool
-	Net   string // the tunnel network, e.g. 10.99.0.0/24
-	MTU   int
+	Port  int    // UDP (Viper), and TCP with WS (Boa)
+	// NoViper leaves Viper's UDP port closed.
+	NoViper bool
+	WS      bool
+	// MambaPort is Mamba's UDP port (0: off).
+	MambaPort int
+	Net       string // the tunnel network, e.g. 10.99.0.0/24
+	MTU       int
 }
 
 // raw reports whether the family has the raw table.
@@ -1019,7 +1023,12 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// The server's port, from anywhere (the firmware's INPUT chain
 		// drops what it does not know from WAN). Both families: the
 		// listener takes IPv6 too, although the tunnel carries IPv4.
-		filter.add(ChainIn, "-p udp --dport", fmt.Sprint(k.Port), "-j ACCEPT")
+		if !k.NoViper {
+			filter.add(ChainIn, "-p udp --dport", fmt.Sprint(k.Port), "-j ACCEPT")
+		}
+		if k.MambaPort > 0 {
+			filter.add(ChainIn, "-p udp --dport", fmt.Sprint(k.MambaPort), "-j ACCEPT")
+		}
 		if k.WS {
 			filter.add(ChainIn, "-p tcp --dport", fmt.Sprint(k.Port), "-j ACCEPT")
 		}
