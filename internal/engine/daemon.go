@@ -443,6 +443,11 @@ type DomainTest struct {
 	Error    string           `json:"error,omitempty"`
 	Notes    []string         `json:"notes,omitempty"`
 	Others   []map[string]any `json:"other_matches,omitempty"`
+	// IP is set when an IP address was tested instead of a name.
+	IP bool `json:"ip,omitempty"`
+	// Probes: TCP connection attempts from the router over the path the
+	// traffic takes (TestTarget with a port).
+	Probes []ProbeResult `json:"probes,omitempty"`
 }
 
 // AddrResult tells whether a resolved address is in the policy sets.
@@ -493,36 +498,7 @@ func (e *Engine) TestDomain(name string) DomainTest {
 	res.Chain = ans.Chain
 	p, mr, excl, ok := matchDomain(cfg, e.domainSet, name, ans.Chain...)
 	res.Excluded = excl
-	ips := e.ipset()
-	for _, ip := range ans.IPs {
-		ar := AddrResult{IP: ip.String()}
-		v6 := ip.To4() == nil
-		for _, pol := range cfg.Policies {
-			if !pol.Enabled {
-				continue
-			}
-			if pol.HasDrops() {
-				for _, k := range []string{netfilter.KindDrop, netfilter.KindDropNet, netfilter.KindHold, netfilter.KindHoldNet} {
-					if n := netfilter.SetName(pol.ID, k, v6); ar.Blocked == "" && ips.Test(n, ar.IP) {
-						ar.Blocked = n
-						res.Blocked = true
-					}
-				}
-			}
-			for _, k := range []string{netfilter.KindDomain, netfilter.KindNet} {
-				n := netfilter.SetName(pol.ID, k, v6)
-				if ips.Test(n, ar.IP) {
-					if ar.InSet == "" {
-						ar.InSet = n
-					}
-					if !ok && k == netfilter.KindNet {
-						res.Others = append(res.Others, map[string]any{"policy": pol.Name, "set": n, "ip": ar.IP})
-					}
-				}
-			}
-		}
-		res.Addrs = append(res.Addrs, ar)
-	}
+	res.Addrs = e.addrResults(cfg, ans.IPs, &res, ok)
 	if ok && mr.Drop {
 		res.Policy, res.PolicyID, res.Matched, res.Via, res.Blocked = p.Name, p.ID, mr.Rule, mr.Name, true
 		if match.Pretends(mr.DropType, p.Pretends()) {
@@ -606,6 +582,44 @@ func (e *Engine) TestDomain(name string) DomainTest {
 		res.Notes = append(res.Notes, "no policy matches: traffic goes via WAN")
 	}
 	return res
+}
+
+// addrResults reports which sets of the enabled policies hold each address.
+// matched: a policy's rules matched the name (otherwise net-set hits are
+// listed as other matches).
+func (e *Engine) addrResults(cfg *config.Config, addrs []net.IP, res *DomainTest, matched bool) []AddrResult {
+	ips := e.ipset()
+	var out []AddrResult
+	for _, ip := range addrs {
+		ar := AddrResult{IP: ip.String()}
+		v6 := ip.To4() == nil
+		for _, pol := range cfg.Policies {
+			if !pol.Enabled {
+				continue
+			}
+			if pol.HasDrops() {
+				for _, k := range []string{netfilter.KindDrop, netfilter.KindDropNet, netfilter.KindHold, netfilter.KindHoldNet} {
+					if n := netfilter.SetName(pol.ID, k, v6); ar.Blocked == "" && ips.Test(n, ar.IP) {
+						ar.Blocked = n
+						res.Blocked = true
+					}
+				}
+			}
+			for _, k := range []string{netfilter.KindDomain, netfilter.KindNet} {
+				n := netfilter.SetName(pol.ID, k, v6)
+				if ips.Test(n, ar.IP) {
+					if ar.InSet == "" {
+						ar.InSet = n
+					}
+					if !matched && k == netfilter.KindNet {
+						res.Others = append(res.Others, map[string]any{"policy": pol.Name, "set": n, "ip": ar.IP})
+					}
+				}
+			}
+		}
+		out = append(out, ar)
+	}
+	return out
 }
 
 // SetMembers lists members of a snake set.

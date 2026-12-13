@@ -136,12 +136,27 @@ func (s *Server) routes(authed bool) http.Handler {
 		writeJSON(w, map[string]any{"result": "scheduled", "tunnels": s.E.RecheckSpeed()})
 	})
 	mux.HandleFunc("GET /api/test", func(w http.ResponseWriter, r *http.Request) {
-		d := r.URL.Query().Get("domain")
+		// target: a domain or an IP address (domain: older pages).
+		// port: also try a TCP connection to each address from the router.
+		q := r.URL.Query()
+		d := strings.TrimSpace(q.Get("target"))
 		if d == "" {
-			writeErr(w, 400, errors.New("domain required"))
+			d = strings.TrimSpace(q.Get("domain"))
+		}
+		if d == "" {
+			writeErr(w, 400, errors.New("domain or IP address required"))
 			return
 		}
-		writeJSON(w, s.E.TestDomain(d))
+		port := 0
+		if v := q.Get("port"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 65535 {
+				writeErr(w, 400, errors.New("port must be 1-65535"))
+				return
+			}
+			port = n
+		}
+		writeJSON(w, s.E.TestTarget(d, port))
 	})
 	mux.HandleFunc("GET /api/dnslookup", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

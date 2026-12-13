@@ -349,6 +349,30 @@ test('Diagnostics offers domain and DNS tests', async ({ page }) => {
   expect(await labels(page.getByLabel('Path'))).toContain('Tunnel wgc1 (US)');
 });
 
+test('Diagnostics tests an IP address and tries connecting', async ({ page }) => {
+  await open(page);
+  await go(page, 'Diagnostics');
+  const card = page.locator('#route-test');
+  await expect(card).toContainText('Test a domain or IP address');
+  await expect(card.getByRole('spinbutton', { name: 'Port' })).toHaveValue('443');
+  await card.getByLabel('Domain or IP address').fill('54.155.178.5');
+  await card.getByRole('button', { name: 'Test', exact: true }).click();
+  const res = card.locator('[data-test-result]');
+  await expect(res).toContainText('IP address');
+  await expect(res).toContainText('Netflix US');
+  await expect(res).not.toContainText('CNAME chain');
+  // One connection attempt for the address, over the policy's tunnel.
+  const rows = card.locator('[data-probes] tr');
+  await expect(rows).toHaveCount(2, { timeout: 10000 });
+  await expect(rows.nth(1)).toContainText('54.155.178.5');
+  await expect(rows.nth(1)).toContainText('Tunnel wgc1');
+  // Without the tick box no connection is tried.
+  await card.getByLabel('Try connecting from the router').uncheck();
+  await card.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(card.locator('[data-probes]')).toHaveCount(0);
+  await expect(res).toContainText('Netflix US');
+});
+
 test('Settings shows health options and the update from the fake releases', async ({ page }) => {
   await open(page);
   await go(page, 'Settings');
