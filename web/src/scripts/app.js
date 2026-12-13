@@ -460,6 +460,12 @@ function tunnelSection(b, kind) {
       sc ? el('div', { class: 'kv tw:my-1.5' },
         el('span', null, 'Server'), el('span', null, (sc.quic && sc.quic.addr) || (sc.mamba && sc.mamba.addr) || (sc.ws && sc.ws.url) || '?'),
         el('span', null, 'Protocol'), snakeyProtoSelect(w, sc),
+        sc.mamba ? el('span', null, 'UDP offload') : null,
+        sc.mamba ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !sc.mamba.no_offload, 'aria-label': 'UDP offload of ' + w.id, onchange: function (e) {
+          var c = JSON.parse(w.conf);
+          if (e.target.checked) delete c.mamba.no_offload; else c.mamba.no_offload = true;
+          w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
+        } }), el('span', null, 'On')), el('span', { class: 'small muted' }, OFFLOAD_HELP)) : null,
         el('span', null, 'This router\'s pin'), el('span', { class: 'row' }, el('code', { 'data-snakey-pin': w.id }, sc.pin), copyBtn(sc.pin)),
         sc.mamba && sc.mamba.public ? el('span', null, 'This router\'s Mamba key') : null,
         sc.mamba && sc.mamba.public ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, sc.mamba.public), copyBtn(sc.mamba.public)) : null,
@@ -494,6 +500,9 @@ function tunnelSection(b, kind) {
 
 // Which of the server's protocols an outbound snakey tunnel uses. The
 // choice is written into the configuration's "transports".
+// Shown next to both Mamba offload switches.
+var OFFLOAD_HELP = 'Mamba lets the kernel join and split its packets (GSO/GRO): about 20% faster. Turn off only if Mamba misbehaves; the router\'s kernel may support only part of it.';
+
 function snakeyProtoSelect(w, sc) {
   var avail = snakeyAvail(sc), tr = (sc.transports || []).map(snakeyName);
   var order = tr.length ? tr.filter(function (t) { return avail.indexOf(t) >= 0; }) : avail;
@@ -531,6 +540,8 @@ function snakeyServerSection(b) {
   box.appendChild(el('div', { class: 'small muted tw:mt-2' }, 'Protocols: devices try the ones you offer in this order. snake opens their ports in the router\'s firewall.'));
   box.appendChild(row('Mamba', el('label', { class: 'chk' }, checkbox({ checked: !!sv.mamba, 'aria-label': 'Offer Mamba', onchange: function (e) { sv.mamba = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Mamba')),
     'Noise over plain UDP, like WireGuard: the fastest to connect. Each device also needs its Mamba key added below.'));
+  if (sv.mamba) box.appendChild(row('UDP offload', el('label', { class: 'chk' }, checkbox({ checked: !sv.mamba_no_offload, 'aria-label': 'Mamba UDP offload', onchange: function (e) { sv.mamba_no_offload = !e.target.checked; markDirty(); } }), el('span', null, 'On')),
+    OFFLOAD_HELP + (st && st.running && st.mamba_port ? ' Now: ' + (st.gso ? 'sending joined' : 'sending one by one') + ', ' + (st.gro ? 'receiving joined' : 'receiving one by one') + '.' : '')));
   if (sv.mamba) box.appendChild(row('Mamba port', numberInput({ min: 1, max: 65535, value: sv.mamba_port || 7443, 'aria-label': 'Mamba port', onchange: function (e) { sv.mamba_port = parseInt(e.target.value, 10) || 0; markDirty(); } }), 'UDP.'));
   box.appendChild(row('Viper', el('label', { class: 'chk' }, checkbox({ checked: !sv.no_viper, 'aria-label': 'Offer Viper', onchange: function (e) { sv.no_viper = !e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Viper')),
     'HTTP/3 over UDP: looks like ordinary web traffic.'));
