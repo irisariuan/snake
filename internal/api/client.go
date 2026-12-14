@@ -96,6 +96,23 @@ func policiesMessage(nonce, policies string) []byte {
 	return []byte(policiesPrefix + nonce + "\n" + policies)
 }
 
+// passPrefix separates pass signatures from the others.
+const passPrefix = "snake-client-pass-v1\n"
+
+// SignedPass is the answer to /api/client/pass: Pass is the JSON text of
+// snakey.PassAnswer, and Sig signs passPrefix + nonce + "\n" + Pass with
+// the router's key, so an app on a network it does not trust cannot be
+// handed a token for someone else's server.
+type SignedPass struct {
+	Pass string `json:"pass"`
+	Key  string `json:"key"`
+	Sig  string `json:"sig"`
+}
+
+func passMessage(nonce, pass string) []byte {
+	return []byte(passPrefix + nonce + "\n" + pass)
+}
+
 func helloMessage(nonce string, seen int, info string) []byte {
 	return []byte(helloPrefix + nonce + "\n" + strconv.Itoa(seen) + "\n" + info)
 }
@@ -234,9 +251,14 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			Name     string `json:"name"`
 			Pin      string `json:"pin"`
 			MambaKey string `json:"mamba_key"`
+			Nonce    string `json:"nonce"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
 			writeErr(w, 400, err)
+			return
+		}
+		if b, err := hex.DecodeString(req.Nonce); err != nil || len(b) < 16 || len(b) > 64 {
+			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -247,7 +269,12 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			writeErr(w, 409, err)
 			return
 		}
-		writeJSON(w, ans)
+		body, _ := json.Marshal(ans)
+		writeJSON(w, SignedPass{
+			Pass: string(body),
+			Key:  base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
+			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, passMessage(req.Nonce, string(body)))),
+		})
 	})
 	mux.HandleFunc("POST /api/client/heartbeat", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Snake-Client") == "" {
