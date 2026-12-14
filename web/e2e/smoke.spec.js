@@ -298,6 +298,10 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: '+ Add device' }).click();
   await expect(card.locator('table')).toContainText(pin);
   await expect(page.getByLabel('Mamba key of office')).toHaveValue(mk);
+  // Passes are off by default and can be ticked per device.
+  await expect(page.getByLabel('Let phone hand out passes')).not.toBeChecked();
+  await page.getByLabel('Let phone hand out passes').check();
+  await expect(page.getByLabel('Let phone hand out passes')).toBeChecked();
   // A pin alone on a Mamba server: added, with a warning.
   await page.getByLabel('New device name').fill('nomamba');
   await page.getByLabel('New device pin').fill(pin);

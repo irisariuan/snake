@@ -579,15 +579,17 @@ function snakeyServerSection(b) {
   }
 
   box.appendChild(el('h4', { class: 'tw:mt-3' }, 'Devices (' + sv.devices.length + ')'));
-  box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key. 1. Give the device the invite below ("Show the invite"). 2. The device then shows its device code (snakey-device:…): paste it here and add the device. 3. Save & apply.'));
+  box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key. 1. Give the device the invite below ("Show the invite"). 2. The device then shows its device code (snakey-device:…): paste it here and add the device. 3. Save & apply. "Passes": a device you tick may give other devices short-lived access (another router does this for its snake apps); off by default.'));
   if (sv.devices.length) box.appendChild(el('div', { class: 'scroll' }, el('table', null,
-    el('tr', null, el('th', null, 'Name'), el('th', null, 'Pin'), sv.mamba ? el('th', null, 'Mamba key') : null, el('th', null, 'Address'), el('th', null, 'Now'), el('th', null, '')),
+    el('tr', null, el('th', null, 'Name'), el('th', null, 'Pin'), sv.mamba ? el('th', null, 'Mamba key') : null, el('th', null, 'Address'),
+      el('th', { title: 'Let this device hand out passes: short-lived access to this server for another device, such as another router letting its snake apps connect straight here.' }, 'Passes'), el('th', null, 'Now'), el('th', null, '')),
     sv.devices.map(function (d) {
       var on = online[d.name];
       return el('tr', null,
         el('td', null, d.name), el('td', null, el('code', { class: 'small' }, d.pin)),
         sv.mamba ? el('td', null, textInput({ value: d.mamba_key || '', size: 22, spellcheck: 'false', placeholder: 'none: no Mamba', 'aria-label': 'Mamba key of ' + d.name, onchange: function (e) { d.mamba_key = e.target.value.trim(); markDirty(); } })) : null,
         el('td', null, d.address || 'assigned on save'),
+        el('td', null, el('label', { class: 'small' }, checkbox({ checked: d.passes ? true : null, 'aria-label': 'Let ' + d.name + ' hand out passes', onchange: function (e) { d.passes = e.target.checked; if (!d.passes) delete d.passes; markDirty(); } }), ' May hand out')),
         el('td', null, on ? badge('connected, ' + protoName(on.transport) + (on.from ? ' from ' + on.from : ''), 'ok') : badge('not connected')),
         el('td', null, btn('Remove', function () {
           ask('Remove device ' + d.name + '?\n\nIt can no longer connect once you save.', function () { sv.devices.splice(sv.devices.indexOf(d), 1); markDirty(); render(); }, { ok: 'Remove', danger: true });

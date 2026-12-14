@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/irisariuan/snake/internal/snakey"
 )
 
 // Endpoints for the snake app on a device (connected mode). hello and
@@ -28,6 +30,9 @@ import (
 //	GET  /api/client/hello?nonce=<hex>    who the router is, what it offers
 //	POST /api/client/flows                register connections of the caller
 //	GET  /api/client/policies?nonce=<hex> the policies' rules, to copy
+//	POST /api/client/pass                 a pass to a policy's snakey server
+//	POST /api/client/heartbeat            keep passes alive
+//	POST /api/client/pass/cancel          end a pass
 //
 // policies gives more: every policy's rules (sites, ASNs, address ranges)
 // and options, never devices or tunnel keys (engine.CopyPolicy). So it
@@ -211,6 +216,70 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			s.copyUntil.Store(now.Add(time.Duration(req.Minutes) * time.Minute).UnixNano())
 		}
 		writeJSON(w, s.copyWindow(now))
+	})
+	// Passes (engine.ClientPass): an app whose policy goes out through a
+	// snakey tunnel may connect to that tunnel's server itself. It sends
+	// only its public keys; the token it gets works with its own private
+	// keys alone, for one session, and only while it keeps sending
+	// heartbeats. Any device that may use the policy may ask (the
+	// person's choice), so these are open like flows, behind the same
+	// header a web page cannot send.
+	mux.HandleFunc("POST /api/client/pass", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Snake-Client") == "" {
+			writeErr(w, 403, errors.New("X-Snake-Client header missing"))
+			return
+		}
+		var req struct {
+			Policy   int    `json:"policy"`
+			Name     string `json:"name"`
+			Pin      string `json:"pin"`
+			MambaKey string `json:"mamba_key"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		ans, err := s.E.ClientPass(ctx, req.Policy, snakey.PassRequest{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey})
+		if err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+		writeJSON(w, ans)
+	})
+	mux.HandleFunc("POST /api/client/heartbeat", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Snake-Client") == "" {
+			writeErr(w, 403, errors.New("X-Snake-Client header missing"))
+			return
+		}
+		var req struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if len(req.IDs) > 64 {
+			writeErr(w, 400, errors.New("at most 64 ids"))
+			return
+		}
+		writeJSON(w, map[string][]string{"alive": s.E.ClientHeartbeat(req.IDs)})
+	})
+	mux.HandleFunc("POST /api/client/pass/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Snake-Client") == "" {
+			writeErr(w, 403, errors.New("X-Snake-Client header missing"))
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		s.E.ClientCancelPass(req.ID)
+		w.WriteHeader(204)
 	})
 	mux.HandleFunc("POST /api/client/flows", func(w http.ResponseWriter, r *http.Request) {
 		// A header a web page cannot send to another site without that

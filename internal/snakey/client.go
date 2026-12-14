@@ -44,9 +44,14 @@ type Manager struct {
 	// or loses its connection.
 	OnChange func(name string, up bool)
 	Log      *slog.Logger
+	// DialVia reaches addresses through an outbound tunnel; it is what
+	// the router asks a tunnel's server for passes with. nil turns
+	// passes off.
+	DialVia DialVia
 
-	mu  sync.Mutex
-	run map[string]*client
+	mu     sync.Mutex
+	run    map[string]*client
+	passes *passDesk
 }
 
 type client struct {
@@ -58,6 +63,10 @@ type client struct {
 
 	mu sync.Mutex
 	st ClientStatus
+	// params of the current session, while up (gateway candidates for
+	// the server's pass service).
+	params tunnel.Params
+	conf   *Conf
 }
 
 func (c *client) status() ClientStatus {
@@ -120,6 +129,7 @@ func (m *Manager) start(t Tunnel, hash string, after []*client) *client {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &client{name: t.Name, hash: hash, cancel: cancel, done: make(chan struct{}), redial: make(chan struct{}, 1)}
 	c.st.Server = t.Conf.Server()
+	c.conf = t.Conf
 	c.st.Error = "connecting"
 	go func() {
 		defer close(c.done)
@@ -183,6 +193,22 @@ func (m *Manager) Status() map[string]ClientStatus {
 		out[n] = c.status()
 	}
 	return out
+}
+
+// session returns a connected tunnel's session parameters and config.
+func (m *Manager) session(name string) (tunnel.Params, *Conf, bool) {
+	m.mu.Lock()
+	c := m.run[name]
+	m.mu.Unlock()
+	if c == nil {
+		return tunnel.Params{}, nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.st.Up {
+		return tunnel.Params{}, nil, false
+	}
+	return c.params, c.conf, true
 }
 
 // Up reports whether a tunnel is connected, and if not, why.
@@ -313,6 +339,9 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 			v6 = v6 || a.Addr().Is6()
 			addrs = append(addrs, a.String())
 		}
+		c.mu.Lock()
+		c.params = p
+		c.mu.Unlock()
 		c.set(func(st *ClientStatus) {
 			*st = ClientStatus{Up: true, Transport: s.Transport(), Server: s.Peer(), Since: time.Now(), Addresses: addrs}
 		})
@@ -337,6 +366,9 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 			msg = "connection lost: " + err.Error()
 		}
 		c.set(func(st *ClientStatus) { st.Up = false; st.Transport = ""; st.Error = msg; st.Since = time.Now() })
+		c.mu.Lock()
+		c.params = tunnel.Params{}
+		c.mu.Unlock()
 		log.Info("snakey tunnel down", "reason", err)
 		m.changed(c.name, false)
 		if time.Since(start) > time.Minute {

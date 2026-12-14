@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -8,6 +9,7 @@ import (
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/snakey"
 )
 
 // The snake app on a device (connected mode) leaves routing to the router
@@ -28,6 +30,12 @@ type ClientPolicy struct {
 	Tunnels []string `json:"tunnels"`
 	// Restricted: the policy lists devices, and only they may use it.
 	Restricted bool `json:"restricted"`
+	// Active is the tunnel the policy uses right now ("" when none is
+	// healthy).
+	Active string `json:"active,omitempty"`
+	// Direct: the active tunnel is a connected snakey tunnel, so an app
+	// may ask for a pass (ClientPass) and connect to its server itself.
+	Direct bool `json:"direct,omitempty"`
 }
 
 // ClientInfo is what the app learns from the router.
@@ -56,11 +64,69 @@ func (e *Engine) ClientInfo() ClientInfo {
 		if !p.Enabled || p.ClientTag == 0 {
 			continue
 		}
-		info.Policies = append(info.Policies, ClientPolicy{ID: p.ID, Name: p.Name, Tag: p.ClientTag,
-			Tunnels: append([]string{}, p.Tunnels...), Restricted: len(p.Devices) > 0})
+		cp := ClientPolicy{ID: p.ID, Name: p.Name, Tag: p.ClientTag,
+			Tunnels: append([]string{}, p.Tunnels...), Restricted: len(p.Devices) > 0}
+		cp.Active, cp.Direct = e.directTunnel(cfg, p)
+		info.Policies = append(info.Policies, cp)
 	}
 	return info
 }
+
+// directTunnel returns the policy's active tunnel and whether an app may
+// go straight to its server: the tunnel is snakey and connected, and the
+// policy is open to every device (a device list names MAC addresses, which
+// the router cannot check for an app that asks from outside its LAN).
+func (e *Engine) directTunnel(cfg *config.Config, p config.Policy) (string, bool) {
+	e.mu.Lock()
+	active := e.activeTunnel(p)
+	e.mu.Unlock()
+	if active == "" || len(p.Devices) > 0 {
+		return active, false
+	}
+	if _, ok := cfg.SnakeyTunnel(active); !ok {
+		return active, false
+	}
+	up, _ := e.sk.Up(active)
+	return active, up
+}
+
+// ClientPass gets a pass from the snakey server behind a policy's active
+// tunnel for an app's own keys (snakey.Manager.IssuePass). The policy
+// must be offered to apps, open to every device, and use a connected
+// snakey tunnel right now.
+func (e *Engine) ClientPass(ctx context.Context, policy int, req snakey.PassRequest) (snakey.PassAnswer, error) {
+	if e.disabled.Load() {
+		return snakey.PassAnswer{}, errors.New("snake is disabled")
+	}
+	cfg := e.runtime()
+	for _, p := range cfg.Policies {
+		if p.ID != policy || !p.Enabled || p.ClientTag == 0 {
+			continue
+		}
+		active, ok := e.directTunnel(cfg, p)
+		switch {
+		case ok:
+			ans, err := e.sk.IssuePass(ctx, active, req)
+			if err == nil {
+				e.event("", "client", "gave a device a pass to snakey tunnel %s's server (policy %s)", active, p.Name)
+			}
+			return ans, err
+		case len(p.Devices) > 0:
+			return snakey.PassAnswer{}, errors.New("this policy is limited to selected devices; go through the router")
+		case active == "":
+			return snakey.PassAnswer{}, errors.New("this policy has no healthy tunnel right now")
+		default:
+			return snakey.PassAnswer{}, fmt.Errorf("this policy uses tunnel %s now, which is not a connected snakey tunnel; go through the router", active)
+		}
+	}
+	return snakey.PassAnswer{}, fmt.Errorf("policy %d is not offered to client apps", policy)
+}
+
+// ClientHeartbeat keeps passes alive; it returns the ids still held.
+func (e *Engine) ClientHeartbeat(ids []string) []string { return e.sk.Heartbeat(ids) }
+
+// ClientCancelPass ends a pass now (an app that no longer needs it).
+func (e *Engine) ClientCancelPass(id string) { e.sk.CancelPass(id) }
 
 // ClientFlow registers a connection the device at src is about to open
 // for a policy: protocol tcp or udp, the device's source port, the

@@ -55,6 +55,10 @@ type SnakeyDevice struct {
 	// MambaKey is the device's Mamba public key, as the device shows it.
 	// Empty keeps the device off Mamba.
 	MambaKey string `json:"mamba_key,omitempty"`
+	// Passes lets the device hand out passes: short-lived access to this
+	// server for another device (for example, another router giving
+	// its snake apps a direct way in). Off by default.
+	Passes bool `json:"passes,omitempty"`
 }
 
 // What devices of the inbound snakey server send through the tunnel.
@@ -186,7 +190,7 @@ func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 		if err != nil {
 			return nil, errString("device " + d.Name + ": no valid address")
 		}
-		c.Devices = append(c.Devices, snakey.ServerDevice{Name: d.Name, Pin: d.Pin, Address: a, MambaKey: d.MambaKey})
+		c.Devices = append(c.Devices, snakey.ServerDevice{Name: d.Name, Pin: d.Pin, Address: a, MambaKey: d.MambaKey, MayIssue: d.Passes})
 	}
 	return c, nil
 }
