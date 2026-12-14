@@ -72,6 +72,14 @@ func TestClientEndpoints(t *testing.T) {
 		h.ServeHTTP(rr, req)
 		return rr
 	}
+	// A pass needs a nonce, so its answer can be signed; a policy whose
+	// tunnel is not snakey gets none.
+	if rr := do("POST", "/api/client/pass", `{"policy":1,"pin":"x"}`, "X-Snake-Client", "1"); rr.Code != 400 || !strings.Contains(rr.Body.String(), "nonce") {
+		t.Errorf("pass without a nonce: %d %s", rr.Code, rr.Body)
+	}
+	if rr := do("POST", "/api/client/pass", `{"policy":1,"pin":"x","nonce":"`+strings.Repeat("ab", 16)+`"}`, "X-Snake-Client", "1"); rr.Code != 409 {
+		t.Errorf("pass for a WireGuard policy: %d %s", rr.Code, rr.Body)
+	}
 	if rr := do("GET", "/api/status", ""); rr.Code != 401 {
 		t.Fatalf("status without a token: %d, want 401", rr.Code)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
+	"github.com/irisariuan/snakey-protocol/snakey/pass"
 	"github.com/irisariuan/snakey-protocol/snakey/shape"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
 	"github.com/irisariuan/snakey-protocol/snakey/tun"
@@ -39,6 +40,10 @@ type ServerDevice struct {
 	// MambaKey is the device's Mamba public key; empty keeps the device
 	// off Mamba.
 	MambaKey string
+	// MayIssue lets the device hand out passes: short-lived access to
+	// this server for another device (snakey-protocol package pass).
+	// Off by default.
+	MayIssue bool
 }
 
 // ServerConf is everything the inbound server runs with.
@@ -337,6 +342,11 @@ type Server struct {
 	R   system.Runner
 	Log *slog.Logger
 
+	// book holds the running server's passes.
+	book *pass.Book
+	// endPass closes a pass's session (tunnel.Router.Kick).
+	endPass func(pass.Grant)
+
 	mu       sync.Mutex
 	hash     string
 	base     string // hash of what needs a restart to change (not the devices)
@@ -418,18 +428,53 @@ func (s *Server) update(c *ServerConf, h string) error {
 	}
 	s.live.Store(nb)
 	s.hash, s.conf, s.err = h, c, ""
+	// Passes: those of a device that is gone or may no longer issue end,
+	// and so do unused ones whose address a device now has. Guests'
+	// sessions are not cut by a change of the device list otherwise: a
+	// pass serves one session, and cutting it would end the pass.
+	var endGrants []pass.Grant
+	guests := map[string]bool{}
+	if s.book != nil {
+		taken := map[netip.Addr]bool{}
+		for _, e := range nb.byName {
+			taken[e.dev.Address] = true
+		}
+		for _, g := range s.book.List("") {
+			e, ok := nb.byName[g.Issuer]
+			clash := false
+			for _, a := range g.Addresses {
+				clash = clash || taken[a.Addr()]
+			}
+			if !ok || !e.dev.MayIssue || clash {
+				if c, ok := s.book.Cancel(g.Issuer, g.ID); ok {
+					endGrants = append(endGrants, c)
+				}
+				continue
+			}
+			guests[g.Device().Name] = true
+		}
+	}
 	var cut []tunnel.Session
 	for ts, se := range s.sessions {
+		if guests[se.Device] {
+			continue
+		}
 		was, ok1 := old.byName[se.Device]
 		now, ok2 := nb.byName[se.Device]
 		if !ok1 || !ok2 || !reflect.DeepEqual(was, now) {
 			cut = append(cut, ts)
 		}
 	}
-	if len(cut) > 0 {
+	if len(cut) > 0 || len(endGrants) > 0 {
+		end := s.endPass
 		s.mu.Unlock()
 		for _, ts := range cut {
 			ts.Close()
+		}
+		for _, g := range endGrants {
+			if end != nil {
+				end(g)
+			}
 		}
 		s.mu.Lock()
 	}
@@ -470,18 +515,49 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 	router := tunnel.NewRouter(dev, log)
 	s.live.Store(b)
 	s.allow = b.allow
+	// Passes: guests get free addresses of the tunnel network and never
+	// a configured device's keys; the lists are read live, so a device
+	// added later is respected.
+	book := pass.NewBook(pass.Config{
+		Networks: []netip.Prefix{c.Address},
+		Taken: func(a netip.Addr) bool {
+			for _, e := range s.live.Load().byName {
+				if e.dev.Address == a {
+					return true
+				}
+			}
+			return false
+		},
+		KeyTaken: func(pin string, k mamba.Key) bool {
+			lb := s.live.Load()
+			_, p := lb.params[pin]
+			_, m := lb.mdevs[k]
+			return p || (k != mamba.Key{} && m)
+		},
+	})
+	s.book = book
+	b.allow.SetExtra(book.Device)
+	ended := func(g pass.Grant) {
+		log.Info("snakey server: pass ended", "guest", g.Name, "issuer", g.Issuer)
+		router.Kick(g.Addresses)
+	}
+	s.endPass = ended
 	ep := &tunnel.Endpoint{
 		Identity: b.id,
 		Allow:    b.allow,
 		Lookup: func(d auth.Device) (tunnel.Params, bool) {
-			p, ok := s.live.Load().params[d.Pin]
-			return p, ok
+			if p, ok := s.live.Load().params[d.Pin]; ok {
+				return p, true
+			}
+			return book.Params(d)
 		},
 		Gateways: []netip.Addr{c.Address.Addr()},
 		MTU:      b.mtu,
 		Shape:    shape.Default,
 		Log:      log,
 	}
+	// A guest's pass ends with its session.
+	serve := book.Serve(router.Serve, ended)
 	ep.Serve = func(ts tunnel.Session) error {
 		s.mu.Lock()
 		if s.sessions == nil {
@@ -498,9 +574,20 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 			delete(s.sessions, ts)
 			s.mu.Unlock()
 		}()
-		return router.Serve(ts)
+		return serve(ts)
 	}
 	go router.Run()
+	stopBook := make(chan struct{})
+	go book.Run(stopBook, ended)
+	caller := func(src netip.Addr) (auth.Device, tunnel.Params, bool, bool) {
+		lb := s.live.Load()
+		for _, e := range lb.byName {
+			if e.dev.Address == src {
+				return auth.Device{Name: e.dev.Name, Pin: e.dev.Pin}, e.params, e.dev.MayIssue, true
+			}
+		}
+		return auth.Device{}, tunnel.Params{}, false, false
+	}
 
 	var closers []func()
 	closeAll := func() {
@@ -508,10 +595,18 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 			closers[i]()
 		}
 	}
+	ps, err := pass.Listen([]netip.Addr{c.Address.Addr()}, pass.DefaultPort, pass.Handler(book, caller, ended))
+	if err != nil {
+		close(stopBook)
+		dev.Close()
+		return nil, fmt.Errorf("pass service: %w", err)
+	}
+	closers = append(closers, func() { ps.Close(); close(stopBook) })
 	addr := ":" + strconv.Itoa(c.Port)
 	if !c.NoViper {
 		fast, err := transport.ListenFast(addr, b.knock, ep, b.cc)
 		if err != nil {
+			closeAll()
 			dev.Close()
 			return nil, fmt.Errorf("UDP port %d (Viper): %w", c.Port, err)
 		}
@@ -519,8 +614,10 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 	}
 	if c.MambaPort != 0 {
 		ms, err := mamba.Listen(":"+strconv.Itoa(c.MambaPort), mamba.Config{Key: b.mkey, NoOffload: c.MambaNoOffload, Device: func(pub mamba.Key) (auth.Device, bool) {
-			d, ok := s.live.Load().mdevs[pub]
-			return d, ok
+			if d, ok := s.live.Load().mdevs[pub]; ok {
+				return d, true
+			}
+			return book.MambaDevice(pub)
 		}}, ep)
 		if err != nil {
 			closeAll()
@@ -573,6 +670,19 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		}
 		dev.Close()
 	}, nil
+}
+
+// Passes returns the running server's passes (devices let in by another
+// device, for one session).
+func (s *Server) Passes() []pass.Grant {
+	s.mu.Lock()
+	b := s.book
+	running := s.stop != nil
+	s.mu.Unlock()
+	if b == nil || !running {
+		return nil
+	}
+	return b.List("")
 }
 
 // Status returns the server's state.

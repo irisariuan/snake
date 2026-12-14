@@ -47,6 +47,8 @@ func (e *Engine) Disable(reason string) error {
 		}
 	}
 	e.disabled.Store(true)
+	// Apps' direct passes end with snake.
+	go e.sk.StopPasses()
 
 	e.mu.Lock()
 	cfg, caps := e.rt, e.caps

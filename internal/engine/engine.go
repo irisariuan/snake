@@ -216,6 +216,11 @@ func New(p Paths, r system.Runner) *Engine {
 		}
 	}
 	e.mon.Snakey = e.sk.Up
+	e.sk.DialVia = func(tunnel string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+		d := dnsfwd.Dialer(e.runtime().Settings.ProbeMark(tunnel), config.TunnelInterface(tunnel), 8*time.Second)
+		return d.DialContext
+	}
+	e.sk.PassStillOK = e.passStillOK
 	e.sk.OnChange = func(name string, up bool) {
 		if up {
 			e.event("", "tunnel", "snakey tunnel %s connected", name)

@@ -99,6 +99,12 @@ func snakeyFarEnd(path string) int {
 				continue
 			}
 			fmt.Println("OK", ips[0])
+		case len(f) == 1 && f[0] == "passes":
+			var names []string
+			for _, g := range srv.Passes() {
+				names = append(names, g.Name+"@"+g.Addresses[0].Addr().String())
+			}
+			fmt.Println("OK", strings.Join(names, ","))
 		case len(f) == 1 && f[0] == "sessions":
 			var names []string
 			for _, s := range srv.Status().Sessions {
@@ -138,6 +144,12 @@ func TestIntegrationSnakey(t *testing.T) {
 	sh(t, "ip link add lanva type veth peer name lanc; ip link set lanc netns snakea; ip link set lanva master br0; ip link set lanva up")
 	sh(t, "ip netns exec snakea sh -c 'ip link set lo up; ip addr add 192.168.77.10/24 dev lanc; ip link set lanc up; ip route add default via 192.168.77.1'")
 	sh(t, "ip link add wanv type veth peer name wans; ip link set wans netns snakefar; ip addr add 198.18.0.1/30 dev wanv; ip link set wanv up")
+	// WAN is the default route, as on a router. Reverse path filtering
+	// in loose mode, as on Ubuntu (the CI runner's namespaces inherit it):
+	// a reply that arrives on a tunnel needs some route back to its
+	// source, which the default route is. Without it the router's own
+	// requests through skx1 (passes) got no answer in CI only.
+	sh(t, "ip route add default via 198.18.0.2; sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2")
 	// The far end: no route back to the home network, so only what
 	// arrives through a tunnel (from a tunnel address) gets an answer.
 	sh(t, "ip netns exec snakefar sh -c 'ip link set lo up; ip addr add 198.18.0.2/30 dev wans; ip link set wans up; ip addr add 203.0.113.80/32 dev lo; ip addr add 203.0.113.81/32 dev lo'")
@@ -167,7 +179,10 @@ func TestIntegrationSnakey(t *testing.T) {
 	c.Snakey = []config.Snakey{{Name: "far", Enabled: true, Conf: farInvite}}
 	c.SnakeyServer = config.SnakeyServer{Enabled: true, Host: "198.18.0.1", Port: 4444, WS: true, Mamba: true, MambaPort: 4445, Reach: config.SnakeyReachLAN}
 	c.Policies = []config.Policy{{ID: 1, Name: "far", Enabled: true, Tunnels: []string{"skx1"}, Devices: []string{"192.168.77.10"},
-		CIDRs: []string{"203.0.113.80/32"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
+		CIDRs: []string{"203.0.113.80/32"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}},
+		// Offered to snake apps and open to every device: apps may get a
+		// pass to skx1's server.
+		{ID: 2, Name: "direct", Enabled: true, Tunnels: []string{"skx1"}, ClientTag: 3, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
 	c.Settings.LANInterfaces = "br0"
 	c.Normalize()
@@ -181,7 +196,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	if mine.MambaPublic() == "" {
 		t.Fatal("the saved tunnel has no Mamba key")
 	}
-	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, MambaKey: mine.MambaPublic(), Address: netip.MustParseAddr("10.98.0.2")}}
+	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, MambaKey: mine.MambaPublic(), Address: netip.MustParseAddr("10.98.0.2"), MayIssue: true}}
 	if !strings.Contains(c.Settings.LANInterfaces, config.SnakeyServerIface) {
 		t.Fatalf("the server's interface is not a client interface: %q", c.Settings.LANInterfaces)
 	}
@@ -312,6 +327,44 @@ func TestIntegrationSnakey(t *testing.T) {
 	// the far end has no way back.
 	if ping("snakea", "203.0.113.81") {
 		t.Error("an address outside the policy was answered: it went through the tunnel")
+	}
+
+	// 1b. Passes: the app asks, the router asks skx1's server through the
+	// tunnel (bound to skx1, with its probe mark) and hands a token back.
+	var direct ClientPolicy
+	for _, p := range e.ClientInfo().Policies {
+		if p.ID == 2 {
+			direct = p
+		}
+		if p.ID == 1 && p.Direct {
+			t.Error("a policy limited to devices is offered for direct connections")
+		}
+	}
+	if !direct.Direct || direct.Active != "skx1" {
+		t.Fatalf("policy 2 in ClientInfo: %+v", direct)
+	}
+	_, _, guestPin, _ := snakey.NewIdentity("guest")
+	ans, err := e.ClientPass(context.Background(), 2, snakey.PassRequest{Name: "laptop", Pin: guestPin})
+	if err != nil {
+		t.Fatalf("ClientPass: %v\nrouter: %s\nfar end: %s", err,
+			sh(t, "ip rule; ip route show table all | grep -i skx; ip -s link show skx1; ip addr show skx1; ping -I skx1 -c 1 -W 2 10.98.0.1 || true"),
+			ask("sh ss -ltn; ip addr show sks1; ip -s link show sks1"))
+	}
+	if !strings.HasPrefix(ans.Token, "snakey-pass:") || ans.Tunnel != "skx1" {
+		t.Fatalf("pass answer %+v", ans)
+	}
+	if got := ask("passes"); got != "OK laptop@10.98.0.3" {
+		t.Fatalf("far end's passes: %s", got)
+	}
+	if _, err := e.ClientPass(context.Background(), 1, snakey.PassRequest{Name: "x", Pin: guestPin}); err == nil {
+		t.Error("a pass for a policy limited to devices")
+	}
+	if alive := e.ClientHeartbeat([]string{ans.ID}); len(alive) != 1 {
+		t.Fatalf("heartbeat: %v", alive)
+	}
+	e.ClientCancelPass(ans.ID)
+	if got := ask("passes"); got != "OK " && got != "OK" {
+		t.Fatalf("far end's passes after cancel: %q", got)
 	}
 
 	// 2. In: the far end as a device of the router's server, through a
