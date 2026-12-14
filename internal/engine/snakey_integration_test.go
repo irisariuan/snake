@@ -308,7 +308,22 @@ func TestIntegrationSnakey(t *testing.T) {
 		t.Fatalf("far end's sessions: %s", got)
 	}
 
-	// 0. Passes: the app asks, the router asks skx1's server through the
+	ping := func(ns, dst string) bool {
+		return exec.Command("ip", "netns", "exec", ns, "ping", "-c", "1", "-W", "2", dst).Run() == nil
+	}
+	// 1. Out through the tunnel. The far end only answers what comes
+	// from a tunnel address, so a reply proves the path.
+	if !ping("snakea", "203.0.113.80") {
+		t.Errorf("the home device did not reach the policy's destination through skx1\n%s\n%s",
+			sh(t, "iptables-save -c | grep -i snake | head -60"), sh(t, "ip rule; ip route show table 1001; ip -s link show skx1"))
+	}
+	// Not the policy's destination: it goes out over WAN as it is, and
+	// the far end has no way back.
+	if ping("snakea", "203.0.113.81") {
+		t.Error("an address outside the policy was answered: it went through the tunnel")
+	}
+
+	// 1b. Passes: the app asks, the router asks skx1's server through the
 	// tunnel (bound to skx1, with its probe mark) and hands a token back.
 	var direct ClientPolicy
 	for _, p := range e.ClientInfo().Policies {
@@ -325,7 +340,9 @@ func TestIntegrationSnakey(t *testing.T) {
 	_, _, guestPin, _ := snakey.NewIdentity("guest")
 	ans, err := e.ClientPass(context.Background(), 2, snakey.PassRequest{Name: "laptop", Pin: guestPin})
 	if err != nil {
-		t.Fatalf("ClientPass: %v", err)
+		t.Fatalf("ClientPass: %v\nrouter: %s\nfar end: %s", err,
+			sh(t, "ip rule; ip route show table all | grep -i skx; ip -s link show skx1; ip addr show skx1; ping -I skx1 -c 1 -W 2 10.98.0.1 || true"),
+			ask("sh ss -ltn; ip addr show sks1; ip -s link show sks1"))
 	}
 	if !strings.HasPrefix(ans.Token, "snakey-pass:") || ans.Tunnel != "skx1" {
 		t.Fatalf("pass answer %+v", ans)
@@ -342,21 +359,6 @@ func TestIntegrationSnakey(t *testing.T) {
 	e.ClientCancelPass(ans.ID)
 	if got := ask("passes"); got != "OK " && got != "OK" {
 		t.Fatalf("far end's passes after cancel: %q", got)
-	}
-
-	ping := func(ns, dst string) bool {
-		return exec.Command("ip", "netns", "exec", ns, "ping", "-c", "1", "-W", "2", dst).Run() == nil
-	}
-	// 1. Out through the tunnel. The far end only answers what comes
-	// from a tunnel address, so a reply proves the path.
-	if !ping("snakea", "203.0.113.80") {
-		t.Errorf("the home device did not reach the policy's destination through skx1\n%s\n%s",
-			sh(t, "iptables-save -c | grep -i snake | head -60"), sh(t, "ip rule; ip route show table 1001; ip -s link show skx1"))
-	}
-	// Not the policy's destination: it goes out over WAN as it is, and
-	// the far end has no way back.
-	if ping("snakea", "203.0.113.81") {
-		t.Error("an address outside the policy was answered: it went through the tunnel")
 	}
 
 	// 2. In: the far end as a device of the router's server, through a
