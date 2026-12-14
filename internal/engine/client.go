@@ -106,6 +106,7 @@ func (e *Engine) ClientPass(ctx context.Context, policy int, req snakey.PassRequ
 		active, ok := e.directTunnel(cfg, p)
 		switch {
 		case ok:
+			req.Policy = p.ID
 			ans, err := e.sk.IssuePass(ctx, active, req)
 			if err == nil {
 				e.event("", "client", "gave a device a pass to snakey tunnel %s's server (policy %s)", active, p.Name)
@@ -120,6 +121,22 @@ func (e *Engine) ClientPass(ctx context.Context, policy int, req snakey.PassRequ
 		}
 	}
 	return snakey.PassAnswer{}, fmt.Errorf("policy %d is not offered to client apps", policy)
+}
+
+// passStillOK: a held pass for policy through tunnel may be renewed
+// (the conditions of ClientPass still hold).
+func (e *Engine) passStillOK(policy int, tunnel string) bool {
+	if e.disabled.Load() {
+		return false
+	}
+	cfg := e.runtime()
+	for _, p := range cfg.Policies {
+		if p.ID == policy && p.Enabled && p.ClientTag != 0 {
+			active, ok := e.directTunnel(cfg, p)
+			return ok && active == tunnel
+		}
+	}
+	return false
 }
 
 // ClientHeartbeat keeps passes alive; it returns the ids still held.

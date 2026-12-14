@@ -48,6 +48,8 @@ type Manager struct {
 	// the router asks a tunnel's server for passes with. nil turns
 	// passes off.
 	DialVia DialVia
+	// PassStillOK is checked for each held pass at each renewal.
+	PassStillOK PassStillOK
 
 	mu     sync.Mutex
 	run    map[string]*client

@@ -344,6 +344,8 @@ type Server struct {
 
 	// book holds the running server's passes.
 	book *pass.Book
+	// endPass closes a pass's session (tunnel.Router.Kick).
+	endPass func(pass.Grant)
 
 	mu       sync.Mutex
 	hash     string
@@ -426,18 +428,53 @@ func (s *Server) update(c *ServerConf, h string) error {
 	}
 	s.live.Store(nb)
 	s.hash, s.conf, s.err = h, c, ""
+	// Passes: those of a device that is gone or may no longer issue end,
+	// and so do unused ones whose address a device now has. Guests'
+	// sessions are not cut by a change of the device list otherwise: a
+	// pass serves one session, and cutting it would end the pass.
+	var endGrants []pass.Grant
+	guests := map[string]bool{}
+	if s.book != nil {
+		taken := map[netip.Addr]bool{}
+		for _, e := range nb.byName {
+			taken[e.dev.Address] = true
+		}
+		for _, g := range s.book.List("") {
+			e, ok := nb.byName[g.Issuer]
+			clash := false
+			for _, a := range g.Addresses {
+				clash = clash || taken[a.Addr()]
+			}
+			if !ok || !e.dev.MayIssue || clash {
+				if c, ok := s.book.Cancel(g.Issuer, g.ID); ok {
+					endGrants = append(endGrants, c)
+				}
+				continue
+			}
+			guests[g.Device().Name] = true
+		}
+	}
 	var cut []tunnel.Session
 	for ts, se := range s.sessions {
+		if guests[se.Device] {
+			continue
+		}
 		was, ok1 := old.byName[se.Device]
 		now, ok2 := nb.byName[se.Device]
 		if !ok1 || !ok2 || !reflect.DeepEqual(was, now) {
 			cut = append(cut, ts)
 		}
 	}
-	if len(cut) > 0 {
+	if len(cut) > 0 || len(endGrants) > 0 {
+		end := s.endPass
 		s.mu.Unlock()
 		for _, ts := range cut {
 			ts.Close()
+		}
+		for _, g := range endGrants {
+			if end != nil {
+				end(g)
+			}
 		}
 		s.mu.Lock()
 	}
@@ -504,6 +541,7 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		log.Info("snakey server: pass ended", "guest", g.Name, "issuer", g.Issuer)
 		router.Kick(g.Addresses)
 	}
+	s.endPass = ended
 	ep := &tunnel.Endpoint{
 		Identity: b.id,
 		Allow:    b.allow,
@@ -568,6 +606,7 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 	if !c.NoViper {
 		fast, err := transport.ListenFast(addr, b.knock, ep, b.cc)
 		if err != nil {
+			closeAll()
 			dev.Close()
 			return nil, fmt.Errorf("UDP port %d (Viper): %w", c.Port, err)
 		}

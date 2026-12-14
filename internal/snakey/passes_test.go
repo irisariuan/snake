@@ -119,3 +119,69 @@ func TestIssueRefused(t *testing.T) {
 		t.Fatal("pass without DialVia")
 	}
 }
+
+// Held passes are checked again at each renewal: a policy that no longer
+// allows passes ends them, a pass whose renewals failed for a whole lease
+// is dropped, and one device may hold only a few.
+func TestPassConditions(t *testing.T) {
+	m, book := passWorld(t, true)
+	ctx := context.Background()
+	allowed := true
+	m.PassStillOK = func(policy int, tunnel string) bool { return allowed && policy == 2 && tunnel == "skx1" }
+	from := netip.MustParseAddr("192.168.50.20")
+	newPin := func() string { _, _, p, _ := auth.GenerateIdentity("phone"); return p }
+
+	pin := newPin()
+	ans, err := m.IssuePass(ctx, "skx1", PassRequest{Pin: pin, Policy: 2, From: from})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.renewOnce(m.desk(), time.Now())
+	if m.PassCount() != 1 {
+		t.Fatal("allowed pass dropped")
+	}
+	allowed = false
+	m.renewOnce(m.desk(), time.Now())
+	if _, ok := book.Device(pin); ok || m.PassCount() != 0 {
+		t.Fatal("pass kept after its policy stopped allowing it")
+	}
+	if alive := m.Heartbeat([]string{ans.ID}); len(alive) != 0 {
+		t.Fatal("heartbeat answered alive")
+	}
+	allowed = true
+
+	// Per device limit.
+	for i := 0; i < maxPerSource; i++ {
+		if _, err := m.IssuePass(ctx, "skx1", PassRequest{Pin: newPin(), Policy: 2, From: from}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.IssuePass(ctx, "skx1", PassRequest{Pin: newPin(), Policy: 2, From: from}); err == nil {
+		t.Fatal("no per-device limit")
+	}
+	if _, err := m.IssuePass(ctx, "skx1", PassRequest{Pin: newPin(), Policy: 2, From: netip.MustParseAddr("192.168.50.21")}); err != nil {
+		t.Fatalf("another device refused: %v", err)
+	}
+
+	// The server cannot be reached for a whole lease: dropped, even
+	// with heartbeats.
+	m.DialVia = func(string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return func(context.Context, string, string) (net.Conn, error) { return nil, net.ErrClosed }
+	}
+	later := time.Now().Add(pass.DefaultLease + time.Second)
+	d := m.desk()
+	d.mu.Lock()
+	for _, h := range d.passes {
+		h.beat = later
+	}
+	d.mu.Unlock()
+	m.renewOnce(d, time.Now())
+	if m.PassCount() == 0 {
+		t.Fatal("one failed renewal dropped the passes")
+	}
+	m.renewOnce(d, later)
+	if m.PassCount() != 0 {
+		t.Fatalf("%d passes kept after a lease of failed renewals", m.PassCount())
+	}
+	m.StopPasses()
+}

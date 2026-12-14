@@ -241,7 +241,8 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		ans, err := s.E.ClientPass(ctx, req.Policy, snakey.PassRequest{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey})
+		from, _ := netip.ParseAddrPort(r.RemoteAddr)
+		ans, err := s.E.ClientPass(ctx, req.Policy, snakey.PassRequest{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey, From: from.Addr().Unmap()})
 		if err != nil {
 			writeErr(w, 409, err)
 			return

@@ -30,6 +30,10 @@ const (
 	// renewEvery is how often the router renews live passes at their
 	// servers (the server's lease is pass.DefaultLease, 2 minutes).
 	renewEvery = 30 * time.Second
+	// maxPerSource is how many passes one address on the network may
+	// hold at once, so one device cannot use up the server's limit for
+	// this router (pass.DefaultMaxPerIssuer).
+	maxPerSource = 4
 )
 
 // PassRequest is what an app sends to get a pass: its own public keys.
@@ -37,6 +41,10 @@ type PassRequest struct {
 	Name     string `json:"name"`
 	Pin      string `json:"pin"`
 	MambaKey string `json:"mamba_key,omitempty"`
+	// Policy is the router policy the pass is for and From the address
+	// that asked; set by the router, not sent by the app.
+	Policy int        `json:"-"`
+	From   netip.Addr `json:"-"`
 }
 
 // PassAnswer is what the app gets back.
@@ -53,18 +61,29 @@ type PassAnswer struct {
 
 // heldPass is a pass the router renews.
 type heldPass struct {
-	id     string
-	tunnel string
-	gw     netip.Addr
-	beat   time.Time
+	id      string
+	tunnel  string
+	gw      netip.Addr
+	policy  int
+	from    netip.Addr
+	beat    time.Time // last heartbeat
+	renewed time.Time // last renewal the server confirmed
 }
 
 // passDesk keeps the router's passes.
 type passDesk struct {
-	mu     sync.Mutex
-	passes map[string]*heldPass
-	stop   chan struct{}
+	mu      sync.Mutex
+	passes  map[string]*heldPass
+	stop    chan struct{}
+	running bool
 }
+
+// PassStillOK says whether a pass for a policy through a tunnel may still
+// be held: the conditions for giving it (snake on, the policy offered to
+// every device, its active tunnel this connected snakey tunnel) are
+// checked again at each renewal. Set by the engine; nil keeps passes
+// until their heartbeats stop.
+type PassStillOK func(policy int, tunnel string) bool
 
 // DialVia returns a dial function that reaches addresses through one
 // outbound tunnel (the engine binds the socket to the tunnel's interface
@@ -77,9 +96,49 @@ func (m *Manager) desk() *passDesk {
 	defer m.mu.Unlock()
 	if m.passes == nil {
 		m.passes = &passDesk{passes: map[string]*heldPass{}, stop: make(chan struct{})}
-		go m.renewLoop(m.passes)
 	}
 	return m.passes
+}
+
+// startRenewing starts the renew loop once, when the first pass is held.
+func (m *Manager) startRenewing(d *passDesk) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.running {
+		d.running = true
+		go m.renewLoop(d, d.stop)
+	}
+}
+
+// StopPasses cancels every pass the router holds and stops renewing.
+func (m *Manager) StopPasses() {
+	d := m.desk()
+	d.mu.Lock()
+	held := d.passes
+	d.passes = map[string]*heldPass{}
+	if d.running {
+		close(d.stop)
+		d.running = false
+		d.stop = make(chan struct{})
+	}
+	d.mu.Unlock()
+	for _, h := range held {
+		m.cancelAtServer(h)
+	}
+}
+
+func (m *Manager) cancelAtServer(h *heldPass) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	_ = m.passClient(h.tunnel, h.gw).Cancel(ctx, h.id)
+}
+
+// shortID is the start of a pass id, for logs.
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 func (m *Manager) passClient(tunnelName string, gw netip.Addr) *pass.Client {
@@ -100,6 +159,20 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 	if !ok {
 		return PassAnswer{}, fmt.Errorf("snakey tunnel %s is not connected", tunnelName)
 	}
+	d := m.desk()
+	if req.From.IsValid() {
+		n := 0
+		d.mu.Lock()
+		for _, h := range d.passes {
+			if h.from == req.From {
+				n++
+			}
+		}
+		d.mu.Unlock()
+		if n >= maxPerSource {
+			return PassAnswer{}, fmt.Errorf("this device already holds %d passes; end one first", n)
+		}
+	}
 	var lastErr error
 	for _, gw := range pass.Gateways(p) {
 		cl := m.passClient(tunnelName, gw)
@@ -111,10 +184,14 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 			}
 			continue
 		}
-		d := m.desk()
+		if len(is.ID) < 16 {
+			return PassAnswer{}, fmt.Errorf("the snakey server answered a malformed pass id %q", is.ID)
+		}
+		now := time.Now()
 		d.mu.Lock()
-		d.passes[is.ID] = &heldPass{id: is.ID, tunnel: tunnelName, gw: gw, beat: time.Now()}
+		d.passes[is.ID] = &heldPass{id: is.ID, tunnel: tunnelName, gw: gw, policy: req.Policy, from: req.From, beat: now, renewed: now}
 		d.mu.Unlock()
+		m.startRenewing(d)
 		return PassAnswer{
 			Token:            tokenFor(conf, is).String(),
 			ID:               is.ID,
@@ -187,9 +264,7 @@ func (m *Manager) CancelPass(id string) {
 	delete(d.passes, id)
 	d.mu.Unlock()
 	if ok {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		_ = m.passClient(h.tunnel, h.gw).Cancel(ctx, id)
+		m.cancelAtServer(h)
 	}
 }
 
@@ -203,12 +278,12 @@ func (m *Manager) PassCount() int {
 
 // renewLoop renews passes whose app still sends heartbeats and cancels
 // the others.
-func (m *Manager) renewLoop(d *passDesk) {
+func (m *Manager) renewLoop(d *passDesk, stop <-chan struct{}) {
 	t := time.NewTicker(renewEvery)
 	defer t.Stop()
 	for {
 		select {
-		case <-d.stop:
+		case <-stop:
 			return
 		case <-t.C:
 			m.renewOnce(d, time.Now())
@@ -224,22 +299,31 @@ func (m *Manager) renewOnce(d *passDesk, now time.Time) {
 	}
 	renew := map[key][]string{}
 	var cancel []*heldPass
+	var why []string
+	ok := m.PassStillOK
 	d.mu.Lock()
 	for id, h := range d.passes {
-		if now.Sub(h.beat) > HeartbeatTimeout {
-			cancel = append(cancel, h)
-			delete(d.passes, id)
+		switch {
+		case now.Sub(h.beat) > HeartbeatTimeout:
+			why = append(why, "no heartbeat")
+		case ok != nil && !ok(h.policy, h.tunnel):
+			why = append(why, "the policy no longer allows it")
+		case now.Sub(h.renewed) > pass.DefaultLease:
+			// Renewals failed for a whole lease: the server has
+			// ended it already.
+			why = append(why, "not renewed in time")
+		default:
+			k := key{h.tunnel, h.gw}
+			renew[k] = append(renew[k], id)
 			continue
 		}
-		k := key{h.tunnel, h.gw}
-		renew[k] = append(renew[k], id)
+		cancel = append(cancel, h)
+		delete(d.passes, id)
 	}
 	d.mu.Unlock()
-	for _, h := range cancel {
-		m.log().Info("snakey pass: no heartbeat, cancelling", "tunnel", h.tunnel, "id", h.id[:8])
-		ctx, c := context.WithTimeout(context.Background(), 8*time.Second)
-		_ = m.passClient(h.tunnel, h.gw).Cancel(ctx, h.id)
-		c()
+	for i, h := range cancel {
+		m.log().Info("snakey pass: cancelling", "why", why[i], "tunnel", h.tunnel, "id", shortID(h.id))
+		m.cancelAtServer(h)
 	}
 	for k, ids := range renew {
 		ctx, c := context.WithTimeout(context.Background(), 8*time.Second)
@@ -258,6 +342,8 @@ func (m *Manager) renewOnce(d *passDesk, now time.Time) {
 		for _, id := range ids {
 			if !keep[id] {
 				delete(d.passes, id) // ended at the server
+			} else if h := d.passes[id]; h != nil {
+				h.renewed = now
 			}
 		}
 		d.mu.Unlock()
