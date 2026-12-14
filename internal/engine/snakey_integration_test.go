@@ -144,6 +144,12 @@ func TestIntegrationSnakey(t *testing.T) {
 	sh(t, "ip link add lanva type veth peer name lanc; ip link set lanc netns snakea; ip link set lanva master br0; ip link set lanva up")
 	sh(t, "ip netns exec snakea sh -c 'ip link set lo up; ip addr add 192.168.77.10/24 dev lanc; ip link set lanc up; ip route add default via 192.168.77.1'")
 	sh(t, "ip link add wanv type veth peer name wans; ip link set wans netns snakefar; ip addr add 198.18.0.1/30 dev wanv; ip link set wanv up")
+	// WAN is the default route, as on a router. Reverse path filtering
+	// in loose mode, as on Ubuntu (the CI runner's namespaces inherit it):
+	// a reply that arrives on a tunnel needs some route back to its
+	// source, which the default route is. Without it the router's own
+	// requests through skx1 (passes) got no answer in CI only.
+	sh(t, "ip route add default via 198.18.0.2; sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2")
 	// The far end: no route back to the home network, so only what
 	// arrives through a tunnel (from a tunnel address) gets an answer.
 	sh(t, "ip netns exec snakefar sh -c 'ip link set lo up; ip addr add 198.18.0.2/30 dev wans; ip link set wans up; ip addr add 203.0.113.80/32 dev lo; ip addr add 203.0.113.81/32 dev lo'")
