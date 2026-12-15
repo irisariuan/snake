@@ -22,6 +22,7 @@ import (
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
+	"github.com/irisariuan/snakey-protocol/snakey/cobra"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
 	"github.com/irisariuan/snakey-protocol/snakey/shape"
@@ -66,6 +67,13 @@ type ServerConf struct {
 	MambaKey  string
 	// MambaNoOffload turns off UDP offload (GSO and GRO) on Mamba.
 	MambaNoOffload bool
+	// CobraPort is Cobra's TCP port (Noise over plain TCP, several
+	// connections per device); 0 leaves Cobra off. Cobra uses MambaKey.
+	CobraPort int
+	// Passthrough makes Mamba and Cobra encrypt only the headers of
+	// packets whose payload is already encrypted (TLS, QUIC). Off by
+	// default.
+	Passthrough bool
 	// Address is the server's own tunnel address with the tunnel
 	// network's prefix length, e.g. 10.99.0.1/24.
 	Address netip.Prefix
@@ -174,8 +182,19 @@ func (c *ServerConf) build() (*built, error) {
 	if c.Port < 1 || c.Port > 65535 {
 		return nil, fmt.Errorf("port %d is outside 1..65535", c.Port)
 	}
-	if c.NoViper && !c.WS && c.MambaPort == 0 {
-		return nil, errors.New("turn on at least one protocol: Viper, Boa or Mamba")
+	if c.NoViper && !c.WS && c.MambaPort == 0 && c.CobraPort == 0 {
+		return nil, errors.New("turn on at least one protocol: Viper, Boa, Mamba or Cobra")
+	}
+	if c.CobraPort != 0 {
+		if c.CobraPort < 1 || c.CobraPort > 65535 {
+			return nil, fmt.Errorf("Cobra port %d is outside 1..65535", c.CobraPort)
+		}
+		if c.WS && c.CobraPort == c.Port {
+			return nil, fmt.Errorf("Boa already uses TCP port %d: give Cobra another port", c.Port)
+		}
+		if b.mkey, err = mamba.ParseKey(c.MambaKey); err != nil {
+			return nil, errors.New("no valid Mamba key for the server (Cobra uses it)")
+		}
 	}
 	if c.MambaPort != 0 {
 		if c.MambaPort < 1 || c.MambaPort > 65535 {
@@ -301,6 +320,19 @@ func (c *ServerConf) Invite(host string) (string, error) {
 		inv.Endpoints.MambaAddr = net.JoinHostPort(host, strconv.Itoa(c.MambaPort))
 		inv.Endpoints.Order = append(inv.Endpoints.Order, MambaUDP)
 	}
+	if c.CobraPort != 0 {
+		k, err := mamba.ParseKey(c.MambaKey)
+		if err != nil {
+			return "", errors.New("no valid Mamba key for the server")
+		}
+		pub, err := mamba.PublicKey(k)
+		if err != nil {
+			return "", err
+		}
+		inv.MambaKey = pub.String()
+		inv.Endpoints.CobraAddr = net.JoinHostPort(host, strconv.Itoa(c.CobraPort))
+		inv.Endpoints.Order = append(inv.Endpoints.Order, CobraTCP)
+	}
 	if !c.NoViper {
 		inv.KnockKey = c.KnockKey
 		inv.Endpoints.QUICAddr = hp
@@ -330,6 +362,7 @@ type ServerStatus struct {
 	Viper   bool   `json:"viper,omitempty"`
 	WS      bool   `json:"ws,omitempty"`
 	Mamba   int    `json:"mamba_port,omitempty"`
+	Cobra   int    `json:"cobra_port,omitempty"`
 	// GSO and GRO say whether Mamba's UDP offload is working.
 	GSO      bool      `json:"gso,omitempty"`
 	GRO      bool      `json:"gro,omitempty"`
@@ -613,7 +646,7 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		closers = append(closers, func() { fast.Close() })
 	}
 	if c.MambaPort != 0 {
-		ms, err := mamba.Listen(":"+strconv.Itoa(c.MambaPort), mamba.Config{Key: b.mkey, NoOffload: c.MambaNoOffload, Device: func(pub mamba.Key) (auth.Device, bool) {
+		ms, err := mamba.Listen(":"+strconv.Itoa(c.MambaPort), mamba.Config{Key: b.mkey, NoOffload: c.MambaNoOffload, Passthrough: c.Passthrough, Device: func(pub mamba.Key) (auth.Device, bool) {
 			if d, ok := s.live.Load().mdevs[pub]; ok {
 				return d, true
 			}
@@ -628,6 +661,21 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		gso, gro := ms.Offload()
 		s.offload = [2]bool{gso, gro}
 		log.Info("snakey server: Mamba listening", "port", c.MambaPort, "gso", gso, "gro", gro)
+	}
+	if c.CobraPort != 0 {
+		cs, err := cobra.Listen(":"+strconv.Itoa(c.CobraPort), cobra.Config{Key: b.mkey, Passthrough: c.Passthrough, Device: func(pub mamba.Key) (auth.Device, bool) {
+			if d, ok := s.live.Load().mdevs[pub]; ok {
+				return d, true
+			}
+			return book.MambaDevice(pub)
+		}}, ep)
+		if err != nil {
+			closeAll()
+			dev.Close()
+			return nil, fmt.Errorf("TCP port %d (Cobra): %w", c.CobraPort, err)
+		}
+		closers = append(closers, func() { cs.Close() })
+		log.Info("snakey server: Cobra listening", "port", c.CobraPort)
 	}
 	var hs *http.Server
 	if c.WS {
@@ -651,7 +699,7 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		}
 		go hs.Serve(ln)
 	}
-	log.Info("snakey server listening", "iface", dev.Name(), "port", c.Port, "viper", !c.NoViper, "boa", c.WS, "mamba_port", c.MambaPort, "devices", len(c.Devices))
+	log.Info("snakey server listening", "iface", dev.Name(), "port", c.Port, "viper", !c.NoViper, "boa", c.WS, "mamba_port", c.MambaPort, "cobra_port", c.CobraPort, "passthrough", c.Passthrough, "devices", len(c.Devices))
 	return func() {
 		if hs != nil {
 			hs.Close()
@@ -692,7 +740,7 @@ func (s *Server) Status() ServerStatus {
 	st := ServerStatus{Running: s.stop != nil, Error: s.err, Sessions: []Session{}}
 	if s.conf != nil {
 		st.Iface, st.Port, st.WS = s.conf.Iface, s.conf.Port, s.conf.WS
-		st.Viper, st.Mamba = !s.conf.NoViper, s.conf.MambaPort
+		st.Viper, st.Mamba, st.Cobra = !s.conf.NoViper, s.conf.MambaPort, s.conf.CobraPort
 		if s.stop != nil && s.conf.MambaPort != 0 {
 			st.GSO, st.GRO = s.offload[0], s.offload[1]
 		}

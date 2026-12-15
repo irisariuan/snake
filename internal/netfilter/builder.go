@@ -256,6 +256,8 @@ type SnakeyServer struct {
 	WS      bool
 	// MambaPort is Mamba's UDP port (0: off).
 	MambaPort int
+	// CobraPort is Cobra's TCP port (0: off).
+	CobraPort int
 	Net       string // the tunnel network, e.g. 10.99.0.0/24
 	MTU       int
 }
@@ -1028,6 +1030,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		if k.MambaPort > 0 {
 			filter.add(ChainIn, "-p udp --dport", fmt.Sprint(k.MambaPort), "-j ACCEPT")
+		}
+		if k.CobraPort > 0 {
+			filter.add(ChainIn, "-p tcp --dport", fmt.Sprint(k.CobraPort), "-j ACCEPT")
 		}
 		if k.WS {
 			filter.add(ChainIn, "-p tcp --dport", fmt.Sprint(k.Port), "-j ACCEPT")

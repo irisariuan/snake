@@ -114,7 +114,7 @@ func TestIntegrationTunnels(t *testing.T) {
 		return string(out)
 	}
 	sc := testServer(t)
-	sc.MambaPort = 7443
+	sc.MambaPort, sc.CobraPort, sc.Passthrough = 7443, 7443, true
 	var err error
 	if sc.MambaKey, err = NewMambaKey(); err != nil {
 		t.Fatal(err)
@@ -137,15 +137,23 @@ func TestIntegrationTunnels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The invite offers all three, Mamba first; each tunnel is held to
+	cb, err := Import(invite, "cobra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The invite offers all four, Mamba first; each tunnel is held to
 	// one protocol, named either way.
-	if got := strings.Join(fast.Transports, ","); got != "mamba,quic,ws" {
+	if got := strings.Join(fast.Transports, ","); got != "mamba,cobra,quic,ws" {
 		t.Fatalf("order from the invite: %s", got)
 	}
 	fast.Transports = []string{"Viper"}
 	slow.Transports = []string{"boa"}
 	mb.Transports = []string{"mamba"}
-	for _, c := range []**Conf{&fast, &slow, &mb} {
+	cb.Transports = []string{"Cobra"}
+	// Passthrough on both: pings are not TLS, so they stay encrypted,
+	// but the notices and flags must not break anything.
+	mb.Passthrough, cb.Passthrough = true, true
+	for _, c := range []**Conf{&fast, &slow, &mb, &cb} {
 		if *c, err = Parse((*c).Text()); err != nil {
 			t.Fatal(err)
 		}
@@ -154,6 +162,7 @@ func TestIntegrationTunnels(t *testing.T) {
 		{Name: "fast", Pin: fast.Pin, Address: netip.MustParseAddr("10.99.0.2")},
 		{Name: "slow", Pin: slow.Pin, Address: netip.MustParseAddr("10.99.0.3")},
 		{Name: "mamba", Pin: mb.Pin, Address: netip.MustParseAddr("10.99.0.4"), MambaKey: mb.MambaPublic()},
+		{Name: "cobra", Pin: cb.Pin, Address: netip.MustParseAddr("10.99.0.5"), MambaKey: cb.MambaPublic()},
 	}
 	confPath := t.TempDir() + "/server.json"
 	raw, _ := json.Marshal(sc)
@@ -209,8 +218,8 @@ func TestIntegrationTunnels(t *testing.T) {
 	changes := make(chan string, 16)
 	m := &Manager{R: system.Exec{}, OnChange: func(name string, up bool) { changes <- fmt.Sprintf("%s %v", name, up) }}
 	defer m.StopAll()
-	all := []Tunnel{{Name: "skx1", Conf: fast}, {Name: "skx2", Conf: slow}, {Name: "skx3", Conf: mb}}
-	if got := m.Sync(all); strings.Join(got, ",") != "skx1,skx2,skx3" {
+	all := []Tunnel{{Name: "skx1", Conf: fast}, {Name: "skx2", Conf: slow}, {Name: "skx3", Conf: mb}, {Name: "skx4", Conf: cb}}
+	if got := m.Sync(all); strings.Join(got, ",") != "skx1,skx2,skx3,skx4" {
 		t.Fatalf("started %v", got)
 	}
 	// The same tunnels again: nothing restarts.
@@ -232,14 +241,15 @@ func TestIntegrationTunnels(t *testing.T) {
 	waitUp("skx1", true)
 	waitUp("skx2", true)
 	waitUp("skx3", true)
+	waitUp("skx4", true)
 	st := m.Status()
-	if st["skx1"].Transport != "quic" || st["skx2"].Transport != "ws" || st["skx3"].Transport != "mamba" {
+	if st["skx1"].Transport != "quic" || st["skx2"].Transport != "ws" || st["skx3"].Transport != "mamba" || st["skx4"].Transport != "cobra" {
 		t.Fatalf("transports: %+v", st)
 	}
 	if strings.Join(st["skx1"].Addresses, ",") != "10.99.0.2/32" || strings.Join(st["skx2"].Addresses, ",") != "10.99.0.3/32" {
 		t.Fatalf("addresses: %+v", st)
 	}
-	for name, addr := range map[string]string{"skx1": "10.99.0.2/32", "skx2": "10.99.0.3/32", "skx3": "10.99.0.4/32"} {
+	for name, addr := range map[string]string{"skx1": "10.99.0.2/32", "skx2": "10.99.0.3/32", "skx3": "10.99.0.4/32", "skx4": "10.99.0.5/32"} {
 		out := sh("ip -o addr show dev " + name)
 		if !strings.Contains(out, "inet "+addr) {
 			t.Fatalf("%s has no %s:\n%s", name, addr, out)
@@ -258,8 +268,8 @@ func TestIntegrationTunnels(t *testing.T) {
 	// Replies come back on the tunnel they left through, which strict
 	// reverse path filtering refuses for the second route; snake loosens
 	// it on tunnels (routing.LooseRPFilter).
-	sh("ip route add 10.99.0.1/32 dev skx1 metric 10 && ip route add 10.99.0.1/32 dev skx2 metric 20 && ip route add 10.99.0.1/32 dev skx3 metric 30")
-	for _, n := range []string{"all", "skx1", "skx2", "skx3"} {
+	sh("ip route add 10.99.0.1/32 dev skx1 metric 10 && ip route add 10.99.0.1/32 dev skx2 metric 20 && ip route add 10.99.0.1/32 dev skx3 metric 30 && ip route add 10.99.0.1/32 dev skx4 metric 40")
+	for _, n := range []string{"all", "skx1", "skx2", "skx3", "skx4"} {
 		_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+n+"/rp_filter", []byte("2"), 0o644)
 	}
 	sh("ping -c 1 -W 3 -I skx1 10.99.0.1")
@@ -269,10 +279,13 @@ func TestIntegrationTunnels(t *testing.T) {
 	sh("ping -c 1 -W 3 -M do -s 1252 -I skx2 10.99.0.1")
 	sh("ping -c 1 -W 3 -I skx3 10.99.0.1")
 	sh("ping -c 1 -W 3 -M do -s 1252 -I skx3 10.99.0.1")
+	sh("ping -c 1 -W 3 -I skx4 10.99.0.1")
+	sh("ping -c 1 -W 3 -M do -s 1252 -I skx4 10.99.0.1")
 	// From the server to the device. A reply leaves by the tunnel of
 	// its source address, as snake's policy tables arrange.
 	sh("ip route add 10.99.0.1/32 dev skx3 table 103 && ip rule add from 10.99.0.4 lookup 103")
-	for _, a := range []string{"10.99.0.2", "10.99.0.4"} {
+	sh("ip route add 10.99.0.1/32 dev skx4 table 104 && ip rule add from 10.99.0.5 lookup 104")
+	for _, a := range []string{"10.99.0.2", "10.99.0.4", "10.99.0.5"} {
 		if got := ask("ping " + a); got != "OK" {
 			t.Fatalf("server to device %s: %s", a, got)
 		}
@@ -282,9 +295,11 @@ func TestIntegrationTunnels(t *testing.T) {
 	if err := json.Unmarshal([]byte(ask("status")), &srv); err != nil {
 		t.Fatal(err)
 	}
-	if !srv.Running || !srv.Viper || srv.Mamba != 7443 || len(srv.Sessions) != 3 || srv.Sessions[0].Device != "fast" || srv.Sessions[0].Transport != "quic" ||
-		srv.Sessions[1].Device != "mamba" || srv.Sessions[1].Transport != "mamba" || srv.Sessions[1].From != "10.77.0.1" ||
-		srv.Sessions[2].Device != "slow" || srv.Sessions[2].Transport != "ws" || srv.Sessions[0].From != "10.77.0.1" {
+	if !srv.Running || !srv.Viper || srv.Mamba != 7443 || srv.Cobra != 7443 || len(srv.Sessions) != 4 ||
+		srv.Sessions[0].Device != "cobra" || srv.Sessions[0].Transport != "cobra" || srv.Sessions[0].From != "10.77.0.1" ||
+		srv.Sessions[1].Device != "fast" || srv.Sessions[1].Transport != "quic" || srv.Sessions[1].From != "10.77.0.1" ||
+		srv.Sessions[2].Device != "mamba" || srv.Sessions[2].Transport != "mamba" || srv.Sessions[2].From != "10.77.0.1" ||
+		srv.Sessions[3].Device != "slow" || srv.Sessions[3].Transport != "ws" {
 		t.Fatalf("server status: %+v", srv)
 	}
 
@@ -336,6 +351,15 @@ func TestIntegrationTunnels(t *testing.T) {
 	}
 	t.Logf("Mamba was back %s after the server restarted", time.Since(start).Round(time.Second))
 	sh("ping -c 1 -W 3 -I skx3 10.99.0.1")
+	// Cobra's TCP lanes close with the server; the client cannot rejoin a
+	// session the new server does not know, and dials a new one.
+	start = time.Now()
+	for exec.Command("ping", "-c", "1", "-W", "1", "-I", "skx4", "10.99.0.1").Run() != nil {
+		if time.Since(start) > 30*time.Second {
+			t.Fatal("Cobra did not come back after the server restarted")
+		}
+	}
+	t.Logf("Cobra was back %s after the server restarted", time.Since(start).Round(time.Second))
 
 	// A tunnel that is no longer wanted goes away, interface included.
 	m.Sync([]Tunnel{{Name: "skx1", Conf: fast}})

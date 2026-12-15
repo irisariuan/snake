@@ -276,6 +276,8 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(page.getByLabel('Offer Boa')).not.toBeChecked();
   await expect(page.getByRole('spinbutton', { name: 'Mamba port' })).toHaveValue('7443');
   await expect(page.getByLabel('Mamba UDP offload')).toBeChecked();
+  await expect(page.getByLabel('Offer Cobra')).not.toBeChecked();
+  await expect(page.getByLabel('Encrypted traffic passthrough')).not.toBeChecked();
   await expect(page.getByLabel('Mamba key of phone')).toHaveValue(/^[A-Za-z0-9+/]{43}=$/);
   await expect(page.getByLabel('New device Mamba key')).toBeVisible();
   await page.getByRole('button', { name: 'Show the invite' }).click();
@@ -306,7 +308,7 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByLabel('New device name').fill('nomamba');
   await page.getByLabel('New device pin').fill(pin);
   await page.getByRole('button', { name: '+ Add device' }).click();
-  await expect(page.locator('#snake .toast', { hasText: 'nomamba has no Mamba key' })).toContainText('Mamba refuses it');
+  await expect(page.locator('#snake .toast', { hasText: 'nomamba has no Mamba key' })).toContainText('Mamba and Cobra refuse it');
   await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
   // With unsaved changes the invite is not shown: it could be out of date.
   await page.getByRole('button', { name: 'Show the invite' }).click();
