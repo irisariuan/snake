@@ -326,18 +326,22 @@ function snakeyConf(w) {
 }
 // The device code of a saved snakey tunnel: what the server's owner adds.
 function snakeyCode(sc) {
-  return deviceCode(sc.name || 'router', sc.pin, sc.mamba && sc.mamba.public);
+  return deviceCode(sc.name || 'router', sc.pin, snakeyKey(sc));
+}
+// This router's Mamba key in a snakey tunnel (Mamba and Cobra share it).
+function snakeyKey(sc) {
+  return (sc.mamba && sc.mamba.public) || (sc.cobra && sc.cobra.public) || '';
 }
 // The snakey protocols, by config name, with their snake names.
-var SNAKEY_PROTOS = [['mamba', 'Mamba'], ['quic', 'Viper'], ['ws', 'Boa']];
+var SNAKEY_PROTOS = [['mamba', 'Mamba'], ['cobra', 'Cobra'], ['quic', 'Viper'], ['ws', 'Boa']];
 function protoName(t) {
   for (var i = 0; i < SNAKEY_PROTOS.length; i++) if (SNAKEY_PROTOS[i][0] === t) return SNAKEY_PROTOS[i][1];
   return t || '?';
 }
 // Which protocols a snakey tunnel's configuration can use, in the default
-// order (Mamba, Viper, Boa).
+// order (Mamba, Cobra, Viper, Boa).
 function snakeyAvail(c) {
-  var has = { mamba: !!c.mamba, quic: !!c.quic, ws: !!c.ws };
+  var has = { mamba: !!c.mamba, cobra: !!c.cobra, quic: !!c.quic, ws: !!c.ws };
   return SNAKEY_PROTOS.map(function (p) { return p[0]; }).filter(function (t) { return has[t]; });
 }
 function snakeyName(t) {
@@ -463,7 +467,7 @@ function tunnelSection(b, kind) {
         el('span', { class: 'small muted' }, 'Password'), passwordInput({ value: w.password || '', size: 20, autocomplete: 'new-password', onchange: function (e) { w.password = e.target.value; markDirty(); } }),
         el('span', { class: 'small muted' }, 'for servers that ask for them (auth-user-pass)')) : null,
       sc ? el('div', { class: 'kv tw:my-1.5' },
-        el('span', null, 'Server'), el('span', null, (sc.quic && sc.quic.addr) || (sc.mamba && sc.mamba.addr) || (sc.ws && sc.ws.url) || '?'),
+        el('span', null, 'Server'), el('span', null, (sc.quic && sc.quic.addr) || (sc.mamba && sc.mamba.addr) || (sc.cobra && sc.cobra.addr) || (sc.ws && sc.ws.url) || '?'),
         el('span', null, 'Protocol'), snakeyProtoSelect(w, sc),
         sc.mamba ? el('span', null, 'UDP offload') : null,
         sc.mamba ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !sc.mamba.no_offload, 'aria-label': 'UDP offload of ' + w.id, onchange: function (e) {
@@ -471,11 +475,17 @@ function tunnelSection(b, kind) {
           if (e.target.checked) delete c.mamba.no_offload; else c.mamba.no_offload = true;
           w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
         } }), el('span', null, 'On')), el('span', { class: 'small muted' }, OFFLOAD_HELP)) : null,
+        sc.mamba || sc.cobra ? el('span', null, 'Passthrough') : null,
+        sc.mamba || sc.cobra ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !!sc.passthrough, 'aria-label': 'Passthrough of ' + w.id, onchange: function (e) {
+          var c = JSON.parse(w.conf);
+          if (e.target.checked) c.passthrough = true; else delete c.passthrough;
+          w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
+        } }), el('span', null, 'On')), el('span', { class: 'small muted' }, PASSTHROUGH_HELP + ' Applies to what this router sends.')) : null,
         el('span', null, 'Device code'), el('span', { class: 'row' }, el('code', { class: 'small tw:break-all', 'data-snakey-code': w.id }, snakeyCode(sc)), copyBtn(snakeyCode(sc), 'Copy the device code')),
-        el('span', null, ''), el('span', { class: 'small muted' }, 'Give this one line to the server\'s owner. It holds this router\'s pin' + (sc.mamba && sc.mamba.public ? ' and its Mamba key' : '') + ', nothing secret. With the snakey program: "snakey device add -name ' + (sc.name || 'router') + '", paste it, restart the server. On another snake router: paste it into its snakey server\'s "+ Add device".' + (sc.mamba && sc.mamba.public ? ' If only the pin is added, Mamba refuses this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.' : '')),
+        el('span', null, ''), el('span', { class: 'small muted' }, 'Give this one line to the server\'s owner. It holds this router\'s pin' + (snakeyKey(sc) ? ' and its Mamba key' : '') + ', nothing secret. With the snakey program: "snakey device add -name ' + (sc.name || 'router') + '", paste it, restart the server. On another snake router: paste it into its snakey server\'s "+ Add device".' + (snakeyKey(sc) ? ' If only the pin is added, Mamba and Cobra refuse this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.' : '')),
         el('span', null, 'This router\'s pin'), el('span', { class: 'row' }, el('code', { 'data-snakey-pin': w.id }, sc.pin), copyBtn(sc.pin)),
-        sc.mamba && sc.mamba.public ? el('span', null, 'This router\'s Mamba key') : null,
-        sc.mamba && sc.mamba.public ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, sc.mamba.public), copyBtn(sc.mamba.public)) : null) : null,
+        snakeyKey(sc) ? el('span', null, 'This router\'s Mamba key') : null,
+        snakeyKey(sc) ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, snakeyKey(sc)), copyBtn(snakeyKey(sc))) : null) : null,
       sc ? el('details', { class: 'tw:my-1.5' }, el('summary', { class: 'small muted' }, 'Configuration (holds this router\'s private key; replace it with a new invite to start over)'), ta)
         : [kind === 'snakey' ? el('div', { class: 'small muted tw:my-1' }, 'Paste the server\'s invite line (snakey-invite:…), then "Save & apply". The router then shows its device code for the server.') : null, ta],
       el('div', { class: 'row tw:mt-1.5' },
@@ -507,6 +517,7 @@ function tunnelSection(b, kind) {
 // Which of the server's protocols an outbound snakey tunnel uses. The
 // choice is written into the configuration's "transports".
 // Shown next to both Mamba offload switches.
+var PASSTHROUGH_HELP = 'Mamba and Cobra encrypt only the headers of packets that already carry TLS or QUIC, which saves CPU. Off by default: the tunnel then no longer hides or checks those payloads, and an observer on the path sees the inner TLS records and can tamper with them unnoticed by the tunnel.';
 var OFFLOAD_HELP = 'Mamba lets the kernel join and split its packets (GSO/GRO): about 20% faster. Turn off only if Mamba misbehaves; the router\'s kernel may support only part of it.';
 
 function snakeyProtoSelect(w, sc) {
@@ -515,7 +526,7 @@ function snakeyProtoSelect(w, sc) {
   var cur = tr.length === 1 ? tr[0] : 'auto';
   var opts = [el('option', { value: 'auto', selected: cur === 'auto' ? true : null }, 'Automatic: ' + order.map(protoName).join(', then '))];
   if (avail.length > 1) avail.forEach(function (t) { opts.push(el('option', { value: t, selected: cur === t ? true : null }, protoName(t) + ' only')); });
-  var help = { mamba: 'Mamba: plain UDP, fastest to connect.', quic: 'Viper: HTTP/3 over UDP, looks like web traffic.', ws: 'Boa: WebSocket over TCP, for networks that block UDP; slower.' };
+  var help = { mamba: 'Mamba: plain UDP, fastest to connect.', cobra: 'Cobra: encrypted bytes over several TCP connections, for networks that block UDP; faster than Boa.', quic: 'Viper: HTTP/3 over UDP, looks like web traffic.', ws: 'Boa: WebSocket over TCP, for networks that block UDP; slower.' };
   return el('span', { class: 'row' },
     select({ 'aria-label': 'Protocol of ' + w.id, onchange: function (e) {
       var c = JSON.parse(w.conf);
@@ -536,7 +547,7 @@ function snakeyServerSection(b) {
   b.appendChild(box);
   box.appendChild(el('div', { class: 'row tw:justify-between' },
     el('label', { class: 'chk' }, toggle({ checked: !!sv.enabled, 'aria-label': 'snakey server', onchange: function (e) { sv.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, 'Run the snakey server')),
-    !sv.enabled ? badge('off') : !st ? badge('starts on "Save & apply"') : st.running ? badge('listening: ' + [st.mamba_port ? 'Mamba on UDP ' + st.mamba_port : '', st.viper ? 'Viper on UDP ' + st.port : '', st.ws ? 'Boa on TCP ' + st.port : ''].filter(Boolean).join(', '), 'ok') : badge(st.error || 'not running', 'bad')));
+    !sv.enabled ? badge('off') : !st ? badge('starts on "Save & apply"') : st.running ? badge('listening: ' + [st.mamba_port ? 'Mamba on UDP ' + st.mamba_port : '', st.cobra_port ? 'Cobra on TCP ' + st.cobra_port : '', st.viper ? 'Viper on UDP ' + st.port : '', st.ws ? 'Boa on TCP ' + st.port : ''].filter(Boolean).join(', '), 'ok') : badge(st.error || 'not running', 'bad')));
   if (!sv.enabled) return;
   function row(label, control, help) {
     return el('div', { class: 'row tw:my-1.5' }, el('span', { class: 'tw:min-w-[150px]' }, label), control, help ? el('span', { class: 'small muted' }, help) : null);
@@ -549,13 +560,18 @@ function snakeyServerSection(b) {
   if (sv.mamba) box.appendChild(row('UDP offload', el('label', { class: 'chk' }, checkbox({ checked: !sv.mamba_no_offload, 'aria-label': 'Mamba UDP offload', onchange: function (e) { sv.mamba_no_offload = !e.target.checked; markDirty(); } }), el('span', null, 'On')),
     OFFLOAD_HELP + (st && st.running && st.mamba_port ? ' Now: ' + (st.gso ? 'sending joined' : 'sending one by one') + ', ' + (st.gro ? 'receiving joined' : 'receiving one by one') + '.' : '')));
   if (sv.mamba) box.appendChild(row('Mamba port', numberInput({ min: 1, max: 65535, value: sv.mamba_port || 7443, 'aria-label': 'Mamba port', onchange: function (e) { sv.mamba_port = parseInt(e.target.value, 10) || 0; markDirty(); } }), 'UDP.'));
+  box.appendChild(row('Cobra', el('label', { class: 'chk' }, checkbox({ checked: !!sv.cobra, 'aria-label': 'Offer Cobra', onchange: function (e) { sv.cobra = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Cobra')),
+    'Encrypted bytes over several TCP connections, for networks that block UDP. Faster than Boa. Uses the same device Mamba keys.'));
+  if (sv.cobra) box.appendChild(row('Cobra port', numberInput({ min: 1, max: 65535, value: sv.cobra_port || 7443, 'aria-label': 'Cobra port', onchange: function (e) { sv.cobra_port = parseInt(e.target.value, 10) || 0; markDirty(); } }), 'TCP. Must differ from Boa\'s port.'));
   box.appendChild(row('Viper', el('label', { class: 'chk' }, checkbox({ checked: !sv.no_viper, 'aria-label': 'Offer Viper', onchange: function (e) { sv.no_viper = !e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Viper')),
     'HTTP/3 over UDP: looks like ordinary web traffic.'));
   box.appendChild(row('Boa', el('label', { class: 'chk' }, checkbox({ checked: !!sv.ws, 'aria-label': 'Offer Boa', onchange: function (e) { sv.ws = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Boa')),
     'WebSocket over TCP, for networks that block UDP. Slower.'));
   if (!sv.no_viper || sv.ws) box.appendChild(row('Port', numberInput({ min: 1, max: 65535, value: sv.port || 4443, 'aria-label': 'snakey server port', onchange: function (e) { sv.port = parseInt(e.target.value, 10) || 0; markDirty(); } }),
     [!sv.no_viper ? 'UDP for Viper' : '', sv.ws ? 'TCP for Boa' : ''].filter(Boolean).join(', ') + '.'));
-  if (sv.no_viper && !sv.ws && !sv.mamba) box.appendChild(el('div', { class: 'small tw:text-warn' }, 'Offer at least one protocol.'));
+  if (sv.no_viper && !sv.ws && !sv.mamba && !sv.cobra) box.appendChild(el('div', { class: 'small tw:text-warn' }, 'Offer at least one protocol.'));
+  if (sv.mamba || sv.cobra) box.appendChild(row('Passthrough', el('label', { class: 'chk' }, checkbox({ checked: !!sv.passthrough, 'aria-label': 'Encrypted traffic passthrough', onchange: function (e) { sv.passthrough = e.target.checked; markDirty(); } }), el('span', null, 'On')),
+    PASSTHROUGH_HELP));
   box.appendChild(row('Devices send', select({ 'aria-label': 'Devices send', onchange: function (e) { sv.reach = e.target.value; markDirty(); } },
     el('option', { value: 'all', selected: (sv.reach || 'all') === 'all' ? true : null }, 'Everything through home'),
     el('option', { value: 'lan', selected: sv.reach === 'lan' ? true : null }, 'Only traffic for the home network')),
@@ -581,13 +597,13 @@ function snakeyServerSection(b) {
   box.appendChild(el('h4', { class: 'tw:mt-3' }, 'Devices (' + sv.devices.length + ')'));
   box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key. 1. Give the device the invite below ("Show the invite"). 2. The device then shows its device code (snakey-device:…): paste it here and add the device. 3. Save & apply. "Passes": a device you tick may give other devices short-lived access (another router does this for its snake apps); off by default.'));
   if (sv.devices.length) box.appendChild(el('div', { class: 'scroll' }, el('table', null,
-    el('tr', null, el('th', null, 'Name'), el('th', null, 'Pin'), sv.mamba ? el('th', null, 'Mamba key') : null, el('th', null, 'Address'),
+    el('tr', null, el('th', null, 'Name'), el('th', null, 'Pin'), (sv.mamba || sv.cobra) ? el('th', null, 'Mamba key') : null, el('th', null, 'Address'),
       el('th', { title: 'Let this device hand out passes: short-lived access to this server for another device, such as another router letting its snake apps connect straight here.' }, 'Passes'), el('th', null, 'Now'), el('th', null, '')),
     sv.devices.map(function (d) {
       var on = online[d.name];
       return el('tr', null,
         el('td', null, d.name), el('td', null, el('code', { class: 'small' }, d.pin)),
-        sv.mamba ? el('td', null, textInput({ value: d.mamba_key || '', size: 22, spellcheck: 'false', placeholder: 'none: no Mamba', 'aria-label': 'Mamba key of ' + d.name, onchange: function (e) { d.mamba_key = e.target.value.trim(); markDirty(); } })) : null,
+        (sv.mamba || sv.cobra) ? el('td', null, textInput({ value: d.mamba_key || '', size: 22, spellcheck: 'false', placeholder: 'none: no Mamba', 'aria-label': 'Mamba key of ' + d.name, onchange: function (e) { d.mamba_key = e.target.value.trim(); markDirty(); } })) : null,
         el('td', null, d.address || 'assigned on save'),
         el('td', null, el('label', { class: 'small' }, checkbox({ checked: d.passes ? true : null, 'aria-label': 'Let ' + d.name + ' hand out passes', onchange: function (e) { d.passes = e.target.checked; if (!d.passes) delete d.passes; markDirty(); } }), ' May hand out')),
         el('td', null, on ? badge('connected, ' + protoName(on.transport) + (on.from ? ' from ' + on.from : ''), 'ok') : badge('not connected')),
@@ -597,7 +613,7 @@ function snakeyServerSection(b) {
     }))));
   var nameIn = textInput({ size: 16, maxlength: 40, placeholder: 'Name, e.g. phone', 'aria-label': 'New device name' });
   var pinIn = textInput({ size: 46, placeholder: 'Device code (or pin) shown by the device', spellcheck: 'false', 'aria-label': 'New device pin' });
-  var mkIn = sv.mamba ? textInput({ size: 30, placeholder: 'Mamba key (optional)', spellcheck: 'false', 'aria-label': 'New device Mamba key' }) : null;
+  var mkIn = (sv.mamba || sv.cobra) ? textInput({ size: 30, placeholder: 'Mamba key (optional)', spellcheck: 'false', 'aria-label': 'New device Mamba key' }) : null;
   box.appendChild(el('div', { class: 'row tw:my-1.5' }, nameIn, pinIn, mkIn, btn('+ Add device', function () {
     var name = nameIn.value.trim(), pin = pinIn.value.trim(), mk = mkIn ? mkIn.value.trim() : '';
     if (isDeviceCode(pin)) {
@@ -611,7 +627,7 @@ function snakeyServerSection(b) {
     var dev = { name: name, pin: pin, address: '' };
     if (mk) dev.mamba_key = mk;
     sv.devices.push(dev); markDirty(); render();
-    if (sv.mamba && !mk) toast(name + ' has no Mamba key: Mamba refuses it. Add its key, or set the device to Viper or Boa.');
+    if ((sv.mamba || sv.cobra) && !mk) toast(name + ' has no Mamba key: Mamba and Cobra refuse it. Add its key, or set the device to Viper or Boa.');
   }, 'pri')));
 
   var out = el('div', { class: 'tw:mt-2' });

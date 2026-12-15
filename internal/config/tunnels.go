@@ -75,6 +75,7 @@ const (
 const (
 	DefaultSnakeyPort    = 4443
 	DefaultMambaPort     = 7443 // as the snakey program's setup
+	DefaultCobraPort     = 7443 // TCP; as the snakey program's setup
 	DefaultSnakeyNetwork = "10.99.0.1/24"
 )
 
@@ -98,6 +99,15 @@ type SnakeyServer struct {
 	// on by default: about 20% less speed, slightly lower delay under
 	// load.
 	MambaNoOffload bool `json:"mamba_no_offload,omitempty"`
+	// Cobra turns on Cobra (Noise over plain TCP, several connections
+	// per device) on TCP port CobraPort. It uses the Mamba keys.
+	Cobra     bool `json:"cobra,omitempty"`
+	CobraPort int  `json:"cobra_port,omitempty"`
+	// Passthrough makes Mamba and Cobra encrypt only the headers of
+	// packets whose payload is already encrypted (TLS, QUIC): less CPU,
+	// but those bytes look the same inside the tunnel as after it. Off
+	// by default.
+	Passthrough bool `json:"passthrough,omitempty"`
 	// Network is the router's own tunnel address with the tunnel
 	// network's prefix length.
 	Network string `json:"network"`
@@ -119,8 +129,8 @@ type SnakeyServer struct {
 	Key      string `json:"key,omitempty"`
 	KnockKey string `json:"knock_key,omitempty"`
 	WSPath   string `json:"ws_path,omitempty"`
-	// MambaKey is the server's Mamba private key, made when Mamba is
-	// first turned on; a new invite makes a new one.
+	// MambaKey is the server's Mamba private key (Mamba and Cobra), made
+	// when either is first turned on; a new invite makes a new one.
 	MambaKey string         `json:"mamba_key,omitempty"`
 	Devices  []SnakeyDevice `json:"devices"`
 }
@@ -143,9 +153,13 @@ func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 	c := &snakey.ServerConf{
 		Iface: SnakeyServerIface, Cert: s.Cert, Key: s.Key, KnockKey: s.KnockKey,
 		Port: s.Port, NoViper: s.NoViper, WS: s.WS, WSPath: s.WSPath, MTU: s.MTU, Congestion: s.Congestion,
+		Passthrough: s.Passthrough,
 	}
 	if s.Mamba {
 		c.MambaPort, c.MambaKey, c.MambaNoOffload = s.MambaPort, s.MambaKey, s.MambaNoOffload
+	}
+	if s.Cobra {
+		c.CobraPort, c.MambaKey = s.CobraPort, s.MambaKey
 	}
 	var err error
 	if c.Address, err = netip.ParsePrefix(s.Network); err != nil {
@@ -342,7 +356,10 @@ func (c *Config) normalizeSnakeyServer() {
 	if s.MambaPort == 0 {
 		s.MambaPort = DefaultMambaPort
 	}
-	if s.Mamba && s.MambaKey == "" {
+	if s.CobraPort == 0 {
+		s.CobraPort = DefaultCobraPort
+	}
+	if (s.Mamba || s.Cobra) && s.MambaKey == "" {
 		s.MambaKey, _ = snakey.NewMambaKey()
 	}
 	if gw, ok := s.Prefix(); ok {

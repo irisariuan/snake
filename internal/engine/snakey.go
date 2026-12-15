@@ -159,6 +159,9 @@ func (e *Engine) snakeyFirewall(c *config.Config) *netfilter.SnakeyServer {
 	if c.SnakeyServer.Mamba {
 		fw.MambaPort = c.SnakeyServer.MambaPort
 	}
+	if c.SnakeyServer.Cobra {
+		fw.CobraPort = c.SnakeyServer.CobraPort
+	}
 	return fw
 }
 

@@ -233,7 +233,7 @@ func TestInviteWithMamba(t *testing.T) {
 			t.Errorf("%s: %v %v", names, targets, err)
 		}
 	}
-	c.Transports = []string{"cobra"}
+	c.Transports = []string{"anaconda"}
 	if _, err := Parse(c.Text()); err == nil {
 		t.Error("an unknown protocol was accepted")
 	}
@@ -300,4 +300,70 @@ func pin2(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return pin
+}
+
+// Cobra in an invite: it shares the Mamba key, comes after Mamba, works
+// alone, and needs its own TCP port and the Mamba key on the server.
+func TestInviteWithCobra(t *testing.T) {
+	sc := testServer(t)
+	sc.MambaPort, sc.CobraPort = 7443, 7443
+	var err error
+	if sc.MambaKey, err = NewMambaKey(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.Check(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := sc.Invite("home.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := ParseInvite(line)
+	if inv.Endpoints.CobraAddr != "home.example.net:7443" || strings.Join(inv.Endpoints.Order, ",") != "mamba,cobra,quic,ws" {
+		t.Fatalf("invite: %+v", inv)
+	}
+	c, err := Import(line, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Cobra == nil || c.Cobra.Addr != "home.example.net:7443" {
+		t.Fatalf("cobra: %+v", c.Cobra)
+	}
+	if got := strings.Join(c.Available(), ","); got != "mamba,cobra,quic,ws" {
+		t.Fatalf("available: %s", got)
+	}
+	c.Transports = []string{"Cobra"}
+	if _, targets, err := c.build(); err != nil || len(targets) != 1 || targets[0].Name() != "cobra" {
+		t.Fatalf("cobra only: %v %v", targets, err)
+	}
+
+	// Cobra alone: the router still gets a Mamba key pair for it.
+	sc.NoViper, sc.WS, sc.MambaPort = true, false, 0
+	line, err = sc.Invite("home.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ = ParseInvite(line)
+	if !ValidMambaKey(inv.MambaKey) || strings.Join(inv.Endpoints.Order, ",") != "cobra" {
+		t.Fatalf("Cobra-only invite: %+v", inv)
+	}
+	c, err = Import(line, "")
+	if err != nil || c.Mamba != nil || c.Cobra == nil || c.MambaPublic() == "" || c.Server() != "home.example.net:7443" {
+		t.Fatalf("Cobra-only import: %+v %v", c, err)
+	}
+	if _, err := Parse(c.Text()); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, breakIt := range map[string]func(c *ServerConf){
+		"Boa's port": func(c *ServerConf) { c.WS, c.CobraPort = true, c.Port },
+		"no key":     func(c *ServerConf) { c.MambaKey = "" },
+		"port":       func(c *ServerConf) { c.CobraPort = 70000 },
+	} {
+		bad := *sc
+		breakIt(&bad)
+		if err := bad.Check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
 }

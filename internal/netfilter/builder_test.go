@@ -943,9 +943,9 @@ func TestBuildSnakeyServer(t *testing.T) {
 	}
 	// Mamba opens its own UDP port; with Viper off, Viper's UDP port
 	// stays closed while Boa keeps the TCP one.
-	mp := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, NoViper: true, WS: true, MambaPort: 7443, Net: "10.99.0.0/24", MTU: 1280}})
-	mustContain(t, mp.Restore["4/filter"], "-A SNAKE_IN -p udp --dport 7443 -j ACCEPT", "-A SNAKE_IN -p tcp --dport 4443 -j ACCEPT")
-	mustContain(t, mp.Restore["6/filter"], "-A SNAKE_IN -p udp --dport 7443 -j ACCEPT")
+	mp := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, NoViper: true, WS: true, MambaPort: 7443, CobraPort: 7443, Net: "10.99.0.0/24", MTU: 1280}})
+	mustContain(t, mp.Restore["4/filter"], "-A SNAKE_IN -p udp --dport 7443 -j ACCEPT", "-A SNAKE_IN -p tcp --dport 4443 -j ACCEPT", "-A SNAKE_IN -p tcp --dport 7443 -j ACCEPT")
+	mustContain(t, mp.Restore["6/filter"], "-A SNAKE_IN -p udp --dport 7443 -j ACCEPT", "-A SNAKE_IN -p tcp --dport 7443 -j ACCEPT")
 	if strings.Contains(mp.Restore["4/filter"], "-p udp --dport 4443") {
 		t.Errorf("Viper's port is open with Viper off:\n%s", mp.Restore["4/filter"])
 	}

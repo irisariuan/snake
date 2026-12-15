@@ -9,6 +9,7 @@
 package snakey
 
 import (
+	"cmp"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
+	"github.com/irisariuan/snakey-protocol/snakey/cobra"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/shape"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
@@ -42,12 +44,18 @@ type Conf struct {
 	ServerPin string `json:"server_pin"`
 	// Transports is the order to try. Each protocol has a config name
 	// and a snake name, and either works: "mamba", "quic" or "viper",
-	// "ws" or "boa". Empty means every configured one, in the order
-	// Mamba, Viper, Boa (as the snakey program).
+	// "ws" or "boa", "cobra". Empty means every configured one, in the
+	// order Mamba, Cobra, Viper, Boa (as the snakey program).
 	Transports []string `json:"transports,omitempty"`
 	QUIC       *QUIC    `json:"quic,omitempty"`
 	WS         *WS      `json:"ws,omitempty"`
 	Mamba      *Mamba   `json:"mamba,omitempty"`
+	Cobra      *Cobra   `json:"cobra,omitempty"`
+	// Passthrough makes Mamba and Cobra encrypt only the headers of
+	// packets whose payload is already encrypted (TLS after its
+	// handshake, QUIC). Off by default: those bytes then look the same
+	// inside the tunnel as after it.
+	Passthrough bool `json:"passthrough,omitempty"`
 	// MTU must match the server's. 0 means the protocol's default.
 	MTU int `json:"mtu,omitempty"`
 	// Congestion is the congestion control for what this router sends
@@ -78,16 +86,29 @@ type Mamba struct {
 	NoOffload bool `json:"no_offload,omitempty"`
 }
 
+// Cobra is Noise over plain TCP, on several TCP connections at once. It
+// uses the Mamba keys: those of the mamba block unless set here.
+type Cobra struct {
+	Addr      string `json:"addr"`
+	ServerKey string `json:"server_key,omitempty"`
+	Key       string `json:"key,omitempty"`
+	Public    string `json:"public,omitempty"`
+	// Lanes is how many TCP connections to use (0 = 4).
+	Lanes int `json:"lanes,omitempty"`
+}
+
 // The protocols, by config name. Viper is HTTP/3 with CONNECT-IP over
-// QUIC, Boa a WebSocket over TLS (TCP), Mamba Noise over plain UDP.
+// QUIC, Boa a WebSocket over TLS (TCP), Mamba Noise over plain UDP, Cobra
+// Noise over plain TCP.
 const (
 	Viper    = "quic"
 	Boa      = "ws"
 	MambaUDP = "mamba"
+	CobraTCP = "cobra"
 )
 
 // DefaultOrder is the order tried when a configuration names none.
-var DefaultOrder = []string{MambaUDP, Viper, Boa}
+var DefaultOrder = []string{MambaUDP, CobraTCP, Viper, Boa}
 
 // TransportName turns a protocol's snake name into its config name:
 // "Viper" is "quic", "Boa" is "ws". Other names come back lower case.
@@ -131,6 +152,7 @@ type Invite struct {
 type Endpoints struct {
 	QUICAddr  string   `json:"quic_addr,omitempty"`
 	MambaAddr string   `json:"mamba_addr,omitempty"`
+	CobraAddr string   `json:"cobra_addr,omitempty"`
 	WSURL     string   `json:"ws_url,omitempty"`
 	PinOuter  bool     `json:"pin_outer,omitempty"`
 	Order     []string `json:"order"`
@@ -183,14 +205,22 @@ func Import(inviteLine, name string) (*Conf, error) {
 	if inv.Endpoints.WSURL != "" {
 		c.WS = &WS{URL: inv.Endpoints.WSURL, PinOuter: inv.Endpoints.PinOuter}
 	}
-	if inv.Endpoints.MambaAddr != "" {
-		// This router's own Mamba key pair; its public half is what the
-		// server's owner adds next to the pin.
+	if inv.Endpoints.MambaAddr != "" || inv.Endpoints.CobraAddr != "" {
+		// This router's own Mamba key pair (Cobra uses it too); its
+		// public half is what the server's owner adds next to the pin.
 		priv, pub, err := mamba.GenerateKey()
 		if err != nil {
 			return nil, err
 		}
-		c.Mamba = &Mamba{Addr: inv.Endpoints.MambaAddr, ServerKey: inv.MambaKey, Key: priv.String(), Public: pub.String()}
+		if inv.Endpoints.MambaAddr != "" {
+			c.Mamba = &Mamba{Addr: inv.Endpoints.MambaAddr, ServerKey: inv.MambaKey, Key: priv.String(), Public: pub.String()}
+		}
+		if inv.Endpoints.CobraAddr != "" {
+			c.Cobra = &Cobra{Addr: inv.Endpoints.CobraAddr}
+			if c.Mamba == nil {
+				c.Cobra.ServerKey, c.Cobra.Key, c.Cobra.Public = inv.MambaKey, priv.String(), pub.String()
+			}
+		}
 	}
 	// The server's preferred order, kept to what the invite offers.
 	for _, t := range inv.Endpoints.Order {
@@ -218,6 +248,8 @@ func (c *Conf) has(t string) bool {
 		return c.WS != nil
 	case MambaUDP:
 		return c.Mamba != nil
+	case CobraTCP:
+		return c.Cobra != nil
 	}
 	return false
 }
@@ -237,10 +269,16 @@ func (c *Conf) Available() []string {
 // MambaPublic is this router's Mamba public key, which the server must
 // list for the router's device; empty without Mamba.
 func (c *Conf) MambaPublic() string {
-	if c.Mamba == nil {
+	key := ""
+	switch {
+	case c.Mamba != nil:
+		key = c.Mamba.Key
+	case c.Cobra != nil:
+		key = c.Cobra.Key
+	default:
 		return ""
 	}
-	k, err := mamba.ParseKey(c.Mamba.Key)
+	k, err := mamba.ParseKey(key)
 	if err != nil {
 		return ""
 	}
@@ -347,7 +385,31 @@ func (c *Conf) build() (*tunnel.Dialer, []transport.Target, error) {
 		}
 		t.Addr = c.Mamba.Addr
 		t.NoOffload = c.Mamba.NoOffload
+		t.Passthrough = c.Passthrough
 		byName[MambaUDP] = transport.Target{Mamba: &t}
+	}
+	if c.Cobra != nil {
+		t := cobra.Target{Addr: c.Cobra.Addr, Lanes: c.Cobra.Lanes, Passthrough: c.Passthrough}
+		if t.Addr == "" {
+			return nil, nil, errors.New("cobra has no address")
+		}
+		srv, key, public := c.Cobra.ServerKey, c.Cobra.Key, c.Cobra.Public
+		if key == "" && c.Mamba != nil {
+			srv, key, public = cmp.Or(srv, c.Mamba.ServerKey), c.Mamba.Key, c.Mamba.Public
+		}
+		if t.ServerKey, err = mamba.ParseKey(srv); err != nil {
+			return nil, nil, fmt.Errorf("cobra server_key: %w", err)
+		}
+		if t.Key, err = mamba.ParseKey(key); err != nil {
+			return nil, nil, fmt.Errorf("cobra key: %w", err)
+		}
+		if pub, err := mamba.PublicKey(t.Key); err != nil || (public != "" && public != pub.String()) {
+			return nil, nil, errors.New("cobra public does not belong to key")
+		}
+		if t.Lanes < 0 || t.Lanes > cobra.MaxLanes {
+			return nil, nil, fmt.Errorf("cobra lanes %d is outside 1..%d", t.Lanes, cobra.MaxLanes)
+		}
+		byName[CobraTCP] = transport.Target{Cobra: &t}
 	}
 	order := c.Transports
 	if len(order) == 0 {
@@ -374,6 +436,8 @@ func (c *Conf) Server() string {
 		return c.QUIC.Addr
 	case c.Mamba != nil:
 		return c.Mamba.Addr
+	case c.Cobra != nil:
+		return c.Cobra.Addr
 	case c.WS != nil:
 		return c.WS.URL
 	}
