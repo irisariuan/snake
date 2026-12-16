@@ -242,7 +242,7 @@ func isRefusal(err error) bool {
 
 // tokenFor builds the app's token from how this router reaches the server.
 func tokenFor(c *Conf, is pass.Issued) pass.Token {
-	t := pass.Token{Version: 1, ID: is.ID, Issuer: c.Name, ServerPin: c.ServerPin, UseBy: is.UseBy.Unix()}
+	t := pass.Token{Version: 1, ID: is.ID, Issuer: c.Name, ServerPin: c.ServerPin, UseBy: is.UseBy.Unix(), Grace: is.GraceSeconds}
 	if c.QUIC != nil {
 		t.QUICAddr, t.QUICServerName, t.KnockKey = c.QUIC.Addr, c.QUIC.ServerName, c.QUIC.KnockKey
 	}
