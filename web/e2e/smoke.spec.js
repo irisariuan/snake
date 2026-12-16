@@ -256,6 +256,23 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'quic');
   await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/"transports": \[\s*"quic"\s*\]/);
   await page.getByRole('button', { name: 'Discard' }).click();
+  // A saved list of several protocols (a tunnel from before the server
+  // offered one more) is shown as a saved order, not as Automatic, and
+  // choosing Automatic removes the list.
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'auto');
+  await page.getByLabel('snakey configuration of skx1').evaluate((ta) => {
+    const c = JSON.parse(ta.value);
+    c.transports = ['quic', 'mamba'];
+    ta.value = JSON.stringify(c);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.getByLabel('UDP offload of skx1').click(); // draws the card again
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'custom');
+  expect(await labels(page.getByLabel('Protocol of skx1'))).toEqual(['Automatic: Mamba, then Viper', 'Saved order: Viper, then Mamba', 'Mamba only', 'Viper only']);
+  await choose(page.getByLabel('Protocol of skx1'), 'auto');
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'auto');
+  await expect(page.getByLabel('snakey configuration of skx1')).not.toHaveValue(/"transports"/);
+  await page.getByRole('button', { name: 'Discard' }).click();
   // UDP offload is on by default; turning it off writes no_offload.
   await expect(page.getByLabel('UDP offload of skx1')).toBeChecked();
   await page.getByLabel('UDP offload of skx1').click();

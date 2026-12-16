@@ -229,7 +229,7 @@ func (m Manager) setDefault(v6 bool, table, iface string, kill bool) error {
 			_, _ = m.ip(v6, "route", "del", "unreachable", "default", "metric", guardMetric, "table", table)
 		}
 		_, err := m.ip(v6, "route", "replace", "default", "dev", iface, "table", table)
-		if err != nil && strings.Contains(err.Error(), "Cannot find device") {
+		if err != nil && notReady(err) {
 			// The tunnel is not up yet (just started) or went away: block
 			// the table until it appears rather than let the traffic fall
 			// through to WAN. Its appearance triggers another apply.
@@ -245,6 +245,20 @@ func (m Manager) setDefault(v6 bool, table, iface string, kill bool) error {
 	}
 	_, _ = m.ip(v6, "route", "flush", "table", table)
 	return nil
+}
+
+// notReady tells that a route could not be set because its interface is
+// missing or still down. A snakey tunnel's interface exists but is down
+// from the moment the tunnel starts until its first session: the kernel
+// then answers ENETDOWN ("Network is down"; newer kernels say "Device for
+// nexthop is not up").
+func notReady(err error) bool {
+	for _, s := range []string{"Cannot find device", "Network is down", "is not up"} {
+		if strings.Contains(err.Error(), s) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m Manager) deleteRules(v6 bool) {

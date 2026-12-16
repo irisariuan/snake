@@ -100,12 +100,17 @@ func TestSyncWireGuardProbe(t *testing.T) {
 type noDevice struct {
 	system.Recorder
 	missing string
+	// msg is what ip answers (default: the device cannot be found).
+	msg string
 }
 
 func (r *noDevice) Run(name string, args ...string) (string, error) {
 	out, _ := r.Recorder.Run(name, args...)
 	line := strings.Join(args, " ")
 	if strings.Contains(line, "route replace default dev "+r.missing+" ") {
+		if r.msg != "" {
+			return "", errors.New(r.msg)
+		}
 		return "", errors.New("exit status 1: Cannot find device \"" + r.missing + "\"")
 	}
 	return out, nil
@@ -126,6 +131,22 @@ func TestSyncMissingDevice(t *testing.T) {
 	}
 	if out := rec.Joined(); !strings.Contains(out, "ip -4 route replace unreachable default table 1002") {
 		t.Errorf("not blocked:\n%s", out)
+	}
+}
+
+// A snakey tunnel's interface exists but is down until its first session
+// (right after a start or a changed configuration): that blocks the
+// policy until the tunnel is up, and is not an error either.
+func TestSyncDeviceDown(t *testing.T) {
+	for _, msg := range []string{"exit status 2: RTNETLINK answers: Network is down", "exit status 2: Error: Device for nexthop is not up."} {
+		rec := &noDevice{missing: "skx1", msg: msg}
+		m := Manager{R: rec}
+		if err := m.Sync(config.DefaultSettings(), []PolicyRoute{{ID: 2, Iface: "skx1", Kill: false}}, nil, false); err != nil {
+			t.Fatalf("%s: %v", msg, err)
+		}
+		if out := rec.Joined(); !strings.Contains(out, "ip -4 route replace unreachable default table 1002") {
+			t.Errorf("%s: not blocked:\n%s", msg, out)
+		}
 	}
 }
 
