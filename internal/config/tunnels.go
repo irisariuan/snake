@@ -363,6 +363,7 @@ func (c *Config) normalizeSnakeyServer() {
 		s.MambaKey, _ = snakey.NewMambaKey()
 	}
 	if gw, ok := s.Prefix(); ok {
+		c.moveSnakeyDevices(gw)
 		var used []netip.Addr
 		for _, d := range s.Devices {
 			if a, err := netip.ParseAddr(d.Address); err == nil {
@@ -391,6 +392,79 @@ func (c *Config) normalizeSnakeyServer() {
 			base = DefaultLANInterfaces
 		}
 		c.Settings.LANInterfaces = base + " " + SnakeyServerIface
+	}
+}
+
+// moveSnakeyDevices follows a change of the server's network: a device
+// whose address is no longer inside it gets the address with the same
+// host number in the new network (10.99.0.7 becomes 10.97.0.7), or, where
+// that is not free, no address, so that the next free one is given. What
+// names a moved device by its address (policies, groups, device names)
+// follows it.
+func (c *Config) moveSnakeyDevices(gw netip.Prefix) {
+	s := &c.SnakeyServer
+	network := gw.Masked()
+	if !network.Addr().Is4() {
+		return
+	}
+	taken := map[netip.Addr]bool{gw.Addr(): true, network.Addr(): true}
+	var move []int
+	for i, d := range s.Devices {
+		a, err := netip.ParseAddr(d.Address)
+		if err != nil {
+			continue
+		}
+		if a.Is4() && !network.Contains(a) {
+			move = append(move, i)
+		} else {
+			taken[a] = true
+		}
+	}
+	if len(move) == 0 {
+		return
+	}
+	base := network.Addr().As4()
+	hostBits := 32 - network.Bits()
+	moved := map[string]string{}
+	for _, i := range move {
+		old, _ := netip.ParseAddr(s.Devices[i].Address)
+		o := old.As4()
+		host := (uint32(o[0])<<24 | uint32(o[1])<<16 | uint32(o[2])<<8 | uint32(o[3])) & (1<<hostBits - 1)
+		n := uint32(base[0])<<24 | uint32(base[1])<<16 | uint32(base[2])<<8 | uint32(base[3]) | host
+		a := netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)})
+		if taken[a] || host == 1<<hostBits-1 {
+			// Not free, or the broadcast address: the next free one.
+			used := make([]netip.Addr, 0, len(taken))
+			for t := range taken {
+				used = append(used, t)
+			}
+			var err error
+			if a, err = snakey.NextAddress(gw, used); err != nil {
+				continue // no room: Validate says so
+			}
+		}
+		taken[a] = true
+		moved[old.String()] = a.String()
+		s.Devices[i].Address = a.String()
+	}
+	follow := func(list []string) {
+		for i, v := range list {
+			if n, ok := moved[strings.TrimSpace(v)]; ok {
+				list[i] = n
+			}
+		}
+	}
+	for i := range c.Policies {
+		follow(c.Policies[i].Devices)
+		follow(c.Policies[i].ExcludeDevices)
+	}
+	for i := range c.Groups {
+		follow(c.Groups[i].MACs)
+	}
+	for i := range c.Devices {
+		if n, ok := moved[strings.TrimSpace(c.Devices[i].MAC)]; ok {
+			c.Devices[i].MAC = n
+		}
 	}
 }
 
