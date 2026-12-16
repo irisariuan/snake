@@ -185,3 +185,23 @@ func TestPassConditions(t *testing.T) {
 	}
 	m.StopPasses()
 }
+
+func TestTokenCarriesCobra(t *testing.T) {
+	_, _, pin, _ := auth.GenerateIdentity("far")
+	key := "c2VydmVyLWtleS1zZXJ2ZXIta2V5LXNlcnZlci1rZXk="
+	is := pass.Issued{ID: "0123456789abcdef", UseBy: time.Now().Add(time.Minute)}
+	// Mamba and Cobra: Cobra shares the mamba block's server key.
+	conf := &Conf{Name: "home", ServerPin: pin, Mamba: &Mamba{Addr: "far.example:7443", ServerKey: key}, Cobra: &Cobra{Addr: "far.example:7443"}, Transports: []string{"mamba", "cobra"}}
+	tok, err := pass.ParseToken(tokenFor(conf, is).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.CobraAddr != "far.example:7443" || tok.MambaKey != key || strings.Join(tok.Order, ",") != "mamba,cobra" {
+		t.Fatalf("token %+v", tok)
+	}
+	// Cobra alone: the key comes from the cobra block.
+	conf = &Conf{Name: "home", ServerPin: pin, Cobra: &Cobra{Addr: "far.example:7443", ServerKey: key}}
+	if tok, err = pass.ParseToken(tokenFor(conf, is).String()); err != nil || tok.CobraAddr != "far.example:7443" || tok.MambaKey != key || tok.MambaAddr != "" {
+		t.Fatalf("cobra only: %+v %v", tok, err)
+	}
+}
