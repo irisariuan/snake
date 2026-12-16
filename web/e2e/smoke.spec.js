@@ -252,8 +252,11 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   const proto = page.getByLabel('Protocol of skx1');
   await expect(proto).toHaveAttribute('data-value', 'auto');
   expect(await labels(proto)).toEqual(['Automatic: Mamba, then Viper', 'Mamba only', 'Viper only']);
+  // A single protocol shows its icon; Automatic has none.
+  await expect(proto.locator('.proto-ic')).toHaveCount(0);
   await choose(proto, 'quic');
   await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'quic');
+  await expect(page.getByLabel('Protocol of skx1').locator('.proto-ic svg path')).toHaveCount(1);
   await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/"transports": \[\s*"quic"\s*\]/);
   await page.getByRole('button', { name: 'Discard' }).click();
   // A saved list of several protocols (a tunnel from before the server
@@ -287,6 +290,10 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(card.locator('table')).toContainText('phone');
   await expect(card.locator('table')).toContainText('10.99.0.2');
   await expect(card.locator('table')).toContainText('not connected');
+  // Each protocol row has its icon, drawn in the text colour.
+  await expect(card.locator('.proto-ic')).toHaveCount(4);
+  const fill = await card.locator('.proto-ic path').first().evaluate((p) => [getComputedStyle(p).fill, getComputedStyle(p.closest('.proto-ic')).color]);
+  expect(fill[0]).toBe(fill[1]);
   // Its protocols: Mamba (on its own port) and Viper; Boa is off.
   await expect(page.getByLabel('Offer Mamba')).toBeChecked();
   await expect(page.getByLabel('Offer Viper')).toBeChecked();

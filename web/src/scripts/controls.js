@@ -72,6 +72,8 @@ export function select(attrs) {
   a.type = 'button'; a.id = id; a.role = 'combobox'; a['aria-haspopup'] = 'listbox'; a['aria-expanded'] = 'false';
   var wanted = a.value; delete a.value;
   var search = a.search; delete a.search;
+  var iconOf = typeof a.icon === 'function' ? a.icon : null; delete a.icon;
+  function iconFor(it) { return iconOf && it && it.icon ? iconOf(it.icon) : null; }
   var b = el('button', a, text, el('span', { class: 'dd-caret', 'aria-hidden': 'true' }));
 
   function read(node, group) {
@@ -80,7 +82,8 @@ export function select(attrs) {
     if (node.tagName === 'OPTGROUP') { [].slice.call(node.children).forEach(function (n) { read(n, node.label); }); return; }
     if (node.tagName !== 'OPTION') return;
     // An option's value is its text when it has no value attribute.
-    items.push({ value: node.value, label: node.textContent, disabled: node.disabled, group: group || '' });
+    // data-icon: a key for attrs.icon(key), which returns a node to show before the label.
+    items.push({ value: node.value, label: node.textContent, disabled: node.disabled, group: group || '', icon: node.getAttribute('data-icon') || '' });
     if (node.hasAttribute('selected')) value = node.value;
   }
   for (var i = 1; i < arguments.length; i++) read(arguments[i]);
@@ -91,6 +94,8 @@ export function select(attrs) {
   function show() {
     var it = items[index(value)];
     text.textContent = it ? it.label : '';
+    var ic = iconFor(it);
+    if (ic) text.insertBefore(ic, text.firstChild);
     b.setAttribute('data-value', value);
   }
   function setActive(i) {
@@ -186,7 +191,7 @@ export function select(attrs) {
       it.node = el('div', { class: 'dd-opt' + (it.value === value ? ' sel' : ''), role: 'option', id: id + '-o' + i, 'data-value': it.value,
         'aria-selected': String(it.value === value), 'aria-disabled': it.disabled ? 'true' : null,
         onpointermove: function () { if (!it.disabled && active !== i) setActive(i); },
-        onclick: function () { choose(i); b.focus(); } }, it.label || '\u00a0');
+        onclick: function () { choose(i); b.focus(); } }, iconFor(it), it.label || '\u00a0');
       box.appendChild(it.node);
     });
     // The focus stays where it is (the button or the search field): a

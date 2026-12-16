@@ -9,6 +9,7 @@ import TunnelPicker from '../components/TunnelPicker.jsx';
 import ChecklistPicker from '../components/ChecklistPicker.jsx';
 import { el, add } from './dom.js';
 import { deviceCode, isDeviceCode, parseDeviceCode } from './snakeycode.js';
+import { protoIcon } from './protoicons.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, installTooltips, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
@@ -460,7 +461,7 @@ function tunnelSection(b, kind) {
           el('label', { class: 'chk' }, toggle({ checked: w.enabled, onchange: function (e) { w.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, 'Enabled'))),
         stateBadge),
       el('div', { class: 'small muted tw:my-1' }, users.length ? 'Used by: ' + users.join(', ') + (active.length < users.length ? ' (disabled policies do not start it)' : '') : always ? 'Saved, not used: kept running by "Always start saved tunnels".' : 'Saved, not used: add it to a policy\'s tunnels to start it.'),
-      sk ? el('div', { class: 'small tw:my-1' + (sk.up ? ' muted' : ' tw:text-warn') }, sk.up ? 'Connected over ' + protoName(sk.transport) + ' since ' + ago(sk.since) + ', address ' + (sk.addresses || []).join(', ') : 'Not connected: ' + (sk.error || 'connecting')) : null,
+      sk ? el('div', { class: 'small tw:my-1' + (sk.up ? ' muted' : ' tw:text-warn') }, sk.up ? [protoIcon(sk.transport), 'Connected over ' + protoName(sk.transport) + ' since ' + ago(sk.since) + ', address ' + (sk.addresses || []).join(', ')] : 'Not connected: ' + (sk.error || 'connecting')) : null,
       h && w.enabled && active.length ? el('div', { class: 'small muted tw:my-1' }, (kind === 'wireguard' ? 'Handshake ' + ago(h.handshake) + ' · ' : '') + 'exit ' + (h.exit_ip || '?') + ' ' + (h.country || '') + (h.has_ipv6 ? (h.ipv6_broken ? ' · IPv6 not working' : ' · IPv6') : '')) : null,
       kind === 'openvpn' ? el('div', { class: 'row tw:my-1.5' },
         el('span', { class: 'small muted' }, 'Username'), textInput({ value: w.username || '', size: 20, autocomplete: 'off', onchange: function (e) { w.username = e.target.value.trim(); markDirty(); } }),
@@ -532,10 +533,10 @@ function snakeyProtoSelect(w, sc) {
   var then = function (l) { return l.map(protoName).join(', then '); };
   var opts = [el('option', { value: 'auto', selected: cur === 'auto' ? true : null }, 'Automatic: ' + then(avail))];
   if (custom) opts.push(el('option', { value: 'custom', selected: true }, 'Saved order: ' + then(order)));
-  if (avail.length > 1) avail.forEach(function (t) { opts.push(el('option', { value: t, selected: cur === t ? true : null }, protoName(t) + ' only')); });
+  if (avail.length > 1) avail.forEach(function (t) { opts.push(el('option', { value: t, 'data-icon': t, selected: cur === t ? true : null }, protoName(t) + ' only')); });
   var help = { mamba: 'Mamba: plain UDP, fastest to connect.', cobra: 'Cobra: encrypted bytes over several TCP connections, for networks that block UDP; faster than Boa.', quic: 'Viper: HTTP/3 over UDP, looks like web traffic.', ws: 'Boa: WebSocket over TCP, for networks that block UDP; slower.' };
   return el('span', { class: 'row' },
-    select({ 'aria-label': 'Protocol of ' + w.id, onchange: function (e) {
+    select({ 'aria-label': 'Protocol of ' + w.id, icon: protoIcon, onchange: function (e) {
       var c = JSON.parse(w.conf);
       if (e.target.value === 'custom') return;
       if (e.target.value === 'auto') delete c.transports; else c.transports = [e.target.value];
@@ -563,17 +564,17 @@ function snakeyServerSection(b) {
   box.appendChild(row('Name of this router', textInput({ value: sv.host || '', size: 30, placeholder: 'the router\'s DDNS name', 'aria-label': 'Name of this router', onchange: function (e) { sv.host = e.target.value.trim(); markDirty(); } }),
     'The name or public address devices dial. Empty: the router\'s DDNS name.'));
   box.appendChild(el('div', { class: 'small muted tw:mt-2' }, 'Protocols: devices try the ones you offer in this order. snake opens their ports in the router\'s firewall.'));
-  box.appendChild(row('Mamba', el('label', { class: 'chk' }, checkbox({ checked: !!sv.mamba, 'aria-label': 'Offer Mamba', onchange: function (e) { sv.mamba = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Mamba')),
+  box.appendChild(row([protoIcon('mamba'), 'Mamba'], el('label', { class: 'chk' }, checkbox({ checked: !!sv.mamba, 'aria-label': 'Offer Mamba', onchange: function (e) { sv.mamba = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Mamba')),
     'Noise over plain UDP, like WireGuard: the fastest to connect. Each device also needs its Mamba key added below.'));
   if (sv.mamba) box.appendChild(row('UDP offload', el('label', { class: 'chk' }, checkbox({ checked: !sv.mamba_no_offload, 'aria-label': 'Mamba UDP offload', onchange: function (e) { sv.mamba_no_offload = !e.target.checked; markDirty(); } }), el('span', null, 'On')),
     OFFLOAD_HELP + (st && st.running && st.mamba_port ? ' Now: ' + (st.gso ? 'sending joined' : 'sending one by one') + ', ' + (st.gro ? 'receiving joined' : 'receiving one by one') + '.' : '')));
   if (sv.mamba) box.appendChild(row('Mamba port', numberInput({ min: 1, max: 65535, value: sv.mamba_port || 7443, 'aria-label': 'Mamba port', onchange: function (e) { sv.mamba_port = parseInt(e.target.value, 10) || 0; markDirty(); } }), 'UDP.'));
-  box.appendChild(row('Cobra', el('label', { class: 'chk' }, checkbox({ checked: !!sv.cobra, 'aria-label': 'Offer Cobra', onchange: function (e) { sv.cobra = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Cobra')),
+  box.appendChild(row([protoIcon('cobra'), 'Cobra'], el('label', { class: 'chk' }, checkbox({ checked: !!sv.cobra, 'aria-label': 'Offer Cobra', onchange: function (e) { sv.cobra = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Cobra')),
     'Encrypted bytes over several TCP connections, for networks that block UDP. Faster than Boa. Uses the same device Mamba keys.'));
   if (sv.cobra) box.appendChild(row('Cobra port', numberInput({ min: 1, max: 65535, value: sv.cobra_port || 7443, 'aria-label': 'Cobra port', onchange: function (e) { sv.cobra_port = parseInt(e.target.value, 10) || 0; markDirty(); } }), 'TCP. Must differ from Boa\'s port.'));
-  box.appendChild(row('Viper', el('label', { class: 'chk' }, checkbox({ checked: !sv.no_viper, 'aria-label': 'Offer Viper', onchange: function (e) { sv.no_viper = !e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Viper')),
+  box.appendChild(row([protoIcon('quic'), 'Viper'], el('label', { class: 'chk' }, checkbox({ checked: !sv.no_viper, 'aria-label': 'Offer Viper', onchange: function (e) { sv.no_viper = !e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Viper')),
     'HTTP/3 over UDP: looks like ordinary web traffic.'));
-  box.appendChild(row('Boa', el('label', { class: 'chk' }, checkbox({ checked: !!sv.ws, 'aria-label': 'Offer Boa', onchange: function (e) { sv.ws = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Boa')),
+  box.appendChild(row([protoIcon('ws'), 'Boa'], el('label', { class: 'chk' }, checkbox({ checked: !!sv.ws, 'aria-label': 'Offer Boa', onchange: function (e) { sv.ws = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Boa')),
     'WebSocket over TCP, for networks that block UDP. Slower.'));
   if (!sv.no_viper || sv.ws) box.appendChild(row('Port', numberInput({ min: 1, max: 65535, value: sv.port || 4443, 'aria-label': 'snakey server port', onchange: function (e) { sv.port = parseInt(e.target.value, 10) || 0; markDirty(); } }),
     [!sv.no_viper ? 'UDP for Viper' : '', sv.ws ? 'TCP for Boa' : ''].filter(Boolean).join(', ') + '.'));
@@ -614,7 +615,7 @@ function snakeyServerSection(b) {
         (sv.mamba || sv.cobra) ? el('td', null, textInput({ value: d.mamba_key || '', size: 22, spellcheck: 'false', placeholder: 'none: no Mamba', 'aria-label': 'Mamba key of ' + d.name, onchange: function (e) { d.mamba_key = e.target.value.trim(); markDirty(); } })) : null,
         el('td', null, d.address || 'assigned on save'),
         el('td', null, el('label', { class: 'small' }, checkbox({ checked: d.passes ? true : null, 'aria-label': 'Let ' + d.name + ' hand out passes', onchange: function (e) { d.passes = e.target.checked; if (!d.passes) delete d.passes; markDirty(); } }), ' May hand out')),
-        el('td', null, on ? badge('connected, ' + protoName(on.transport) + (on.from ? ' from ' + on.from : ''), 'ok') : badge('not connected')),
+        el('td', null, on ? el('span', { class: 'badge b-ok' }, protoIcon(on.transport), 'connected, ' + protoName(on.transport) + (on.from ? ' from ' + on.from : '')) : badge('not connected')),
         el('td', null, btn('Remove', function () {
           ask('Remove device ' + d.name + '?\n\nIt can no longer connect once you save.', function () { sv.devices.splice(sv.devices.indexOf(d), 1); markDirty(); render(); }, { ok: 'Remove', danger: true });
         }, 'danger')));
