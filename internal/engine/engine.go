@@ -151,11 +151,13 @@ type Engine struct {
 	cond        condStore  // addresses of route: rules' if: atoms
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
-	sniErr        string // why the SNI proxy is not running
-	quicNote      string // why QUIC is not read (last logged)
-	clientFlows   bool   // the client connection sets exist (see client.go)
-	clientNote    string // why connections cannot be registered (last logged)
-	sniBeatFailed bool   // the SNI heartbeat sets could not be refreshed (logged once)
+	sniErr        string               // why the SNI proxy is not running
+	quicNote      string               // why QUIC is not read (last logged)
+	clientFlows   bool                 // the client connection sets exist (see client.go)
+	passFails     map[string]time.Time // failed pass requests last logged (client.go)
+	directWhy     map[int]string       // per policy: may apps go straight to the server (client.go)
+	clientNote    string               // why connections cannot be registered (last logged)
+	sniBeatFailed bool                 // the SNI heartbeat sets could not be refreshed (logged once)
 	portalOnce    sync.Once
 	// Networks that require the certificate (guarded by mu): their names
 	// and prefixes as of the last apply, and the addresses this process

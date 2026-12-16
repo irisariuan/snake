@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"time"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
@@ -67,6 +68,7 @@ func (e *Engine) ClientInfo() ClientInfo {
 		cp := ClientPolicy{ID: p.ID, Name: p.Name, Tag: p.ClientTag,
 			Tunnels: append([]string{}, p.Tunnels...), Restricted: len(p.Devices) > 0}
 		cp.Active, cp.Direct = e.directTunnel(cfg, p)
+		e.noteDirect(cfg, p, cp.Active, cp.Direct)
 		info.Policies = append(info.Policies, cp)
 	}
 	return info
@@ -90,11 +92,95 @@ func (e *Engine) directTunnel(cfg *config.Config, p config.Policy) (string, bool
 	return active, up
 }
 
+// noteDirect logs, when it changes, whether apps may go straight to a
+// policy's snakey server and why not: an app that is told no never asks
+// for a pass, so without this nothing would say why it goes through the
+// router.
+func (e *Engine) noteDirect(cfg *config.Config, p config.Policy, active string, direct bool) {
+	why := "apps may connect straight to the server of snakey tunnel " + active
+	if !direct {
+		_, snakeyActive := cfg.SnakeyTunnel(active)
+		switch {
+		case active == "":
+			why = "apps go through the router: the policy has no healthy tunnel"
+		case len(p.Devices) > 0:
+			why = "apps go through the router: the policy is limited to selected devices, so it gives no passes"
+		case !snakeyActive:
+			why = "apps go through the router: the active tunnel " + active + " is not a snakey tunnel"
+		default:
+			why = "apps go through the router: snakey tunnel " + active + " is not connected"
+		}
+	}
+	e.mu.Lock()
+	if e.directWhy == nil {
+		e.directWhy = map[int]string{}
+	}
+	old, seen := e.directWhy[p.ID]
+	e.directWhy[p.ID] = why
+	e.mu.Unlock()
+	if seen && old == why || !seen && !direct && active == "" {
+		return
+	}
+	e.event(p.Name, "client", "%s", why)
+}
+
 // ClientPass gets a pass from the snakey server behind a policy's active
 // tunnel for an app's own keys (snakey.Manager.IssuePass). The policy
 // must be offered to apps, open to every device, and use a connected
 // snakey tunnel right now.
 func (e *Engine) ClientPass(ctx context.Context, policy int, req snakey.PassRequest) (snakey.PassAnswer, error) {
+	ans, err := e.clientPass(ctx, policy, req)
+	if err != nil {
+		e.passFailed(policy, req, err)
+	}
+	return ans, err
+}
+
+// passFailEvery is how often the same failed pass request is logged
+// again: an app retries every few seconds to two minutes.
+const passFailEvery = 10 * time.Minute
+
+// passFailed logs a refused or failed pass request as an event, so the
+// person can see why an app goes through the router instead of straight
+// to the server. The same failure for the same policy is logged at most
+// once per passFailEvery.
+func (e *Engine) passFailed(policy int, req snakey.PassRequest, err error) {
+	name := fmt.Sprintf("%d", policy)
+	for _, p := range e.runtime().Policies {
+		if p.ID == policy {
+			name = p.Name
+		}
+	}
+	key := name + "\x00" + err.Error()
+	now := time.Now()
+	e.mu.Lock()
+	if e.passFails == nil {
+		e.passFails = map[string]time.Time{}
+	}
+	for k, t := range e.passFails {
+		if now.Sub(t) >= passFailEvery {
+			delete(e.passFails, k)
+		}
+	}
+	_, seen := e.passFails[key]
+	if !seen {
+		e.passFails[key] = now
+	}
+	e.mu.Unlock()
+	if seen {
+		return
+	}
+	who := "a device"
+	if req.Name != "" {
+		who = fmt.Sprintf("device %q", req.Name)
+	}
+	if req.From.IsValid() {
+		who += " (" + req.From.String() + ")"
+	}
+	e.event("", "client", "could not give %s a pass for policy %s, so it goes through the router: %v", who, name, err)
+}
+
+func (e *Engine) clientPass(ctx context.Context, policy int, req snakey.PassRequest) (snakey.PassAnswer, error) {
 	if e.disabled.Load() {
 		return snakey.PassAnswer{}, errors.New("snake is disabled")
 	}
