@@ -444,7 +444,7 @@ function takeoverCard(b) {
 function tunnelSection(b, kind) {
   var k = KINDS[kind], list = state.cfg[kind], st = state.status || {};
   b.appendChild(el('h3', null, k.label + ' (' + list.length + ' of ' + k.max + ')'));
-  if (kind === 'snakey') b.appendChild(el('p', { class: 'muted small' }, 'Tunnels to a snakey server (someone else\'s, or another router of yours): this router connects to it as one of its devices. Paste the server\'s invite and save; the router then makes its own key and shows its device code, which the server\'s owner adds before the tunnel connects. These tunnels run inside snake: they reconnect when snake restarts or updates. On this router\'s processor snakey is slower than WireGuard.'));
+  if (kind === 'snakey') b.appendChild(el('p', { class: 'muted small' }, 'Tunnels to a snakey server (someone else\'s, or another router of yours): this router connects to it as one of its devices. Pair it by matching icons with the server, or paste the server\'s invite and save; the router then makes its own key and shows its device code, which the server\'s owner adds before the tunnel connects. These tunnels run inside snake: they reconnect when snake restarts or updates. On this router\'s processor snakey is slower than WireGuard.'));
   else if (kind === 'wireguard') b.appendChild(el('p', { class: 'muted small' }, 'Keep AllowedIPs = 0.0.0.0/0, ::/0: it limits what the tunnel accepts. PersistentKeepalive defaults to 25 seconds.'));
   else b.appendChild(el('p', { class: 'muted small' }, 'Certificates and keys must be inline (<ca>…</ca>, <tls-auth>…</tls-auth>), as in the files most providers hand out; only tun (routed) servers work.'));
   list.forEach(function (w, i) {
@@ -488,7 +488,8 @@ function tunnelSection(b, kind) {
         snakeyKey(sc) ? el('span', null, 'This router\'s Mamba key') : null,
         snakeyKey(sc) ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, snakeyKey(sc)), copyBtn(snakeyKey(sc))) : null) : null,
       sc ? el('details', { class: 'tw:my-1.5' }, el('summary', { class: 'small muted' }, 'Configuration (holds this router\'s private key; replace it with a new invite to start over)'), ta)
-        : [kind === 'snakey' ? el('div', { class: 'small muted tw:my-1' }, 'Paste the server\'s invite line (snakey-invite:…), then "Save & apply". The router then shows its device code for the server.') : null, ta],
+        : [kind === 'snakey' && !(w.conf || '').trim() ? pairJoinPanel(w) : null,
+          kind === 'snakey' ? el('div', { class: 'small muted tw:my-1' }, 'Other way: paste the server\'s invite line (snakey-invite:…), then "Save & apply". The router then shows its device code for the server.') : null, ta],
       el('div', { class: 'row tw:mt-1.5' },
         k.file ? btn('Load ' + k.file + ' file…', function () { pickFile(function (text, name) {
           w.conf = text; ta.value = text;
@@ -604,7 +605,7 @@ function snakeyServerSection(b) {
   }
 
   box.appendChild(el('h4', { class: 'tw:mt-3' }, 'Devices (' + sv.devices.length + ')'));
-  box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key. 1. Give the device the invite below ("Show the invite"). 2. The device then shows its device code (snakey-device:…): paste it here and add the device. 3. Save & apply. "Passes": a device you tick may give other devices short-lived access (another router does this for its snake apps); off by default.'));
+  box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key. Easiest: "Pair a device" below, and check the device shows the same icons. Other way: 1. give the device the invite ("Show the invite"); 2. it shows its device code (snakey-device:…): paste it here and add the device; 3. Save & apply. "Passes": a device you tick may give other devices short-lived access (another router does this for its snake apps); off by default.'));
   if (sv.devices.length) box.appendChild(el('div', { class: 'scroll' }, el('table', null,
     el('tr', null, el('th', null, 'Name'), el('th', null, 'Pin'), (sv.mamba || sv.cobra) ? el('th', null, 'Mamba key') : null, el('th', null, 'Address'),
       el('th', { title: 'Let this device hand out passes: short-lived access to this server for another device, such as another router letting its snake apps connect straight here.' }, 'Passes'), el('th', null, 'Now'), el('th', null, '')),
@@ -639,6 +640,7 @@ function snakeyServerSection(b) {
     if ((sv.mamba || sv.cobra) && !mk) toast(name + ' has no Mamba key: Mamba and Cobra refuse it. Add its key, or set the device to Viper or Boa.');
   }, 'pri')));
 
+  pairWaitPanel(box);
   var out = el('div', { class: 'tw:mt-2' });
   box.appendChild(el('div', { class: 'row tw:mt-2' }, btn('Show the invite', function () {
     if (state.dirty) { toast('Save or discard your unsaved changes first'); return; }
@@ -658,6 +660,154 @@ function snakeyServerSection(b) {
   }) : null));
   if (sv.enabled && !sv.knock_key) box.appendChild(el('p', { class: 'small muted' }, 'A new invite is made when you save.'));
   box.appendChild(out);
+}
+
+// ---------- pairing by matching icons ----------
+// Both sides show the same 7 icons (snakey/pair); the person checks them
+// and confirms on both. pairUI keeps what survives a redraw; the panel
+// boxes are refilled in place while a pairing runs.
+var pairUI = { wait: null, waitBox: null, timer: 0, join: {}, nearby: null };
+function pairIcons(icons) {
+  return el('div', { class: 'row tw:my-2', style: 'gap:14px;flex-wrap:wrap', 'aria-label': 'Icons: ' + icons.map(function (i) { return i.name; }).join(', ') }, icons.map(function (ic, k) {
+    var pic = el('span', { style: 'display:inline-block;width:44px;height:44px' });
+    pic.innerHTML = ic.svg; // our own embedded SVG files (snakey/pair/icons)
+    var svg = pic.firstElementChild;
+    if (svg) { svg.setAttribute('width', '44'); svg.setAttribute('height', '44'); svg.setAttribute('aria-hidden', 'true'); }
+    return el('span', { style: 'display:inline-flex;flex-direction:column;align-items:center;min-width:64px' },
+      pic, el('span', { class: 'small' }, (k + 1) + '. ' + ic.name));
+  }));
+}
+function pairStop() { if (pairUI.timer) { clearInterval(pairUI.timer); pairUI.timer = 0; } }
+function pairPoll() {
+  pairStop();
+  pairUI.timer = setInterval(function () {
+    var w = pairUI.wait;
+    if (!w || ['waiting', 'icons', 'other'].indexOf(w.state) < 0) { pairStop(); return; }
+    api('GET', '/api/snakey/pair/wait/' + w.id).then(function (s) {
+      var was = pairUI.wait && pairUI.wait.state;
+      // Keep an answer given here until the router has it.
+      if (was === 'other' && s.state === 'icons') return;
+      pairUI.wait = s; fillWait();
+      if (s.state === 'done') { pairStop(); toast(s.device + ' was added and has the invite'); load(); }
+    }).catch(function () {});
+  }, 1000);
+}
+function fillWait() {
+  var box = pairUI.waitBox, w = pairUI.wait;
+  if (!box) return;
+  box.innerHTML = '';
+  if (!w) return;
+  var cancel = btn('Stop', function () {
+    pairUI.wait = Object.assign({}, w, { state: 'canceled' }); fillWait(); pairStop(); // at once; the router follows
+    api('POST', '/api/snakey/pair/wait/' + w.id + '/cancel').catch(function () {});
+  });
+  if (w.state === 'waiting') {
+    box.appendChild(el('div', { class: 'card' },
+      el('b', null, 'Waiting for a device…'),
+      el('p', { class: 'small muted' }, 'On the device: in the snake app choose "Pair with a server", or run "snakey setup client" and press Enter at the invite question. ' +
+        (w.nearby ? 'Devices on your home network list this router. ' : 'Devices cannot list this router here; they type an address. ') + 'Stops ' + new Date(w.until).toLocaleTimeString() + '.'),
+      (w.addresses || []).length ? el('div', { class: 'small' }, 'Address: ', (w.addresses || []).map(function (a, i) { return [i ? ' or ' : '', el('code', null, a)]; })) : null,
+      w.qr ? (function () { var q = el('div', { style: 'width:168px;margin:8px 0' }); q.innerHTML = w.qr; var s = q.firstElementChild; if (s) { s.setAttribute('width', '168'); s.setAttribute('height', '168'); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'QR code with this router\'s address'); } return q; })() : null,
+      w.qr ? el('div', { class: 'small muted' }, 'Phones can scan this.') : null,
+      el('div', { class: 'small muted' }, 'From away, TCP port 7445 must reach the router; at home it just works.'),
+      el('div', { class: 'row tw:mt-1.5' }, cancel)));
+  } else if (w.state === 'icons') {
+    box.appendChild(el('div', { class: 'card' },
+      el('b', null, 'A device connected' + (w.from ? ' from ' + w.from : '') + '. Does it show these 7 icons, in this order?'),
+      pairIcons(w.icons || []),
+      el('div', { class: 'row' },
+        btn('They match', function () {
+          pairUI.wait = Object.assign({}, w, { state: 'other' }); fillWait(); // optimistic
+          api('POST', '/api/snakey/pair/wait/' + w.id + '/answer', { match: true }).catch(function (e) {
+            pairUI.wait = Object.assign({}, w); fillWait(); toast(e.message);
+          });
+        }, 'pri'),
+        btn('They differ', function () {
+          pairUI.wait = Object.assign({}, w, { state: 'failed', error: 'You said the icons differ: nothing was added. Someone may be in between; try again, and if it happens again, pair on a network you trust.' }); fillWait();
+          api('POST', '/api/snakey/pair/wait/' + w.id + '/answer', { match: false }).catch(function () {});
+        }, 'danger'),
+        cancel)));
+  } else if (w.state === 'other') {
+    box.appendChild(el('div', { class: 'card' }, el('b', null, 'Confirmed here. Waiting for the device to confirm too…'), pairIcons(w.icons || []), el('div', { class: 'row' }, cancel)));
+  } else if (w.state === 'done') {
+    box.appendChild(el('div', { class: 'card' }, el('b', null, 'Paired: ' + w.device + ' was added and has the invite.')));
+  } else if (w.state === 'failed') {
+    box.appendChild(el('div', { class: 'err' }, 'Pairing stopped: ' + (w.error || 'unknown error')));
+  }
+}
+function pairWaitPanel(box) {
+  var holder = el('div', { class: 'tw:mt-2' });
+  pairUI.waitBox = holder;
+  box.appendChild(el('div', { class: 'row tw:mt-2' }, btn('Pair a device (match icons)', function () {
+    if (state.dirty) { toast('Save or discard your unsaved changes first'); return; }
+    pairUI.wait = { id: '', state: 'waiting', addresses: [], until: Date.now() + 600000, nearby: true }; fillWait(); // at once
+    api('POST', '/api/snakey/pair/wait').then(function (s) { pairUI.wait = s; fillWait(); pairPoll(); })
+      .catch(function (e) { pairUI.wait = { state: 'failed', error: e.message }; fillWait(); });
+  }, 'pri'), el('span', { class: 'small muted' }, 'The easiest way: nothing to copy. The device and this page show the same icons; you check them on both.')));
+  box.appendChild(holder);
+  fillWait();
+  if (pairUI.wait && ['waiting', 'icons', 'other'].indexOf(pairUI.wait.state) >= 0 && !pairUI.timer) pairPoll();
+}
+
+// A new outbound snakey tunnel joins a server by matching icons: the
+// result is the tunnel's configuration, put into the tunnel like a
+// pasted invite; "Save & apply" then connects it.
+function pairJoinPanel(w) {
+  var j = pairUI.join[w.id] || (pairUI.join[w.id] = { state: '' });
+  var box = el('div', { class: 'card tw:my-1.5' });
+  function fill() {
+    box.innerHTML = '';
+    var name = (w.name || 'router').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'router';
+    if (!j.state || j.state === 'failed' || j.state === 'canceled') {
+      var where = textInput({ size: 34, value: j.where || '', placeholder: 'Address, or snakey-pair:… line', spellcheck: 'false', 'aria-label': 'Server address for ' + w.id, oninput: function (e) { j.where = e.target.value; } });
+      function connect(to) {
+        j.where = to; j.state = 'connecting'; j.error = ''; fill(); // at once
+        api('POST', '/api/snakey/pair/join', { where: to, name: name }).then(function (s) { Object.assign(j, s); fill(); })
+          .catch(function (e) { j.state = 'failed'; j.error = e.message; fill(); });
+      }
+      box.appendChild(el('b', null, 'Pair with a server (match icons)'));
+      box.appendChild(el('p', { class: 'small muted' }, 'On the server: "Pair a device" on its router page, or "snakey device pair". Then pick it below or enter its address. This router asks to be listed as "' + name + '".'));
+      if (j.error) box.appendChild(el('div', { class: 'err' }, j.error));
+      var list = el('div', { class: 'row tw:my-1' });
+      function showNearby() {
+        list.innerHTML = '';
+        var n = pairUI.nearby;
+        if (n === 'looking') list.appendChild(el('span', { class: 'small muted' }, 'Looking on your network…'));
+        else if (n && !n.length) list.appendChild(el('span', { class: 'small muted' }, 'No server waits on your network.'));
+        else if (n) n.forEach(function (s) { list.appendChild(btn(s.name + ' (' + s.addr + ')', function () { connect(s.addr); })); });
+      }
+      showNearby();
+      box.appendChild(el('div', { class: 'row' }, btn('Look nearby', function () {
+        pairUI.nearby = 'looking'; showNearby();
+        api('GET', '/api/snakey/pair/nearby').then(function (r) { pairUI.nearby = r || []; showNearby(); }).catch(function (e) { pairUI.nearby = []; showNearby(); toast(e.message); });
+      }), where, btn('Connect', function () { if (!(j.where || '').trim()) { toast('Enter the server\'s address'); return; } connect(j.where.trim()); }, 'pri')));
+      box.appendChild(list);
+    } else if (j.state === 'connecting') {
+      box.appendChild(el('b', null, 'Connecting to ' + j.where + '…'));
+    } else if (j.state === 'icons') {
+      box.appendChild(el('b', null, 'Does the server show these 7 icons, in this order?'));
+      box.appendChild(pairIcons(j.icons || []));
+      box.appendChild(el('div', { class: 'row' },
+        btn('They match', function () {
+          j.state = 'other'; fill(); // at once
+          api('POST', '/api/snakey/pair/join/' + j.id + '/answer', { match: true }).then(function (r) {
+            if (r.error || !r.conf) { j.state = 'failed'; j.error = r.error || 'the server sent nothing'; fill(); return; }
+            j.state = 'done'; j.device = r.status && r.status.device;
+            w.conf = r.conf; markDirty(); render();
+            toast('Paired' + (j.device ? ' as ' + j.device : '') + '. Save & apply to connect.');
+          }).catch(function (e) { j.state = 'failed'; j.error = e.message; fill(); });
+        }, 'pri'),
+        btn('They differ', function () {
+          j.state = 'failed'; j.error = 'You said the icons differ: stopped. Someone may be in between; try again, and if it happens again, pair on a network you trust.'; fill();
+          api('POST', '/api/snakey/pair/join/' + j.id + '/answer', { match: false }).catch(function () {});
+        }, 'danger')));
+    } else if (j.state === 'other') {
+      box.appendChild(el('b', null, 'Confirmed here. Now confirm on the server…'));
+      box.appendChild(pairIcons(j.icons || []));
+    }
+  }
+  fill();
+  return box;
 }
 
 // ---------- status ----------

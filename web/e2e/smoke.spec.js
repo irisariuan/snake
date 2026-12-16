@@ -312,7 +312,8 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
   await expect(body).toContainText('snakey (2 of 4)');
   await expect(page.getByLabel('snakey configuration of skx2')).toBeVisible();
-  await expect(body).toContainText('Paste the server\'s invite line');
+  await expect(body).toContainText('paste the server\'s invite line');
+  await expect(body).toContainText('Pair with a server (match icons)');
   await page.getByLabel('New device name').fill('laptop');
   await page.getByLabel('New device pin').fill('not-checked-until-saved');
   await page.getByRole('button', { name: '+ Add device' }).click();
@@ -936,4 +937,56 @@ test('An update shows its progress and reloads the page when the new version run
   } finally {
     await request.post('/harness/reset');
   }
+});
+
+test('A device pairs with the snakey server by matching icons', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const body = page.locator('#snake');
+  const card = body.locator('[data-snakey-server]');
+  // The router's own server waits for a device.
+  await page.getByRole('button', { name: 'Pair a device (match icons)' }).click();
+  await expect(card).toContainText('Waiting for a device');
+  await expect(page.getByRole('img', { name: 'QR code with this router\'s address' })).toBeVisible();
+  // A new outbound tunnel of the same router joins it (address typed).
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
+  await page.getByLabel('Server address for skx2').fill('127.0.0.1');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  // Both show the same 7 icons, with their names.
+  const asked = body.getByText('Does the server show these 7 icons');
+  await expect(asked).toBeVisible();
+  await expect(card).toContainText('Does it show these 7 icons');
+  const icons = body.locator('[aria-label^="Icons: "]');
+  await expect(icons).toHaveCount(2);
+  const a = await icons.nth(0).getAttribute('aria-label'), b = await icons.nth(1).getAttribute('aria-label');
+  expect(a).toBe(b);
+  expect(a.split(', ')).toHaveLength(7);
+  await expect(icons.first().locator('svg')).toHaveCount(7);
+  // Yes on the server, then on the device: the tunnel gets its configuration.
+  await card.getByRole('button', { name: 'They match' }).click();
+  await expect(card).toContainText('Waiting for the device to confirm too');
+  await body.getByRole('button', { name: 'They match' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'Save & apply to connect' })).toBeVisible();
+  await expect(page.getByLabel('snakey configuration of skx2')).toHaveValue(/"server_pin"/);
+  // The server added the device and saved it.
+  const cfg = await page.evaluate(async () => (await fetch('/api/config', { headers: { Authorization: 'Bearer testtoken' } })).json());
+  expect(cfg.snakey_server.devices.map((d) => d.name)).toContain('router');
+  await page.getByRole('button', { name: 'Discard' }).click();
+});
+
+test('Icons that differ stop the pairing', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const body = page.locator('#snake');
+  const card = body.locator('[data-snakey-server]');
+  await page.getByRole('button', { name: 'Pair a device (match icons)' }).click();
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
+  await page.getByLabel('Server address for skx2').fill('snakey-pair:127.0.0.1:7445');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(card).toContainText('Does it show these 7 icons');
+  await card.getByRole('button', { name: 'They differ' }).click();
+  await expect(card).toContainText('nothing was added');
+  await body.getByRole('button', { name: 'They match' }).click();
+  await expect(body).toContainText('did not add this router');
+  await page.getByRole('button', { name: 'Discard' }).click();
 });

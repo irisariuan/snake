@@ -115,6 +115,7 @@ type Engine struct {
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates
 	cfgMu       sync.Mutex     // serialises read-modify-write config updates
+	pair        pairing        // pairing by matching icons (snakey_pair.go)
 	cfg         *config.Config // as stored (rule lists referenced by name)
 	rt          *config.Config // runtime copy: rule lists merged into policies
 	caps        Caps

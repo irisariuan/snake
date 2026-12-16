@@ -190,6 +190,12 @@ func ParseInvite(line string) (Invite, error) {
 // this router's key pair (the private key never leaves the router). The
 // result's Pin is what the server's owner must allow.
 func Import(inviteLine, name string) (*Conf, error) {
+	return importWith(inviteLine, name, nil)
+}
+
+// importWith is Import with keys made earlier (pairing sends their public
+// halves before the invite arrives); nil makes new ones.
+func importWith(inviteLine, name string, keys *deviceKeys) (*Conf, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "router"
@@ -209,6 +215,10 @@ func Import(inviteLine, name string) (*Conf, error) {
 		// This router's own Mamba key pair (Cobra uses it too); its
 		// public half is what the server's owner adds next to the pin.
 		priv, pub, err := mamba.GenerateKey()
+		if keys != nil {
+			priv, err = keys.mambaPriv, nil
+			pub, _ = mamba.PublicKey(priv)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -228,11 +238,15 @@ func Import(inviteLine, name string) (*Conf, error) {
 			c.Transports = append(c.Transports, t)
 		}
 	}
-	certPEM, keyPEM, pin, err := auth.GenerateIdentity(name)
-	if err != nil {
-		return nil, err
+	if keys != nil {
+		c.Cert, c.Key, c.Pin = keys.cert, keys.key, keys.pin
+	} else {
+		certPEM, keyPEM, pin, err := auth.GenerateIdentity(name)
+		if err != nil {
+			return nil, err
+		}
+		c.Cert, c.Key, c.Pin = string(certPEM), string(keyPEM), pin
 	}
-	c.Cert, c.Key, c.Pin = string(certPEM), string(keyPEM), pin
 	if _, _, err := c.build(); err != nil {
 		return nil, err
 	}

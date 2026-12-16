@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 
@@ -572,3 +573,32 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// FreeSnakeyDeviceName is name, or the first of name-2, name-3, … that no
+// device of the inbound server uses yet; "device" if name is not valid.
+func (s *SnakeyServer) FreeSnakeyDeviceName(name string) string {
+	name = strings.TrimSpace(name)
+	if !nameRe.MatchString(name) {
+		name = "device"
+	}
+	taken := func(n string) bool {
+		for _, d := range s.Devices {
+			if d.Name == n {
+				return true
+			}
+		}
+		return false
+	}
+	if !taken(name) {
+		return name
+	}
+	for i := 2; ; i++ {
+		n := fmt.Sprintf("%s-%d", name, i)
+		if len(n) > 40 {
+			n = fmt.Sprintf("device-%d", i)
+		}
+		if !taken(n) {
+			return n
+		}
+	}
+}
