@@ -896,6 +896,35 @@ func TestBuildClientTag(t *testing.T) {
 	if strings.Contains(m6, "SNAKE_T3") {
 		t.Error("no tag rule in IPv6 for a policy with IPv6 off")
 	}
+	// IPv6 left alone by a policy that has a tunnel (or a kill switch):
+	// a tagged IPv6 connection is refused, so the program falls back to
+	// IPv4 instead of leaving on WAN outside the tunnel.
+	st[2].ActiveTunnel = "wgc3"
+	f6 := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, ClientFlows: true}).Restore["6/filter"]
+	found := 0
+	for _, line := range strings.Split(f6, "\n") {
+		if strings.Contains(line, "-m dscp --dscp 7 ") && strings.Contains(line, "REJECT") {
+			found++
+			if !strings.Contains(line, "-i ") {
+				t.Errorf("tagged IPv6 refusal must name the client interface: %s", line)
+			}
+		}
+	}
+	if found < 2 || !strings.Contains(f6, "--match-set SNK_3_c6 src,src,dst -p tcp -j REJECT --reject-with tcp-reset") {
+		t.Errorf("tagged IPv6 of a policy with IPv6 off is not refused (%d rules):\n%s", found, f6)
+	}
+	if strings.Contains(f6, "--dscp 27") || strings.Contains(f6, "--dscp 5 ") {
+		t.Error("policies that carry or block IPv6 need no tag refusal")
+	}
+	// No tunnel and no kill switch: IPv4 goes out directly too, so the
+	// tag is only cleared.
+	st[2].ActiveTunnel = ""
+	st[2].Policy.KillSwitch = false
+	p6 := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, ClientFlows: true})
+	mustContain(t, p6.Restore["6/mangle"], "-A SNAKE -m dscp --dscp 7 -j DSCP --set-dscp 0")
+	if strings.Contains(p6.Restore["6/filter"], "--dscp 7") {
+		t.Error("a policy that lets IPv4 out directly must not refuse tagged IPv6")
+	}
 	// No flow sets: only the packet tag.
 	plan = Build(c.Settings, st, Options{})
 	if m := plan.Restore["4/mangle"]; strings.Contains(m, "_c4") || !strings.Contains(m, "--dscp 27") {
