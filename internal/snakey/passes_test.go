@@ -68,6 +68,10 @@ func TestIssueHeartbeatRenew(t *testing.T) {
 	if alive := m.Heartbeat([]string{ans.ID, "nope"}); len(alive) != 1 {
 		t.Fatalf("heartbeat %v", alive)
 	}
+	// The token tells the app the server's grace time.
+	if tok.Grace != int(pass.DefaultGrace/time.Second) {
+		t.Errorf("token grace %d s, want the server's %v", tok.Grace, pass.DefaultGrace)
+	}
 	// A round with a recent heartbeat renews; the pass stays.
 	m.renewOnce(m.desk(), time.Now())
 	if m.PassCount() != 1 {
