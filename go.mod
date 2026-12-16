@@ -5,11 +5,12 @@ go 1.26.0
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/florianl/go-nfqueue/v2 v2.1.0
-	github.com/irisariuan/snakey-protocol v0.3.1-0.20261216144346-c67611ae666f
+	github.com/irisariuan/snakey-protocol v0.4.1-0.20261216170120-d46cd6d0493a
 	github.com/klauspost/compress v1.20.5
 	github.com/mdlayher/netlink v1.11.2
 	golang.org/x/net v0.62.0
 	golang.org/x/sys v0.49.0
+	rsc.io/qr v0.2.0
 )
 
 require (
@@ -29,4 +30,4 @@ require (
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee // indirect
 )
 
-replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261216144346-c67611ae666f
+replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261216170120-d46cd6d0493a

@@ -256,6 +256,7 @@ func (s *Server) routes(authed bool) http.Handler {
 		}
 		writeJSON(w, map[string]string{"invite": invite, "host": host})
 	})
+	s.pairRoutes(mux)
 	s.learnRoutes(mux)
 	s.experimentRoutes(mux)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
