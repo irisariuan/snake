@@ -609,6 +609,38 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				nat.add(ChainDNS, append(w, "-p tcp -j", kc)...)
 			}
 		}
+		// A client tag on an IPv6 connection of a policy that leaves
+		// IPv6 alone. The device's app chose the policy for this
+		// connection, and IPv6 cannot be carried by it: left alone, the
+		// connection would go out on WAN, outside the tunnel, with the
+		// tag still on its packets. It is refused instead, so the
+		// program falls back to IPv4, which the policy carries (as a
+		// policy that blocks IPv6 does for its own devices). A policy
+		// that would let the connection out directly in IPv4 too (no
+		// usable tunnel, no kill switch) only has the tag cleared.
+		if v6 && st.IPv6Mode == V6Off && p.ClientTag != 0 {
+			tagArg := []string{"-m dscp --dscp", fmt.Sprint(p.ClientTag)}
+			if st.ActiveTunnel != "" || p.KillSwitch {
+				into := ChainFwd
+				if len(st.Excluded) > 0 {
+					into = GuardChain(p.ID, "tag6")
+					guard(filter, into, st.Excluded)
+					filter.add(ChainFwd, "-j", into)
+				}
+				matches := [][]string{tagArg}
+				if opt.ClientFlows {
+					matches = append(matches, []string{"-m set --match-set", SetName(p.ID, KindFlow, true), "src,src,dst"})
+				}
+				for _, m := range matches {
+					for _, w := range who(st.Clients) {
+						filter.add(into, append(append(append([]string(nil), w...), m...), "-p tcp -j REJECT --reject-with tcp-reset")...)
+						filter.add(into, append(append(append([]string(nil), w...), m...), "-j REJECT --reject-with icmp6-adm-prohibited")...)
+					}
+				}
+			} else {
+				mangle.add(ChainMain, append(tagArg, "-j DSCP --set-dscp 0")...)
+			}
+		}
 		if v6 && st.IPv6Mode == V6Off {
 			continue
 		}
