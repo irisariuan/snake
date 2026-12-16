@@ -523,13 +523,21 @@ var OFFLOAD_HELP = 'Mamba lets the kernel join and split its packets (GSO/GRO): 
 function snakeyProtoSelect(w, sc) {
   var avail = snakeyAvail(sc), tr = (sc.transports || []).map(snakeyName);
   var order = tr.length ? tr.filter(function (t) { return avail.indexOf(t) >= 0; }) : avail;
-  var cur = tr.length === 1 ? tr[0] : 'auto';
-  var opts = [el('option', { value: 'auto', selected: cur === 'auto' ? true : null }, 'Automatic: ' + order.map(protoName).join(', then '))];
+  // A saved list of several protocols is an order of its own: it may
+  // leave out a protocol the server offers since (a tunnel set up before
+  // Cobra keeps Mamba, Viper, Boa). It is shown as what it is, beside
+  // the real Automatic, which tries everything the server offers.
+  var custom = tr.length > 1 && order.join() !== avail.join();
+  var cur = tr.length === 1 ? tr[0] : custom ? 'custom' : 'auto';
+  var then = function (l) { return l.map(protoName).join(', then '); };
+  var opts = [el('option', { value: 'auto', selected: cur === 'auto' ? true : null }, 'Automatic: ' + then(avail))];
+  if (custom) opts.push(el('option', { value: 'custom', selected: true }, 'Saved order: ' + then(order)));
   if (avail.length > 1) avail.forEach(function (t) { opts.push(el('option', { value: t, selected: cur === t ? true : null }, protoName(t) + ' only')); });
   var help = { mamba: 'Mamba: plain UDP, fastest to connect.', cobra: 'Cobra: encrypted bytes over several TCP connections, for networks that block UDP; faster than Boa.', quic: 'Viper: HTTP/3 over UDP, looks like web traffic.', ws: 'Boa: WebSocket over TCP, for networks that block UDP; slower.' };
   return el('span', { class: 'row' },
     select({ 'aria-label': 'Protocol of ' + w.id, onchange: function (e) {
       var c = JSON.parse(w.conf);
+      if (e.target.value === 'custom') return;
       if (e.target.value === 'auto') delete c.transports; else c.transports = [e.target.value];
       w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
     } }, opts),
