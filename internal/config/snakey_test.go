@@ -214,3 +214,43 @@ func TestSnakeyServerMamba(t *testing.T) {
 		t.Fatalf("no protocol: %v", err)
 	}
 }
+
+// Changing the server's network moves the devices into it, keeping their
+// host numbers where free, and what names them by address follows.
+func TestSnakeyServerNetworkChangeMovesDevices(t *testing.T) {
+	c := load(t)
+	_, _, pin1, _ := snakey.NewIdentity("a")
+	_, _, pin2, _ := snakey.NewIdentity("b")
+	_, _, pin3, _ := snakey.NewIdentity("c")
+	c.SnakeyServer = SnakeyServer{Enabled: true, Devices: []SnakeyDevice{
+		{Name: "phone", Pin: pin1, Address: "10.99.0.2"},
+		{Name: "tv", Pin: pin2, Address: "10.99.0.7"},
+		{Name: "odd", Pin: pin3, Address: "10.99.0.129"}, // host 129 does not fit a /25: next free
+	}}
+	c.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Policies[0].Devices = []string{"10.99.0.7"}
+	c.Devices = append(c.Devices, Device{Name: "TV", MAC: "10.99.0.7"})
+	c.SnakeyServer.Network = "10.97.0.1/25"
+	c.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("after the network change: %v", err)
+	}
+	d := c.SnakeyServer.Devices
+	if d[0].Address != "10.97.0.2" || d[1].Address != "10.97.0.7" || d[2].Address != "10.97.0.3" {
+		t.Fatalf("devices: %+v", d)
+	}
+	if got := c.Policies[0].Devices; len(got) != 1 || got[0] != "10.97.0.7" {
+		t.Errorf("the policy's device did not follow: %v", got)
+	}
+	if got := c.Devices[len(c.Devices)-1].MAC; got != "10.97.0.7" {
+		t.Errorf("the device name did not follow: %v", got)
+	}
+	// Stable: a second pass changes nothing.
+	c.Normalize()
+	if d := c.SnakeyServer.Devices; d[0].Address != "10.97.0.2" || d[2].Address != "10.97.0.3" {
+		t.Fatalf("not stable: %+v", d)
+	}
+}

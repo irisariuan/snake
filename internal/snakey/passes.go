@@ -175,6 +175,14 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 	}
 	var lastErr error
 	for _, gw := range pass.Gateways(p) {
+		if m.isLocal(gw) {
+			// The kernel delivers a packet for one of the router's own
+			// addresses to the router: the request would never enter
+			// the tunnel, and time out.
+			lastErr = fmt.Errorf("the server's address in the tunnel, %s, is also one of this router's own addresses, so the router cannot reach it: "+
+				"the tunnel's server and this router (its own Snakey server, most likely) use the same network; change the network of one of them", gw)
+			continue
+		}
 		cl := m.passClient(tunnelName, gw)
 		is, err := cl.Issue(ctx, pass.Request{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey})
 		if err != nil {
@@ -203,7 +211,29 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 	if lastErr == nil {
 		lastErr = errors.New("the tunnel's server announced no address to ask")
 	}
-	return PassAnswer{}, fmt.Errorf("the snakey server did not give a pass (it must allow this router to hand out passes: snakey device passes NAME on): %w", lastErr)
+	if isRefusal(lastErr) {
+		return PassAnswer{}, fmt.Errorf("the snakey server did not give a pass (it must allow this router to hand out passes: snakey device passes NAME on): %w", lastErr)
+	}
+	return PassAnswer{}, fmt.Errorf("the snakey server gave no pass: %w", lastErr)
+}
+
+// isLocal reports whether an address is one of the router's own.
+func (m *Manager) isLocal(a netip.Addr) bool {
+	if m.IsLocal != nil {
+		return m.IsLocal(a)
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, ia := range addrs {
+		if n, ok := ia.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(n.IP); ok && ip.Unmap() == a.Unmap() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isRefusal(err error) bool {
