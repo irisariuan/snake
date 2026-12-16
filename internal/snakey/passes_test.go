@@ -205,3 +205,25 @@ func TestTokenCarriesCobra(t *testing.T) {
 		t.Fatalf("cobra only: %+v %v", tok, err)
 	}
 }
+
+// A server whose tunnel address is also one of the router's own (both use
+// the same network) cannot be reached: the router says so instead of
+// dialling itself and timing out.
+func TestIssuePassOwnAddress(t *testing.T) {
+	m, _ := passWorld(t, true)
+	m.IsLocal = func(a netip.Addr) bool { return a == netip.MustParseAddr("10.98.0.1") }
+	dialled := false
+	via := m.DialVia
+	m.DialVia = func(name string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialled = true
+		return via(name)
+	}
+	_, _, guestPin, _ := auth.GenerateIdentity("phone")
+	_, err := m.IssuePass(context.Background(), "skx1", PassRequest{Name: "phone", Pin: guestPin})
+	if err == nil || !strings.Contains(err.Error(), "10.98.0.1, is also one of this router's own addresses") {
+		t.Fatalf("want the clash named, got %v", err)
+	}
+	if dialled {
+		t.Error("the router dialled its own address")
+	}
+}

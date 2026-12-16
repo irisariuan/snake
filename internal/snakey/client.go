@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -48,6 +49,10 @@ type Manager struct {
 	// the router asks a tunnel's server for passes with. nil turns
 	// passes off.
 	DialVia DialVia
+	// IsLocal reports whether an address is one of the router's own
+	// (nil: the interfaces are asked). A pass service at such an address
+	// cannot be reached through a tunnel.
+	IsLocal func(netip.Addr) bool
 	// PassStillOK is checked for each held pass at each renewal.
 	PassStillOK PassStillOK
 	// OnInvite, if set, is called (from another goroutine) with a

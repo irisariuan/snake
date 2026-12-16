@@ -137,8 +137,9 @@ func (e *Engine) ClientPass(ctx context.Context, policy int, req snakey.PassRequ
 }
 
 // passFailEvery is how often the same failed pass request is logged
-// again: an app retries every few seconds to two minutes.
-const passFailEvery = 10 * time.Minute
+// again: an app retries every few seconds to two minutes, and a person
+// who changed something wants to see soon whether it helped.
+const passFailEvery = time.Minute
 
 // passFailed logs a refused or failed pass request as an event, so the
 // person can see why an app goes through the router instead of straight
