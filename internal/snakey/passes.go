@@ -219,11 +219,23 @@ func tokenFor(c *Conf, is pass.Issued) pass.Token {
 	if c.Mamba != nil {
 		t.MambaAddr, t.MambaKey = c.Mamba.Addr, c.Mamba.ServerKey
 	}
+	if c.Cobra != nil {
+		// Cobra uses the server's Mamba key: from the mamba block, or the
+		// cobra block's own copy when the server offers no Mamba.
+		if c.Cobra.ServerKey != "" {
+			t.MambaKey = c.Cobra.ServerKey
+		}
+		if t.MambaKey != "" {
+			t.CobraAddr = c.Cobra.Addr
+		}
+	}
 	if c.WS != nil {
 		t.WSURL, t.PinOuter = c.WS.URL, c.WS.PinOuter
 	}
 	for _, n := range c.Transports {
-		t.Order = append(t.Order, configName(n))
+		if n = configName(n); n != CobraTCP || t.CobraAddr != "" {
+			t.Order = append(t.Order, n)
+		}
 	}
 	return t
 }
