@@ -10,7 +10,9 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,12 +52,18 @@ func farEnd(path string) int {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	for _, c := range []string{"ip link set lo up", "ip addr add 10.77.0.2/24 dev vfar", "ip link set vfar up"} {
+	for _, c := range []string{"ip link set lo up", "ip addr add 10.77.0.2/24 dev vfar", "ip addr add 10.77.0.3/24 dev vfar", "ip link set vfar up"} {
 		if out, err := exec.Command("sh", "-c", c).CombinedOutput(); err != nil {
 			return fail(fmt.Errorf("%s: %v: %s", c, err, out))
 		}
 	}
-	srv := &Server{R: system.Exec{}}
+	var hostMu sync.Mutex
+	host := "10.77.0.2"
+	srv := &Server{R: system.Exec{}, Host: func() string {
+		hostMu.Lock()
+		defer hostMu.Unlock()
+		return host
+	}}
 	if started, err := srv.Apply(&conf); err != nil || !started {
 		return fail(fmt.Errorf("start: %v (started %v)", err, started))
 	}
@@ -78,6 +86,26 @@ func farEnd(path string) int {
 		case len(f) == 1 && f[0] == "status":
 			b, _ := json.Marshal(srv.Status())
 			fmt.Println(string(b))
+		case len(f) == 1 && f[0] == "route":
+			// A new route: connected devices get it in their session.
+			// (Routes replace the default, the tunnel network.)
+			conf.Routes = []netip.Prefix{conf.Address.Masked(), netip.MustParsePrefix("10.55.0.0/24")}
+			if started, err := srv.Apply(&conf); err != nil || started {
+				fmt.Println("FAIL", err, started)
+			} else {
+				fmt.Println("OK")
+			}
+		case len(f) == 2 && f[0] == "host":
+			// The router's address changed: devices are told the new
+			// invite.
+			hostMu.Lock()
+			host = f[1]
+			hostMu.Unlock()
+			if started, err := srv.Apply(&conf); err != nil || started {
+				fmt.Println("FAIL", err, started)
+			} else {
+				fmt.Println("OK")
+			}
 		case len(f) == 1 && f[0] == "restart":
 			// A changed configuration restarts the server.
 			conf.MTU = 1300
@@ -216,7 +244,9 @@ func TestIntegrationTunnels(t *testing.T) {
 	}
 
 	changes := make(chan string, 16)
-	m := &Manager{R: system.Exec{}, OnChange: func(name string, up bool) { changes <- fmt.Sprintf("%s %v", name, up) }}
+	invites := make(chan string, 16)
+	m := &Manager{R: system.Exec{}, OnChange: func(name string, up bool) { changes <- fmt.Sprintf("%s %v", name, up) },
+		OnInvite: func(name string, c *Conf) { invites <- name + " " + c.Server() }}
 	defer m.StopAll()
 	all := []Tunnel{{Name: "skx1", Conf: fast}, {Name: "skx2", Conf: slow}, {Name: "skx3", Conf: mb}, {Name: "skx4", Conf: cb}}
 	if got := m.Sync(all); strings.Join(got, ",") != "skx1,skx2,skx3,skx4" {
@@ -301,6 +331,55 @@ func TestIntegrationTunnels(t *testing.T) {
 		srv.Sessions[2].Device != "mamba" || srv.Sessions[2].Transport != "mamba" || srv.Sessions[2].From != "10.77.0.1" ||
 		srv.Sessions[3].Device != "slow" || srv.Sessions[3].Transport != "ws" {
 		t.Fatalf("server status: %+v", srv)
+	}
+
+	// A new route on the server reaches every tunnel in its session.
+	if got := ask("route"); got != "OK" {
+		t.Fatalf("route: %s", got)
+	}
+	for _, name := range []string{"skx1", "skx2", "skx3", "skx4"} {
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			p, _, ok := m.session(name)
+			if ok && slices.Contains(p.Routes, netip.MustParsePrefix("10.55.0.0/24")) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not get the new route: %+v", name, p)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	for _, name := range []string{"skx1", "skx2", "skx3", "skx4"} {
+		sh("ping -c 1 -W 3 -I " + name + " 10.99.0.1")
+	}
+
+	// The router's address changes: each tunnel takes the new invite
+	// (and hands it on to be saved). The restart below then finds the
+	// server at its new address.
+	if got := ask("host 10.77.0.3"); got != "OK" {
+		t.Fatalf("host: %s", got)
+	}
+	took := map[string]bool{}
+	for len(took) < 4 {
+		select {
+		case got := <-invites:
+			name, server, _ := strings.Cut(got, " ")
+			if !strings.Contains(server, "10.77.0.3") {
+				t.Fatalf("%s took %s", name, server)
+			}
+			took[name] = true
+		case <-time.After(20 * time.Second):
+			t.Fatalf("only %v took the new invite", took)
+		}
+	}
+	for _, name := range []string{"skx1", "skx2", "skx3", "skx4"} {
+		if _, c, _ := m.session(name); c == nil || !strings.Contains(c.Server(), "10.77.0.3") {
+			waitUp(name, true)
+		}
+		if _, c, _ := m.session(name); !strings.Contains(c.Server(), "10.77.0.3") {
+			t.Fatalf("%s server: %s", name, c.Server())
+		}
 	}
 
 	// Reconnect keeps the interface (the policy routes point at it).

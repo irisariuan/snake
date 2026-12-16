@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"reflect"
 	"sort"
 	"strconv"
 	"sync"
@@ -374,6 +373,10 @@ type ServerStatus struct {
 type Server struct {
 	R   system.Runner
 	Log *slog.Logger
+	// Host, if set, returns the name or address devices reach this
+	// router at (as in the invite). The server tells connected devices
+	// its current invite, so they follow changes of it.
+	Host func() string
 
 	// book holds the running server's passes.
 	book *pass.Book
@@ -390,6 +393,44 @@ type Server struct {
 	err      string
 	conf     *ServerConf
 	sessions map[tunnel.Session]Session
+	ep       *tunnel.Endpoint // the running server's
+	invite   atomic.Value     // string: the invite devices are told
+}
+
+// inviteFor is the invite of c for the router's current host name, or ""
+// when there is none to give.
+func (s *Server) inviteFor(c *ServerConf) string {
+	if c == nil || s.Host == nil {
+		return ""
+	}
+	inv, err := c.Invite(s.Host())
+	if err != nil {
+		return ""
+	}
+	return inv
+}
+
+// told returns the invite devices are told now.
+func (s *Server) told() string {
+	v, _ := s.invite.Load().(string)
+	return v
+}
+
+// refresh hands connected devices what changed (devices, routes, DNS,
+// invite): in their session where they can take it, by reconnecting
+// otherwise. s.mu is held; it is let go meanwhile, since session handlers
+// take it.
+func (s *Server) refresh() {
+	ep := s.ep
+	if ep == nil {
+		return
+	}
+	s.mu.Unlock()
+	up, cut := ep.Refresh()
+	s.mu.Lock()
+	if up+cut > 0 {
+		s.log().Info("snakey server: devices told of the change", "updated", up, "reconnecting", cut)
+	}
 }
 
 func (s *Server) log() *slog.Logger {
@@ -411,18 +452,37 @@ func (s *Server) Apply(c *ServerConf) (bool, error) {
 		return false, nil
 	}
 	h, base := serverHash(c, false), serverHash(c, true)
+	inv := s.inviteFor(c)
 	if s.stop != nil && s.hash == h {
+		if inv != s.told() {
+			// Only the host name changed: the same server, another
+			// invite.
+			s.invite.Store(inv)
+			s.refresh()
+		}
 		return false, nil
 	}
 	if s.stop != nil && s.base == base {
 		// Only the devices, their routes or DNS changed: the server keeps
-		// running, and only the devices the change touches are cut off.
-		// A restart would cut every device off for a few seconds (a Mamba
-		// device runs a new handshake once its packets go unanswered).
-		return false, s.update(c, h)
+		// running, and connected devices get the change in their session
+		// (or connect again, where it cannot be applied in place). A
+		// restart would cut every device off for a few seconds.
+		return false, s.update(c, h, inv)
+	}
+	if s.stop != nil && inv != "" && inv != s.told() && len(s.sessions) > 0 {
+		// The server restarts with other ports, protocols or keys:
+		// connected devices are told the new invite first, so they find
+		// the new server (a regenerated key would otherwise lock every
+		// router and app out until its owner pasted the new invite).
+		s.invite.Store(inv)
+		s.refresh()
+		s.mu.Unlock()
+		time.Sleep(announceWait)
+		s.mu.Lock()
 	}
 	s.halt()
 	s.hash, s.base, s.conf = h, base, c
+	s.invite.Store(inv)
 	stop, err := s.start(c)
 	if err != nil {
 		// Tried again at the next apply (the hash only matches a
@@ -433,6 +493,10 @@ func (s *Server) Apply(c *ServerConf) (bool, error) {
 	s.stop, s.err = stop, ""
 	return true, nil
 }
+
+// announceWait is how long a restarting server gives connected devices to
+// take its new invite (Mamba confirms an update within a round trip).
+var announceWait = time.Second
 
 // serverHash is a hash of the configuration; without the devices, their
 // routes and DNS when base.
@@ -447,7 +511,7 @@ func serverHash(c *ServerConf, base bool) string {
 }
 
 // update changes the device list of the running server. s.mu is held.
-func (s *Server) update(c *ServerConf, h string) error {
+func (s *Server) update(c *ServerConf, h, inv string) error {
 	nb, err := c.build()
 	if err != nil {
 		// The running server keeps its devices.
@@ -460,13 +524,13 @@ func (s *Server) update(c *ServerConf, h string) error {
 		return fmt.Errorf("snakey server: %w", err)
 	}
 	s.live.Store(nb)
+	s.invite.Store(inv)
 	s.hash, s.conf, s.err = h, c, ""
 	// Passes: those of a device that is gone or may no longer issue end,
 	// and so do unused ones whose address a device now has. Guests'
 	// sessions are not cut by a change of the device list otherwise: a
 	// pass serves one session, and cutting it would end the pass.
 	var endGrants []pass.Grant
-	guests := map[string]bool{}
 	if s.book != nil {
 		taken := map[netip.Addr]bool{}
 		for _, e := range nb.byName {
@@ -482,28 +546,12 @@ func (s *Server) update(c *ServerConf, h string) error {
 				if c, ok := s.book.Cancel(g.Issuer, g.ID); ok {
 					endGrants = append(endGrants, c)
 				}
-				continue
 			}
-			guests[g.Device().Name] = true
 		}
 	}
-	var cut []tunnel.Session
-	for ts, se := range s.sessions {
-		if guests[se.Device] {
-			continue
-		}
-		was, ok1 := old.byName[se.Device]
-		now, ok2 := nb.byName[se.Device]
-		if !ok1 || !ok2 || !reflect.DeepEqual(was, now) {
-			cut = append(cut, ts)
-		}
-	}
-	if len(cut) > 0 || len(endGrants) > 0 {
+	if len(endGrants) > 0 {
 		end := s.endPass
 		s.mu.Unlock()
-		for _, ts := range cut {
-			ts.Close()
-		}
 		for _, g := range endGrants {
 			if end != nil {
 				end(g)
@@ -511,7 +559,28 @@ func (s *Server) update(c *ServerConf, h string) error {
 		}
 		s.mu.Lock()
 	}
-	s.log().Info("snakey server: devices changed", "devices", len(c.Devices), "cut_off", len(cut))
+	// A device whose Mamba key changed must handshake again with it.
+	var rekeyed []tunnel.Session
+	for ts, se := range s.sessions {
+		was, ok1 := old.byName[se.Device]
+		now, ok2 := nb.byName[se.Device]
+		if ok1 && ok2 && was.dev.MambaKey != now.dev.MambaKey {
+			rekeyed = append(rekeyed, ts)
+		}
+	}
+	if len(rekeyed) > 0 {
+		s.mu.Unlock()
+		for _, ts := range rekeyed {
+			ts.Close()
+		}
+		s.mu.Lock()
+	}
+	// Devices that are gone are cut off; the others get their new routes
+	// or DNS in their session, or connect again where that cannot be done
+	// in place (a new address, an app or router that predates updates).
+	// Guests keep their sessions: their parameters come from their pass.
+	s.refresh()
+	s.log().Info("snakey server: devices changed", "devices", len(c.Devices))
 	return nil
 }
 
@@ -526,6 +595,7 @@ func (s *Server) halt() {
 		s.mu.Lock()
 	}
 	s.sessions = nil
+	s.ep = nil
 }
 
 // Stop ends the server.
@@ -588,7 +658,15 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		MTU:      b.mtu,
 		Shape:    shape.Default,
 		Log:      log,
+		// Configured devices are told the invite; guests (passes) are not.
+		Invite: func(d auth.Device) string {
+			if _, ok := s.live.Load().params[d.Pin]; ok {
+				return s.told()
+			}
+			return ""
+		},
 	}
+	s.ep = ep
 	// A guest's pass ends with its session.
 	serve := book.Serve(router.Serve, ended)
 	ep.Serve = func(ts tunnel.Session) error {

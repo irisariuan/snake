@@ -50,6 +50,11 @@ type Manager struct {
 	DialVia DialVia
 	// PassStillOK is checked for each held pass at each renewal.
 	PassStillOK PassStillOK
+	// OnInvite, if set, is called (from another goroutine) with a
+	// tunnel's configuration after it took its server's new invite
+	// (other addresses, ports, protocols or keys), so it can be saved.
+	// The running tunnel uses it already; Sync with it changes nothing.
+	OnInvite func(name string, conf *Conf)
 
 	mu     sync.Mutex
 	run    map[string]*client
@@ -276,6 +281,7 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 	}
 	dialer.Log = log
 	mtu, _ := CheckMTU(conf.MTU)
+	built := conf
 
 	wait := func(d time.Duration) bool {
 		select {
@@ -309,6 +315,16 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 
 	backoff = minBackoff
 	for ctx.Err() == nil {
+		// A new invite from the server may have changed the configuration.
+		c.mu.Lock()
+		cur := c.conf
+		c.mu.Unlock()
+		if cur != built {
+			if d, t, err := cur.build(); err == nil {
+				d.Log, d.Early = log, held.newest
+				dialer, targets, built = d, t, cur
+			}
+		}
 		start := time.Now()
 		s, err := transport.Dial(ctx, targets, dialer, 0)
 		if err != nil {
@@ -349,6 +365,7 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 		})
 		log.Info("snakey tunnel up", "transport", s.Transport(), "server", s.Peer(), "addresses", addrs, "mtu", p.MTU)
 		m.changed(c.name, true)
+		m.takeInvite(c, p.Invite, log)
 
 		sctx, cancel := context.WithCancel(ctx)
 		go func() {
@@ -358,6 +375,9 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 			case <-sctx.Done():
 			}
 		}()
+		if w, ok := s.(tunnel.Watchable); ok {
+			go m.follow(sctx, c, s, w, log)
+		}
 		err = tunnel.Pump(sctx, held.view(sctx, v4, v6), s)
 		cancel()
 		if ctx.Err() != nil {
@@ -383,6 +403,65 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 			return
 		}
 		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+// follow keeps a tunnel's session parameters current while the server
+// changes them (routes, DNS, its invite).
+func (m *Manager) follow(ctx context.Context, c *client, s tunnel.Session, w tunnel.Watchable, log *slog.Logger) {
+	for {
+		ch := w.Changed()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ch:
+		}
+		p := s.Params()
+		c.mu.Lock()
+		old := c.params.Invite
+		if c.st.Up {
+			c.params = p
+		}
+		c.mu.Unlock()
+		if p.Invite != old {
+			m.takeInvite(c, p.Invite, log)
+		}
+	}
+}
+
+// takeInvite brings a tunnel's configuration up to its server's invite and
+// hands it to OnInvite to be saved. The running session stays; the next
+// connection uses the new configuration.
+func (m *Manager) takeInvite(c *client, line string, log *slog.Logger) {
+	if line == "" {
+		return
+	}
+	inv, err := ParseInvite(line)
+	if err != nil {
+		log.Warn("snakey: the server sent an invite snake cannot read", "err", err)
+		return
+	}
+	c.mu.Lock()
+	cur := c.conf
+	c.mu.Unlock()
+	next, err := Parse(cur.Text())
+	if err != nil || !next.ApplyInvite(inv) {
+		return
+	}
+	if _, _, err := next.build(); err != nil {
+		log.Warn("snakey: the server's new invite leaves this router no way in; keeping the configuration", "err", err)
+		return
+	}
+	m.mu.Lock()
+	c.hash = confHash(next)
+	m.mu.Unlock()
+	c.mu.Lock()
+	c.conf = next
+	c.st.Server = next.Server()
+	c.mu.Unlock()
+	log.Info("snakey: took the server's new invite; the next connection uses it")
+	if m.OnInvite != nil {
+		go m.OnInvite(c.name, next)
 	}
 }
 
