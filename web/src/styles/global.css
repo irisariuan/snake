@@ -170,6 +170,10 @@
 #snake .dd-opt[aria-disabled=true] { @apply tw:opacity-45 tw:cursor-default; }
 #snake .dd-grp { @apply tw:px-2 tw:pt-1.5 tw:pb-0.5 tw:text-muted tw:font-sans; font-size: 11px; }
 #snake [role=group] > .dd-opt { @apply tw:pl-4; }
+/* snakey protocol icons (protoicons.js): text colour, one line high. */
+#snake .proto-ic { display: inline-flex; width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right: 0.3em; flex: none; }
+#snake .proto-ic svg { width: 100%; height: 100%; }
+#snake .proto-ic path { fill: currentColor; }
 /* slider */
 #snake .sl { @apply tw:inline-flex tw:items-center tw:gap-2 tw:align-middle tw:rounded-[3px]; width: 240px; max-width: 100%; touch-action: none; }
 #snake .sl-track { @apply tw:relative tw:grow tw:rounded-full tw:bg-field tw:border tw:border-line tw:cursor-pointer; height: 6px; margin: 8px 7px; }
