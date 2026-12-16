@@ -138,8 +138,11 @@ type Engine struct {
 	ovpn        *openvpn.Manager     // snake's own OpenVPN clients (ovx1...)
 	sk          *snakey.Manager      // snake's outbound snakey tunnels (skx1...)
 	sks         *snakey.Server       // the inbound snakey server (sks1)
-	sess        sessionStore         // device sessions (session: rules, WebRTC peers)
-	idle        idleState            // tunnels disconnected while their policies are idle
+	// skHost is the name devices reach the inbound server at, as of
+	// the last syncSnakey (its invite names it).
+	skHost atomic.Value
+	sess   sessionStore // device sessions (session: rules, WebRTC peers)
+	idle   idleState    // tunnels disconnected while their policies are idle
 	// ifaceTx reads an interface's sent bytes (tests replace it).
 	ifaceTx func(iface string) (uint64, bool)
 	// sniStats reads the SNI proxy's counters (tests replace it).
@@ -210,6 +213,8 @@ func New(p Paths, r system.Runner) *Engine {
 		started:     time.Now(),
 		kick:        make(chan struct{}, 1),
 	}
+	e.sks.Host = e.snakeyHost
+	e.sk.OnInvite = e.saveSnakeyInvite
 	if p.Disabled != "" {
 		if _, err := os.Stat(p.Disabled); err == nil {
 			e.disabled.Store(true)

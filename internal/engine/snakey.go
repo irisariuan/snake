@@ -126,6 +126,9 @@ func (e *Engine) syncSnakey(c *config.Config) []string {
 		return nil
 	}
 	var errs []string
+	if c.SnakeyServer.Enabled {
+		e.skHost.Store(e.hostOf(c))
+	}
 	for _, n := range e.sk.Sync(neededSnakey(c)) {
 		e.event("", "tunnel", "started snakey tunnel %s", n)
 	}
@@ -196,19 +199,52 @@ func (e *Engine) SnakeyInvite() (invite, host string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	host = c.SnakeyServer.Host
-	if host == "" {
-		// The router's DDNS name, when it has one.
-		nv := system.NVRAM{R: e.R}
-		if nv.Get("ddns_enable_x") == "1" {
-			host = strings.TrimSpace(nv.Get("ddns_hostname_x"))
-		}
-	}
+	host = e.hostOf(c)
 	if host == "" {
 		return "", "", fmt.Errorf("no name for this router: enter the name or public address devices reach it at (the router has no DDNS name)")
 	}
 	invite, err = conf.Invite(host)
 	return invite, host, err
+}
+
+// hostOf is the name or address devices reach the inbound server at: the
+// one entered on the server's page, else the router's DDNS name.
+func (e *Engine) hostOf(c *config.Config) string {
+	if h := c.SnakeyServer.Host; h != "" {
+		return h
+	}
+	nv := system.NVRAM{R: e.R}
+	if nv.Get("ddns_enable_x") == "1" {
+		return strings.TrimSpace(nv.Get("ddns_hostname_x"))
+	}
+	return ""
+}
+
+// snakeyHost is hostOf for the configuration being applied
+// (snakey.Server.Host).
+func (e *Engine) snakeyHost() string {
+	h, _ := e.skHost.Load().(string)
+	return h
+}
+
+// saveSnakeyInvite saves a tunnel configuration that took its server's
+// new invite (snakey.Manager.OnInvite), so the change outlives a restart.
+// The running tunnel already uses it.
+func (e *Engine) saveSnakeyInvite(id string, conf *snakey.Conf) {
+	_, err := e.UpdateConfig(func(c *config.Config) error {
+		for i := range c.Snakey {
+			if c.Snakey[i].ID == id {
+				c.Snakey[i].Conf = conf.Text()
+				return nil
+			}
+		}
+		return fmt.Errorf("snakey tunnel %s is gone", id)
+	})
+	if err != nil {
+		e.event("", "tunnel", "snakey %s: could not save the server's new invite: %v", id, err)
+		return
+	}
+	e.event("", "tunnel", "snakey %s: saved the server's new invite (addresses, ports, protocols or keys changed)", id)
 }
 
 // snakeyClients lists the inbound server's devices for the device picker,

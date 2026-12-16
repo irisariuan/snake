@@ -239,6 +239,79 @@ func Import(inviteLine, name string) (*Conf, error) {
 	return c, nil
 }
 
+// ApplyInvite brings the configuration's server details up to a newer
+// invite from the same server: its pin, and the address and keys of each
+// protocol it offers. Protocols it no longer offers are dropped; new ones
+// are added where this router can use them (Mamba and Cobra need this
+// router's Mamba key, which the server must already know). The router's
+// own keys and choices stay. It reports whether anything changed.
+func (c *Conf) ApplyInvite(inv Invite) bool {
+	before := c.Text()
+	ep := inv.Endpoints
+	c.ServerPin = inv.ServerPin
+	if ep.QUICAddr != "" {
+		q := QUIC{}
+		if c.QUIC != nil {
+			q = *c.QUIC
+		}
+		q.Addr, q.KnockKey = ep.QUICAddr, inv.KnockKey
+		c.QUIC = &q
+	} else {
+		c.QUIC = nil
+	}
+	if ep.WSURL != "" {
+		w := WS{}
+		if c.WS != nil {
+			w = *c.WS
+		}
+		w.URL, w.PinOuter = ep.WSURL, ep.PinOuter
+		c.WS = &w
+	} else {
+		c.WS = nil
+	}
+	key, pub := "", ""
+	switch {
+	case c.Mamba != nil:
+		key, pub = c.Mamba.Key, c.Mamba.Public
+	case c.Cobra != nil:
+		key, pub = c.Cobra.Key, c.Cobra.Public
+	}
+	if ep.MambaAddr != "" && key != "" && inv.MambaKey != "" {
+		m := Mamba{}
+		if c.Mamba != nil {
+			m = *c.Mamba
+		}
+		m.Addr, m.ServerKey, m.Key, m.Public = ep.MambaAddr, inv.MambaKey, key, pub
+		c.Mamba = &m
+	} else {
+		c.Mamba = nil
+	}
+	if ep.CobraAddr != "" && key != "" && inv.MambaKey != "" {
+		k := Cobra{}
+		if c.Cobra != nil {
+			k = *c.Cobra
+		}
+		k.Addr = ep.CobraAddr
+		k.ServerKey, k.Key, k.Public = "", "", ""
+		if c.Mamba == nil {
+			k.ServerKey, k.Key, k.Public = inv.MambaKey, key, pub
+		}
+		c.Cobra = &k
+	} else {
+		c.Cobra = nil
+	}
+	if len(c.Transports) > 0 {
+		var keep []string
+		for _, t := range c.Transports {
+			if c.has(TransportName(t)) {
+				keep = append(keep, t)
+			}
+		}
+		c.Transports = keep // empty: automatic
+	}
+	return c.Text() != before
+}
+
 // has reports whether the configuration can use a transport.
 func (c *Conf) has(t string) bool {
 	switch t {
