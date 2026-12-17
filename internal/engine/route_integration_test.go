@@ -123,7 +123,7 @@ except Exception:
 	// Device A keeps a connection to the trigger site open.
 	hold := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c",
 		`import socket, time; c = socket.create_connection(("203.0.113.81", 8080), timeout=2); print("up", flush=True); time.sleep(30)`)
-	out := &strings.Builder{}
+	out := &syncOutput{}
 	hold.Stdout = out
 	if err := hold.Start(); err != nil {
 		t.Fatal(err)
