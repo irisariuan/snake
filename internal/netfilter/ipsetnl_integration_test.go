@@ -204,7 +204,7 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 }
 
 // A kernel that keeps refusing the netlink request for a connection gets
-// the ipset tool for those entries after flowFaultLimit tries in a row;
+// the ipset tool for those entries after nlFaultLimit tries in a row;
 // one refusal between successes changes nothing, and the other netlink
 // calls stay as they are.
 func TestIntegrationIPSetNetlinkFlowFaults(t *testing.T) {
@@ -238,25 +238,124 @@ func TestIntegrationIPSetNetlinkFlowFaults(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 2*flowFaultLimit; i++ {
+	for i := 0; i < 2*nlFaultLimit; i++ {
 		refused()
 		good(41000 + i)
 	}
 	if n := nl.flowFaults.Load(); n != 0 {
 		t.Fatalf("%d faults counted after a success", n)
 	}
-	for i := 0; i < flowFaultLimit; i++ {
+	for i := 0; i < nlFaultLimit; i++ {
 		refused()
 	}
-	if n := nl.flowFaults.Load(); n != flowFaultLimit {
-		t.Fatalf("%d faults counted, want %d", n, flowFaultLimit)
+	if n := nl.flowFaults.Load(); n != nlFaultLimit {
+		t.Fatalf("%d faults counted, want %d", n, nlFaultLimit)
 	}
 	// From here on the tool adds the entries; plain addresses stay on netlink.
 	good(42000)
-	if n := nl.flowFaults.Load(); n != flowFaultLimit || !nl.Usable() {
+	if n := nl.flowFaults.Load(); n != nlFaultLimit || !nl.Usable() {
 		t.Fatalf("after the limit: %d faults, netlink usable %v", n, nl.Usable())
 	}
 	if out, err := exec.Command("ipset", "test", "NLFF4", "192.168.50.10,tcp:42000,203.0.113.9").CombinedOutput(); err != nil {
 		t.Fatalf("the tool did not add the entry: %v %s", err, out)
 	}
+}
+
+// Plain addresses: a full and a missing set are answered over netlink
+// without the ipset tool and leave netlink on; one refused request between
+// successes changes nothing (it used to turn netlink off until the daemon
+// restarted, and every DNS answer then started a process); nlFaultLimit
+// refusals in a row hand over to the tool.
+func TestIntegrationIPSetNetlinkFaults(t *testing.T) {
+	if os.Getuid() != 0 || os.Getenv("SNAKE_INTEGRATION") == "" {
+		t.Skip("set SNAKE_INTEGRATION=1 and run as root inside `unshare -n`")
+	}
+	clean := "ipset destroy NLA4 2>/dev/null; ipset destroy NLAFULL 2>/dev/null; true"
+	exec.Command("sh", "-c", clean).Run()
+	defer exec.Command("sh", "-c", clean).Run()
+	for _, c := range []string{"ipset create NLA4 hash:ip", "ipset create NLAFULL hash:ip maxelem 2"} {
+		if out, err := exec.Command("sh", "-c", c).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", c, err, out)
+		}
+	}
+	nl, err := OpenNL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nl.Close()
+	rec := &system.Recorder{Fail: map[string]bool{"ipset": true}}
+	noTool := IPSet{R: rec, NL: nl}
+	if err := noTool.AddMany("NLAFULL", []string{"203.0.113.1", "203.0.113.2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := noTool.AddMany("NLAFULL", []string{"203.0.113.3"}); err == nil || !strings.Contains(err.Error(), "full") {
+		t.Errorf("third entry of a set for two: %v", err)
+	}
+	if err := noTool.AddMany("NOPE", []string{"203.0.113.3"}); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("missing set: %v", err)
+	}
+	if len(rec.Commands) != 0 || !nl.Usable() || nl.faults.Load() != 0 {
+		t.Fatalf("a full and a missing set: %d processes, netlink usable %v, %d faults", len(rec.Commands), nl.Usable(), nl.faults.Load())
+	}
+
+	// The zero address, which blocking resolvers answer with: the set
+	// cannot hold it. That is about the entry, not a fault.
+	for i := 0; i < 2*nlFaultLimit; i++ {
+		if err := noTool.AddMany("NLA4", []string{"0.0.0.0"}); err == nil {
+			t.Fatal("0.0.0.0 accepted by a hash set")
+		}
+	}
+	if len(rec.Commands) != 0 || !nl.Usable() || nl.faults.Load() != 0 {
+		t.Fatalf("zero addresses: %d processes, netlink usable %v, %d faults", len(rec.Commands), nl.Usable(), nl.faults.Load())
+	}
+
+	tool := &countingRunner{Runner: system.Exec{Timeout: 5 * time.Second}}
+	x := IPSet{R: tool, NL: nl}
+	// An IPv6 address for an IPv4 set: the kernel answers with a protocol
+	// error, as it does to a request it cannot read. The tool is asked
+	// (it refuses the address too).
+	refused := func() {
+		t.Helper()
+		before := tool.n
+		if err := x.AddMany("NLA4", []string{"2001:db8::9"}); err == nil {
+			t.Fatal("IPv6 address accepted by an IPv4 set")
+		}
+		if tool.n != before+1 {
+			t.Fatalf("the tool ran %d times for a refused request", tool.n-before)
+		}
+	}
+	for i := 0; i < 2*nlFaultLimit; i++ {
+		refused()
+		if err := x.AddMany("NLA4", []string{net.IPv4(198, 51, 100, byte(i)).String()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !nl.Usable() || nl.faults.Load() != 0 || tool.n != 2*nlFaultLimit {
+		t.Fatalf("after refusals between successes: netlink usable %v, %d faults, the tool ran %d times", nl.Usable(), nl.faults.Load(), tool.n)
+	}
+	for i := 0; i < nlFaultLimit; i++ {
+		refused()
+	}
+	if nl.Usable() {
+		t.Fatalf("netlink still in use after %d refusals in a row", nlFaultLimit)
+	}
+	if err := x.AddMany("NLA4", []string{"198.51.100.200"}); err != nil || !x.Test("NLA4", "198.51.100.200") {
+		t.Fatalf("the tool after netlink was given up: %v", err)
+	}
+}
+
+// countingRunner counts the commands it runs.
+type countingRunner struct {
+	system.Runner
+	n int
+}
+
+func (c *countingRunner) Run(name string, args ...string) (string, error) {
+	c.n++
+	return c.Runner.Run(name, args...)
+}
+
+func (c *countingRunner) RunInput(input, name string, args ...string) (string, error) {
+	c.n++
+	return c.Runner.RunInput(input, name, args...)
 }

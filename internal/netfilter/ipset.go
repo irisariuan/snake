@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/irisariuan/snake/internal/logx"
@@ -136,12 +137,10 @@ func (x IPSet) AddMany(name string, entries []string) error {
 	if x.NL.Usable() {
 		if ips := parseIPs(entries); ips != nil {
 			err := x.NL.Add(name, ips)
-			if err == nil {
-				return nil
-			}
-			if errno(err) != syscall.ENOENT { // missing set: report as the CLI would
-				x.NL.broken.Store(true)
-				logx.Warnf("ipset netlink disabled, using the ipset tool: %v", err)
+			done, out, fault := addAnswer(name, err)
+			noteAnswer(&x.NL.faults, fault, err, "")
+			if done {
+				return out
 			}
 		}
 	}
@@ -153,16 +152,23 @@ func (x IPSet) AddMany(name string, entries []string) error {
 	return err
 }
 
-// ipsetErrHashFull is the kernel's answer to an add when a hash set holds
-// its maximum of entries (IPSET_ERR_HASH_FULL, ip_set_hash.h).
-const ipsetErrHashFull = 4352
+// The kernel's answers to an add that speak of the entry itself: from
+// IPSET_ERR_TYPE_SPECIFIC up, each set type has its own (ip_set.h).
+// Those of the hash types (ip_set_hash.h) are a set that holds its
+// maximum of entries, and an entry a hash set cannot hold, such as the
+// address 0.0.0.0 that blocking resolvers answer with.
+const (
+	ipsetErrTypeSpecific = 4352
+	ipsetErrHashFull     = ipsetErrTypeSpecific
+	ipsetErrHashElem     = ipsetErrTypeSpecific + 1
+)
 
-// flowFaultLimit is how many netlink adds of a connection in a row may
-// fail for a reason that is not the entry's or the set's before those
-// entries go through the ipset tool for good. One such failure can be a
-// passing shortage (ENOMEM, ENOBUFS); a kernel that does not take the
-// request fails every time.
-const flowFaultLimit = 3
+// nlFaultLimit is how many netlink adds in a row may fail for a reason
+// that is not the entry's or the set's before the ipset tool is used for
+// good. One such failure can be a passing shortage (ENOMEM while a set
+// grows); a kernel that does not take the request fails every time. Until
+// the limit, each failed add is repeated with the tool.
+const nlFaultLimit = 3
 
 // AddFlow adds one connection to a hash:ip,port,ip set: the source
 // address, the protocol ("tcp" or "udp") with the source port, and the
@@ -190,15 +196,10 @@ func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst 
 		// A set entry has no zone; the ipset tool refuses such an address.
 		return errors.New("source and destination must be addresses without a zone")
 	}
-	if x.NL.Usable() && x.NL.flowFaults.Load() < flowFaultLimit {
+	if x.NL.Usable() && x.NL.flowFaults.Load() < nlFaultLimit {
 		err := x.NL.AddFlow(name, src, num, uint16(port), dst)
-		done, out, fault := flowAnswer(name, err)
-		switch {
-		case !fault:
-			x.NL.flowFaults.Store(0)
-		case x.NL.flowFaults.Add(1) == flowFaultLimit:
-			logx.Warnf("ipset netlink disabled for registered connections, using the ipset tool: %v", err)
-		}
+		done, out, fault := addAnswer(name, err)
+		noteAnswer(&x.NL.flowFaults, fault, err, " for registered connections")
 		if done {
 			return out
 		}
@@ -208,22 +209,45 @@ func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst 
 	return err
 }
 
-// flowAnswer reads the kernel's answer to a netlink add of a connection:
-// whether that settles the call (done, with the error to return), or the
-// ipset tool has to be asked, and whether the failure is a fault of the
-// netlink path itself. A full and a missing set are answers about the
-// set: the tool would fail the same way, and neither may cost a process
-// for every further connection.
-func flowAnswer(name string, err error) (done bool, out error, fault bool) {
+// addAnswer reads the kernel's answer to a netlink add: whether that
+// settles the call (done, with the error to return), or the ipset tool has
+// to be asked, and whether the failure is a fault of the netlink path
+// itself. A missing set, a full set and an entry the set's type refuses
+// are answers about the set or the entry: the tool would fail the same
+// way, and none of them may cost a process for every further entry.
+func addAnswer(name string, err error) (done bool, out error, fault bool) {
 	switch en := errno(err); {
 	case err == nil:
 		return true, nil, false
-	case en == ipsetErrHashFull:
-		return true, fmt.Errorf("ipset add %s: the set is full", name), false
 	case en == syscall.ENOENT:
 		return true, fmt.Errorf("ipset add %s: the set does not exist", name), false
+	case en == ipsetErrHashFull:
+		return true, fmt.Errorf("ipset add %s: the set is full", name), false
+	case en == ipsetErrHashElem:
+		return true, fmt.Errorf("ipset add %s: an entry the set cannot hold (a zero address?)", name), false
+	case en >= ipsetErrTypeSpecific:
+		return true, fmt.Errorf("ipset add %s: the set refuses the entry (ipset error %d)", name, int(en)), false
 	}
 	return false, nil, true
+}
+
+// noteAnswer counts an answer for a kind of netlink add: faults in a row
+// up to nlFaultLimit, where it says once that the tool takes over. From
+// there the count stays: an add that was under way and succeeds late does
+// not bring netlink back.
+func noteAnswer(faults *atomic.Int32, fault bool, err error, kind string) {
+	if fault {
+		if faults.Add(1) == nlFaultLimit {
+			logx.Warnf("ipset netlink disabled%s, using the ipset tool: %v", kind, err)
+		}
+		return
+	}
+	for {
+		n := faults.Load()
+		if n == 0 || n >= nlFaultLimit || faults.CompareAndSwap(n, 0) {
+			return
+		}
+	}
 }
 
 // AddTimeout adds one entry with its own lifetime to a set created with
