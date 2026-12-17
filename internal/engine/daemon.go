@@ -409,7 +409,7 @@ func (e *Engine) Status() Status {
 				ps.DNSUpstream = &fs
 			}
 			if p.HasDomains() {
-				rules := p.DomainRules()
+				rules := e.domainSet(p)
 				switch {
 				case dnsOn && rules.NeedsInspector():
 					ps.DomainMode = "inspector"
@@ -843,7 +843,7 @@ func (e *Engine) LeakChecks() []LeakCheck {
 			}
 		}
 		if p.HasDomains() {
-			rules := p.DomainRules()
+			rules := e.domainSet(p)
 			if rules.NeedsInspector() && !st.Caps.NFQueue {
 				warn("wildcard/regex/keyword rules and exclusions need NFQUEUE, which this kernel lacks: only plain domain rules are active")
 			} else if st.Caps.NFQueue {

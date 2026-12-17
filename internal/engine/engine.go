@@ -1545,7 +1545,7 @@ func (e *Engine) PreResolve() {
 		if !p.Enabled {
 			continue
 		}
-		for _, d := range p.DomainRules().Bases() {
+		for _, d := range e.domainSet(p).Bases() {
 			for _, h := range []string{d, "www." + d} {
 				wg.Add(1)
 				sem <- struct{}{}
