@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/netip"
+	"sort"
 	"strings"
 
 	"github.com/irisariuan/snake/internal/openvpn"
@@ -70,6 +71,10 @@ const (
 
 	SnakeyReachAll = "all" // everything: the device's Internet traffic leaves from home
 	SnakeyReachLAN = "lan" // only the home network
+
+	// SnakeyHomeNone, alone in HomeNetworks, lets no home network open
+	// connections to the server's devices.
+	SnakeyHomeNone = "none"
 )
 
 // Defaults of the inbound snakey server.
@@ -113,6 +118,11 @@ type SnakeyServer struct {
 	// network's prefix length.
 	Network string `json:"network"`
 	Reach   string `json:"reach"`
+	// HomeNetworks are the home networks (bridge interfaces, e.g. br0,
+	// br52) whose devices may open connections to connected devices.
+	// Empty: the main network only. SnakeyHomeNone alone: none. It does
+	// not limit what connected devices themselves reach.
+	HomeNetworks []string `json:"home_networks,omitempty"`
 	// DNSMode says which resolver connected devices are told to use:
 	// "router" (the router itself, at its tunnel address; the default),
 	// "custom" (the DNS list) or "none" (devices keep their own).
@@ -146,6 +156,18 @@ func (s SnakeyServer) RouterDNS() bool {
 func (s SnakeyServer) Prefix() (netip.Prefix, bool) {
 	p, err := netip.ParsePrefix(s.Network)
 	return p, err == nil
+}
+
+// HomeIfaces returns the bridge interfaces whose devices may open
+// connections to connected devices; main is the main network's bridge.
+func (s SnakeyServer) HomeIfaces(main string) []string {
+	if len(s.HomeNetworks) == 0 {
+		return []string{main}
+	}
+	if s.HomeNetworks[0] == SnakeyHomeNone {
+		return nil
+	}
+	return s.HomeNetworks
 }
 
 // Conf returns what the server runs with. lan are the home networks
@@ -319,6 +341,11 @@ func (c *Config) normalizeSnakeyServer() {
 		s.DNS = []string{}
 	}
 	s.DNS = dedup(mapStr(s.DNS, strings.TrimSpace))
+	s.HomeNetworks = dedup(mapStr(s.HomeNetworks, strings.TrimSpace))
+	sort.Strings(s.HomeNetworks)
+	if len(s.HomeNetworks) == 0 {
+		s.HomeNetworks = nil
+	}
 	if s.DNSMode == "" {
 		// A list from before the option existed keeps its meaning.
 		s.DNSMode = SnakeyDNSRouter
@@ -547,6 +574,16 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 	if sv := c.SnakeyServer; sv.Enabled {
 		if sv.Reach != SnakeyReachAll && sv.Reach != SnakeyReachLAN {
 			add("snakey server: reach must be %q or %q", SnakeyReachAll, SnakeyReachLAN)
+		}
+		for _, n := range sv.HomeNetworks {
+			switch {
+			case n == SnakeyHomeNone:
+				if len(sv.HomeNetworks) > 1 {
+					add("snakey server: home_networks: %q stands alone", SnakeyHomeNone)
+				}
+			case !validIfname(n) || n == SnakeyServerIface:
+				add("snakey server: home_networks: %q is not the interface of a home network (like br0)", n)
+			}
 		}
 		if sv.Host != "" && strings.ContainsAny(sv.Host, " /:@") && !strings.Contains(sv.Host, "::") {
 			add("snakey server: host %q must be a plain name or address, without a port", sv.Host)

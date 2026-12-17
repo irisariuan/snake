@@ -3,6 +3,7 @@ package netfilter
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -937,6 +938,64 @@ func TestBuildClientTag(t *testing.T) {
 	}
 }
 
+// Only the chosen home networks may open connections to the snakey
+// server's devices: the other bridges (guest networks) are dropped in
+// snake's own chain, after the chosen ones and after the answers to what
+// the devices themselves opened. Clients of the router's VPN servers
+// (routed interfaces) are let in as before.
+func TestBuildSnakeyServerHomeNetworks(t *testing.T) {
+	c, st := states(t)
+	c.Settings.LANInterfaces = "br+ wgs+ tun2+ sks1"
+	fwd := func(homes ...string) []string {
+		plan := Build(c.Settings, st, Options{Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, Net: "10.99.0.0/24", MTU: 1280, Homes: homes}})
+		// The server's own rules: from where its devices are let through.
+		_, own, ok := strings.Cut(plan.Restore["4/filter"], "-A SNAKE_FWD -i sks1 -s 10.99.0.0/24 -j ACCEPT\n")
+		if !ok {
+			t.Fatalf("no rule for the server's devices:\n%s", plan.Restore["4/filter"])
+		}
+		var out []string
+		for _, l := range strings.Split(own, "\n") {
+			if strings.HasPrefix(l, "-A SNAKE_FWD") && strings.Contains(l, "-o sks1") {
+				out = append(out, strings.TrimPrefix(l, "-A SNAKE_FWD "))
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		homes []string
+		want  []string
+	}{
+		{"main only", []string{"br0"}, []string{
+			"-o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+			"-i br0 -o sks1 -j ACCEPT",
+			"-i br+ -o sks1 -j DROP",
+			"-i wgs+ -o sks1 -j ACCEPT",
+			"-i tun2+ -o sks1 -j ACCEPT"}},
+		{"main and one guest network", []string{"br0", "br52"}, []string{
+			"-o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+			"-i br0 -o sks1 -j ACCEPT",
+			"-i br52 -o sks1 -j ACCEPT",
+			"-i br+ -o sks1 -j DROP",
+			"-i wgs+ -o sks1 -j ACCEPT",
+			"-i tun2+ -o sks1 -j ACCEPT"}},
+		{"none", nil, []string{
+			"-o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+			"-i br+ -o sks1 -j DROP",
+			"-i wgs+ -o sks1 -j ACCEPT",
+			"-i tun2+ -o sks1 -j ACCEPT"}},
+	} {
+		if got := fwd(tc.homes...); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s:\n%s\nwant\n%s", tc.name, strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+		}
+	}
+	// IPv6 has none of it: the tunnel carries IPv4.
+	plan := Build(c.Settings, st, Options{IPv6: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, Net: "10.99.0.0/24", MTU: 1280, Homes: []string{"br0"}}})
+	if f := plan.Restore["6/filter"]; strings.Contains(f, "-o sks1 -j") {
+		t.Errorf("IPv6 rules for connections to the server's devices:\n%s", f)
+	}
+}
+
 // The inbound snakey server: its port is open in both families, its
 // devices (IPv4) are let through, and they keep their own address towards
 // the home network but not towards anything else.
@@ -948,14 +1007,14 @@ func TestBuildSnakeyServer(t *testing.T) {
 			t.Fatalf("%s has snakey rules without a server:\n%s", k, v)
 		}
 	}
-	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, WS: true, Net: "10.99.0.0/24", MTU: 1280}})
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, WS: true, Net: "10.99.0.0/24", MTU: 1280, Homes: []string{"br0"}}})
 	mustContain(t, plan.Restore["4/filter"],
 		"-A SNAKE_IN -p udp --dport 4443 -j ACCEPT",
 		"-A SNAKE_IN -p tcp --dport 4443 -j ACCEPT",
 		"-A SNAKE_IN -i sks1 -s 10.99.0.0/24 -j ACCEPT",
 		"-A SNAKE_FWD -i sks1 -s 10.99.0.0/24 -j ACCEPT",
 		"-A SNAKE_FWD -o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
-		"-A SNAKE_FWD -i br+ -o sks1 -j ACCEPT")
+		"-A SNAKE_FWD -i br0 -o sks1 -j ACCEPT")
 	mustContain(t, plan.Restore["4/nat"], "-A SNAKE_NAT -s 10.99.0.0/24 -o br+ -j RETURN", "-A SNAKE_NAT -s 10.99.0.0/24 -j MASQUERADE")
 	mustContain(t, plan.Restore["4/mangle"], "-A SNAKE_MSS -o sks1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
 		"-A SNAKE_MSS -i sks1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240")

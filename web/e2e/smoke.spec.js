@@ -939,6 +939,47 @@ test('An update shows its progress and reloads the page when the new version run
   }
 });
 
+test('The snakey server lets chosen home networks connect to its devices', async ({ page }) => {
+  // The harness router has the main network only: add a guest network and
+  // one that shares the main network's bridge to what the API reports.
+  await page.route('**/api/experiments', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.networks = [{ name: 'Main network', ifname: 'br0', subnet: '192.168.50.0/24', main: true, enabled: true },
+      { name: 'Guest', ifname: 'br53', subnet: '192.168.53.0/24', enabled: true }, { name: 'IoT', shared: true, enabled: true }];
+    await route.fulfill({ response: res, json: body });
+  });
+  await open(page);
+  await go(page, 'Tunnels');
+  const homes = page.locator('#snake [data-snakey-server] [data-snakey-homes]');
+  const main = page.getByLabel('May connect to devices: Main network');
+  const guest = page.getByLabel('May connect to devices: Guest');
+  const shared = homes.locator('label', { hasText: 'IoT (shares the main network)' }).locator('input');
+  const saved = async () => {
+    await page.getByRole('button', { name: 'Save & apply' }).click();
+    await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+    const cfg = await page.evaluate(async () => (await fetch('/api/config', { headers: { Authorization: 'Bearer testtoken' } })).json());
+    return cfg.snakey_server.home_networks;
+  };
+  // Nothing chosen: the main network only, and what shares its bridge follows it.
+  await expect(homes).toContainText('Guest (br53, 192.168.53.0/24)');
+  await expect(main).toBeChecked();
+  await expect(guest).not.toBeChecked();
+  await expect(shared).toBeChecked();
+  await expect(shared).toBeDisabled();
+  await guest.check();
+  expect(await saved()).toEqual(['br0', 'br53']);
+  await expect(guest).toBeChecked();
+  // No network at all is a choice too, kept apart from "nothing chosen".
+  await guest.uncheck();
+  await main.uncheck();
+  await expect(shared).not.toBeChecked();
+  expect(await saved()).toEqual(['none']);
+  await expect(main).not.toBeChecked();
+  await main.check();
+  expect(await saved()).toEqual(['br0']);
+});
+
 test('A device pairs with the snakey server by matching icons', async ({ page }) => {
   await open(page);
   await go(page, 'Tunnels');

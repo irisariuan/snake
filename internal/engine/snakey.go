@@ -165,7 +165,17 @@ func (e *Engine) snakeyFirewall(c *config.Config) *netfilter.SnakeyServer {
 	if c.SnakeyServer.Cobra {
 		fw.CobraPort = c.SnakeyServer.CobraPort
 	}
+	fw.Homes = c.SnakeyServer.HomeIfaces(e.mainIface())
 	return fw
+}
+
+// mainIface returns the bridge of the main network: the firmware's
+// lan_ifname (see package fwnet), br0 where it is not set.
+func (e *Engine) mainIface() string {
+	if lan := (system.NVRAM{R: e.R}).Get("lan_ifname"); config.ValidIfname(lan) {
+		return lan
+	}
+	return "br0"
 }
 
 // SnakeyStatus is the state of the snakey tunnels.
