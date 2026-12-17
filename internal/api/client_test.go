@@ -72,6 +72,25 @@ func TestClientEndpoints(t *testing.T) {
 		h.ServeHTTP(rr, req)
 		return rr
 	}
+	// Without the key (its file could not be read or written at start)
+	// nothing can be signed: the signed endpoints say so. The pass
+	// endpoint used to ask the tunnel's server for a pass first and then
+	// fail on the missing key.
+	noKey := (&Server{E: e, Token: tok}).routes(true)
+	for _, c := range [][2]string{
+		{"GET", "/api/client/hello?nonce=" + strings.Repeat("ab", 16)},
+		{"POST", "/api/client/pass"},
+	} {
+		req := httptest.NewRequest(c[0], c[1], strings.NewReader(`{"policy":1,"pin":"x","nonce":"`+strings.Repeat("ab", 16)+`"}`))
+		req.RemoteAddr = "192.168.50.23:51000"
+		req.Host = "192.168.50.1:8444"
+		req.Header.Set("X-Snake-Client", "1")
+		rr := httptest.NewRecorder()
+		noKey.ServeHTTP(rr, req)
+		if rr.Code != 503 || !strings.Contains(rr.Body.String(), "no client key") {
+			t.Errorf("%s %s without a client key: %d %s", c[0], c[1], rr.Code, rr.Body)
+		}
+	}
 	// A pass needs a nonce, so its answer can be signed; a policy whose
 	// tunnel is not snakey gets none.
 	if rr := do("POST", "/api/client/pass", `{"policy":1,"pin":"x"}`, "X-Snake-Client", "1"); rr.Code != 400 || !strings.Contains(rr.Body.String(), "nonce") {

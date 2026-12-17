@@ -261,6 +261,12 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
 			return
 		}
+		if s.ClientKey == nil {
+			// Before a pass is asked for: one that cannot be signed
+			// would stay at the tunnel's server, never used.
+			writeErr(w, 503, errors.New("no client key"))
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		from, _ := netip.ParseAddrPort(r.RemoteAddr)
