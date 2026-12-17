@@ -298,13 +298,30 @@ func TestIntegrationIPSetNetlinkFaults(t *testing.T) {
 		t.Fatalf("a full and a missing set: %d processes, netlink usable %v, %d faults", len(rec.Commands), nl.Usable(), nl.faults.Load())
 	}
 
-	x := IPSet{R: system.Exec{Timeout: 5 * time.Second}, NL: nl}
-	// An IPv6 address for an IPv4 set: the kernel refuses the request as
-	// such, and the tool is asked (it refuses the address too).
+	// The zero address, which blocking resolvers answer with: the set
+	// cannot hold it. That is about the entry, not a fault.
+	for i := 0; i < 2*nlFaultLimit; i++ {
+		if err := noTool.AddMany("NLA4", []string{"0.0.0.0"}); err == nil {
+			t.Fatal("0.0.0.0 accepted by a hash set")
+		}
+	}
+	if len(rec.Commands) != 0 || !nl.Usable() || nl.faults.Load() != 0 {
+		t.Fatalf("zero addresses: %d processes, netlink usable %v, %d faults", len(rec.Commands), nl.Usable(), nl.faults.Load())
+	}
+
+	tool := &countingRunner{Runner: system.Exec{Timeout: 5 * time.Second}}
+	x := IPSet{R: tool, NL: nl}
+	// An IPv6 address for an IPv4 set: the kernel answers with a protocol
+	// error, as it does to a request it cannot read. The tool is asked
+	// (it refuses the address too).
 	refused := func() {
 		t.Helper()
+		before := tool.n
 		if err := x.AddMany("NLA4", []string{"2001:db8::9"}); err == nil {
 			t.Fatal("IPv6 address accepted by an IPv4 set")
+		}
+		if tool.n != before+1 {
+			t.Fatalf("the tool ran %d times for a refused request", tool.n-before)
 		}
 	}
 	for i := 0; i < 2*nlFaultLimit; i++ {
@@ -313,8 +330,8 @@ func TestIntegrationIPSetNetlinkFaults(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !nl.Usable() || nl.faults.Load() != 0 {
-		t.Fatalf("after refusals between successes: netlink usable %v, %d faults", nl.Usable(), nl.faults.Load())
+	if !nl.Usable() || nl.faults.Load() != 0 || tool.n != 2*nlFaultLimit {
+		t.Fatalf("after refusals between successes: netlink usable %v, %d faults, the tool ran %d times", nl.Usable(), nl.faults.Load(), tool.n)
 	}
 	for i := 0; i < nlFaultLimit; i++ {
 		refused()
@@ -325,4 +342,20 @@ func TestIntegrationIPSetNetlinkFaults(t *testing.T) {
 	if err := x.AddMany("NLA4", []string{"198.51.100.200"}); err != nil || !x.Test("NLA4", "198.51.100.200") {
 		t.Fatalf("the tool after netlink was given up: %v", err)
 	}
+}
+
+// countingRunner counts the commands it runs.
+type countingRunner struct {
+	system.Runner
+	n int
+}
+
+func (c *countingRunner) Run(name string, args ...string) (string, error) {
+	c.n++
+	return c.Runner.Run(name, args...)
+}
+
+func (c *countingRunner) RunInput(input, name string, args ...string) (string, error) {
+	c.n++
+	return c.Runner.RunInput(input, name, args...)
 }

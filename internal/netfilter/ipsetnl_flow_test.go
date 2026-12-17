@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -175,6 +176,8 @@ func TestAddAnswer(t *testing.T) {
 	}{
 		{"added", nil, true, false, false},
 		{"full set", kernel(4352), true, true, false},
+		{"zero address", kernel(4353), true, true, false},
+		{"another refusal of the set type", kernel(4354), true, true, false},
 		{"missing set", kernel(syscall.ENOENT), true, true, false},
 		{"protocol error", kernel(4097), false, false, true},
 		{"out of memory", kernel(syscall.ENOMEM), false, false, true},
@@ -184,5 +187,25 @@ func TestAddAnswer(t *testing.T) {
 		if done != c.done || (out != nil) != c.isError || fault != c.fault {
 			t.Errorf("%s: done %v, error %v, fault %v", c.name, done, out, fault)
 		}
+	}
+}
+
+// Faults count up to the limit and stay there; an answer that is no fault
+// starts the count again only below it.
+func TestNoteAnswer(t *testing.T) {
+	var n atomic.Int32
+	fault := errors.New("refused")
+	noteAnswer(&n, true, fault, "")
+	noteAnswer(&n, true, fault, "")
+	noteAnswer(&n, false, nil, "")
+	if n.Load() != 0 {
+		t.Fatalf("%d faults after a success", n.Load())
+	}
+	for i := 0; i < nlFaultLimit+1; i++ {
+		noteAnswer(&n, true, fault, "")
+	}
+	noteAnswer(&n, false, nil, "")
+	if n.Load() < nlFaultLimit {
+		t.Fatalf("a late success brought the count back to %d", n.Load())
 	}
 }
