@@ -158,3 +158,42 @@ func TestAnswerReachesEveryMatchingPolicy(t *testing.T) {
 		t.Errorf("route in one policy, drop in the other:\n%s", out)
 	}
 }
+
+// A blocking resolver answers 0.0.0.0 (or ::) for a name it blocks. That
+// is no address to route: nothing is added for it, and a real address in
+// the same answer still is.
+func TestZeroAddressNotRouted(t *testing.T) {
+	rec := &system.Recorder{}
+	var conds [][]string
+	in := &Inspector{IPSet: netfilter.IPSet{R: rec}}
+	in.SetRules([]Rules{{ID: 1, Name: "a", Set: match.MustCompile([]string{"*.example.com", "route:other.example; if:example.com"}), Set4: "SNK_1_d4", Set6: "SNK_1_d6",
+		Cond: func(addrs []string, _ []match.CondHit) { conds = append(conds, addrs) }}})
+	run := func(ips ...string) string {
+		rec.Commands = nil
+		if w := in.handleMsg(net.ParseIP("192.168.50.23"), BuildAnswer(t, "www.example.com", nil, ips...), false); w != nil {
+			w()
+		}
+		return rec.Joined()
+	}
+	before := in.Stats().Answers
+	for _, zero := range []string{"0.0.0.0", "::"} {
+		if out := run(zero); out != "" {
+			t.Errorf("an answer of %s ran:\n%s", zero, out)
+		}
+	}
+	if n := in.Stats().Answers; n != before {
+		t.Errorf("blocked answers counted as %d answers", n-before)
+	}
+	out := run("0.0.0.0", "203.0.113.7")
+	if !strings.Contains(out, "add SNK_1_d4 203.0.113.7") || strings.Contains(out, "0.0.0.0") {
+		t.Errorf("an answer with a zero and a real address:\n%s", out)
+	}
+	if len(conds) != 1 {
+		t.Fatalf("the condition was told of %d answers, want only the one with a real address: %v", len(conds), conds)
+	}
+	for _, a := range conds[0] {
+		if a == "0.0.0.0" || a == "::" {
+			t.Errorf("a zero address reached a condition: %v", conds[0])
+		}
+	}
+}
