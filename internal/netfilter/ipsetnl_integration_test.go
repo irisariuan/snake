@@ -4,6 +4,7 @@ package netfilter
 
 import (
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strconv"
@@ -89,4 +90,114 @@ func TestIntegrationIPSetNetlink(t *testing.T) {
 	}
 	tc := time.Since(s) / n
 	t.Logf("per add: netlink %v, ipset tool %v (%.0fx)", tn, tc, float64(tc)/float64(tn))
+}
+
+// Registered connections (hash:ip,port,ip) over netlink, against the
+// running kernel: the entries read back as the ipset tool writes them,
+// match as the firewall asks (src,src,dst), refresh their timeout, and a
+// full or missing set leaves netlink in use.
+func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
+	if os.Getuid() != 0 || os.Getenv("SNAKE_INTEGRATION") == "" {
+		t.Skip("set SNAKE_INTEGRATION=1 and run as root inside `unshare -n`")
+	}
+	run := func(c string) string {
+		out, err := exec.Command("sh", "-c", c).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v %s", c, err, out)
+		}
+		return string(out)
+	}
+	clean := "for s in NLF4 NLF6 NLFULL; do ipset destroy $s 2>/dev/null; done; true"
+	run(clean)
+	defer exec.Command("sh", "-c", clean).Run()
+	run("ipset create NLF4 hash:ip,port,ip timeout 30 maxelem 8192")
+	run("ipset create NLFULL hash:ip,port,ip timeout 30 maxelem 2")
+	v6 := exec.Command("sh", "-c", "ipset create NLF6 hash:ip,port,ip family inet6 timeout 30").Run() == nil
+	nl, err := OpenNL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nl.Close()
+	x := IPSet{R: system.Exec{Timeout: 5 * time.Second}, NL: nl}
+	addr := netip.MustParseAddr
+	src, dst := addr("192.168.50.10"), addr("203.0.113.9")
+
+	if err := x.AddFlow("NLF4", src, "tcp", 40001, dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.AddFlow("NLF4", addr("::ffff:192.168.50.10"), "udp", 53, dst); err != nil {
+		t.Fatal(err)
+	}
+	l := run("ipset list NLF4")
+	for _, want := range []string{"192.168.50.10,tcp:40001,203.0.113.9 timeout ", "192.168.50.10,udp:53,203.0.113.9 timeout "} {
+		if !strings.Contains(l, want) {
+			t.Errorf("the set lacks %q:\n%s", want, l)
+		}
+	}
+	// What the firewall's `-m set --match-set ... src,src,dst` asks.
+	run("ipset test NLF4 192.168.50.10,tcp:40001,203.0.113.9")
+	for _, other := range []string{"192.168.50.10,udp:40001,203.0.113.9", "192.168.50.10,tcp:40002,203.0.113.9", "192.168.50.11,tcp:40001,203.0.113.9", "192.168.50.10,tcp:40001,203.0.113.8"} {
+		if exec.Command("ipset", "test", "NLF4", other).Run() == nil {
+			t.Errorf("%s is in the set", other)
+		}
+	}
+	// Registering again starts the timeout again.
+	run("ipset -exist add NLF4 192.168.50.10,tcp:40001,203.0.113.9 timeout 3")
+	if err := x.AddFlow("NLF4", src, "tcp", 40001, dst); err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	for _, line := range strings.Split(run("ipset list NLF4"), "\n") {
+		if rest, ok := strings.CutPrefix(line, "192.168.50.10,tcp:40001,203.0.113.9 timeout "); ok {
+			left, _ = strconv.Atoi(rest)
+		}
+	}
+	if left < 25 {
+		t.Errorf("registering again left the timeout at %d s", left)
+	}
+	if v6 {
+		if err := x.AddFlow("NLF6", addr("fd00::10"), "tcp", 40001, addr("2001:db8::9")); err != nil {
+			t.Fatal(err)
+		}
+		run("ipset test NLF6 fd00::10,tcp:40001,2001:db8::9")
+	} else {
+		t.Log("no IPv6 sets on this kernel: IPv6 entries not tested")
+	}
+	// A family the set does not hold, a full set and a missing set are
+	// errors, and none of them turns netlink off.
+	if err := nl.AddFlow("NLF4", addr("fd00::10"), 6, 40001, addr("2001:db8::9")); err == nil {
+		t.Error("IPv6 entry accepted by an IPv4 set")
+	}
+	for i := 0; i < 2; i++ {
+		if err := x.AddFlow("NLFULL", src, "tcp", 1000+i, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := x.AddFlow("NLFULL", src, "tcp", 2000, dst); err == nil || !strings.Contains(err.Error(), "full") {
+		t.Errorf("third entry of a set for two: %v", err)
+	}
+	if err := x.AddFlow("NOPE", src, "tcp", 40001, dst); err == nil {
+		t.Error("missing set: no error")
+	}
+	if !nl.Usable() || nl.noFlows.Load() {
+		t.Error("netlink disabled after a full or missing set")
+	}
+
+	const n = 200
+	s := time.Now()
+	for i := 0; i < n; i++ {
+		if err := x.AddFlow("NLF4", src, "tcp", 10000+i, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tn := time.Since(s) / n
+	cli := IPSet{R: system.Exec{Timeout: 5 * time.Second}}
+	s = time.Now()
+	for i := 0; i < n; i++ {
+		if err := cli.AddFlow("NLF4", src, "tcp", 20000+i, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tc := time.Since(s) / n
+	t.Logf("per registered connection: netlink %v, ipset tool %v (%.0fx)", tn, tc, float64(tc)/float64(tn))
 }

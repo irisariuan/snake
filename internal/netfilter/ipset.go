@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -148,6 +149,45 @@ func (x IPSet) AddMany(name string, entries []string) error {
 		b.WriteString("add " + name + " " + e + "\n")
 	}
 	_, err := x.R.RunInput(b.String(), "ipset", "-exist", "restore")
+	return err
+}
+
+// ipsetErrHashFull is the kernel's answer to an add when a hash set holds
+// its maximum of entries (IPSET_ERR_HASH_FULL, ip_set_hash.h).
+const ipsetErrHashFull = 4352
+
+// AddFlow adds one connection to a hash:ip,port,ip set: the source
+// address, the protocol ("tcp" or "udp") with the source port, and the
+// destination address. An entry already there starts its timeout again.
+// Client apps register every connection they open this way, so it goes
+// over netlink when it can: no process is started.
+func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst netip.Addr) error {
+	num := map[string]uint8{"tcp": 6, "udp": 17}[proto]
+	if num == 0 {
+		return fmt.Errorf("protocol %q: want tcp or udp", proto)
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("port %d out of range", port)
+	}
+	src, dst = src.Unmap(), dst.Unmap()
+	if x.NL.Usable() && !x.NL.noFlows.Load() {
+		err := x.NL.AddFlow(name, src, num, uint16(port), dst)
+		switch en := errno(err); {
+		case err == nil:
+			return nil
+		case en == ipsetErrHashFull:
+			// The tool would fail the same way; a full set must not
+			// cost a process for every further connection.
+			return fmt.Errorf("ipset add %s: the set is full", name)
+		case en == syscall.ENOENT:
+			// missing set: report as the tool would
+		default:
+			x.NL.noFlows.Store(true)
+			logx.Warnf("ipset netlink disabled for registered connections, using the ipset tool: %v", err)
+		}
+	}
+	entry := fmt.Sprintf("%s,%s:%d,%s", src, proto, port, dst)
+	_, err := x.R.RunInput("add "+name+" "+entry+"\n", "ipset", "-exist", "restore")
 	return err
 }
 

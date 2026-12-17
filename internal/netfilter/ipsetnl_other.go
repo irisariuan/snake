@@ -5,13 +5,15 @@ package netfilter
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"syscall"
 )
 
 // NL is a stub on non-Linux hosts where netfilter netlink is unavailable.
 type NL struct {
-	broken atomic.Bool
+	broken  atomic.Bool
+	noFlows atomic.Bool
 }
 
 func OpenNL() (*NL, error)               { return nil, errors.New("ipset netlink requires Linux") }
@@ -19,6 +21,9 @@ func (n *NL) Close() error               { return nil }
 func (n *NL) Usable() bool               { return false }
 func (n *NL) Add(string, []net.IP) error { return errors.New("ipset netlink requires Linux") }
 func (n *NL) AddNets(string, []*net.IPNet) error {
+	return errors.New("ipset netlink requires Linux")
+}
+func (n *NL) AddFlow(string, netip.Addr, uint8, uint16, netip.Addr) error {
 	return errors.New("ipset netlink requires Linux")
 }
 func (n *NL) Test(string, net.IP) (bool, error) {

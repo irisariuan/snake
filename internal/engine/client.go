@@ -268,8 +268,7 @@ func (e *Engine) ClientFlow(policy int, proto string, src netip.Addr, port int, 
 	if !ok {
 		return errors.New("this router cannot register connections (no hash:ip,port,ip set type)")
 	}
-	entry := fmt.Sprintf("%s,%s:%d,%s", src, proto, port, dst)
-	return e.ipset().AddMany(netfilter.SetName(policy, netfilter.KindFlow, src.Is6()), []string{entry})
+	return e.ipset().AddFlow(netfilter.SetName(policy, netfilter.KindFlow, src.Is6()), src, proto, port, dst)
 }
 
 // clientFlowSpecs are the sets of registered connections, one per family
