@@ -1,17 +1,20 @@
 package api
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
@@ -322,5 +325,136 @@ func TestHelloWireFormat(t *testing.T) {
 	b, _ := json.Marshal(info)
 	if string(b) != h.Info {
 		t.Errorf("the fields of the info changed:\n%s\nwant\n%s", b, h.Info)
+	}
+}
+
+// A key that could not be loaded when the daemon started is loaded when an
+// app asks later: apps used to get "no client key" until a restart.
+func TestClientKeyLoadedLater(t *testing.T) {
+	old := keyRetry
+	keyRetry = 0
+	defer func() { keyRetry = old }()
+	dir := t.TempDir()
+	e := engine.New(engine.DefaultPaths(dir), &system.Recorder{})
+	e.DryRun = true
+	// The key's folder is not there yet, as storage that mounts late.
+	path := filepath.Join(dir, "late", "client.key")
+	s := &Server{E: e, ClientKeyPath: path}
+	h := s.routes(true)
+	hello := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/api/client/hello?nonce="+strings.Repeat("ab", 16), nil)
+		req.RemoteAddr = "192.168.50.23:51000"
+		req.Host = "192.168.50.1:8444"
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+	if rr := hello(); rr.Code != 503 {
+		t.Fatalf("hello without the key's folder: %d %s", rr.Code, rr.Body)
+	}
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rr := hello()
+	if rr.Code != 200 {
+		t.Fatalf("hello once the folder is there: %d %s", rr.Code, rr.Body)
+	}
+	var first Hello
+	if err := json.Unmarshal(rr.Body.Bytes(), &first); err != nil || first.Key == "" {
+		t.Fatalf("hello: %v %s", err, rr.Body)
+	}
+	// The same key from then on, and it is the one in the file.
+	var again Hello
+	_ = json.Unmarshal(hello().Body.Bytes(), &again)
+	saved, err := LoadClientKey(path)
+	if err != nil || again.Key != first.Key || base64.StdEncoding.EncodeToString(saved.Public().(ed25519.PublicKey)) != first.Key {
+		t.Fatalf("the key changed: %q then %q, file error %v", first.Key, again.Key, err)
+	}
+
+	// Between tries the file is left alone.
+	keyRetry = time.Hour
+	s2 := &Server{E: e, ClientKeyPath: filepath.Join(dir, "never", "client.key")}
+	h = s2.routes(true)
+	if rr := hello(); rr.Code != 503 {
+		t.Fatalf("hello: %d", rr.Code)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "never"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rr := hello(); rr.Code != 503 {
+		t.Fatalf("the key was tried again before the retry time: %d", rr.Code)
+	}
+}
+
+// A key file that is there but cannot be read is kept: a new key would end
+// the trust of every app that saw the old one. Only a missing file, or one
+// that holds no key, gets a new key, and the file is replaced in one step.
+func TestLoadClientKeyKeepsUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "client.key")
+	first, err := LoadClientKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+
+	readKeyFile = func(string) ([]byte, error) {
+		return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EIO}
+	}
+	key, err := LoadClientKey(path)
+	readKeyFile = os.ReadFile
+	if err == nil || key != nil {
+		t.Fatalf("a key file that cannot be read: key %v, error %v", key != nil, err)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, before) {
+		t.Fatalf("the key file changed although it could not be read:\n%q\nwas\n%q", after, before)
+	}
+	again, err := LoadClientKey(path)
+	if err != nil || !again.Equal(first) {
+		t.Fatalf("the key after the read worked again: same %v, error %v", again.Equal(first), err)
+	}
+
+	// Part of a key (as a write the power cut short used to leave) is
+	// no key to keep: a whole new one takes its place.
+	if err := os.WriteFile(path, before[:30], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := LoadClientKey(path)
+	if err != nil || fresh.Equal(first) {
+		t.Fatalf("part of a key in the file: error %v, old key %v", err, fresh.Equal(first))
+	}
+	if saved, err := LoadClientKey(path); err != nil || !saved.Equal(fresh) {
+		t.Fatalf("the new key is not the one in the file: %v", err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("key file mode: %v %v", st.Mode(), err)
+	}
+	if names, _ := filepath.Glob(filepath.Join(dir, "*.tmp")); len(names) != 0 {
+		t.Fatalf("left behind: %v", names)
+	}
+}
+
+// A try that fails on a file that cannot be read leaves the key alone and
+// answers "no client key"; the next try, when the file reads, has the old key.
+func TestClientKeyRetryKeepsKey(t *testing.T) {
+	old := keyRetry
+	keyRetry = 0
+	defer func() { keyRetry, readKeyFile = old, os.ReadFile }()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "client.key")
+	first, err := LoadClientKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{ClientKeyPath: path}
+	readKeyFile = func(string) ([]byte, error) { return nil, syscall.EIO }
+	for range 3 {
+		if s.clientKey() != nil {
+			t.Fatal("a key although the file could not be read")
+		}
+	}
+	readKeyFile = os.ReadFile
+	if key := s.clientKey(); !key.Equal(first) {
+		t.Fatal("the key changed after a failed read")
 	}
 }
