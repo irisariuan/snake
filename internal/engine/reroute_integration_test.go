@@ -91,7 +91,7 @@ try:
 except Exception as e:
     print("2:stalled " + type(e).__name__, flush=True)
 `, flag)
-	out := &strings.Builder{}
+	out := &syncOutput{}
 	cli.Stdout, cli.Stderr = out, out
 	if err := cli.Start(); err != nil {
 		t.Fatal(err)
