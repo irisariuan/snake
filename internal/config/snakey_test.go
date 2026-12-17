@@ -1,8 +1,10 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -164,6 +166,12 @@ func TestSnakeyServerConfig(t *testing.T) {
 		"device pin":   func(s *SnakeyServer) { s.Devices[0].Pin = "1234" },
 		"same address": func(s *SnakeyServer) { s.Devices[0].Address = "10.99.0.2" },
 		"own port":     func(s *SnakeyServer) { s.WS = true; s.Port = c.Settings.APIPort },
+		"home pattern": func(s *SnakeyServer) { s.HomeNetworks = []string{"br+"} },
+		"home itself":  func(s *SnakeyServer) { s.HomeNetworks = []string{"br0", SnakeyServerIface} },
+		"home wan":     func(s *SnakeyServer) { s.HomeNetworks = []string{"eth0"} },
+		"home lo":      func(s *SnakeyServer) { s.HomeNetworks = []string{"lo"} },
+		"home vpn":     func(s *SnakeyServer) { s.HomeNetworks = []string{"wgs1"} },
+		"home none+":   func(s *SnakeyServer) { s.HomeNetworks = []string{"br0", SnakeyHomeNone} },
 	} {
 		bad := *c
 		bad.SnakeyServer.Devices = append([]SnakeyDevice(nil), c.SnakeyServer.Devices...)
@@ -252,5 +260,55 @@ func TestSnakeyServerNetworkChangeMovesDevices(t *testing.T) {
 	c.Normalize()
 	if d := c.SnakeyServer.Devices; d[0].Address != "10.97.0.2" || d[2].Address != "10.97.0.3" {
 		t.Fatalf("not stable: %+v", d)
+	}
+}
+
+// The home networks that may open connections to connected devices: the
+// main network when nothing is chosen, the chosen ones, or none.
+func TestSnakeyServerHomeNetworks(t *testing.T) {
+	c := Default()
+	c.SnakeyServer = SnakeyServer{Enabled: true, HomeNetworks: []string{" br52 ", "br0", "br52", ""}}
+	c.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.SnakeyServer.HomeNetworks; !reflect.DeepEqual(got, []string{"br0", "br52"}) {
+		t.Fatalf("normalized: %q", got)
+	}
+	for _, tc := range []struct {
+		set  []string
+		want []string
+	}{
+		{nil, []string{"br0"}},
+		{[]string{}, []string{"br0"}},
+		{[]string{"br52"}, []string{"br52"}},
+		{[]string{"br0", "br52"}, []string{"br0", "br52"}},
+		{[]string{SnakeyHomeNone}, nil},
+	} {
+		c.SnakeyServer.HomeNetworks = tc.set
+		c.Normalize()
+		if err := c.Validate(); err != nil {
+			t.Errorf("%q: %v", tc.set, err)
+		}
+		if got := c.SnakeyServer.HomeIfaces("br0"); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: networks %q, want %q", tc.set, got, tc.want)
+		}
+	}
+	// A bridge can be chosen although the client interfaces were narrowed
+	// to leave it out; another interface only if it is a client's.
+	c.Settings.LANInterfaces = "br0 eth5 wgs+"
+	for n, ok := range map[string]bool{"br52": true, "eth5": true, "eth0": false, "wgs1": false} {
+		c.SnakeyServer.HomeNetworks = []string{n}
+		c.Normalize()
+		if err := c.Validate(); (err == nil) != ok {
+			t.Errorf("%s with client interfaces %q: %v", n, c.Settings.LANInterfaces, err)
+		}
+	}
+	// Nothing chosen is not written to the file, and reads back the same.
+	c.SnakeyServer.HomeNetworks = []string{}
+	c.Normalize()
+	b, _ := json.Marshal(c.SnakeyServer)
+	if strings.Contains(string(b), "home_networks") {
+		t.Errorf("an empty choice is saved: %s", b)
 	}
 }

@@ -661,7 +661,12 @@ the protocols the router offers: **Viper** on UDP port 4443 (on by
 default), **Boa** on the same TCP port, **Mamba** on UDP port 7443. Devices
 try them in the order Mamba, Viper, Boa. The router gives each allowed device an address in `10.99.0.1/24`, and lets it
 reach the home network and, with **Devices send: everything**, the
-internet through the router. Add a device by its name and pin (and its
+internet through the router. **Home networks** chooses which of the
+router's networks may open connections to connected devices: only the
+main network unless you tick others (guest networks are not let in by
+default; a network that shares the main network's bridge follows it).
+Connected devices can open connections to every home network either
+way. Add a device by its name and pin (and its
 Mamba key, for Mamba), then
 **Show the invite** and give that line to the device. **DNS for
 devices** is **Use router DNS** by default: devices are told to ask the

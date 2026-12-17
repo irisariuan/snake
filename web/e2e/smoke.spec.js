@@ -939,6 +939,69 @@ test('An update shows its progress and reloads the page when the new version run
   }
 });
 
+test('The snakey server lets chosen home networks connect to its devices', async ({ page }) => {
+  // The harness router has the main network only: add a guest network and
+  // one that shares the main network's bridge to what the API reports.
+  await page.route('**/api/experiments', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.networks = [{ name: 'Main network', ifname: 'br0', subnet: '192.168.50.0/24', main: true, enabled: true },
+      { name: 'Guest', ifname: 'br53', subnet: '192.168.53.0/24', enabled: true }, { name: 'IoT', shared: true, enabled: true }];
+    await route.fulfill({ response: res, json: body });
+  });
+  await open(page);
+  await go(page, 'Tunnels');
+  const homes = page.locator('#snake [data-snakey-server] [data-snakey-homes]');
+  const main = page.getByLabel('May connect to devices: Main network (br0, 192.168.50.0/24)');
+  const guest = page.getByLabel('May connect to devices: Guest (br53, 192.168.53.0/24)');
+  const shared = homes.locator('label', { hasText: 'IoT (shares the main network)' }).locator('input');
+  const saved = async () => {
+    await page.getByRole('button', { name: 'Save & apply' }).click();
+    await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+    const cfg = await page.evaluate(async () => (await fetch('/api/config', { headers: { Authorization: 'Bearer testtoken' } })).json());
+    return cfg.snakey_server.home_networks;
+  };
+  // Nothing chosen: the main network only, and what shares its bridge follows it.
+  await expect(homes).toContainText('Guest (br53, 192.168.53.0/24)');
+  await expect(main).toBeChecked();
+  await expect(guest).not.toBeChecked();
+  await expect(shared).toBeChecked();
+  await expect(shared).toBeDisabled();
+  await guest.check();
+  expect(await saved()).toEqual(['br0', 'br53']);
+  await expect(guest).toBeChecked();
+  // No network at all is a choice too, kept apart from "nothing chosen".
+  await guest.uncheck();
+  await main.uncheck();
+  await expect(shared).not.toBeChecked();
+  expect(await saved()).toEqual(['none']);
+  await expect(main).not.toBeChecked();
+  await main.check();
+  expect(await saved()).toEqual(['br0']);
+  // The list is still there after a save, without a reload.
+  await expect(guest).toBeVisible();
+
+  // A chosen network that the router no longer has is listed, so it can
+  // be taken out; without it, "none" is saved, not the leftover.
+  await page.evaluate(async () => {
+    const h = { Authorization: 'Bearer testtoken', 'Content-Type': 'application/json' };
+    const cfg = await (await fetch('/api/config', { headers: h })).json();
+    cfg.snakey_server.home_networks = ['br54'];
+    await (await fetch('/api/config', { method: 'PUT', headers: h, body: JSON.stringify(cfg) })).json();
+  });
+  await page.reload();
+  await expect(page.locator('#snake')).not.toContainText('Loading...');
+  await go(page, 'Tunnels');
+  const gone = page.getByLabel('May connect to devices: br54 (no such network now)');
+  await expect(gone).toBeChecked();
+  await expect(main).not.toBeChecked();
+  await gone.click();
+  await expect(gone).toHaveCount(0);
+  expect(await saved()).toEqual(['none']);
+  await main.check();
+  expect(await saved()).toEqual(['br0']);
+});
+
 test('A device pairs with the snakey server by matching icons', async ({ page }) => {
   await open(page);
   await go(page, 'Tunnels');

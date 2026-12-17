@@ -130,10 +130,10 @@ func TestIntegrationSnakey(t *testing.T) {
 		t.Skip("set SNAKE_INTEGRATION=1 and run as root inside `unshare -n`")
 	}
 	t.Cleanup(func() {
-		_ = exec.Command("sh", "-c", "ip netns del snakea; ip netns del snakefar; ip link del lanva; ip link del wanv; ip link del br0; "+
+		_ = exec.Command("sh", "-c", "ip netns del snakea; ip netns del snakeg; ip netns del snakefar; ip link del lanva; ip link del lanvg; ip link del wanv; ip link del br0; ip link del br52; "+
 			"iptables -P INPUT ACCEPT; iptables -P FORWARD ACCEPT; iptables -F INPUT; iptables -F FORWARD; for s in $(ipset list -n | grep ^SNK_); do ipset flush $s; done").Run()
 	})
-	for _, ns := range []string{"snakea", "snakefar"} {
+	for _, ns := range []string{"snakea", "snakeg", "snakefar"} {
 		if exec.Command("ip", "netns", "add", ns).Run() != nil {
 			t.Skip("cannot create network namespaces")
 		}
@@ -143,6 +143,10 @@ func TestIntegrationSnakey(t *testing.T) {
 	sh(t, "ip link add br0 type bridge; ip link set br0 up; ip addr add 192.168.77.1/24 dev br0")
 	sh(t, "ip link add lanva type veth peer name lanc; ip link set lanc netns snakea; ip link set lanva master br0; ip link set lanva up")
 	sh(t, "ip netns exec snakea sh -c 'ip link set lo up; ip addr add 192.168.77.10/24 dev lanc; ip link set lanc up; ip route add default via 192.168.77.1'")
+	// A guest network on its own bridge, with one device.
+	sh(t, "ip link add br52 type bridge; ip link set br52 up; ip addr add 192.168.52.1/24 dev br52")
+	sh(t, "ip link add lanvg type veth peer name lang; ip link set lang netns snakeg; ip link set lanvg master br52; ip link set lanvg up")
+	sh(t, "ip netns exec snakeg sh -c 'ip link set lo up; ip addr add 192.168.52.10/24 dev lang; ip link set lang up; ip route add default via 192.168.52.1'")
 	sh(t, "ip link add wanv type veth peer name wans; ip link set wans netns snakefar; ip addr add 198.18.0.1/30 dev wanv; ip link set wanv up")
 	// WAN is the default route, as on a router. Reverse path filtering
 	// in loose mode, as on Ubuntu (the CI runner's namespaces inherit it):
@@ -156,6 +160,9 @@ func TestIntegrationSnakey(t *testing.T) {
 	// A firewall like the firmware's: what is not accepted is dropped.
 	sh(t, "iptables -P INPUT DROP; iptables -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; iptables -A INPUT -i lo -j ACCEPT; iptables -A INPUT -i br0 -j ACCEPT")
 	sh(t, "iptables -P FORWARD DROP; iptables -A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; iptables -A FORWARD -i br0 -o wanv -j ACCEPT")
+	// This firewall lets the guest network go anywhere: what keeps its
+	// devices from the server's devices has to be snake's own rule.
+	sh(t, "iptables -A FORWARD -i br52 -j ACCEPT")
 
 	// The far end's server, and the router as one of its devices.
 	cert, key, _, err := snakey.NewIdentity("far")
@@ -184,6 +191,7 @@ func TestIntegrationSnakey(t *testing.T) {
 		// pass to skx1's server.
 		{ID: 2, Name: "direct", Enabled: true, Tunnels: []string{"skx1"}, ClientTag: 3, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
+	// The guest network's bridge is not among the client interfaces.
 	c.Settings.LANInterfaces = "br0"
 	c.Normalize()
 	if c.Snakey[0].ID != "skx1" {
@@ -380,7 +388,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	}
 	// The device was told the home network is behind the tunnel; the
 	// snakey program would add this route.
-	if got := ask("sh ip route add 192.168.77.0/24 dev skf1 && ip route add 10.99.0.0/24 dev skf1"); !strings.HasPrefix(got, "OK") {
+	if got := ask("sh ip route add 192.168.77.0/24 dev skf1 && ip route add 192.168.52.0/24 dev skf1 && ip route add 10.99.0.0/24 dev skf1"); !strings.HasPrefix(got, "OK") {
 		t.Fatal(got)
 	}
 	if got := ask("sh ping -c 1 -W 2 192.168.77.10"); !strings.HasPrefix(got, "OK") {
@@ -393,12 +401,55 @@ func TestIntegrationSnakey(t *testing.T) {
 	if !ping("snakea", "10.99.0.2") {
 		t.Error("the home device did not reach the connected device")
 	}
+	// The guest network is another home network. Nothing was chosen, so
+	// only the main network may open connections to connected devices
+	// (the device has its route back, so only the firewall is in the way).
+	if ping("snakeg", "10.99.0.2") {
+		t.Errorf("a device of the guest network reached the connected device\n%s", sh(t, "iptables-save -c -t filter"))
+	}
+	// The connected device opens connections to every home network.
+	if got := ask("sh ping -c 1 -W 2 192.168.52.10"); !strings.HasPrefix(got, "OK") {
+		t.Errorf("the connected device did not reach the guest network: %s\n%s", got, sh(t, "iptables-save -c -t filter"))
+	}
+	homes := func(why string, nets ...string) {
+		t.Helper()
+		if _, err := e.UpdateConfig(func(c *config.Config) error { c.SnakeyServer.HomeNetworks = nets; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Apply("snakey test: " + why); err != nil {
+			t.Fatal(err)
+		}
+	}
+	homes("guest network chosen", "br0", "br52")
+	if !ping("snakeg", "10.99.0.2") {
+		t.Errorf("a device of a chosen network did not reach the connected device\n%s", sh(t, "iptables-save -c -t filter"))
+	}
+	if !ping("snakea", "10.99.0.2") {
+		t.Error("the home device no longer reaches the connected device")
+	}
+	homes("no network chosen", config.SnakeyHomeNone)
+	if ping("snakea", "10.99.0.2") || ping("snakeg", "10.99.0.2") {
+		t.Errorf("a home device reached the connected device with no network chosen\n%s", sh(t, "iptables-save -c -t filter"))
+	}
+	if got := ask("sh ping -c 1 -W 2 192.168.77.10"); !strings.HasPrefix(got, "OK") {
+		t.Errorf("the connected device no longer reaches the home network: %s", got)
+	}
+	// The choice is the firewall's alone: the device stayed connected.
+	if ss := e.Status().Snakey.Server.Sessions; len(ss) != 1 || ss[0].Device != "phone" {
+		t.Errorf("sessions after the home networks changed: %+v", ss)
+	}
+	homes("the default again")
+	if !ping("snakea", "10.99.0.2") {
+		t.Error("the home device does not reach the connected device with the default choice")
+	}
 	save := sh(t, "iptables-save")
 	for _, want := range []string{
 		"-A SNAKE_IN -p udp -m udp --dport 4444 -j ACCEPT",
 		"-A SNAKE_IN -p tcp -m tcp --dport 4444 -j ACCEPT",
 		"-A SNAKE_IN -p udp -m udp --dport 4445 -j ACCEPT",
 		"-A SNAKE_NAT -s 10.99.0.0/24 -o br0 -j RETURN",
+		"-A SNAKE_FWD -i br0 -o sks1 -j ACCEPT",
+		"-A SNAKE_FWD -i br+ -o sks1 -j DROP",
 		"-A SNAKE_NAT -s 10.99.0.0/24 -j MASQUERADE",
 		"-A PREROUTING -i sks1 -j SNAKE",
 	} {
