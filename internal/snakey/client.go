@@ -355,36 +355,7 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 			backoff = min(backoff*2, maxBackoff)
 			continue
 		}
-		var v4, v6 bool
-		addrs := make([]string, 0, len(p.Addresses))
-		for _, a := range p.Addresses {
-			v4 = v4 || a.Addr().Is4()
-			v6 = v6 || a.Addr().Is6()
-			addrs = append(addrs, a.String())
-		}
-		c.mu.Lock()
-		c.params = p
-		c.mu.Unlock()
-		c.set(func(st *ClientStatus) {
-			*st = ClientStatus{Up: true, Transport: s.Transport(), Server: s.Peer(), Since: time.Now(), Addresses: addrs}
-		})
-		log.Info("snakey tunnel up", "transport", s.Transport(), "server", s.Peer(), "addresses", addrs, "mtu", p.MTU)
-		m.changed(c.name, true)
-		m.takeInvite(c, p.Invite, log)
-
-		sctx, cancel := context.WithCancel(ctx)
-		go func() {
-			select {
-			case <-c.redial:
-				cancel()
-			case <-sctx.Done():
-			}
-		}()
-		if w, ok := s.(tunnel.Watchable); ok {
-			go m.follow(sctx, c, s, w, log)
-		}
-		err = tunnel.Pump(sctx, held.view(sctx, v4, v6), s)
-		cancel()
+		err = m.serve(ctx, c, held, s, log)
 		if ctx.Err() != nil {
 			return
 		}
@@ -409,6 +380,47 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 		}
 		backoff = min(backoff*2, maxBackoff)
 	}
+}
+
+// serve runs one established session until it ends, and returns why it
+// ended (nil: ctx ended, or the tunnel was asked to connect again). The
+// session's view of the interface is taken before the tunnel is announced
+// as up: taking it discards what queued up while there was no session, and
+// packets sent in answer to the announcement must not be among those.
+func (m *Manager) serve(ctx context.Context, c *client, held *heldDevice, s tunnel.Session, log *slog.Logger) error {
+	p := s.Params()
+	var v4, v6 bool
+	addrs := make([]string, 0, len(p.Addresses))
+	for _, a := range p.Addresses {
+		v4 = v4 || a.Addr().Is4()
+		v6 = v6 || a.Addr().Is6()
+		addrs = append(addrs, a.String())
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	view := held.view(sctx, v4, v6)
+
+	c.mu.Lock()
+	c.params = p
+	c.mu.Unlock()
+	c.set(func(st *ClientStatus) {
+		*st = ClientStatus{Up: true, Transport: s.Transport(), Server: s.Peer(), Since: time.Now(), Addresses: addrs}
+	})
+	log.Info("snakey tunnel up", "transport", s.Transport(), "server", s.Peer(), "addresses", addrs, "mtu", p.MTU)
+	m.changed(c.name, true)
+	m.takeInvite(c, p.Invite, log)
+
+	go func() {
+		select {
+		case <-c.redial:
+			cancel()
+		case <-sctx.Done():
+		}
+	}()
+	if w, ok := s.(tunnel.Watchable); ok {
+		go m.follow(sctx, c, s, w, log)
+	}
+	return tunnel.Pump(sctx, view, s)
 }
 
 // follow keeps a tunnel's session parameters current while the server
