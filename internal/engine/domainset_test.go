@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -81,5 +83,29 @@ func TestStatusUsesCompiledRules(t *testing.T) {
 	}
 	if !found {
 		t.Error("the leak checks compiled the rules again")
+	}
+}
+
+// The lookup tool's route through dnsmasq takes the compiled rules too.
+func TestRouterRouteUsesCompiledRules(t *testing.T) {
+	e, _ := lookupEngine(t)
+	old := resolvDnsmasq
+	resolvDnsmasq = filepath.Join(t.TempDir(), "resolv.dnsmasq")
+	defer func() { resolvDnsmasq = old }()
+	_ = os.WriteFile(resolvDnsmasq, []byte("server=1.1.1.1\n"), 0o600)
+	e.active = map[int]string{1: "wgc1"}
+
+	cfg := e.runtime()
+	p := cfg.Policies[0]
+	if got := hops(e.routerRoute(cfg, "www.netflix.com")); !strings.Contains(got, "resolves netflix.com") {
+		t.Fatalf("test policy %q does not resolve its domains through its tunnel:\n%s", p.Name, got)
+	}
+	e.mu.Lock()
+	e.compiled, e.compiledFor = map[int]compiledRules{
+		p.ID: {domains: p.Domains, set: match.MustCompile([]string{"marker.example"})},
+	}, e.rt
+	e.mu.Unlock()
+	if got := hops(e.routerRoute(cfg, "www.marker.example")); !strings.Contains(got, "resolves marker.example") {
+		t.Errorf("the route compiled the rules again:\n%s", got)
 	}
 }
