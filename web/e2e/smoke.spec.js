@@ -952,8 +952,8 @@ test('The snakey server lets chosen home networks connect to its devices', async
   await open(page);
   await go(page, 'Tunnels');
   const homes = page.locator('#snake [data-snakey-server] [data-snakey-homes]');
-  const main = page.getByLabel('May connect to devices: Main network');
-  const guest = page.getByLabel('May connect to devices: Guest');
+  const main = page.getByLabel('May connect to devices: Main network (br0, 192.168.50.0/24)');
+  const guest = page.getByLabel('May connect to devices: Guest (br53, 192.168.53.0/24)');
   const shared = homes.locator('label', { hasText: 'IoT (shares the main network)' }).locator('input');
   const saved = async () => {
     await page.getByRole('button', { name: 'Save & apply' }).click();
@@ -976,6 +976,28 @@ test('The snakey server lets chosen home networks connect to its devices', async
   await expect(shared).not.toBeChecked();
   expect(await saved()).toEqual(['none']);
   await expect(main).not.toBeChecked();
+  await main.check();
+  expect(await saved()).toEqual(['br0']);
+  // The list is still there after a save, without a reload.
+  await expect(guest).toBeVisible();
+
+  // A chosen network that the router no longer has is listed, so it can
+  // be taken out; without it, "none" is saved, not the leftover.
+  await page.evaluate(async () => {
+    const h = { Authorization: 'Bearer testtoken', 'Content-Type': 'application/json' };
+    const cfg = await (await fetch('/api/config', { headers: h })).json();
+    cfg.snakey_server.home_networks = ['br54'];
+    await (await fetch('/api/config', { method: 'PUT', headers: h, body: JSON.stringify(cfg) })).json();
+  });
+  await page.reload();
+  await expect(page.locator('#snake')).not.toContainText('Loading...');
+  await go(page, 'Tunnels');
+  const gone = page.getByLabel('May connect to devices: br54 (no such network now)');
+  await expect(gone).toBeChecked();
+  await expect(main).not.toBeChecked();
+  await gone.click();
+  await expect(gone).toHaveCount(0);
+  expect(await saved()).toEqual(['none']);
   await main.check();
   expect(await saved()).toEqual(['br0']);
 });

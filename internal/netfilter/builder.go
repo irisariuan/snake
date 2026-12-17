@@ -266,6 +266,10 @@ type SnakeyServer struct {
 	Homes []string
 }
 
+// Bridges matches the interfaces package fwnet lists as the router's
+// networks: the main one, and every live interface with this prefix.
+const Bridges = "br+"
+
 // raw reports whether the family has the raw table.
 func (o Options) raw(v6 bool) bool {
 	if v6 {
@@ -1083,17 +1087,20 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			// Who may open connections to them: the chosen home
 			// networks, and the clients of the router's VPN servers
 			// (routed interfaces, as before). The other home networks
-			// (every other bridge: guest networks) are stopped here,
-			// not left to the rules after this chain, which know
-			// nothing of the server's interface.
+			// are stopped here, not left to the rules after this
+			// chain, which know nothing of the server's interface:
+			// every other bridge (guest networks; also when the
+			// bridges are not among the client interfaces) and every
+			// other Ethernet-like client interface.
 			for _, home := range k.Homes {
 				if home != k.Iface {
 					filter.add(ChainFwd, "-i", home, "-o", k.Iface, "-j ACCEPT")
 				}
 			}
+			filter.add(ChainFwd, "-i", Bridges, "-o", k.Iface, "-j DROP")
 			for _, lan := range lans {
 				switch {
-				case lan == k.Iface:
+				case lan == k.Iface || lan == Bridges:
 				case config.L2Interface(lan):
 					filter.add(ChainFwd, "-i", lan, "-o", k.Iface, "-j DROP")
 				default:

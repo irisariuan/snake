@@ -581,8 +581,8 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 				if len(sv.HomeNetworks) > 1 {
 					add("snakey server: home_networks: %q stands alone", SnakeyHomeNone)
 				}
-			case !validIfname(n) || n == SnakeyServerIface:
-				add("snakey server: home_networks: %q is not the interface of a home network (like br0)", n)
+			case !homeNetwork(n, c.Settings.ClientInterfaces()):
+				add("snakey server: home_networks: %q is not the interface of a home network (a bridge like br0, or one of the client interfaces that is not a VPN server's)", n)
 			}
 		}
 		if sv.Host != "" && strings.ContainsAny(sv.Host, " /:@") && !strings.Contains(sv.Host, "::") {
@@ -605,6 +605,26 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 		}
 	}
 	return ids
+}
+
+// homeNetwork reports whether n can be chosen as a home network of the
+// snakey server: one interface (no pattern), a bridge by its name or an
+// Ethernet-like interface among the client interfaces. Never a routed one
+// (a VPN server's, the snakey server's own), and never an interface snake
+// does not treat as a client's (WAN, loopback).
+func homeNetwork(n string, clients []string) bool {
+	if !validIfname(n) || !L2Interface(n) {
+		return false
+	}
+	if strings.HasPrefix(n, "br") {
+		return true
+	}
+	for _, p := range clients {
+		if p == n || (strings.HasSuffix(p, "+") && strings.HasPrefix(n, strings.TrimSuffix(p, "+"))) {
+			return true
+		}
+	}
+	return false
 }
 
 type errString string

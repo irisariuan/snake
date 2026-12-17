@@ -989,6 +989,19 @@ func TestBuildSnakeyServerHomeNetworks(t *testing.T) {
 			t.Errorf("%s:\n%s\nwant\n%s", tc.name, strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 		}
 	}
+	// Bridges are stopped also when they are not client interfaces, and
+	// so is another Ethernet-like client interface; each once.
+	c.Settings.LANInterfaces = "br0 eth5 wgs+ sks1"
+	if got, want := fwd("br0"), []string{
+		"-o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+		"-i br0 -o sks1 -j ACCEPT",
+		"-i br+ -o sks1 -j DROP",
+		"-i br0 -o sks1 -j DROP",
+		"-i eth5 -o sks1 -j DROP",
+		"-i wgs+ -o sks1 -j ACCEPT"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("narrowed client interfaces:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	c.Settings.LANInterfaces = "br+ wgs+ tun2+ sks1"
 	// IPv6 has none of it: the tunnel carries IPv4.
 	plan := Build(c.Settings, st, Options{IPv6: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, Net: "10.99.0.0/24", MTU: 1280, Homes: []string{"br0"}}})
 	if f := plan.Restore["6/filter"]; strings.Contains(f, "-o sks1 -j") {

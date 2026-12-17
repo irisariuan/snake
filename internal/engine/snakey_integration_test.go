@@ -191,7 +191,8 @@ func TestIntegrationSnakey(t *testing.T) {
 		// pass to skx1's server.
 		{ID: 2, Name: "direct", Enabled: true, Tunnels: []string{"skx1"}, ClientTag: 3, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
-	c.Settings.LANInterfaces = "br+"
+	// The guest network's bridge is not among the client interfaces.
+	c.Settings.LANInterfaces = "br0"
 	c.Normalize()
 	if c.Snakey[0].ID != "skx1" {
 		t.Fatalf("tunnel id %q", c.Snakey[0].ID)
@@ -446,7 +447,7 @@ func TestIntegrationSnakey(t *testing.T) {
 		"-A SNAKE_IN -p udp -m udp --dport 4444 -j ACCEPT",
 		"-A SNAKE_IN -p tcp -m tcp --dport 4444 -j ACCEPT",
 		"-A SNAKE_IN -p udp -m udp --dport 4445 -j ACCEPT",
-		"-A SNAKE_NAT -s 10.99.0.0/24 -o br+ -j RETURN",
+		"-A SNAKE_NAT -s 10.99.0.0/24 -o br0 -j RETURN",
 		"-A SNAKE_FWD -i br0 -o sks1 -j ACCEPT",
 		"-A SNAKE_FWD -i br+ -o sks1 -j DROP",
 		"-A SNAKE_NAT -s 10.99.0.0/24 -j MASQUERADE",

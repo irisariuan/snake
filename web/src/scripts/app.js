@@ -596,17 +596,24 @@ function snakeyServerSection(b) {
     el('option', { value: 'all', selected: (sv.reach || 'all') === 'all' ? true : null }, 'Everything through home'),
     el('option', { value: 'lan', selected: sv.reach === 'lan' ? true : null }, 'Only traffic for the home network')),
     'Everything: on public Wi-Fi the device\'s Internet traffic leaves from your home connection.'));
-  var nets = (state.exp || {}).networks || [];
+  var nets = state.nets || [];
   if (nets.length) {
     var homes = snakeyHomes(sv, nets);
     var mainNet = nets.filter(function (n) { return n.main; })[0];
+    var homeBox = function (ifname, label) {
+      return el('label', { class: 'chk' }, checkbox({ checked: homes.indexOf(ifname) >= 0, 'aria-label': 'May connect to devices: ' + label,
+        onchange: function (e) { toggleIn(homes, ifname, e.target.checked); sv.home_networks = homes.length ? homes : ['none']; markDirty(); render(); } }),
+        el('span', null, label));
+    };
+    // A chosen network the router does not have now stays visible, so it
+    // can be unticked (it would count again if the network came back).
+    var gone = homes.filter(function (h) { return !nets.some(function (n) { return n.ifname === h; }); });
     box.appendChild(row('Home networks', el('span', { class: 'row', 'data-snakey-homes': '1' }, nets.map(function (n) {
       if (n.shared) return el('label', { class: 'chk', title: 'This network uses the main network\'s addresses, so the router cannot tell its devices apart: it follows the main network.' },
         checkbox({ checked: !!mainNet && homes.indexOf(mainNet.ifname) >= 0, disabled: true }), el('span', null, n.name + ' (shares the main network)'));
-      return el('label', { class: 'chk' }, checkbox({ checked: homes.indexOf(n.ifname) >= 0, 'aria-label': 'May connect to devices: ' + n.name,
-        onchange: function (e) { toggleIn(homes, n.ifname, e.target.checked); sv.home_networks = homes.length ? homes : ['none']; markDirty(); render(); } }),
-        el('span', null, n.name + ' (' + n.ifname + (n.subnet ? ', ' + n.subnet : ', not up') + ')'));
-    })), 'Devices on a ticked network can open connections to connected devices. Connected devices can open connections to every home network either way.'));
+      return homeBox(n.ifname, n.name + ' (' + n.ifname + (n.subnet ? ', ' + n.subnet : ', not up') + ')');
+    }), gone.map(function (h) { return homeBox(h, h + ' (no such network now)'); })),
+      'Devices on a ticked network can open connections to connected devices. Connected devices can open connections to every home network either way.'));
   }
   box.appendChild(row('Congestion control', select({ 'aria-label': 'Congestion control', onchange: function (e) { sv.congestion = e.target.value; markDirty(); } },
     el('option', { value: '', selected: !sv.congestion || sv.congestion === 'none' ? true : null }, 'None (default)'),
@@ -2324,10 +2331,11 @@ function viewUpdates(bool, txt) {
 // Feature flags of experimental builds (config.experiments) and the
 // settings of the mitm experiment (config.mitm).
 function loadExperiments() {
-  // The first answer also brings the networks the Tunnels tab lists.
-  var first = !state.exp;
   state.expLoading = true;
-  api('GET', '/api/experiments').then(function (r) { state.exp = r; })
+  // The networks are kept apart (state.nets): a save drops state.exp, and
+  // the Tunnels tab lists them too.
+  var firstNets = !state.nets;
+  api('GET', '/api/experiments').then(function (r) { state.exp = r; state.nets = r.networks || []; })
     .catch(function (e) { state.exp = { error: e.message, flags: [], networks: [] }; })
     .then(function () {
       state.expLoading = false;
@@ -2335,7 +2343,10 @@ function loadExperiments() {
       if (!state.exp.error) state.expAvail = !!state.exp.available;
       // Elsewhere the page is left alone (a redraw would take a field
       // being typed in), unless the Interception tab just appeared.
-      if (state.tab === 'settings' || state.tab === 'mitm' || had !== !!state.expAvail || (first && state.tab === 'tunnels')) render();
+      // The Tunnels tab gets its list of home networks with the first
+      // answer after the page opened, unless a field has the focus.
+      var typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+      if (state.tab === 'settings' || state.tab === 'mitm' || had !== !!state.expAvail || (firstNets && state.nets && state.tab === 'tunnels' && !typing)) render();
     });
 }
 function flagScope(name) {
