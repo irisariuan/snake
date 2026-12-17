@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,9 +15,14 @@ import (
 type pipeDev struct {
 	in  chan []byte
 	out [][]byte
+	// reads counts the calls of Read. The holder queues a packet before
+	// it reads the next one, so after n packets were sent to in, reads
+	// reaching n+1 says all of them are queued.
+	reads atomic.Int32
 }
 
 func (d *pipeDev) Read(b []byte) (int, error) {
+	d.reads.Add(1)
 	p, ok := <-d.in
 	if !ok {
 		return 0, io.EOF
