@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/snakey"
 )
 
@@ -64,6 +65,27 @@ func LoadClientKey(path string) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// keyRetry is how long the key is left alone after it could not be loaded.
+var keyRetry = 30 * time.Second
+
+// clientKey returns the key the answers to client apps are signed with,
+// or nil. A key that could not be loaded when the daemon started (its
+// storage was not there yet, or could not be written) is tried again
+// here, at most every keyRetry: until then apps get "no client key", and
+// without the retry they got it until the daemon restarted.
+func (s *Server) clientKey() ed25519.PrivateKey {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	if s.ClientKey == nil && s.ClientKeyPath != "" && time.Since(s.keyTried) >= keyRetry {
+		s.keyTried = time.Now()
+		if k, err := LoadClientKey(s.ClientKeyPath); err == nil {
+			s.ClientKey = k
+			logx.Infof("client key loaded")
+		}
+	}
+	return s.ClientKey
 }
 
 // Hello is the answer to /api/client/hello. Info is JSON text (an
@@ -167,7 +189,8 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
 			return
 		}
-		if s.ClientKey == nil {
+		key := s.clientKey()
+		if key == nil {
 			writeErr(w, 503, errors.New("no client key"))
 			return
 		}
@@ -179,8 +202,8 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 		writeJSON(w, Hello{
 			Info:     string(info),
 			SeenDSCP: seen,
-			Key:      base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
-			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, helloMessage(nonce, seen, string(info)))),
+			Key:      base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(key, helloMessage(nonce, seen, string(info)))),
 		})
 	})
 	mux.HandleFunc("GET /api/client/policies", func(w http.ResponseWriter, r *http.Request) {
@@ -197,15 +220,16 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
 			return
 		}
-		if s.ClientKey == nil {
+		key := s.clientKey()
+		if key == nil {
 			writeErr(w, 503, errors.New("no client key"))
 			return
 		}
 		body, _ := json.Marshal(s.E.CopyPolicies())
 		writeJSON(w, Policies{
 			Policies: string(body),
-			Key:      base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
-			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, policiesMessage(nonce, string(body)))),
+			Key:      base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(key, policiesMessage(nonce, string(body)))),
 		})
 	})
 	// The copy window (token needed, like every path outside
@@ -261,7 +285,8 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
 			return
 		}
-		if s.ClientKey == nil {
+		key := s.clientKey()
+		if key == nil {
 			// Before a pass is asked for: one that cannot be signed
 			// would stay at the tunnel's server, never used.
 			writeErr(w, 503, errors.New("no client key"))
@@ -278,8 +303,8 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 		body, _ := json.Marshal(ans)
 		writeJSON(w, SignedPass{
 			Pass: string(body),
-			Key:  base64.StdEncoding.EncodeToString(s.ClientKey.Public().(ed25519.PublicKey)),
-			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(s.ClientKey, passMessage(req.Nonce, string(body)))),
+			Key:  base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(key, passMessage(req.Nonce, string(body)))),
 		})
 	})
 	mux.HandleFunc("POST /api/client/heartbeat", func(w http.ResponseWriter, r *http.Request) {

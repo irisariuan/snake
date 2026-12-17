@@ -295,9 +295,9 @@ func runDaemon() error {
 	}
 	lanIP := system.NVRAM{R: system.Exec{}}.Get("lan_ipaddr")
 	u := newUpdater(func() string { return e.Config().Settings.UpdateRepo })
-	srv := &api.Server{E: e, Token: tok, U: u, Restart: restartVerified}
+	srv := &api.Server{E: e, Token: tok, U: u, Restart: restartVerified, ClientKeyPath: clientKeyPath}
 	if srv.ClientKey, err = api.LoadClientKey(clientKeyPath); err != nil {
-		logx.Warnf("client key: %v", err)
+		logx.Warnf("client key: %v (tried again when an app asks)", err)
 	}
 	go autoUpdate(ctx, e, u)
 	go func() {

@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
@@ -322,5 +324,63 @@ func TestHelloWireFormat(t *testing.T) {
 	b, _ := json.Marshal(info)
 	if string(b) != h.Info {
 		t.Errorf("the fields of the info changed:\n%s\nwant\n%s", b, h.Info)
+	}
+}
+
+// A key that could not be loaded when the daemon started is loaded when an
+// app asks later: apps used to get "no client key" until a restart.
+func TestClientKeyLoadedLater(t *testing.T) {
+	old := keyRetry
+	keyRetry = 0
+	defer func() { keyRetry = old }()
+	dir := t.TempDir()
+	e := engine.New(engine.DefaultPaths(dir), &system.Recorder{})
+	e.DryRun = true
+	// The key's folder is not there yet, as storage that mounts late.
+	path := filepath.Join(dir, "late", "client.key")
+	s := &Server{E: e, ClientKeyPath: path}
+	h := s.routes(true)
+	hello := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/api/client/hello?nonce="+strings.Repeat("ab", 16), nil)
+		req.RemoteAddr = "192.168.50.23:51000"
+		req.Host = "192.168.50.1:8444"
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+	if rr := hello(); rr.Code != 503 {
+		t.Fatalf("hello without the key's folder: %d %s", rr.Code, rr.Body)
+	}
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rr := hello()
+	if rr.Code != 200 {
+		t.Fatalf("hello once the folder is there: %d %s", rr.Code, rr.Body)
+	}
+	var first Hello
+	if err := json.Unmarshal(rr.Body.Bytes(), &first); err != nil || first.Key == "" {
+		t.Fatalf("hello: %v %s", err, rr.Body)
+	}
+	// The same key from then on, and it is the one in the file.
+	var again Hello
+	_ = json.Unmarshal(hello().Body.Bytes(), &again)
+	saved, err := LoadClientKey(path)
+	if err != nil || again.Key != first.Key || base64.StdEncoding.EncodeToString(saved.Public().(ed25519.PublicKey)) != first.Key {
+		t.Fatalf("the key changed: %q then %q, file error %v", first.Key, again.Key, err)
+	}
+
+	// Between tries the file is left alone.
+	keyRetry = time.Hour
+	s2 := &Server{E: e, ClientKeyPath: filepath.Join(dir, "never", "client.key")}
+	h = s2.routes(true)
+	if rr := hello(); rr.Code != 503 {
+		t.Fatalf("hello: %d", rr.Code)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "never"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rr := hello(); rr.Code != 503 {
+		t.Fatalf("the key was tried again before the retry time: %d", rr.Code)
 	}
 }

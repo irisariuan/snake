@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,8 +39,13 @@ type Server struct {
 	// Restart restarts the daemon after U changed the binary. It must
 	// return before the daemon stops so the response reaches the client.
 	Restart func() error
-	// ClientKey signs the answers to client apps (see client.go).
-	ClientKey ed25519.PrivateKey
+	// ClientKey signs the answers to client apps (see client.go). If it
+	// is nil, it is loaded from ClientKeyPath when an app asks (see
+	// clientKey); handlers read it through clientKey only.
+	ClientKey     ed25519.PrivateKey
+	ClientKeyPath string
+	keyMu         sync.Mutex
+	keyTried      time.Time
 	// copyUntil is when the window for devices to copy the policies
 	// closes, in Unix nanoseconds; 0 or past: closed (see client.go).
 	copyUntil atomic.Int64
