@@ -166,7 +166,7 @@ func TestZeroAddressNotRouted(t *testing.T) {
 	rec := &system.Recorder{}
 	var conds [][]string
 	in := &Inspector{IPSet: netfilter.IPSet{R: rec}}
-	in.SetRules([]Rules{{ID: 1, Name: "a", Set: match.MustCompile([]string{"*.example.com", "route:if:example.com:other.example"}), Set4: "SNK_1_d4", Set6: "SNK_1_d6",
+	in.SetRules([]Rules{{ID: 1, Name: "a", Set: match.MustCompile([]string{"*.example.com", "route:other.example; if:example.com"}), Set4: "SNK_1_d4", Set6: "SNK_1_d6",
 		Cond: func(addrs []string, _ []match.CondHit) { conds = append(conds, addrs) }}})
 	run := func(ips ...string) string {
 		rec.Commands = nil
@@ -188,11 +188,12 @@ func TestZeroAddressNotRouted(t *testing.T) {
 	if !strings.Contains(out, "add SNK_1_d4 203.0.113.7") || strings.Contains(out, "0.0.0.0") {
 		t.Errorf("an answer with a zero and a real address:\n%s", out)
 	}
-	for _, addrs := range conds {
-		for _, a := range addrs {
-			if a == "0.0.0.0" || a == "::" {
-				t.Errorf("a zero address reached a condition: %v", addrs)
-			}
+	if len(conds) != 1 {
+		t.Fatalf("the condition was told of %d answers, want only the one with a real address: %v", len(conds), conds)
+	}
+	for _, a := range conds[0] {
+		if a == "0.0.0.0" || a == "::" {
+			t.Errorf("a zero address reached a condition: %v", conds[0])
 		}
 	}
 }
