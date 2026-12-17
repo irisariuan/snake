@@ -3,7 +3,10 @@
 package netfilter
 
 import (
+	"errors"
+	"fmt"
 	"net/netip"
+	"syscall"
 	"testing"
 
 	"github.com/mdlayher/netlink"
@@ -132,15 +135,54 @@ func TestAddFlowTool(t *testing.T) {
 		t.Fatalf("commands %q, want %q", rec.Commands, want)
 	}
 	rec.Commands = nil
+	addr := netip.MustParseAddr
 	for _, bad := range []struct {
+		src   netip.Addr
 		proto string
 		port  int
-	}{{"icmp", 1}, {"tcp", 0}, {"udp", 65536}} {
-		if err := x.AddFlow("SNK_1_c4", netip.MustParseAddr("192.168.50.10"), bad.proto, bad.port, netip.MustParseAddr("203.0.113.9")); err == nil {
-			t.Errorf("%s port %d accepted", bad.proto, bad.port)
+		dst   netip.Addr
+	}{
+		{addr("192.168.50.10"), "icmp", 1, addr("203.0.113.9")},
+		{addr("192.168.50.10"), "tcp", 0, addr("203.0.113.9")},
+		{addr("192.168.50.10"), "udp", 65536, addr("203.0.113.9")},
+		{netip.Addr{}, "tcp", 1, addr("203.0.113.9")},
+		{addr("192.168.50.10"), "tcp", 1, netip.Addr{}},
+		{addr("192.168.50.10"), "tcp", 1, addr("2001:db8::9")},
+		{addr("fe80::1%br0"), "tcp", 1, addr("2001:db8::9")},
+		{addr("fd00::10"), "tcp", 1, addr("2001:db8::9%eth0")},
+	} {
+		if err := x.AddFlow("SNK_1_c4", bad.src, bad.proto, bad.port, bad.dst); err == nil {
+			t.Errorf("%v %s port %d %v accepted", bad.src, bad.proto, bad.port, bad.dst)
 		}
 	}
 	if len(rec.Commands) != 0 {
 		t.Errorf("bad input ran %q", rec.Commands)
+	}
+}
+
+// What the kernel's answers to a netlink add mean: a full or a missing set
+// settles the call without the ipset tool and is no fault of netlink; any
+// other failure asks the tool and counts as one.
+func TestFlowAnswer(t *testing.T) {
+	kernel := func(n syscall.Errno) error {
+		return fmt.Errorf("ipset add: %w", &netlink.OpError{Op: "receive", Err: n})
+	}
+	for _, c := range []struct {
+		name          string
+		err           error
+		done, isError bool
+		fault         bool
+	}{
+		{"added", nil, true, false, false},
+		{"full set", kernel(4352), true, true, false},
+		{"missing set", kernel(syscall.ENOENT), true, true, false},
+		{"protocol error", kernel(4097), false, false, true},
+		{"out of memory", kernel(syscall.ENOMEM), false, false, true},
+		{"not a kernel answer", errors.New("socket closed"), false, false, true},
+	} {
+		done, out, fault := flowAnswer("SNK_1_c4", c.err)
+		if done != c.done || (out != nil) != c.isError || fault != c.fault {
+			t.Errorf("%s: done %v, error %v, fault %v", c.name, done, out, fault)
+		}
 	}
 }

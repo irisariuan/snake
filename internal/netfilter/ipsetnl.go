@@ -43,10 +43,9 @@ const (
 type NL struct {
 	c      *netlink.Conn
 	broken atomic.Bool
-	// noFlows is set once the kernel refused a connection entry (AddFlow)
-	// for a reason that is not the entry's or the set's: those entries
-	// then go through the ipset tool, the others stay on netlink.
-	noFlows atomic.Bool
+	// flowFaults counts the adds of a connection (AddFlow) in a row that
+	// failed for a reason of the netlink path; see flowFaultLimit.
+	flowFaults atomic.Int32
 }
 
 // OpenNL connects to the kernel and checks that it speaks the ipset

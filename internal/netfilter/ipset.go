@@ -2,6 +2,7 @@ package netfilter
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -156,39 +157,73 @@ func (x IPSet) AddMany(name string, entries []string) error {
 // its maximum of entries (IPSET_ERR_HASH_FULL, ip_set_hash.h).
 const ipsetErrHashFull = 4352
 
+// flowFaultLimit is how many netlink adds of a connection in a row may
+// fail for a reason that is not the entry's or the set's before those
+// entries go through the ipset tool for good. One such failure can be a
+// passing shortage (ENOMEM, ENOBUFS); a kernel that does not take the
+// request fails every time.
+const flowFaultLimit = 3
+
 // AddFlow adds one connection to a hash:ip,port,ip set: the source
 // address, the protocol ("tcp" or "udp") with the source port, and the
 // destination address. An entry already there starts its timeout again.
 // Client apps register every connection they open this way, so it goes
 // over netlink when it can: no process is started.
 func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst netip.Addr) error {
-	num := map[string]uint8{"tcp": 6, "udp": 17}[proto]
-	if num == 0 {
+	var num uint8
+	switch proto {
+	case "tcp":
+		num = 6
+	case "udp":
+		num = 17
+	default:
 		return fmt.Errorf("protocol %q: want tcp or udp", proto)
 	}
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("port %d out of range", port)
 	}
 	src, dst = src.Unmap(), dst.Unmap()
-	if x.NL.Usable() && !x.NL.noFlows.Load() {
+	if !src.IsValid() || !dst.IsValid() || src.Is4() != dst.Is4() {
+		return errors.New("source and destination must be addresses of one family")
+	}
+	if src.Zone() != "" || dst.Zone() != "" {
+		// A set entry has no zone; the ipset tool refuses such an address.
+		return errors.New("source and destination must be addresses without a zone")
+	}
+	if x.NL.Usable() && x.NL.flowFaults.Load() < flowFaultLimit {
 		err := x.NL.AddFlow(name, src, num, uint16(port), dst)
-		switch en := errno(err); {
-		case err == nil:
-			return nil
-		case en == ipsetErrHashFull:
-			// The tool would fail the same way; a full set must not
-			// cost a process for every further connection.
-			return fmt.Errorf("ipset add %s: the set is full", name)
-		case en == syscall.ENOENT:
-			// missing set: report as the tool would
-		default:
-			x.NL.noFlows.Store(true)
+		done, out, fault := flowAnswer(name, err)
+		switch {
+		case !fault:
+			x.NL.flowFaults.Store(0)
+		case x.NL.flowFaults.Add(1) == flowFaultLimit:
 			logx.Warnf("ipset netlink disabled for registered connections, using the ipset tool: %v", err)
+		}
+		if done {
+			return out
 		}
 	}
 	entry := fmt.Sprintf("%s,%s:%d,%s", src, proto, port, dst)
 	_, err := x.R.RunInput("add "+name+" "+entry+"\n", "ipset", "-exist", "restore")
 	return err
+}
+
+// flowAnswer reads the kernel's answer to a netlink add of a connection:
+// whether that settles the call (done, with the error to return), or the
+// ipset tool has to be asked, and whether the failure is a fault of the
+// netlink path itself. A full and a missing set are answers about the
+// set: the tool would fail the same way, and neither may cost a process
+// for every further connection.
+func flowAnswer(name string, err error) (done bool, out error, fault bool) {
+	switch en := errno(err); {
+	case err == nil:
+		return true, nil, false
+	case en == ipsetErrHashFull:
+		return true, fmt.Errorf("ipset add %s: the set is full", name), false
+	case en == syscall.ENOENT:
+		return true, fmt.Errorf("ipset add %s: the set does not exist", name), false
+	}
+	return false, nil, true
 }
 
 // AddTimeout adds one entry with its own lifetime to a set created with

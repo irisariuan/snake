@@ -12,8 +12,8 @@ import (
 
 // NL is a stub on non-Linux hosts where netfilter netlink is unavailable.
 type NL struct {
-	broken  atomic.Bool
-	noFlows atomic.Bool
+	broken     atomic.Bool
+	flowFaults atomic.Int32
 }
 
 func OpenNL() (*NL, error)               { return nil, errors.New("ipset netlink requires Linux") }

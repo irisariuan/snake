@@ -163,23 +163,24 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 	} else {
 		t.Log("no IPv6 sets on this kernel: IPv6 entries not tested")
 	}
-	// A family the set does not hold, a full set and a missing set are
-	// errors, and none of them turns netlink off.
-	if err := nl.AddFlow("NLF4", addr("fd00::10"), 6, 40001, addr("2001:db8::9")); err == nil {
-		t.Error("IPv6 entry accepted by an IPv4 set")
-	}
+	// A full set and a missing set are errors, start no process and leave
+	// netlink in use.
 	for i := 0; i < 2; i++ {
 		if err := x.AddFlow("NLFULL", src, "tcp", 1000+i, dst); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := x.AddFlow("NLFULL", src, "tcp", 2000, dst); err == nil || !strings.Contains(err.Error(), "full") {
+	noTool := IPSet{R: &system.Recorder{Fail: map[string]bool{"ipset": true}}, NL: nl}
+	if err := noTool.AddFlow("NLFULL", src, "tcp", 2000, dst); err == nil || !strings.Contains(err.Error(), "full") {
 		t.Errorf("third entry of a set for two: %v", err)
 	}
-	if err := x.AddFlow("NOPE", src, "tcp", 40001, dst); err == nil {
-		t.Error("missing set: no error")
+	if err := noTool.AddFlow("NOPE", src, "tcp", 40001, dst); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("missing set: %v", err)
 	}
-	if !nl.Usable() || nl.noFlows.Load() {
+	if n := len(noTool.R.(*system.Recorder).Commands); n != 0 {
+		t.Errorf("a full and a missing set started %d processes", n)
+	}
+	if !nl.Usable() || nl.flowFaults.Load() != 0 {
 		t.Error("netlink disabled after a full or missing set")
 	}
 
@@ -200,4 +201,62 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 	}
 	tc := time.Since(s) / n
 	t.Logf("per registered connection: netlink %v, ipset tool %v (%.0fx)", tn, tc, float64(tc)/float64(tn))
+}
+
+// A kernel that keeps refusing the netlink request for a connection gets
+// the ipset tool for those entries after flowFaultLimit tries in a row;
+// one refusal between successes changes nothing, and the other netlink
+// calls stay as they are.
+func TestIntegrationIPSetNetlinkFlowFaults(t *testing.T) {
+	if os.Getuid() != 0 || os.Getenv("SNAKE_INTEGRATION") == "" {
+		t.Skip("set SNAKE_INTEGRATION=1 and run as root inside `unshare -n`")
+	}
+	clean := "ipset destroy NLFF4 2>/dev/null; true"
+	exec.Command("sh", "-c", clean).Run()
+	defer exec.Command("sh", "-c", clean).Run()
+	if out, err := exec.Command("ipset", "create", "NLFF4", "hash:ip,port,ip", "timeout", "30").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	nl, err := OpenNL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nl.Close()
+	x := IPSet{R: system.Exec{Timeout: 5 * time.Second}, NL: nl}
+	addr := netip.MustParseAddr
+	// An IPv6 entry for an IPv4 set: the kernel refuses the request as
+	// such (it is not an answer about the entry or the set).
+	refused := func() {
+		t.Helper()
+		if err := x.AddFlow("NLFF4", addr("fd00::10"), "tcp", 40001, addr("2001:db8::9")); err == nil {
+			t.Fatal("IPv6 entry accepted by an IPv4 set")
+		}
+	}
+	good := func(port int) {
+		t.Helper()
+		if err := x.AddFlow("NLFF4", addr("192.168.50.10"), "tcp", port, addr("203.0.113.9")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2*flowFaultLimit; i++ {
+		refused()
+		good(41000 + i)
+	}
+	if n := nl.flowFaults.Load(); n != 0 {
+		t.Fatalf("%d faults counted after a success", n)
+	}
+	for i := 0; i < flowFaultLimit; i++ {
+		refused()
+	}
+	if n := nl.flowFaults.Load(); n != flowFaultLimit {
+		t.Fatalf("%d faults counted, want %d", n, flowFaultLimit)
+	}
+	// From here on the tool adds the entries; plain addresses stay on netlink.
+	good(42000)
+	if n := nl.flowFaults.Load(); n != flowFaultLimit || !nl.Usable() {
+		t.Fatalf("after the limit: %d faults, netlink usable %v", n, nl.Usable())
+	}
+	if out, err := exec.Command("ipset", "test", "NLFF4", "192.168.50.10,tcp:42000,203.0.113.9").CombinedOutput(); err != nil {
+		t.Fatalf("the tool did not add the entry: %v %s", err, out)
+	}
 }
