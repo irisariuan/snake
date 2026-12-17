@@ -46,6 +46,8 @@ type Server struct {
 	ClientKeyPath string
 	keyMu         sync.Mutex
 	keyTried      time.Time
+	keyLoading    bool
+	keyErr        string
 	// copyUntil is when the window for devices to copy the policies
 	// closes, in Unix nanoseconds; 0 or past: closed (see client.go).
 	copyUntil atomic.Int64

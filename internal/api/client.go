@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
@@ -51,20 +52,54 @@ import (
 const helloPrefix = "snake-client-hello-v1\n"
 
 // LoadClientKey reads or creates the key hello answers are signed with.
+// A new key is made only when there is no key to keep: the file is not
+// there, or what it holds is not a key. A file that cannot be read stays
+// as it is and the error is returned, because apps trust the key they saw
+// first and a new one would end that for all of them.
 func LoadClientKey(path string) (ed25519.PrivateKey, error) {
-	if b, err := os.ReadFile(path); err == nil {
+	b, err := readKeyFile(path)
+	if err == nil {
 		if seed, err := hex.DecodeString(strings.TrimSpace(string(b))); err == nil && len(seed) == ed25519.SeedSize {
 			return ed25519.NewKeyFromSeed(seed), nil
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, []byte(hex.EncodeToString(seed)+"\n"), 0o600); err != nil {
+	if err := writeKeyFile(path, []byte(hex.EncodeToString(seed)+"\n")); err != nil {
 		return nil, err
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// readKeyFile is os.ReadFile; tests replace it to fail.
+var readKeyFile = os.ReadFile
+
+// writeKeyFile puts data at path in one step, so a power cut leaves the
+// old file or the whole new one, never a part of a key.
+func writeKeyFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // keyRetry is how long the key is left alone after it could not be loaded.
@@ -72,20 +107,36 @@ var keyRetry = 30 * time.Second
 
 // clientKey returns the key the answers to client apps are signed with,
 // or nil. A key that could not be loaded when the daemon started (its
-// storage was not there yet, or could not be written) is tried again
-// here, at most every keyRetry: until then apps get "no client key", and
-// without the retry they got it until the daemon restarted.
+// file could not be read or written then) is tried again here, at most
+// every keyRetry: until then apps get "no client key", and without the
+// retry they got it until the daemon restarted. The file is read outside
+// the lock, so storage that hangs holds up one request, not all of them.
 func (s *Server) clientKey() ed25519.PrivateKey {
 	s.keyMu.Lock()
-	defer s.keyMu.Unlock()
-	if s.ClientKey == nil && s.ClientKeyPath != "" && time.Since(s.keyTried) >= keyRetry {
-		s.keyTried = time.Now()
-		if k, err := LoadClientKey(s.ClientKeyPath); err == nil {
-			s.ClientKey = k
-			logx.Infof("client key loaded")
-		}
+	key := s.ClientKey
+	try := key == nil && s.ClientKeyPath != "" && !s.keyLoading && time.Since(s.keyTried) >= keyRetry
+	if try {
+		s.keyLoading = true
 	}
-	return s.ClientKey
+	s.keyMu.Unlock()
+	if !try {
+		return key
+	}
+	key, err := LoadClientKey(s.ClientKeyPath)
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	s.keyLoading, s.keyTried = false, time.Now()
+	if err != nil {
+		// Once per kind of failure, not once per try.
+		if msg := err.Error(); msg != s.keyErr {
+			s.keyErr = msg
+			logx.Warnf("client key: %v", err)
+		}
+		return nil
+	}
+	s.ClientKey, s.keyErr = key, ""
+	logx.Infof("client key loaded")
+	return key
 }
 
 // Hello is the answer to /api/client/hello. Info is JSON text (an
