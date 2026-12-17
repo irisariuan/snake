@@ -41,10 +41,12 @@ const (
 // tool (milliseconds per call on a router; this is microseconds). It is safe
 // for concurrent use.
 type NL struct {
-	c      *netlink.Conn
-	broken atomic.Bool
-	// flowFaults counts the adds of a connection (AddFlow) in a row that
-	// failed for a reason of the netlink path; see flowFaultLimit.
+	c *netlink.Conn
+	// faults and flowFaults count the adds in a row that failed for a
+	// reason of the netlink path (see nlFaultLimit): faults for plain
+	// addresses, which turns netlink off altogether, flowFaults for
+	// connections (AddFlow), which turns it off for those only.
+	faults     atomic.Int32
 	flowFaults atomic.Int32
 }
 
@@ -70,7 +72,7 @@ func OpenNL() (*NL, error) {
 func (n *NL) Close() error { return n.c.Close() }
 
 // Usable reports whether netlink calls should be tried.
-func (n *NL) Usable() bool { return n != nil && !n.broken.Load() }
+func (n *NL) Usable() bool { return n != nil && n.faults.Load() < nlFaultLimit }
 
 func (n *NL) exec(cmd uint16, family uint8, ae *netlink.AttributeEncoder) ([]netlink.Message, error) {
 	// No NLM_F_EXCL: adding an existing entry succeeds and resets its

@@ -12,7 +12,7 @@ import (
 
 // NL is a stub on non-Linux hosts where netfilter netlink is unavailable.
 type NL struct {
-	broken     atomic.Bool
+	faults     atomic.Int32
 	flowFaults atomic.Int32
 }
 

@@ -163,7 +163,7 @@ func TestAddFlowTool(t *testing.T) {
 // What the kernel's answers to a netlink add mean: a full or a missing set
 // settles the call without the ipset tool and is no fault of netlink; any
 // other failure asks the tool and counts as one.
-func TestFlowAnswer(t *testing.T) {
+func TestAddAnswer(t *testing.T) {
 	kernel := func(n syscall.Errno) error {
 		return fmt.Errorf("ipset add: %w", &netlink.OpError{Op: "receive", Err: n})
 	}
@@ -180,7 +180,7 @@ func TestFlowAnswer(t *testing.T) {
 		{"out of memory", kernel(syscall.ENOMEM), false, false, true},
 		{"not a kernel answer", errors.New("socket closed"), false, false, true},
 	} {
-		done, out, fault := flowAnswer("SNK_1_c4", c.err)
+		done, out, fault := addAnswer("SNK_1_c4", c.err)
 		if done != c.done || (out != nil) != c.isError || fault != c.fault {
 			t.Errorf("%s: done %v, error %v, fault %v", c.name, done, out, fault)
 		}
