@@ -1,11 +1,11 @@
 module github.com/irisariuan/snake
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/florianl/go-nfqueue/v2 v2.1.0
-	github.com/irisariuan/snakey-protocol v0.4.1-0.20261216170120-d46cd6d0493a
+	github.com/irisariuan/snakey-protocol v0.4.1-0.20261217154757-5ab789b0f88e
 	github.com/klauspost/compress v1.20.5
 	github.com/mdlayher/netlink v1.11.2
 	golang.org/x/net v0.62.0
@@ -19,7 +19,6 @@ require (
 	github.com/flynn/noise v1.1.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/mdlayher/socket v0.8.0 // indirect
-	github.com/quic-go/connect-ip-go v0.8.0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
@@ -30,4 +29,4 @@ require (
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee // indirect
 )
 
-replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261216170120-d46cd6d0493a
+replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261217154757-5ab789b0f88e
