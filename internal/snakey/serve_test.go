@@ -60,15 +60,16 @@ func (h onMessage) Handle(_ context.Context, r slog.Record) error {
 func (h onMessage) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h onMessage) WithGroup(string) slog.Handler      { return h }
 
-// waitReads waits until the holder has queued n packets (see pipeDev).
-func waitReads(t *testing.T, d *pipeDev, n int32) {
-	t.Helper()
+// queued waits until the holder has queued n packets (see pipeDev), and
+// reports whether it did. It may be called from any goroutine.
+func queued(d *pipeDev, n int32) bool {
 	for deadline := time.Now().Add(5 * time.Second); d.reads.Load() < n+1; {
 		if time.Now().After(deadline) {
-			t.Fatalf("the holder took %d of %d packets", d.reads.Load()-1, n)
+			return false
 		}
 		time.Sleep(time.Millisecond)
 	}
+	return true
 }
 
 // A packet sent once a tunnel is announced as up must be carried. The
@@ -84,14 +85,18 @@ func TestServeCarriesPacketsSentAfterUp(t *testing.T) {
 	stale := []byte{0x45, 1}
 	fresh := []byte{0x45, 2}
 	d.in <- stale
-	waitReads(t, d, 1)
+	if !queued(d, 1) {
+		t.Fatal("the holder did not take the first packet")
+	}
 
 	c := &client{name: "skx1", redial: make(chan struct{}, 1)}
 	announced := make(chan bool, 1)
 	log := slog.New(onMessage{msg: "snakey tunnel up", fn: func() {
 		announced <- c.status().Up
 		d.in <- fresh
-		waitReads(t, d, 2)
+		if !queued(d, 2) { // not the test's goroutine: no Fatal here
+			t.Error("the holder did not take the packet sent after the announcement")
+		}
 	}})
 	changed := make(chan bool, 1)
 	m := &Manager{OnChange: func(_ string, up bool) { changed <- up }}
