@@ -139,7 +139,7 @@ func (e *Engine) ClientPass(ctx context.Context, policy int, req snakey.PassRequ
 }
 
 // errNotOffered: a pass was asked for a policy that does not exist.
-var errNotOffered = errors.New("not offered to client apps")
+var errNotOffered = errors.New("not in this router's configuration")
 
 // passFailsMax caps the failed pass requests remembered at once; past it
 // new failures are not logged until old ones expire.
