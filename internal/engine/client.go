@@ -130,17 +130,15 @@ func (e *Engine) noteDirect(cfg *config.Config, p config.Policy, active string, 
 // snakey tunnel right now.
 func (e *Engine) ClientPass(ctx context.Context, policy int, req snakey.PassRequest) (snakey.PassAnswer, error) {
 	ans, err := e.clientPass(ctx, policy, req)
-	// A policy that does not exist or is not offered is not logged: any
-	// device on the LAN may ask, with any number, and each number would
-	// be a new event.
+	// A policy that does not exist is not logged: any device on the LAN
+	// may ask, with any number, and each number would be a new event.
 	if err != nil && !errors.Is(err, errNotOffered) {
 		e.passFailed(policy, req, err)
 	}
 	return ans, err
 }
 
-// errNotOffered: a pass was asked for a policy that does not exist, is
-// off or is not offered to client apps.
+// errNotOffered: a pass was asked for a policy that does not exist.
 var errNotOffered = errors.New("not offered to client apps")
 
 // passFailsMax caps the failed pass requests remembered at once; past it
@@ -201,8 +199,17 @@ func (e *Engine) clientPass(ctx context.Context, policy int, req snakey.PassRequ
 	}
 	cfg := e.runtime()
 	for _, p := range cfg.Policies {
-		if p.ID != policy || !p.Enabled || p.ClientTag == 0 {
+		if p.ID != policy {
 			continue
+		}
+		// A policy in the configuration: refusals are logged (bounded
+		// by the configuration), so the person sees why an app set up
+		// for it goes through the router.
+		if !p.Enabled {
+			return snakey.PassAnswer{}, errors.New("this policy is off")
+		}
+		if p.ClientTag == 0 {
+			return snakey.PassAnswer{}, errors.New("this policy is not offered to client apps")
 		}
 		active, ok := e.directTunnel(cfg, p)
 		switch {

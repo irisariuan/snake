@@ -32,9 +32,9 @@ func TestPassFailureEvent(t *testing.T) {
 	}
 }
 
-// A request for a policy that is not offered is refused without an event:
+// A request for a policy that does not exist is refused without an event:
 // any device on the LAN may ask, with any policy number.
-func TestPassNotOfferedNotLogged(t *testing.T) {
+func TestPassUnknownPolicyNotLogged(t *testing.T) {
 	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
 	req := snakey.PassRequest{Name: "mac", From: netip.MustParseAddr("192.168.50.20")}
 	for id := range 500 {
@@ -51,6 +51,46 @@ func TestPassNotOfferedNotLogged(t *testing.T) {
 	e.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("%d failures remembered, want 0", n)
+	}
+}
+
+// Refusals through ClientPass for a policy in the configuration are
+// logged, once per reason: off, not offered, snake disabled.
+func TestClientPassLogsKnownPolicies(t *testing.T) {
+	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
+	cfg := config.Default()
+	cfg.Policies = []config.Policy{
+		{ID: 1, Name: "Off", Enabled: false, ClientTag: 21},
+		{ID: 2, Name: "Untagged", Enabled: true},
+	}
+	e.mu.Lock()
+	e.rt = cfg
+	e.mu.Unlock()
+	req := snakey.PassRequest{Name: "mac"}
+	for range 3 {
+		for _, id := range []int{1, 2} {
+			if _, err := e.ClientPass(context.Background(), id, req); err == nil || errors.Is(err, errNotOffered) {
+				t.Fatalf("policy %d: err = %v, want a logged refusal", id, err)
+			}
+		}
+	}
+	e.disabled.Store(true)
+	for range 3 {
+		if _, err := e.ClientPass(context.Background(), 2, req); err == nil {
+			t.Fatal("a pass was given while snake is disabled")
+		}
+	}
+	got := passEvents(e)
+	want := []string{"policy Off, so it goes through the router: this policy is off",
+		"policy Untagged, so it goes through the router: this policy is not offered",
+		"snake is disabled"}
+	if len(got) != len(want) {
+		t.Fatalf("want %d events, got %d: %q", len(want), len(got), got)
+	}
+	for i := range want {
+		if !strings.Contains(got[i], want[i]) {
+			t.Errorf("event %d = %q, want it to say %q", i, got[i], want[i])
+		}
 	}
 }
 
