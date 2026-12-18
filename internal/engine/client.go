@@ -130,11 +130,22 @@ func (e *Engine) noteDirect(cfg *config.Config, p config.Policy, active string, 
 // snakey tunnel right now.
 func (e *Engine) ClientPass(ctx context.Context, policy int, req snakey.PassRequest) (snakey.PassAnswer, error) {
 	ans, err := e.clientPass(ctx, policy, req)
-	if err != nil {
+	// A policy that does not exist or is not offered is not logged: any
+	// device on the LAN may ask, with any number, and each number would
+	// be a new event.
+	if err != nil && !errors.Is(err, errNotOffered) {
 		e.passFailed(policy, req, err)
 	}
 	return ans, err
 }
+
+// errNotOffered: a pass was asked for a policy that does not exist, is
+// off or is not offered to client apps.
+var errNotOffered = errors.New("not offered to client apps")
+
+// passFailsMax caps the failed pass requests remembered at once; past it
+// new failures are not logged until old ones expire.
+const passFailsMax = 64
 
 // passFailEvery is how often the same failed pass request is logged
 // again: an app retries every few seconds to two minutes, and a person
@@ -164,6 +175,9 @@ func (e *Engine) passFailed(policy int, req snakey.PassRequest, err error) {
 		}
 	}
 	_, seen := e.passFails[key]
+	if !seen && len(e.passFails) >= passFailsMax {
+		seen = true
+	}
 	if !seen {
 		e.passFails[key] = now
 	}
@@ -207,7 +221,7 @@ func (e *Engine) clientPass(ctx context.Context, policy int, req snakey.PassRequ
 			return snakey.PassAnswer{}, fmt.Errorf("this policy uses tunnel %s now, which is not a connected snakey tunnel; go through the router", active)
 		}
 	}
-	return snakey.PassAnswer{}, fmt.Errorf("policy %d is not offered to client apps", policy)
+	return snakey.PassAnswer{}, fmt.Errorf("policy %d is %w", policy, errNotOffered)
 }
 
 // passStillOK: a held pass for policy through tunnel may be renewed
