@@ -23,6 +23,7 @@ import (
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/mitm"
+	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 )
@@ -34,6 +35,22 @@ func TestUIHarness(t *testing.T) {
 	_ = json.Unmarshal(b, &c)
 	c.ApplyDefaults()
 	// snake's own WireGuard tunnel (dummy keys).
+	// A snakey tunnel as the web UI saves it (the invite of a server made
+	// here, turned into a configuration with the router's own key), and
+	// the router's own snakey server with one device.
+	if cert, key, _, err := snakey.NewIdentity("far"); err == nil {
+		knock, _ := snakey.NewKnockKey()
+		mk, _ := snakey.NewMambaKey()
+		far := snakey.ServerConf{Cert: cert, Key: key, KnockKey: knock, Port: 4443, MambaPort: 7443, MambaKey: mk}
+		if invite, err := far.Invite("office.example.net"); err == nil {
+			c.Snakey = []config.Snakey{{Name: "Office", Enabled: true, Conf: invite}}
+		}
+	}
+	if _, _, pin, err := snakey.NewIdentity("phone"); err == nil {
+		// The phone's Mamba public key (any valid key does here).
+		phoneMamba, _ := snakey.NewMambaKey()
+		c.SnakeyServer = config.SnakeyServer{Enabled: true, Host: "home.example.net", Mamba: true, Devices: []config.SnakeyDevice{{Name: "phone", Pin: pin, MambaKey: phoneMamba}}}
+	}
 	c.WireGuard = []config.WireGuard{{ID: "wgx1", Name: "Tokyo", Enabled: true, Conf: "[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAddress = 10.64.1.2/32\nDNS = 10.64.0.1\n\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nEndpoint = jp-tyo.example.net:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"}}
 	c.OpenVPN = []config.OpenVPN{{ID: "ovx1", Name: "Paris", Enabled: true, Username: "alice", Password: "pw",
 		Conf: "client\ndev tun\nproto udp\nremote fr1.example.net 1194\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n</ca>\n"}}

@@ -8,11 +8,13 @@ import DeviceSelector from '../components/DeviceSelector.jsx';
 import TunnelPicker from '../components/TunnelPicker.jsx';
 import ChecklistPicker from '../components/ChecklistPicker.jsx';
 import { el, add } from './dom.js';
+import { deviceCode, isDeviceCode, parseDeviceCode } from './snakeycode.js';
+import { protoIcon } from './protoicons.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, installTooltips, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
 var TUNNELS = ['wgc1', 'wgc2', 'wgc3', 'wgc4', 'wgc5', 'ovpnc1', 'ovpnc2', 'ovpnc3', 'ovpnc4', 'ovpnc5'];
-var MAX_WG = 20, MAX_OVPN = 20; // snake's saved tunnels: wgx1-20, ovx1-20
+var MAX_WG = 20, MAX_OVPN = 20, MAX_SK = 4; // snake's saved tunnels: wgx1-20, ovx1-20, skx1-4
 var state = { sub: { settings: 'general', mitm: 'overview' }, open: {}, tab: 'status', cfg: null, dirty: false, status: null, clients: [], edit: null, error: '' };
 var root;
 
@@ -146,7 +148,9 @@ function askToken() {
 // ---------- data ----------
 function fixCfg(c) {
   c.policies = c.policies || []; c.groups = c.groups || []; c.devices = c.devices || []; c.rule_lists = c.rule_lists || [];
-  c.wireguard = c.wireguard || []; c.openvpn = c.openvpn || [];
+  c.wireguard = c.wireguard || []; c.openvpn = c.openvpn || []; c.snakey = c.snakey || [];
+  c.snakey_server = c.snakey_server || { enabled: false };
+  c.snakey_server.devices = c.snakey_server.devices || []; c.snakey_server.dns = c.snakey_server.dns || [];
   c.rule_lists.forEach(function (l) { ['domains', 'asns', 'cidrs'].forEach(function (k) { l[k] = l[k] || []; }); });
   c.policies.forEach(function (p) {
     ['tunnels', 'domains', 'asns', 'cidrs', 'devices', 'exclude_devices', 'lists'].forEach(function (k) { p[k] = p[k] || []; });
@@ -307,17 +311,60 @@ function renderBanner() {
 // enabled policy lists it (main tunnel or failover backup).
 var KINDS = {
   wireguard: { prefix: 'wgx', max: MAX_WG, label: 'WireGuard', file: '.conf', placeholder: '[Interface]\nPrivateKey = …\nAddress = 10.2.0.2/32, fd00::2/128\n\n[Peer]\nPublicKey = …\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25' },
-  openvpn: { prefix: 'ovx', max: MAX_OVPN, label: 'OpenVPN', file: '.ovpn', placeholder: 'client\ndev tun\nproto udp\nremote nl1.example.net 1194\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\n…\n</ca>' }
+  openvpn: { prefix: 'ovx', max: MAX_OVPN, label: 'OpenVPN', file: '.ovpn', placeholder: 'client\ndev tun\nproto udp\nremote nl1.example.net 1194\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\n…\n</ca>' },
+  snakey: { prefix: 'skx', max: MAX_SK, label: 'snakey', placeholder: 'snakey-invite:…' }
 };
+var SAVED_KINDS = ['wireguard', 'openvpn', 'snakey'];
+function savedTunnels() {
+  var c = state.cfg || {}, out = [];
+  SAVED_KINDS.forEach(function (k) { out = out.concat(c[k] || []); });
+  return out;
+}
+// A snakey tunnel's saved configuration (JSON), or null while its conf
+// field still holds an invite or nothing.
+function snakeyConf(w) {
+  try { var c = JSON.parse(w.conf || ''); return c && c.pin ? c : null; } catch (e) { return null; }
+}
+// The device code of a saved snakey tunnel: what the server's owner adds.
+function snakeyCode(sc) {
+  return deviceCode(sc.name || 'router', sc.pin, snakeyKey(sc));
+}
+// This router's Mamba key in a snakey tunnel (Mamba and Cobra share it).
+function snakeyKey(sc) {
+  return (sc.mamba && sc.mamba.public) || (sc.cobra && sc.cobra.public) || '';
+}
+// The snakey protocols, by config name, with their snake names.
+var SNAKEY_PROTOS = [['mamba', 'Mamba'], ['cobra', 'Cobra'], ['quic', 'Viper'], ['ws', 'Boa']];
+function protoName(t) {
+  for (var i = 0; i < SNAKEY_PROTOS.length; i++) if (SNAKEY_PROTOS[i][0] === t) return SNAKEY_PROTOS[i][1];
+  return t || '?';
+}
+// Which protocols a snakey tunnel's configuration can use, in the default
+// order (Mamba, Cobra, Viper, Boa).
+function snakeyAvail(c) {
+  var has = { mamba: !!c.mamba, cobra: !!c.cobra, quic: !!c.quic, ws: !!c.ws };
+  return SNAKEY_PROTOS.map(function (p) { return p[0]; }).filter(function (t) { return has[t]; });
+}
+function snakeyName(t) {
+  t = String(t || '').toLowerCase();
+  return t === 'viper' ? 'quic' : t === 'boa' ? 'ws' : t;
+}
+function copyBtn(text, label) {
+  return btn(label || 'Copy', function () {
+    var done = function () { toast('Copied'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { toast('Could not copy: select the text and copy it by hand'); });
+    else toast('This browser cannot copy here: select the text and copy it by hand');
+  });
+}
 function isWG(t) { return t.indexOf('wgc') === 0 || /^wgx\d+$/.test(t); }
 function snakeTunnel(t) {
   var c = state.cfg || {};
-  return (c.wireguard || []).concat(c.openvpn || []).filter(function (w) { return w.id === t; })[0];
+  return savedTunnels().filter(function (w) { return w.id === t; })[0];
 }
 function tunLabel(t) { var w = snakeTunnel(t); return w && w.name ? t + ' (' + w.name + ')' : t; }
 function allTunnels() {
   var c = state.cfg || {};
-  return TUNNELS.concat((c.wireguard || []).concat(c.openvpn || []).map(function (w) { return w.id; }));
+  return TUNNELS.concat(savedTunnels().map(function (w) { return w.id; }));
 }
 function nextId(kind) {
   var k = KINDS[kind], used = {};
@@ -343,6 +390,8 @@ function viewTunnels(b) {
     btn('Restart saved tunnels', function () { restartTunnels(); })));
   tunnelSection(b, 'wireguard');
   tunnelSection(b, 'openvpn');
+  tunnelSection(b, 'snakey');
+  snakeyServerSection(b);
 }
 // Reconnects the running saved tunnels (all, or one).
 function restartTunnels(id) {
@@ -395,14 +444,16 @@ function takeoverCard(b) {
 function tunnelSection(b, kind) {
   var k = KINDS[kind], list = state.cfg[kind], st = state.status || {};
   b.appendChild(el('h3', null, k.label + ' (' + list.length + ' of ' + k.max + ')'));
-  if (kind === 'wireguard') b.appendChild(el('p', { class: 'muted small' }, 'Keep AllowedIPs = 0.0.0.0/0, ::/0: it limits what the tunnel accepts. PersistentKeepalive defaults to 25 seconds.'));
+  if (kind === 'snakey') b.appendChild(el('p', { class: 'muted small' }, 'Tunnels to a snakey server (someone else\'s, or another router of yours): this router connects to it as one of its devices. Pair it by matching icons with the server, or paste the server\'s invite and save; the router then makes its own key and shows its device code, which the server\'s owner adds before the tunnel connects. These tunnels run inside snake: they reconnect when snake restarts or updates. On this router\'s processor snakey is slower than WireGuard.'));
+  else if (kind === 'wireguard') b.appendChild(el('p', { class: 'muted small' }, 'Keep AllowedIPs = 0.0.0.0/0, ::/0: it limits what the tunnel accepts. PersistentKeepalive defaults to 25 seconds.'));
   else b.appendChild(el('p', { class: 'muted small' }, 'Certificates and keys must be inline (<ca>…</ca>, <tls-auth>…</tls-auth>), as in the files most providers hand out; only tun (routed) servers work.'));
   list.forEach(function (w, i) {
     var h = st.tunnels && st.tunnels[w.id];
     var users = tunUsers(w.id), active = tunUsers(w.id, true);
     var always = !!state.cfg.settings.always_start_tunnels, runs = w.enabled && (active.length || always);
     var stateBadge = !w.enabled ? badge('disabled') : !active.length ? badge(always ? 'kept running: no enabled policy uses it' : 'stopped: no enabled policy uses it') : h ? tunnelBadge(h, w.id) : badge('starting');
-    var ta = textArea({ class: 'tw:min-h-[170px]', spellcheck: 'false', placeholder: k.placeholder, oninput: function (e) { w.conf = e.target.value; markDirty(); } }, w.conf || '');
+    var ta = textArea({ class: kind === 'snakey' ? 'tw:min-h-[70px]' : 'tw:min-h-[170px]', spellcheck: 'false', placeholder: k.placeholder, 'aria-label': k.label + ' configuration of ' + w.id, oninput: function (e) { w.conf = e.target.value; markDirty(); } }, w.conf || '');
+    var sc = kind === 'snakey' ? snakeyConf(w) : null, sk = kind === 'snakey' ? ((st.snakey || {}).tunnels || {})[w.id] : null;
     b.appendChild(el('div', { class: 'card' },
       el('div', { class: 'row tw:justify-between' },
         el('span', { class: 'row' }, el('b', null, w.id),
@@ -410,18 +461,41 @@ function tunnelSection(b, kind) {
           el('label', { class: 'chk' }, toggle({ checked: w.enabled, onchange: function (e) { w.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, 'Enabled'))),
         stateBadge),
       el('div', { class: 'small muted tw:my-1' }, users.length ? 'Used by: ' + users.join(', ') + (active.length < users.length ? ' (disabled policies do not start it)' : '') : always ? 'Saved, not used: kept running by "Always start saved tunnels".' : 'Saved, not used: add it to a policy\'s tunnels to start it.'),
+      sk ? el('div', { class: 'small tw:my-1' + (sk.up ? ' muted' : ' tw:text-warn') }, sk.up ? [protoIcon(sk.transport), 'Connected over ' + protoName(sk.transport) + ' since ' + ago(sk.since) + ', address ' + (sk.addresses || []).join(', ')] : 'Not connected: ' + (sk.error || 'connecting')) : null,
       h && w.enabled && active.length ? el('div', { class: 'small muted tw:my-1' }, (kind === 'wireguard' ? 'Handshake ' + ago(h.handshake) + ' · ' : '') + 'exit ' + (h.exit_ip || '?') + ' ' + (h.country || '') + (h.has_ipv6 ? (h.ipv6_broken ? ' · IPv6 not working' : ' · IPv6') : '')) : null,
       kind === 'openvpn' ? el('div', { class: 'row tw:my-1.5' },
         el('span', { class: 'small muted' }, 'Username'), textInput({ value: w.username || '', size: 20, autocomplete: 'off', onchange: function (e) { w.username = e.target.value.trim(); markDirty(); } }),
         el('span', { class: 'small muted' }, 'Password'), passwordInput({ value: w.password || '', size: 20, autocomplete: 'new-password', onchange: function (e) { w.password = e.target.value; markDirty(); } }),
         el('span', { class: 'small muted' }, 'for servers that ask for them (auth-user-pass)')) : null,
-      ta,
+      sc ? el('div', { class: 'kv tw:my-1.5' },
+        el('span', null, 'Server'), el('span', null, (sc.quic && sc.quic.addr) || (sc.mamba && sc.mamba.addr) || (sc.cobra && sc.cobra.addr) || (sc.ws && sc.ws.url) || '?'),
+        el('span', null, 'Protocol'), snakeyProtoSelect(w, sc),
+        sc.mamba ? el('span', null, 'UDP offload') : null,
+        sc.mamba ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !sc.mamba.no_offload, 'aria-label': 'UDP offload of ' + w.id, onchange: function (e) {
+          var c = JSON.parse(w.conf);
+          if (e.target.checked) delete c.mamba.no_offload; else c.mamba.no_offload = true;
+          w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
+        } }), el('span', null, 'On')), el('span', { class: 'small muted' }, OFFLOAD_HELP)) : null,
+        sc.mamba || sc.cobra ? el('span', null, 'Passthrough') : null,
+        sc.mamba || sc.cobra ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !!sc.passthrough, 'aria-label': 'Passthrough of ' + w.id, onchange: function (e) {
+          var c = JSON.parse(w.conf);
+          if (e.target.checked) c.passthrough = true; else delete c.passthrough;
+          w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
+        } }), el('span', null, 'On')), el('span', { class: 'small muted' }, PASSTHROUGH_HELP + ' Applies to what this router sends.')) : null,
+        el('span', null, 'Device code'), el('span', { class: 'row' }, el('code', { class: 'small tw:break-all', 'data-snakey-code': w.id }, snakeyCode(sc)), copyBtn(snakeyCode(sc), 'Copy the device code')),
+        el('span', null, ''), el('span', { class: 'small muted' }, 'Give this one line to the server\'s owner. It holds this router\'s pin' + (snakeyKey(sc) ? ' and its Mamba key' : '') + ', nothing secret. With the snakey program: "snakey device add -name ' + (sc.name || 'router') + '", paste it, restart the server. On another snake router: paste it into its snakey server\'s "+ Add device".' + (snakeyKey(sc) ? ' If only the pin is added, Mamba and Cobra refuse this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.' : '')),
+        el('span', null, 'This router\'s pin'), el('span', { class: 'row' }, el('code', { 'data-snakey-pin': w.id }, sc.pin), copyBtn(sc.pin)),
+        snakeyKey(sc) ? el('span', null, 'This router\'s Mamba key') : null,
+        snakeyKey(sc) ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, snakeyKey(sc)), copyBtn(snakeyKey(sc))) : null) : null,
+      sc ? el('details', { class: 'tw:my-1.5' }, el('summary', { class: 'small muted' }, 'Configuration (holds this router\'s private key; replace it with a new invite to start over)'), ta)
+        : [kind === 'snakey' && !(w.conf || '').trim() ? pairJoinPanel(w) : null,
+          kind === 'snakey' ? el('div', { class: 'small muted tw:my-1' }, 'Other way: paste the server\'s invite line (snakey-invite:…), then "Save & apply". The router then shows its device code for the server.') : null, ta],
       el('div', { class: 'row tw:mt-1.5' },
-        btn('Load ' + k.file + ' file…', function () { pickFile(function (text, name) {
+        k.file ? btn('Load ' + k.file + ' file…', function () { pickFile(function (text, name) {
           w.conf = text; ta.value = text;
           if (!w.name && name) w.name = name.replace(/\.(conf|ovpn)$/i, '').replace(/[^A-Za-z0-9 _.\-+]/g, ' ').trim().slice(0, 40);
           markDirty(); render();
-        }); }),
+        }); }) : null,
         runs ? btn('Restart', function () {
           if (state.dirty) { toast('Save or discard your unsaved changes first'); return; }
           restartTunnels(w.id);
@@ -440,6 +514,329 @@ function tunnelSection(b, kind) {
       list.push(t); markDirty(); render();
     }, 'pri'),
     !id ? el('span', { class: 'muted small' }, 'All ' + k.max + ' slots are in use.') : null));
+}
+
+// Which of the server's protocols an outbound snakey tunnel uses. The
+// choice is written into the configuration's "transports".
+// Shown next to both Mamba offload switches.
+var PASSTHROUGH_HELP = 'Mamba and Cobra encrypt only the headers of packets that already carry TLS or QUIC, which saves CPU. Off by default: the tunnel then no longer hides or checks those payloads, and an observer on the path sees the inner TLS records and can tamper with them unnoticed by the tunnel.';
+var OFFLOAD_HELP = 'Mamba lets the kernel join and split its packets (GSO/GRO): about 20% faster. Turn off only if Mamba misbehaves; the router\'s kernel may support only part of it.';
+
+function snakeyProtoSelect(w, sc) {
+  var avail = snakeyAvail(sc), tr = (sc.transports || []).map(snakeyName);
+  var order = tr.length ? tr.filter(function (t) { return avail.indexOf(t) >= 0; }) : avail;
+  // A saved list of several protocols is an order of its own: it may
+  // leave out a protocol the server offers since (a tunnel set up before
+  // Cobra keeps Mamba, Viper, Boa). It is shown as what it is, beside
+  // the real Automatic, which tries everything the server offers.
+  var custom = tr.length > 1 && order.join() !== avail.join();
+  var cur = tr.length === 1 ? tr[0] : custom ? 'custom' : 'auto';
+  var then = function (l) { return l.map(protoName).join(', then '); };
+  var opts = [el('option', { value: 'auto', selected: cur === 'auto' ? true : null }, 'Automatic: ' + then(avail))];
+  if (custom) opts.push(el('option', { value: 'custom', selected: true }, 'Saved order: ' + then(order)));
+  if (avail.length > 1) avail.forEach(function (t) { opts.push(el('option', { value: t, 'data-icon': t, selected: cur === t ? true : null }, protoName(t) + ' only')); });
+  var help = { mamba: 'Mamba: plain UDP, fastest to connect.', cobra: 'Cobra: encrypted bytes over several TCP connections, for networks that block UDP; faster than Boa.', quic: 'Viper: HTTP/3 over UDP, looks like web traffic.', ws: 'Boa: WebSocket over TCP, for networks that block UDP; slower.' };
+  return el('span', { class: 'row' },
+    select({ 'aria-label': 'Protocol of ' + w.id, icon: protoIcon, onchange: function (e) {
+      var c = JSON.parse(w.conf);
+      if (e.target.value === 'custom') return;
+      if (e.target.value === 'auto') delete c.transports; else c.transports = [e.target.value];
+      w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
+    } }, opts),
+    el('span', { class: 'small muted' }, avail.map(function (t) { return help[t]; }).join(' ')));
+}
+
+// The inbound snakey server: devices outside connect to this router.
+// The home networks whose devices may open connections to the server's
+// devices (snakey_server.home_networks): nothing chosen means the main
+// network, ['none'] means no network.
+function snakeyHomes(sv, nets) {
+  var h = sv.home_networks || [];
+  if (h.length === 1 && h[0] === 'none') return [];
+  if (h.length) return h.slice();
+  var main = nets.filter(function (n) { return n.main; })[0];
+  return main ? [main.ifname] : [];
+}
+function snakeyServerSection(b) {
+  var sv = state.cfg.snakey_server, st = ((state.status || {}).snakey || {}).server;
+  var online = {};
+  ((st || {}).sessions || []).forEach(function (x) { online[x.device] = x; });
+  b.appendChild(el('h3', null, 'snakey server'));
+  b.appendChild(el('p', { class: 'muted small' }, 'Lets your devices connect to this router from outside, like the firmware\'s VPN servers. Connected devices reach the home network, and policies can select them by their address (they are listed in the device picker). The router needs an address that is reachable from the Internet.'));
+  var box = el('div', { class: 'card', 'data-snakey-server': '1' });
+  b.appendChild(box);
+  box.appendChild(el('div', { class: 'row tw:justify-between' },
+    el('label', { class: 'chk' }, toggle({ checked: !!sv.enabled, 'aria-label': 'snakey server', onchange: function (e) { sv.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, 'Run the snakey server')),
+    !sv.enabled ? badge('off') : !st ? badge('starts on "Save & apply"') : st.running ? badge('listening: ' + [st.mamba_port ? 'Mamba on UDP ' + st.mamba_port : '', st.cobra_port ? 'Cobra on TCP ' + st.cobra_port : '', st.viper ? 'Viper on UDP ' + st.port : '', st.ws ? 'Boa on TCP ' + st.port : ''].filter(Boolean).join(', '), 'ok') : badge(st.error || 'not running', 'bad')));
+  if (!sv.enabled) return;
+  function row(label, control, help) {
+    return el('div', { class: 'row tw:my-1.5' }, el('span', { class: 'tw:min-w-[150px]' }, label), control, help ? el('span', { class: 'small muted' }, help) : null);
+  }
+  box.appendChild(row('Name of this router', textInput({ value: sv.host || '', size: 30, placeholder: 'the router\'s DDNS name', 'aria-label': 'Name of this router', onchange: function (e) { sv.host = e.target.value.trim(); markDirty(); } }),
+    'The name or public address devices dial. Empty: the router\'s DDNS name.'));
+  box.appendChild(el('div', { class: 'small muted tw:mt-2' }, 'Protocols: devices try the ones you offer in this order. snake opens their ports in the router\'s firewall.'));
+  box.appendChild(row([protoIcon('mamba'), 'Mamba'], el('label', { class: 'chk' }, checkbox({ checked: !!sv.mamba, 'aria-label': 'Offer Mamba', onchange: function (e) { sv.mamba = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Mamba')),
+    'Noise over plain UDP, like WireGuard: the fastest to connect. Each device also needs its Mamba key added below.'));
+  if (sv.mamba) box.appendChild(row('UDP offload', el('label', { class: 'chk' }, checkbox({ checked: !sv.mamba_no_offload, 'aria-label': 'Mamba UDP offload', onchange: function (e) { sv.mamba_no_offload = !e.target.checked; markDirty(); } }), el('span', null, 'On')),
+    OFFLOAD_HELP + (st && st.running && st.mamba_port ? ' Now: ' + (st.gso ? 'sending joined' : 'sending one by one') + ', ' + (st.gro ? 'receiving joined' : 'receiving one by one') + '.' : '')));
+  if (sv.mamba) box.appendChild(row('Mamba port', numberInput({ min: 1, max: 65535, value: sv.mamba_port || 7443, 'aria-label': 'Mamba port', onchange: function (e) { sv.mamba_port = parseInt(e.target.value, 10) || 0; markDirty(); } }), 'UDP.'));
+  box.appendChild(row([protoIcon('cobra'), 'Cobra'], el('label', { class: 'chk' }, checkbox({ checked: !!sv.cobra, 'aria-label': 'Offer Cobra', onchange: function (e) { sv.cobra = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Cobra')),
+    'Encrypted bytes over several TCP connections, for networks that block UDP. Faster than Boa. Uses the same device Mamba keys.'));
+  if (sv.cobra) box.appendChild(row('Cobra port', numberInput({ min: 1, max: 65535, value: sv.cobra_port || 7443, 'aria-label': 'Cobra port', onchange: function (e) { sv.cobra_port = parseInt(e.target.value, 10) || 0; markDirty(); } }), 'TCP. Must differ from Boa\'s port.'));
+  box.appendChild(row([protoIcon('quic'), 'Viper'], el('label', { class: 'chk' }, checkbox({ checked: !sv.no_viper, 'aria-label': 'Offer Viper', onchange: function (e) { sv.no_viper = !e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Viper')),
+    'HTTP/3 over UDP: looks like ordinary web traffic.'));
+  box.appendChild(row([protoIcon('ws'), 'Boa'], el('label', { class: 'chk' }, checkbox({ checked: !!sv.ws, 'aria-label': 'Offer Boa', onchange: function (e) { sv.ws = e.target.checked; markDirty(); render(); } }), el('span', null, 'Offer Boa')),
+    'WebSocket over TCP, for networks that block UDP. Slower.'));
+  if (!sv.no_viper || sv.ws) box.appendChild(row('Port', numberInput({ min: 1, max: 65535, value: sv.port || 4443, 'aria-label': 'snakey server port', onchange: function (e) { sv.port = parseInt(e.target.value, 10) || 0; markDirty(); } }),
+    [!sv.no_viper ? 'UDP for Viper' : '', sv.ws ? 'TCP for Boa' : ''].filter(Boolean).join(', ') + '.'));
+  if (sv.no_viper && !sv.ws && !sv.mamba && !sv.cobra) box.appendChild(el('div', { class: 'small tw:text-warn' }, 'Offer at least one protocol.'));
+  if (sv.mamba || sv.cobra) box.appendChild(row('Passthrough', el('label', { class: 'chk' }, checkbox({ checked: !!sv.passthrough, 'aria-label': 'Encrypted traffic passthrough', onchange: function (e) { sv.passthrough = e.target.checked; markDirty(); } }), el('span', null, 'On')),
+    PASSTHROUGH_HELP));
+  box.appendChild(row('Devices send', select({ 'aria-label': 'Devices send', onchange: function (e) { sv.reach = e.target.value; markDirty(); } },
+    el('option', { value: 'all', selected: (sv.reach || 'all') === 'all' ? true : null }, 'Everything through home'),
+    el('option', { value: 'lan', selected: sv.reach === 'lan' ? true : null }, 'Only traffic for the home network')),
+    'Everything: on public Wi-Fi the device\'s Internet traffic leaves from your home connection.'));
+  var nets = state.nets || [];
+  if (nets.length) {
+    var homes = snakeyHomes(sv, nets);
+    var mainNet = nets.filter(function (n) { return n.main; })[0];
+    var homeBox = function (ifname, label) {
+      return el('label', { class: 'chk' }, checkbox({ checked: homes.indexOf(ifname) >= 0, 'aria-label': 'May connect to devices: ' + label,
+        onchange: function (e) { toggleIn(homes, ifname, e.target.checked); sv.home_networks = homes.length ? homes : ['none']; markDirty(); render(); } }),
+        el('span', null, label));
+    };
+    // A chosen network the router does not have now stays visible, so it
+    // can be unticked (it would count again if the network came back).
+    var gone = homes.filter(function (h) { return !nets.some(function (n) { return n.ifname === h; }); });
+    box.appendChild(row('Home networks', el('span', { class: 'row', 'data-snakey-homes': '1' }, nets.map(function (n) {
+      if (n.shared) return el('label', { class: 'chk', title: 'This network uses the main network\'s addresses, so the router cannot tell its devices apart: it follows the main network.' },
+        checkbox({ checked: !!mainNet && homes.indexOf(mainNet.ifname) >= 0, disabled: true }), el('span', null, n.name + ' (shares the main network)'));
+      return homeBox(n.ifname, n.name + ' (' + n.ifname + (n.subnet ? ', ' + n.subnet : ', not up') + ')');
+    }), gone.map(function (h) { return homeBox(h, h + ' (no such network now)'); })),
+      'Devices on a ticked network can open connections to connected devices. Connected devices can open connections to every home network either way.'));
+  }
+  box.appendChild(row('Congestion control', select({ 'aria-label': 'Congestion control', onchange: function (e) { sv.congestion = e.target.value; markDirty(); } },
+    el('option', { value: '', selected: !sv.congestion || sv.congestion === 'none' ? true : null }, 'None (default)'),
+    el('option', { value: 'bbr', selected: sv.congestion === 'bbr' ? true : null }, 'BBR')),
+    'For what the router sends to devices on the fast path. None behaves like WireGuard. A tunnel to another server sets its own with "congestion": "bbr" in its configuration.'));
+  box.appendChild(row('Tunnel network', ipInput({ value: sv.network || '10.99.0.1/24', size: 18, 'aria-label': 'Tunnel network', onchange: function (e) { sv.network = e.target.value.trim(); markDirty(); } }, { v4: true, cidr: true }),
+    'The router\'s address in the tunnel and the network devices get theirs from. It must not overlap your home network or a VPN\'s.'));
+  var dnsMode = sv.dns_mode || ((sv.dns || []).length ? 'custom' : 'router');
+  box.appendChild(row('DNS for devices', select({ 'aria-label': 'DNS for devices', onchange: function (e) { sv.dns_mode = e.target.value; markDirty(); render(); } },
+    el('option', { value: 'router', selected: dnsMode === 'router' ? true : null }, 'Use router DNS'),
+    el('option', { value: 'custom', selected: dnsMode === 'custom' ? true : null }, 'Other DNS servers'),
+    el('option', { value: 'none', selected: dnsMode === 'none' ? true : null }, 'None: devices keep their own')),
+    dnsMode === 'router' ? 'Devices ask the router, like devices at home: names of home devices work and DNS rules of your policies apply.'
+      : dnsMode === 'none' ? 'Devices keep the DNS server of the network they are on, which can see the names they look up.' : ''));
+  if (dnsMode === 'custom') {
+    box.appendChild(row('DNS servers', ipInput({ value: (sv.dns || []).join(', '), size: 30, placeholder: '1.1.1.1, 9.9.9.9', 'aria-label': 'DNS servers', onchange: function (e) { sv.dns = e.target.value.split(/[\s,]+/).filter(Boolean); markDirty(); } }, { v4: true, list: true }),
+      'Resolvers connected devices are told to use.'));
+  }
+
+  box.appendChild(el('h4', { class: 'tw:mt-3' }, 'Devices (' + sv.devices.length + ')'));
+  box.appendChild(el('p', { class: 'small muted' }, 'Each device makes its own key. Easiest: "Pair a device" below, and check the device shows the same icons. Other way: 1. give the device the invite ("Show the invite"); 2. it shows its device code (snakey-device:…): paste it here and add the device; 3. Save & apply. "Passes": a device you tick may give other devices short-lived access (another router does this for its snake apps); off by default.'));
+  if (sv.devices.length) box.appendChild(el('div', { class: 'scroll' }, el('table', null,
+    el('tr', null, el('th', null, 'Name'), el('th', null, 'Pin'), (sv.mamba || sv.cobra) ? el('th', null, 'Mamba key') : null, el('th', null, 'Address'),
+      el('th', { title: 'Let this device hand out passes: short-lived access to this server for another device, such as another router letting its snake apps connect straight here.' }, 'Passes'), el('th', null, 'Now'), el('th', null, '')),
+    sv.devices.map(function (d) {
+      var on = online[d.name];
+      return el('tr', null,
+        el('td', null, d.name), el('td', null, el('code', { class: 'small' }, d.pin)),
+        (sv.mamba || sv.cobra) ? el('td', null, textInput({ value: d.mamba_key || '', size: 22, spellcheck: 'false', placeholder: 'none: no Mamba', 'aria-label': 'Mamba key of ' + d.name, onchange: function (e) { d.mamba_key = e.target.value.trim(); markDirty(); } })) : null,
+        el('td', null, d.address || 'assigned on save'),
+        el('td', null, el('label', { class: 'small' }, checkbox({ checked: d.passes ? true : null, 'aria-label': 'Let ' + d.name + ' hand out passes', onchange: function (e) { d.passes = e.target.checked; if (!d.passes) delete d.passes; markDirty(); } }), ' May hand out')),
+        el('td', null, on ? el('span', { class: 'badge b-ok' }, protoIcon(on.transport), 'connected, ' + protoName(on.transport) + (on.from ? ' from ' + on.from : '')) : badge('not connected')),
+        el('td', null, btn('Remove', function () {
+          ask('Remove device ' + d.name + '?\n\nIt can no longer connect once you save.', function () { sv.devices.splice(sv.devices.indexOf(d), 1); markDirty(); render(); }, { ok: 'Remove', danger: true });
+        }, 'danger')));
+    }))));
+  var nameIn = textInput({ size: 16, maxlength: 40, placeholder: 'Name, e.g. phone', 'aria-label': 'New device name' });
+  var pinIn = textInput({ size: 46, placeholder: 'Device code (or pin) shown by the device', spellcheck: 'false', 'aria-label': 'New device pin' });
+  var mkIn = (sv.mamba || sv.cobra) ? textInput({ size: 30, placeholder: 'Mamba key (optional)', spellcheck: 'false', 'aria-label': 'New device Mamba key' }) : null;
+  box.appendChild(el('div', { class: 'row tw:my-1.5' }, nameIn, pinIn, mkIn, btn('+ Add device', function () {
+    var name = nameIn.value.trim(), pin = pinIn.value.trim(), mk = mkIn ? mkIn.value.trim() : '';
+    if (isDeviceCode(pin)) {
+      // One paste brings the pin and the Mamba key.
+      var code = parseDeviceCode(pin);
+      if (code.error) { toast(code.error); return; }
+      pin = code.pin; name = name || code.name; mk = code.mamba_key || mk;
+    }
+    if (!name || !pin) { toast('Enter the device\'s name and the device code it shows'); return; }
+    if (sv.devices.some(function (d) { return d.name === name; })) { toast('A device named ' + name + ' exists already'); return; }
+    var dev = { name: name, pin: pin, address: '' };
+    if (mk) dev.mamba_key = mk;
+    sv.devices.push(dev); markDirty(); render();
+    if ((sv.mamba || sv.cobra) && !mk) toast(name + ' has no Mamba key: Mamba and Cobra refuse it. Add its key, or set the device to Viper or Boa.');
+  }, 'pri')));
+
+  pairWaitPanel(box);
+  var out = el('div', { class: 'tw:mt-2' });
+  box.appendChild(el('div', { class: 'row tw:mt-2' }, btn('Show the invite', function () {
+    if (state.dirty) { toast('Save or discard your unsaved changes first'); return; }
+    out.textContent = 'Reading...';
+    api('GET', '/api/snakey/invite').then(function (r) {
+      out.innerHTML = '';
+      out.appendChild(el('div', { class: 'small muted' }, 'For ' + r.host + '. The same invite is for every device. Keep it private: it tells a device where the server is, but lets nobody in by itself.'));
+      out.appendChild(textArea({ readonly: true, class: 'tw:min-h-[90px]', 'aria-label': 'Invite', spellcheck: 'false' }, r.invite));
+      out.appendChild(el('div', { class: 'row tw:mt-1' }, copyBtn(r.invite, 'Copy the invite')));
+    }).catch(function (e) { out.textContent = e.message; });
+  }), sv.knock_key ? btn('Regenerate the invite', function () {
+    ask('Make a new invite? The old invite stops working. Every device that joined with it, also the ones connected now, stops connecting until you set it up again with the new invite. The devices in the list stay allowed.', function () {
+      delete sv.knock_key; delete sv.ws_path; delete sv.mamba_key; out.innerHTML = '';
+      markDirty(); render();
+      toast('Save & apply, then show the new invite');
+    }, { ok: 'Regenerate' });
+  }) : null));
+  if (sv.enabled && !sv.knock_key) box.appendChild(el('p', { class: 'small muted' }, 'A new invite is made when you save.'));
+  box.appendChild(out);
+}
+
+// ---------- pairing by matching icons ----------
+// Both sides show the same 7 icons (snakey/pair); the person checks them
+// and confirms on both. pairUI keeps what survives a redraw; the panel
+// boxes are refilled in place while a pairing runs.
+var pairUI = { wait: null, waitBox: null, timer: 0, join: {}, nearby: null };
+function pairIcons(icons) {
+  return el('div', { class: 'row tw:my-2', style: 'gap:14px;flex-wrap:wrap', 'aria-label': 'Icons: ' + icons.map(function (i) { return i.name; }).join(', ') }, icons.map(function (ic, k) {
+    var pic = el('span', { style: 'display:inline-block;width:44px;height:44px' });
+    pic.innerHTML = ic.svg; // our own embedded SVG files (snakey/pair/icons)
+    var svg = pic.firstElementChild;
+    if (svg) { svg.setAttribute('width', '44'); svg.setAttribute('height', '44'); svg.setAttribute('aria-hidden', 'true'); }
+    return el('span', { style: 'display:inline-flex;flex-direction:column;align-items:center;min-width:64px' },
+      pic, el('span', { class: 'small' }, (k + 1) + '. ' + ic.name));
+  }));
+}
+function pairStop() { if (pairUI.timer) { clearInterval(pairUI.timer); pairUI.timer = 0; } }
+function pairPoll() {
+  pairStop();
+  pairUI.timer = setInterval(function () {
+    var w = pairUI.wait;
+    if (!w || ['waiting', 'icons', 'other'].indexOf(w.state) < 0) { pairStop(); return; }
+    api('GET', '/api/snakey/pair/wait/' + w.id).then(function (s) {
+      var was = pairUI.wait && pairUI.wait.state;
+      // Keep an answer given here until the router has it.
+      if (was === 'other' && s.state === 'icons') return;
+      pairUI.wait = s; fillWait();
+      if (s.state === 'done') { pairStop(); toast(s.device + ' was added and has the invite'); load(); }
+    }).catch(function () {});
+  }, 1000);
+}
+function fillWait() {
+  var box = pairUI.waitBox, w = pairUI.wait;
+  if (!box) return;
+  box.innerHTML = '';
+  if (!w) return;
+  var cancel = btn('Stop', function () {
+    pairUI.wait = Object.assign({}, w, { state: 'canceled' }); fillWait(); pairStop(); // at once; the router follows
+    api('POST', '/api/snakey/pair/wait/' + w.id + '/cancel').catch(function () {});
+  });
+  if (w.state === 'waiting') {
+    box.appendChild(el('div', { class: 'card' },
+      el('b', null, 'Waiting for a device…'),
+      el('p', { class: 'small muted' }, 'On the device: in the snake app choose "Pair with a server", or run "snakey setup client" and press Enter at the invite question. ' +
+        (w.nearby ? 'Devices on your home network list this router. ' : 'Devices cannot list this router here; they type an address. ') + 'Stops ' + new Date(w.until).toLocaleTimeString() + '.'),
+      (w.addresses || []).length ? el('div', { class: 'small' }, 'Address: ', (w.addresses || []).map(function (a, i) { return [i ? ' or ' : '', el('code', null, a)]; })) : null,
+      w.qr ? (function () { var q = el('div', { style: 'width:168px;margin:8px 0' }); q.innerHTML = w.qr; var s = q.firstElementChild; if (s) { s.setAttribute('width', '168'); s.setAttribute('height', '168'); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'QR code with this router\'s address'); } return q; })() : null,
+      w.qr ? el('div', { class: 'small muted' }, 'Phones can scan this.') : null,
+      el('div', { class: 'small muted' }, 'From away, TCP port 7445 must reach the router; at home it just works.'),
+      el('div', { class: 'row tw:mt-1.5' }, cancel)));
+  } else if (w.state === 'icons') {
+    box.appendChild(el('div', { class: 'card' },
+      el('b', null, 'A device connected' + (w.from ? ' from ' + w.from : '') + '. Does it show these 7 icons, in this order?'),
+      pairIcons(w.icons || []),
+      el('div', { class: 'row' },
+        btn('They match', function () {
+          pairUI.wait = Object.assign({}, w, { state: 'other' }); fillWait(); // optimistic
+          api('POST', '/api/snakey/pair/wait/' + w.id + '/answer', { match: true }).catch(function (e) {
+            pairUI.wait = Object.assign({}, w); fillWait(); toast(e.message);
+          });
+        }, 'pri'),
+        btn('They differ', function () {
+          pairUI.wait = Object.assign({}, w, { state: 'failed', error: 'You said the icons differ: nothing was added. Someone may be in between; try again, and if it happens again, pair on a network you trust.' }); fillWait();
+          api('POST', '/api/snakey/pair/wait/' + w.id + '/answer', { match: false }).catch(function () {});
+        }, 'danger'),
+        cancel)));
+  } else if (w.state === 'other') {
+    box.appendChild(el('div', { class: 'card' }, el('b', null, 'Confirmed here. Waiting for the device to confirm too…'), pairIcons(w.icons || []), el('div', { class: 'row' }, cancel)));
+  } else if (w.state === 'done') {
+    box.appendChild(el('div', { class: 'card' }, el('b', null, 'Paired: ' + w.device + ' was added and has the invite.')));
+  } else if (w.state === 'failed') {
+    box.appendChild(el('div', { class: 'err' }, 'Pairing stopped: ' + (w.error || 'unknown error')));
+  }
+}
+function pairWaitPanel(box) {
+  var holder = el('div', { class: 'tw:mt-2' });
+  pairUI.waitBox = holder;
+  box.appendChild(el('div', { class: 'row tw:mt-2' }, btn('Pair a device (match icons)', function () {
+    if (state.dirty) { toast('Save or discard your unsaved changes first'); return; }
+    pairUI.wait = { id: '', state: 'waiting', addresses: [], until: Date.now() + 600000, nearby: true }; fillWait(); // at once
+    api('POST', '/api/snakey/pair/wait').then(function (s) { pairUI.wait = s; fillWait(); pairPoll(); })
+      .catch(function (e) { pairUI.wait = { state: 'failed', error: e.message }; fillWait(); });
+  }, 'pri'), el('span', { class: 'small muted' }, 'The easiest way: nothing to copy. The device and this page show the same icons; you check them on both.')));
+  box.appendChild(holder);
+  fillWait();
+  if (pairUI.wait && ['waiting', 'icons', 'other'].indexOf(pairUI.wait.state) >= 0 && !pairUI.timer) pairPoll();
+}
+
+// A new outbound snakey tunnel joins a server by matching icons: the
+// result is the tunnel's configuration, put into the tunnel like a
+// pasted invite; "Save & apply" then connects it.
+function pairJoinPanel(w) {
+  var j = pairUI.join[w.id] || (pairUI.join[w.id] = { state: '' });
+  var box = el('div', { class: 'card tw:my-1.5' });
+  function fill() {
+    box.innerHTML = '';
+    var name = (w.name || 'router').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'router';
+    if (!j.state || j.state === 'failed' || j.state === 'canceled') {
+      var where = textInput({ size: 34, value: j.where || '', placeholder: 'Address, or snakey-pair:… line', spellcheck: 'false', 'aria-label': 'Server address for ' + w.id, oninput: function (e) { j.where = e.target.value; } });
+      function connect(to) {
+        j.where = to; j.state = 'connecting'; j.error = ''; fill(); // at once
+        api('POST', '/api/snakey/pair/join', { where: to, name: name }).then(function (s) { Object.assign(j, s); fill(); })
+          .catch(function (e) { j.state = 'failed'; j.error = e.message; fill(); });
+      }
+      box.appendChild(el('b', null, 'Pair with a server (match icons)'));
+      box.appendChild(el('p', { class: 'small muted' }, 'On the server: "Pair a device" on its router page, or "snakey device pair". Then pick it below or enter its address. This router asks to be listed as "' + name + '".'));
+      if (j.error) box.appendChild(el('div', { class: 'err' }, j.error));
+      var list = el('div', { class: 'row tw:my-1' });
+      function showNearby() {
+        list.innerHTML = '';
+        var n = pairUI.nearby;
+        if (n === 'looking') list.appendChild(el('span', { class: 'small muted' }, 'Looking on your network…'));
+        else if (n && !n.length) list.appendChild(el('span', { class: 'small muted' }, 'No server waits on your network.'));
+        else if (n) n.forEach(function (s) { list.appendChild(btn(s.name + ' (' + s.addr + ')', function () { connect(s.addr); })); });
+      }
+      showNearby();
+      box.appendChild(el('div', { class: 'row' }, btn('Look nearby', function () {
+        pairUI.nearby = 'looking'; showNearby();
+        api('GET', '/api/snakey/pair/nearby').then(function (r) { pairUI.nearby = r || []; showNearby(); }).catch(function (e) { pairUI.nearby = []; showNearby(); toast(e.message); });
+      }), where, btn('Connect', function () { if (!(j.where || '').trim()) { toast('Enter the server\'s address'); return; } connect(j.where.trim()); }, 'pri')));
+      box.appendChild(list);
+    } else if (j.state === 'connecting') {
+      box.appendChild(el('b', null, 'Connecting to ' + j.where + '…'));
+    } else if (j.state === 'icons') {
+      box.appendChild(el('b', null, 'Does the server show these 7 icons, in this order?'));
+      box.appendChild(pairIcons(j.icons || []));
+      box.appendChild(el('div', { class: 'row' },
+        btn('They match', function () {
+          j.state = 'other'; fill(); // at once
+          api('POST', '/api/snakey/pair/join/' + j.id + '/answer', { match: true }).then(function (r) {
+            if (r.error || !r.conf) { j.state = 'failed'; j.error = r.error || 'the server sent nothing'; fill(); return; }
+            j.state = 'done'; j.device = r.status && r.status.device;
+            w.conf = r.conf; markDirty(); render();
+            toast('Paired' + (j.device ? ' as ' + j.device : '') + '. Save & apply to connect.');
+          }).catch(function (e) { j.state = 'failed'; j.error = e.message; fill(); });
+        }, 'pri'),
+        btn('They differ', function () {
+          j.state = 'failed'; j.error = 'You said the icons differ: stopped. Someone may be in between; try again, and if it happens again, pair on a network you trust.'; fill();
+          api('POST', '/api/snakey/pair/join/' + j.id + '/answer', { match: false }).catch(function () {});
+        }, 'danger')));
+    } else if (j.state === 'other') {
+      box.appendChild(el('b', null, 'Confirmed here. Now confirm on the server…'));
+      box.appendChild(pairIcons(j.icons || []));
+    }
+  }
+  fill();
+  return box;
 }
 
 // ---------- status ----------
@@ -848,11 +1245,34 @@ function defaultPolicy() {
   return { id: 0, name: '', enabled: true, tunnels: [], selection: 'priority', kill_switch: true, stop_idle: false, expected_country: '', domains: [], lists: [], ignore_cname: false, asns: [], cidrs: [], devices: [], exclude_devices: [],
     leak: { dns_via_tunnel: true, dns_server: '9.9.9.9', dns_protocol: 'udp', hijack_dns: true, block_dot: true, block_doh: true, block_quic: false, sniff_sni: false, ech: 'relay', ipv6: 'tunnel', webrtc: 'track' } };
 }
+// The snake app on a device can copy these policies (their rules and
+// options, never devices or keys) only while copying is open: a few
+// minutes after the owner presses the button here.
+function copyWindowCtl() {
+  var box = el('span', { class: 'row', id: 'copy-window' });
+  function show(w) {
+    box.textContent = '';
+    if (w && w.open) {
+      var t = new Date(w.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      box.appendChild(el('span', { class: 'small' }, 'The snake app on your devices can copy these policies until ' + t + '.'));
+      box.appendChild(btn('Stop copying', function () { set(0); }));
+    } else {
+      box.appendChild(btn('Let a device copy', function () { set(10); }));
+      box.appendChild(el('span', { class: 'small muted' }, 'Opens for 10 minutes, so the snake app on a device can copy these policies.'));
+    }
+  }
+  function set(m) {
+    api('POST', '/api/copy-window', { minutes: m }).then(show).catch(function (e) { toast(e.message); });
+  }
+  api('GET', '/api/copy-window').then(show).catch(function () { show(null); });
+  return box;
+}
 function viewPolicies(b) {
   if (state.edit) return viewEditor(b);
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
-    btn('+ New policy', function () { state.edit = { idx: -1, p: defaultPolicy() }; render(); }, 'pri')));
+    btn('+ New policy', function () { state.edit = { idx: -1, p: defaultPolicy() }; render(); }, 'pri'),
+    copyWindowCtl()));
   if (!pols.length) { b.appendChild(el('p', { class: 'muted' }, 'No policies yet.')); return; }
   b.appendChild(el('p', { class: 'muted small' }, 'Policies are evaluated top to bottom; the first match wins.'));
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
@@ -1118,7 +1538,7 @@ function tunnelOptions() {
   var opts = TUNNELS.map(function (t) {
     return { id: t, label: t + (t.indexOf('ovpnc') === 0 ? ' (tun1' + t.slice(5) + ')' : ''), group: t.indexOf('wgc') === 0 ? 'Router WireGuard clients' : 'Router OpenVPN clients' };
   });
-  [['wireguard', 'Saved WireGuard tunnels'], ['openvpn', 'Saved OpenVPN tunnels']].forEach(function (k) {
+  [['wireguard', 'Saved WireGuard tunnels'], ['openvpn', 'Saved OpenVPN tunnels'], ['snakey', 'snakey tunnels']].forEach(function (k) {
     (state.cfg[k[0]] || []).forEach(function (w) {
       opts.push({ id: w.id, label: tunLabel(w.id), group: k[1], disabled: !w.enabled, note: w.enabled ? '' : 'disabled' });
     });
@@ -1244,27 +1664,56 @@ function viewDevices(b) {
 
 // ---------- diagnostics ----------
 function viewDiag(b) {
-  // test domain
-  var inp = textInput({ placeholder: 'www.netflix.com', size: 30 });
-  var out = el('div');
+  // test a domain or an IP address, optionally trying a connection
+  var inp = textInput({ placeholder: 'www.netflix.com or 203.0.113.7', size: 30, 'aria-label': 'Domain or IP address' });
+  var tryIt = checkbox({ checked: true, 'aria-label': 'Try connecting from the router' });
+  var port = numberInput({ min: 1, max: 65535, value: 443, 'aria-label': 'Port' });
+  var out = el('div', { class: 'tw:mt-2' });
+  var PROBE_BADGE = { connected: 'ok', refused: 'bad', timeout: 'bad', unreachable: 'bad', error: 'bad', skipped: 'warn' };
+  function probeLabel(x) { return x.result === 'timeout' ? 'timed out' : x.result; }
   function run() {
-    out.innerHTML = 'Testing...';
-    api('GET', '/api/test?domain=' + encodeURIComponent(inp.value.trim())).then(function (r) {
+    var target = inp.value.trim();
+    if (!target) { inp.focus(); return; }
+    var q = '/api/test?target=' + encodeURIComponent(target);
+    var p = parseInt(port.input.value, 10);
+    if (tryIt.checked && p >= 1 && p <= 65535) q += '&port=' + p;
+    out.textContent = tryIt.checked ? 'Testing (trying connections takes up to 4 s)...' : 'Testing...';
+    api('GET', q).then(function (r) {
       out.innerHTML = '';
-      out.appendChild(el('div', { class: 'kv' },
-        el('span', null, 'Domain'), el('span', null, r.domain),
-        el('span', null, 'CNAME chain'), el('span', { class: 'mono' }, (r.chain || []).length ? r.domain + ' → ' + r.chain.join(' → ') : 'none'),
-        el('span', null, 'Policy'), el('span', null, r.policy ? r.policy + ' (rule ' + r.matched + (r.matched_via && r.matched_via !== r.domain ? ' via ' + r.matched_via : '') + ')' : 'none',
+      var rule = r.ip ? (r.matched ? 'address in ' + r.matched : '') : 'rule ' + r.matched + (r.matched_via && r.matched_via !== r.domain ? ' via ' + r.matched_via : '');
+      out.appendChild(el('div', { class: 'kv', 'data-test-result': '' },
+        el('span', null, r.ip ? 'IP address' : 'Domain'), el('span', { class: 'mono' }, r.domain),
+        r.ip ? null : [el('span', null, 'CNAME chain'), el('span', { class: 'mono' }, (r.chain || []).length ? r.domain + ' → ' + r.chain.join(' → ') : 'none')],
+        el('span', null, 'Policy'), el('span', null, r.policy ? r.policy + (rule ? ' (' + rule + ')' : '') : 'none',
           r.blocked ? [' ', badge('blocked', 'bad')] : null),
         (r.excluded || []).length ? [el('span', null, 'Excluded by'), el('span', null, r.excluded.join(', '))] : null,
-        el('span', null, 'Tunnel'), el('span', null, r.tunnel ? r.tunnel + ' ' + (r.country || '') : '-'),
-        el('span', null, 'Addresses'), el('span', null, (r.addrs || []).map(function (a) { return el('div', { class: 'mono' }, a.ip + (a.blocked_by ? '  ⛔ ' + a.blocked_by : '') + (a.in_set ? '  ✓ ' + a.in_set : (a.blocked_by ? '' : '  ✗ not in a set'))); })),
+        el('span', null, 'Tunnel'), el('span', null, r.tunnel ? tunLabel(r.tunnel) + ' ' + (r.country || '') : r.policy ? 'none' : '- (WAN)'),
+        r.ip ? null : [el('span', null, 'Addresses'), el('span', null, (r.addrs || []).length ? r.addrs.map(function (a) { return el('div', { class: 'mono' }, a.ip + (a.blocked_by ? '  ⛔ ' + a.blocked_by : '') + (a.in_set ? '  ✓ ' + a.in_set : (a.blocked_by ? '' : '  ✗ not in a set'))); }) : 'none')],
         r.error ? [el('span', null, 'Error'), el('span', null, r.error)] : null));
       (r.notes || []).forEach(function (n) { out.appendChild(el('div', { class: 'small tw:text-warn' }, n)); });
+      if ((r.probes || []).length) {
+        out.appendChild(el('div', { class: 'small muted tw:mt-2' }, 'Connection from the router over the same path (TCP port ' + r.probes[0].port + ')'));
+        out.appendChild(el('div', { class: 'scroll' }, el('table', { 'data-probes': '' },
+          el('tr', null, ['Address', 'Path', 'Result', 'Time', 'Detail'].map(function (h) { return el('th', null, h); })),
+          r.probes.map(function (x) {
+            return el('tr', null, el('td', { class: 'mono' }, x.ip),
+              el('td', null, !x.path ? '-' : x.path === 'wan' ? 'WAN' : 'Tunnel ' + tunLabel(x.path.slice(7))),
+              el('td', null, badge(probeLabel(x), PROBE_BADGE[x.result] || 'warn')),
+              el('td', null, x.took_ms != null && x.result !== 'skipped' ? fmtMs(x.took_ms) : ''),
+              el('td', { class: 'small' }, x.detail || ''));
+          }))));
+        out.appendChild(el('div', { class: 'small muted' }, 'Sent by the router itself, so drop rules, device limits and the device\'s own DNS do not apply to it: a refusal here comes from the far end or the network on the way.'));
+      } else if (tryIt.checked && !(r.addrs || []).length) {
+        out.appendChild(el('div', { class: 'small muted tw:mt-1.5' }, 'No addresses to try.'));
+      }
     }).catch(function (e) { out.textContent = e.message; });
   }
   inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
-  b.appendChild(el('div', { class: 'card' }, el('b', null, 'Test a domain'), el('div', { class: 'row tw:my-1.5' }, inp, btn('Test', run, 'pri')), out));
+  b.appendChild(el('div', { class: 'card', id: 'route-test' }, el('b', null, 'Test a domain or IP address'),
+    el('div', { class: 'small muted' }, 'Shows which policy and tunnel traffic to it takes. A domain is looked up through the router\'s dnsmasq, as LAN devices do.'),
+    el('div', { class: 'row tw:my-1.5' }, inp, btn('Test', run, 'pri')),
+    el('div', { class: 'row small' }, el('label', { class: 'chk' }, tryIt, ' Try connecting from the router on port'), port),
+    out));
 
   b.appendChild(dnsLookupCard(function (name) { inp.value = name; run(); inp.scrollIntoView({ block: 'center' }); }));
 
@@ -1883,7 +2332,10 @@ function viewUpdates(bool, txt) {
 // settings of the mitm experiment (config.mitm).
 function loadExperiments() {
   state.expLoading = true;
-  api('GET', '/api/experiments').then(function (r) { state.exp = r; })
+  // The networks are kept apart (state.nets): a save drops state.exp, and
+  // the Tunnels tab lists them too.
+  var firstNets = !state.nets;
+  api('GET', '/api/experiments').then(function (r) { state.exp = r; state.nets = r.networks || []; })
     .catch(function (e) { state.exp = { error: e.message, flags: [], networks: [] }; })
     .then(function () {
       state.expLoading = false;
@@ -1891,7 +2343,10 @@ function loadExperiments() {
       if (!state.exp.error) state.expAvail = !!state.exp.available;
       // Elsewhere the page is left alone (a redraw would take a field
       // being typed in), unless the Interception tab just appeared.
-      if (state.tab === 'settings' || state.tab === 'mitm' || had !== !!state.expAvail) render();
+      // The Tunnels tab gets its list of home networks with the first
+      // answer after the page opened, unless a field has the focus.
+      var typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+      if (state.tab === 'settings' || state.tab === 'mitm' || had !== !!state.expAvail || (firstNets && state.nets && state.tab === 'tunnels' && !typing)) render();
     });
 }
 function flagScope(name) {

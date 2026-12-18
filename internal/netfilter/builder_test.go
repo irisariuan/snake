@@ -3,6 +3,7 @@ package netfilter
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -896,6 +897,35 @@ func TestBuildClientTag(t *testing.T) {
 	if strings.Contains(m6, "SNAKE_T3") {
 		t.Error("no tag rule in IPv6 for a policy with IPv6 off")
 	}
+	// IPv6 left alone by a policy that has a tunnel (or a kill switch):
+	// a tagged IPv6 connection is refused, so the program falls back to
+	// IPv4 instead of leaving on WAN outside the tunnel.
+	st[2].ActiveTunnel = "wgc3"
+	f6 := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, ClientFlows: true}).Restore["6/filter"]
+	found := 0
+	for _, line := range strings.Split(f6, "\n") {
+		if strings.Contains(line, "-m dscp --dscp 7 ") && strings.Contains(line, "REJECT") {
+			found++
+			if !strings.Contains(line, "-i ") {
+				t.Errorf("tagged IPv6 refusal must name the client interface: %s", line)
+			}
+		}
+	}
+	if found < 2 || !strings.Contains(f6, "--match-set SNK_3_c6 src,src,dst -p tcp -j REJECT --reject-with tcp-reset") {
+		t.Errorf("tagged IPv6 of a policy with IPv6 off is not refused (%d rules):\n%s", found, f6)
+	}
+	if strings.Contains(f6, "--dscp 27") || strings.Contains(f6, "--dscp 5 ") {
+		t.Error("policies that carry or block IPv6 need no tag refusal")
+	}
+	// No tunnel and no kill switch: IPv4 goes out directly too, so the
+	// tag is only cleared.
+	st[2].ActiveTunnel = ""
+	st[2].Policy.KillSwitch = false
+	p6 := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, ClientFlows: true})
+	mustContain(t, p6.Restore["6/mangle"], "-A SNAKE -m dscp --dscp 7 -j DSCP --set-dscp 0")
+	if strings.Contains(p6.Restore["6/filter"], "--dscp 7") {
+		t.Error("a policy that lets IPv4 out directly must not refuse tagged IPv6")
+	}
 	// No flow sets: only the packet tag.
 	plan = Build(c.Settings, st, Options{})
 	if m := plan.Restore["4/mangle"]; strings.Contains(m, "_c4") || !strings.Contains(m, "--dscp 27") {
@@ -905,5 +935,124 @@ func TestBuildClientTag(t *testing.T) {
 	_, st = states(t)
 	if m := Build(c.Settings, st, Options{ClientFlows: true}).Restore["4/mangle"]; strings.Contains(m, "SNAKE_T") {
 		t.Error("tag chains without a tagged policy")
+	}
+}
+
+// Only the chosen home networks may open connections to the snakey
+// server's devices: the other bridges (guest networks) are dropped in
+// snake's own chain, after the chosen ones and after the answers to what
+// the devices themselves opened. Clients of the router's VPN servers
+// (routed interfaces) are let in as before.
+func TestBuildSnakeyServerHomeNetworks(t *testing.T) {
+	c, st := states(t)
+	c.Settings.LANInterfaces = "br+ wgs+ tun2+ sks1"
+	fwd := func(homes ...string) []string {
+		plan := Build(c.Settings, st, Options{Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, Net: "10.99.0.0/24", MTU: 1280, Homes: homes}})
+		// The server's own rules: from where its devices are let through.
+		_, own, ok := strings.Cut(plan.Restore["4/filter"], "-A SNAKE_FWD -i sks1 -s 10.99.0.0/24 -j ACCEPT\n")
+		if !ok {
+			t.Fatalf("no rule for the server's devices:\n%s", plan.Restore["4/filter"])
+		}
+		var out []string
+		for _, l := range strings.Split(own, "\n") {
+			if strings.HasPrefix(l, "-A SNAKE_FWD") && strings.Contains(l, "-o sks1") {
+				out = append(out, strings.TrimPrefix(l, "-A SNAKE_FWD "))
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		homes []string
+		want  []string
+	}{
+		{"main only", []string{"br0"}, []string{
+			"-o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+			"-i br0 -o sks1 -j ACCEPT",
+			"-i br+ -o sks1 -j DROP",
+			"-i wgs+ -o sks1 -j ACCEPT",
+			"-i tun2+ -o sks1 -j ACCEPT"}},
+		{"main and one guest network", []string{"br0", "br52"}, []string{
+			"-o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+			"-i br0 -o sks1 -j ACCEPT",
+			"-i br52 -o sks1 -j ACCEPT",
+			"-i br+ -o sks1 -j DROP",
+			"-i wgs+ -o sks1 -j ACCEPT",
+			"-i tun2+ -o sks1 -j ACCEPT"}},
+		{"none", nil, []string{
+			"-o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+			"-i br+ -o sks1 -j DROP",
+			"-i wgs+ -o sks1 -j ACCEPT",
+			"-i tun2+ -o sks1 -j ACCEPT"}},
+	} {
+		if got := fwd(tc.homes...); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s:\n%s\nwant\n%s", tc.name, strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+		}
+	}
+	// Bridges are stopped also when they are not client interfaces, and
+	// so is another Ethernet-like client interface; each once.
+	c.Settings.LANInterfaces = "br0 eth5 wgs+ sks1"
+	if got, want := fwd("br0"), []string{
+		"-o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+		"-i br0 -o sks1 -j ACCEPT",
+		"-i br+ -o sks1 -j DROP",
+		"-i br0 -o sks1 -j DROP",
+		"-i eth5 -o sks1 -j DROP",
+		"-i wgs+ -o sks1 -j ACCEPT"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("narrowed client interfaces:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	c.Settings.LANInterfaces = "br+ wgs+ tun2+ sks1"
+	// IPv6 has none of it: the tunnel carries IPv4.
+	plan := Build(c.Settings, st, Options{IPv6: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, Net: "10.99.0.0/24", MTU: 1280, Homes: []string{"br0"}}})
+	if f := plan.Restore["6/filter"]; strings.Contains(f, "-o sks1 -j") {
+		t.Errorf("IPv6 rules for connections to the server's devices:\n%s", f)
+	}
+}
+
+// The inbound snakey server: its port is open in both families, its
+// devices (IPv4) are let through, and they keep their own address towards
+// the home network but not towards anything else.
+func TestBuildSnakeyServer(t *testing.T) {
+	c, st := states(t)
+	base := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true})
+	for k, v := range base.Restore {
+		if strings.Contains(v, "sks1") || strings.Contains(v, "4443") {
+			t.Fatalf("%s has snakey rules without a server:\n%s", k, v)
+		}
+	}
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, WS: true, Net: "10.99.0.0/24", MTU: 1280, Homes: []string{"br0"}}})
+	mustContain(t, plan.Restore["4/filter"],
+		"-A SNAKE_IN -p udp --dport 4443 -j ACCEPT",
+		"-A SNAKE_IN -p tcp --dport 4443 -j ACCEPT",
+		"-A SNAKE_IN -i sks1 -s 10.99.0.0/24 -j ACCEPT",
+		"-A SNAKE_FWD -i sks1 -s 10.99.0.0/24 -j ACCEPT",
+		"-A SNAKE_FWD -o sks1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+		"-A SNAKE_FWD -i br0 -o sks1 -j ACCEPT")
+	mustContain(t, plan.Restore["4/nat"], "-A SNAKE_NAT -s 10.99.0.0/24 -o br+ -j RETURN", "-A SNAKE_NAT -s 10.99.0.0/24 -j MASQUERADE")
+	mustContain(t, plan.Restore["4/mangle"], "-A SNAKE_MSS -o sks1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
+		"-A SNAKE_MSS -i sks1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240")
+	mustContain(t, plan.Restore["6/filter"], "-A SNAKE_IN -p udp --dport 4443 -j ACCEPT")
+	for _, k := range []string{"6/filter", "6/nat", "6/mangle"} {
+		if strings.Contains(plan.Restore[k], "sks1") || strings.Contains(plan.Restore[k], "10.99.0.0") {
+			t.Errorf("%s has IPv4 rules of the snakey server:\n%s", k, plan.Restore[k])
+		}
+	}
+	// The return to the home network comes before the masquerade.
+	nat := plan.Restore["4/nat"]
+	if strings.Index(nat, "-o br+ -j RETURN") > strings.Index(nat, "-s 10.99.0.0/24 -j MASQUERADE") {
+		t.Errorf("order:\n%s", nat)
+	}
+	// Mamba opens its own UDP port; with Viper off, Viper's UDP port
+	// stays closed while Boa keeps the TCP one.
+	mp := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, NoViper: true, WS: true, MambaPort: 7443, CobraPort: 7443, Net: "10.99.0.0/24", MTU: 1280}})
+	mustContain(t, mp.Restore["4/filter"], "-A SNAKE_IN -p udp --dport 7443 -j ACCEPT", "-A SNAKE_IN -p tcp --dport 4443 -j ACCEPT", "-A SNAKE_IN -p tcp --dport 7443 -j ACCEPT")
+	mustContain(t, mp.Restore["6/filter"], "-A SNAKE_IN -p udp --dport 7443 -j ACCEPT", "-A SNAKE_IN -p tcp --dport 7443 -j ACCEPT")
+	if strings.Contains(mp.Restore["4/filter"], "-p udp --dport 4443") {
+		t.Errorf("Viper's port is open with Viper off:\n%s", mp.Restore["4/filter"])
+	}
+	// Without the fallback, TCP stays closed.
+	plan = Build(c.Settings, st, Options{Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, Net: "10.99.0.0/24", MTU: 1280}})
+	if strings.Contains(plan.Restore["4/filter"], "-p tcp --dport 4443") {
+		t.Error("TCP port open without the fallback")
 	}
 }

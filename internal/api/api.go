@@ -17,6 +17,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -37,8 +39,18 @@ type Server struct {
 	// Restart restarts the daemon after U changed the binary. It must
 	// return before the daemon stops so the response reaches the client.
 	Restart func() error
-	// ClientKey signs the answers to client apps (see client.go).
-	ClientKey ed25519.PrivateKey
+	// ClientKey signs the answers to client apps (see client.go). If it
+	// is nil, it is loaded from ClientKeyPath when an app asks (see
+	// clientKey); handlers read it through clientKey only.
+	ClientKey     ed25519.PrivateKey
+	ClientKeyPath string
+	keyMu         sync.Mutex
+	keyTried      time.Time
+	keyLoading    bool
+	keyErr        string
+	// copyUntil is when the window for devices to copy the policies
+	// closes, in Unix nanoseconds; 0 or past: closed (see client.go).
+	copyUntil atomic.Int64
 }
 
 // LoadToken reads or creates the API token.
@@ -136,12 +148,27 @@ func (s *Server) routes(authed bool) http.Handler {
 		writeJSON(w, map[string]any{"result": "scheduled", "tunnels": s.E.RecheckSpeed()})
 	})
 	mux.HandleFunc("GET /api/test", func(w http.ResponseWriter, r *http.Request) {
-		d := r.URL.Query().Get("domain")
+		// target: a domain or an IP address (domain: older pages).
+		// port: also try a TCP connection to each address from the router.
+		q := r.URL.Query()
+		d := strings.TrimSpace(q.Get("target"))
 		if d == "" {
-			writeErr(w, 400, errors.New("domain required"))
+			d = strings.TrimSpace(q.Get("domain"))
+		}
+		if d == "" {
+			writeErr(w, 400, errors.New("domain or IP address required"))
 			return
 		}
-		writeJSON(w, s.E.TestDomain(d))
+		port := 0
+		if v := q.Get("port"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 65535 {
+				writeErr(w, 400, errors.New("port must be 1-65535"))
+				return
+			}
+			port = n
+		}
+		writeJSON(w, s.E.TestTarget(d, port))
 	})
 	mux.HandleFunc("GET /api/dnslookup", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -226,6 +253,18 @@ func (s *Server) routes(authed bool) http.Handler {
 		}
 		writeJSON(w, res)
 	})
+	// The invite line of the inbound snakey server: what a device needs
+	// to find it. It holds the knock key, so it is as private as the rest
+	// of this API.
+	mux.HandleFunc("GET /api/snakey/invite", func(w http.ResponseWriter, r *http.Request) {
+		invite, host, err := s.E.SnakeyInvite()
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]string{"invite": invite, "host": host})
+	})
+	s.pairRoutes(mux)
 	s.learnRoutes(mux)
 	s.experimentRoutes(mux)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -358,6 +397,18 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
+// idleTimeout is how long a connection may stay open with no request on
+// it. Without one, every connection a device opened and forgot (a browser
+// tab, an app that lost its network) kept a goroutine and a file
+// descriptor until the daemon restarted. Requests that are being answered
+// (the event stream, a pairing that waits) are not idle.
+var idleTimeout = 2 * time.Minute
+
+// httpServer is an API server with its time limits.
+func httpServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout}
+}
+
 // Serve runs the unix socket (CLI, no auth; root-only) and the LAN listeners.
 func (s *Server) Serve(ctx context.Context, socket, lanIP string, port int) error {
 	_ = os.Remove(socket)
@@ -366,14 +417,15 @@ func (s *Server) Serve(ctx context.Context, socket, lanIP string, port int) erro
 		return err
 	}
 	_ = os.Chmod(socket, 0o600)
-	servers := []*http.Server{{Handler: s.routes(false), ReadHeaderTimeout: 10 * time.Second}}
+	servers := []*http.Server{httpServer("", s.routes(false))}
 	go func() { _ = servers[0].Serve(ul) }()
 
 	if lanIP == "" {
 		lanIP = "127.0.0.1"
 	}
 	addr := net.JoinHostPort(lanIP, strconv.Itoa(port))
-	hs := &http.Server{Addr: addr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second, ConnContext: connDSCP}
+	hs := httpServer(addr, s.routes(true))
+	hs.ConnContext = connDSCP
 	servers = append(servers, hs)
 	go func() {
 		l, err := listen(addr)
@@ -391,8 +443,9 @@ func (s *Server) Serve(ctx context.Context, socket, lanIP string, port int) erro
 	cert, key := "/etc/cert.pem", "/etc/key.pem"
 	if _, err := os.Stat(cert); err == nil {
 		taddr := net.JoinHostPort(lanIP, strconv.Itoa(port+1))
-		ts := &http.Server{Addr: taddr, Handler: s.routes(true), ReadHeaderTimeout: 10 * time.Second, ConnContext: connDSCP,
-			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+		ts := httpServer(taddr, s.routes(true))
+		ts.ConnContext = connDSCP
+		ts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 		servers = append(servers, ts)
 		go func() {
 			l, err := listen(taddr)

@@ -180,6 +180,19 @@ test('A policy can be offered to the snake app on devices', async ({ page }) => 
   await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
 });
 
+// Devices may copy the policies only while the owner has opened copying
+// here for a few minutes; it can be closed again.
+test('Policies can be opened for a device to copy, then closed', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const box = page.locator('#snake #copy-window');
+  await expect(box).toContainText('Opens for 10 minutes');
+  await box.getByRole('button', { name: 'Let a device copy' }).click();
+  await expect(box).toContainText(/can copy these policies until/);
+  await box.getByRole('button', { name: 'Stop copying' }).click();
+  await expect(box.getByRole('button', { name: 'Let a device copy' })).toBeVisible();
+});
+
 // With unsaved changes pending, "Save & apply" while a policy is open in
 // the editor must not close the editor and lose what was typed there.
 test('Save & apply keeps an open policy editor and its rule text', async ({ page }) => {
@@ -209,11 +222,156 @@ test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Restart saved tunnels' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(1); // ovx1: a policy uses it; wgx1 is stopped
   await body.getByText('Always start saved tunnels').click();
-  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toHaveCount(3); // wgx1 and the snakey tunnel too
   await expect(body).toContainText('kept running: no enabled policy uses it');
   // Names are in text inputs (set as .value, so not matchable by attribute).
   const names = await body.locator('input[type="text"]').evaluateAll((els) => els.map((e) => e.value));
   expect(names).toEqual(expect.arrayContaining(['Tokyo', 'Paris']));
+});
+
+test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const body = page.locator('#snake');
+  await expect(body).toContainText('snakey (1 of 4)');
+  // A saved tunnel shows where it connects to and the router's pin, not
+  // the configuration with the private key.
+  await expect(body).toContainText('office.example.net:4443');
+  const pin = (await body.locator('[data-snakey-pin="skx1"]').textContent()).trim();
+  expect(pin.length).toBeGreaterThan(20);
+  await expect(page.getByLabel('snakey configuration of skx1')).toBeHidden();
+  // The server offers Mamba and Viper: the router shows its Mamba key
+  // too, and the protocol can be chosen.
+  const mk = (await body.locator('[data-snakey-mamba="skx1"]').textContent()).trim();
+  expect(mk).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+  // One device code carries both, for the server's owner to paste.
+  const code = (await body.locator('[data-snakey-code="skx1"]').textContent()).trim();
+  expect(code).toMatch(/^snakey-device:[A-Za-z0-9_-]+$/);
+  const decoded = JSON.parse(Buffer.from(code.slice('snakey-device:'.length), 'base64url').toString());
+  expect(decoded).toMatchObject({ v: 1, pin, mamba_key: mk });
+  const proto = page.getByLabel('Protocol of skx1');
+  await expect(proto).toHaveAttribute('data-value', 'auto');
+  expect(await labels(proto)).toEqual(['Automatic: Mamba, then Viper', 'Mamba only', 'Viper only']);
+  // A single protocol shows its icon; Automatic has none.
+  await expect(proto.locator('.proto-ic')).toHaveCount(0);
+  await choose(proto, 'quic');
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'quic');
+  await expect(page.getByLabel('Protocol of skx1').locator('.proto-ic svg path')).toHaveCount(1);
+  await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/"transports": \[\s*"quic"\s*\]/);
+  await page.getByRole('button', { name: 'Discard' }).click();
+  // A saved list of several protocols (a tunnel from before the server
+  // offered one more) is shown as a saved order, not as Automatic, and
+  // choosing Automatic removes the list.
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'auto');
+  await page.getByLabel('snakey configuration of skx1').evaluate((ta) => {
+    const c = JSON.parse(ta.value);
+    c.transports = ['quic', 'mamba'];
+    ta.value = JSON.stringify(c);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.getByLabel('UDP offload of skx1').click(); // draws the card again
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'custom');
+  expect(await labels(page.getByLabel('Protocol of skx1'))).toEqual(['Automatic: Mamba, then Viper', 'Saved order: Viper, then Mamba', 'Mamba only', 'Viper only']);
+  await choose(page.getByLabel('Protocol of skx1'), 'auto');
+  await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'auto');
+  await expect(page.getByLabel('snakey configuration of skx1')).not.toHaveValue(/"transports"/);
+  await page.getByRole('button', { name: 'Discard' }).click();
+  // UDP offload is on by default; turning it off writes no_offload.
+  await expect(page.getByLabel('UDP offload of skx1')).toBeChecked();
+  await page.getByLabel('UDP offload of skx1').click();
+  await expect(page.getByLabel('UDP offload of skx1')).not.toBeChecked();
+  await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/"no_offload": true/);
+  await page.getByRole('button', { name: 'Discard' }).click();
+
+  // The server: its settings, the device, and the invite for devices.
+  const card = body.locator('[data-snakey-server]');
+  await expect(card).toContainText('Run the snakey server');
+  await expect(page.getByLabel('Name of this router')).toHaveValue('home.example.net');
+  await expect(card.locator('table')).toContainText('phone');
+  await expect(card.locator('table')).toContainText('10.99.0.2');
+  await expect(card.locator('table')).toContainText('not connected');
+  // Each protocol row has its icon, drawn in the text colour.
+  await expect(card.locator('.proto-ic')).toHaveCount(4);
+  const fill = await card.locator('.proto-ic path').first().evaluate((p) => [getComputedStyle(p).fill, getComputedStyle(p.closest('.proto-ic')).color]);
+  expect(fill[0]).toBe(fill[1]);
+  // Its protocols: Mamba (on its own port) and Viper; Boa is off.
+  await expect(page.getByLabel('Offer Mamba')).toBeChecked();
+  await expect(page.getByLabel('Offer Viper')).toBeChecked();
+  await expect(page.getByLabel('Offer Boa')).not.toBeChecked();
+  await expect(page.getByRole('spinbutton', { name: 'Mamba port' })).toHaveValue('7443');
+  await expect(page.getByLabel('Mamba UDP offload')).toBeChecked();
+  await expect(page.getByLabel('Offer Cobra')).not.toBeChecked();
+  await expect(page.getByLabel('Encrypted traffic passthrough')).not.toBeChecked();
+  await expect(page.getByLabel('Mamba key of phone')).toHaveValue(/^[A-Za-z0-9+/]{43}=$/);
+  await expect(page.getByLabel('New device Mamba key')).toBeVisible();
+  await page.getByRole('button', { name: 'Show the invite' }).click();
+  await expect(page.getByLabel('Invite', { exact: true })).toHaveValue(/^snakey-invite:[A-Za-z0-9_-]{100,}$/);
+  await expect(card).toContainText('For home.example.net');
+
+  // A new tunnel asks for an invite; a new device is added to the list.
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
+  await expect(body).toContainText('snakey (2 of 4)');
+  await expect(page.getByLabel('snakey configuration of skx2')).toBeVisible();
+  await expect(body).toContainText('paste the server\'s invite line');
+  await expect(body).toContainText('Pair with a server (match icons)');
+  await page.getByLabel('New device name').fill('laptop');
+  await page.getByLabel('New device pin').fill('not-checked-until-saved');
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(card.locator('table')).toContainText('laptop');
+  await expect(card.locator('table')).toContainText('assigned on save');
+  // A device code fills in the pin and the Mamba key in one paste.
+  await page.getByLabel('New device name').fill('office');
+  await page.getByLabel('New device pin').fill(code);
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(card.locator('table')).toContainText(pin);
+  await expect(page.getByLabel('Mamba key of office')).toHaveValue(mk);
+  // Passes are off by default and can be ticked per device.
+  await expect(page.getByLabel('Let phone hand out passes')).not.toBeChecked();
+  await page.getByLabel('Let phone hand out passes').check();
+  await expect(page.getByLabel('Let phone hand out passes')).toBeChecked();
+  // A pin alone on a Mamba server: added, with a warning.
+  await page.getByLabel('New device name').fill('nomamba');
+  await page.getByLabel('New device pin').fill(pin);
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'nomamba has no Mamba key' })).toContainText('Mamba and Cobra refuse it');
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
+  // With unsaved changes the invite is not shown: it could be out of date.
+  await page.getByRole('button', { name: 'Show the invite' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'Save or discard' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Discard' }).click();
+
+  // Devices use the router's DNS unless another choice is made.
+  const dns = page.getByLabel('DNS for devices');
+  await expect(dns).toHaveAttribute('data-value', 'router');
+  expect(await labels(dns)).toEqual(['Use router DNS', 'Other DNS servers', 'None: devices keep their own']);
+  await expect(page.getByLabel('DNS servers')).toHaveCount(0);
+  await choose(dns, 'custom');
+  await expect(page.getByLabel('DNS servers')).toBeVisible();
+  await page.getByRole('button', { name: 'Discard' }).click();
+
+  // A new invite: asked first, saying what happens to joined devices.
+  await page.getByRole('button', { name: 'Show the invite' }).click();
+  const before = await page.getByLabel('Invite', { exact: true }).inputValue();
+  await page.getByRole('button', { name: 'Regenerate the invite' }).click();
+  const dlg = page.getByRole('alertdialog');
+  await expect(dlg).toContainText('stops connecting until you set it up again with the new invite');
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Regenerate the invite' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Regenerate' }).click();
+  await expect(card).toContainText('A new invite is made when you save.');
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show the invite' }).click();
+  await expect(page.getByLabel('Invite', { exact: true })).toHaveValue(/^snakey-invite:[A-Za-z0-9_-]{100,}$/);
+  expect(await page.getByLabel('Invite', { exact: true }).inputValue()).not.toBe(before);
+  await expect(card.locator('table')).toContainText('phone');
+
+  // The saved tunnel can be picked in a policy.
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  expect(await labels(page.getByLabel('Tunnel to add'))).toContain('skx1 (Office)');
 });
 
 test('Rule lists shows the empty state', async ({ page }) => {
@@ -249,6 +407,30 @@ test('Diagnostics offers domain and DNS tests', async ({ page }) => {
   await expect(body).toContainText('DNS lookup');
   await expect(body).toContainText('Generated firewall rules');
   expect(await labels(page.getByLabel('Path'))).toContain('Tunnel wgc1 (US)');
+});
+
+test('Diagnostics tests an IP address and tries connecting', async ({ page }) => {
+  await open(page);
+  await go(page, 'Diagnostics');
+  const card = page.locator('#route-test');
+  await expect(card).toContainText('Test a domain or IP address');
+  await expect(card.getByRole('spinbutton', { name: 'Port' })).toHaveValue('443');
+  await card.getByLabel('Domain or IP address').fill('54.155.178.5');
+  await card.getByRole('button', { name: 'Test', exact: true }).click();
+  const res = card.locator('[data-test-result]');
+  await expect(res).toContainText('IP address');
+  await expect(res).toContainText('Netflix US');
+  await expect(res).not.toContainText('CNAME chain');
+  // One connection attempt for the address, over the policy's tunnel.
+  const rows = card.locator('[data-probes] tr');
+  await expect(rows).toHaveCount(2, { timeout: 10000 });
+  await expect(rows.nth(1)).toContainText('54.155.178.5');
+  await expect(rows.nth(1)).toContainText('Tunnel wgc1');
+  // Without the tick box no connection is tried.
+  await card.getByLabel('Try connecting from the router').uncheck();
+  await card.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(card.locator('[data-probes]')).toHaveCount(0);
+  await expect(res).toContainText('Netflix US');
 });
 
 test('Settings shows health options and the update from the fake releases', async ({ page }) => {
@@ -755,4 +937,119 @@ test('An update shows its progress and reloads the page when the new version run
   } finally {
     await request.post('/harness/reset');
   }
+});
+
+test('The snakey server lets chosen home networks connect to its devices', async ({ page }) => {
+  // The harness router has the main network only: add a guest network and
+  // one that shares the main network's bridge to what the API reports.
+  await page.route('**/api/experiments', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.networks = [{ name: 'Main network', ifname: 'br0', subnet: '192.168.50.0/24', main: true, enabled: true },
+      { name: 'Guest', ifname: 'br53', subnet: '192.168.53.0/24', enabled: true }, { name: 'IoT', shared: true, enabled: true }];
+    await route.fulfill({ response: res, json: body });
+  });
+  await open(page);
+  await go(page, 'Tunnels');
+  const homes = page.locator('#snake [data-snakey-server] [data-snakey-homes]');
+  const main = page.getByLabel('May connect to devices: Main network (br0, 192.168.50.0/24)');
+  const guest = page.getByLabel('May connect to devices: Guest (br53, 192.168.53.0/24)');
+  const shared = homes.locator('label', { hasText: 'IoT (shares the main network)' }).locator('input');
+  const saved = async () => {
+    await page.getByRole('button', { name: 'Save & apply' }).click();
+    await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+    const cfg = await page.evaluate(async () => (await fetch('/api/config', { headers: { Authorization: 'Bearer testtoken' } })).json());
+    return cfg.snakey_server.home_networks;
+  };
+  // Nothing chosen: the main network only, and what shares its bridge follows it.
+  await expect(homes).toContainText('Guest (br53, 192.168.53.0/24)');
+  await expect(main).toBeChecked();
+  await expect(guest).not.toBeChecked();
+  await expect(shared).toBeChecked();
+  await expect(shared).toBeDisabled();
+  await guest.check();
+  expect(await saved()).toEqual(['br0', 'br53']);
+  await expect(guest).toBeChecked();
+  // No network at all is a choice too, kept apart from "nothing chosen".
+  await guest.uncheck();
+  await main.uncheck();
+  await expect(shared).not.toBeChecked();
+  expect(await saved()).toEqual(['none']);
+  await expect(main).not.toBeChecked();
+  await main.check();
+  expect(await saved()).toEqual(['br0']);
+  // The list is still there after a save, without a reload.
+  await expect(guest).toBeVisible();
+
+  // A chosen network that the router no longer has is listed, so it can
+  // be taken out; without it, "none" is saved, not the leftover.
+  await page.evaluate(async () => {
+    const h = { Authorization: 'Bearer testtoken', 'Content-Type': 'application/json' };
+    const cfg = await (await fetch('/api/config', { headers: h })).json();
+    cfg.snakey_server.home_networks = ['br54'];
+    await (await fetch('/api/config', { method: 'PUT', headers: h, body: JSON.stringify(cfg) })).json();
+  });
+  await page.reload();
+  await expect(page.locator('#snake')).not.toContainText('Loading...');
+  await go(page, 'Tunnels');
+  const gone = page.getByLabel('May connect to devices: br54 (no such network now)');
+  await expect(gone).toBeChecked();
+  await expect(main).not.toBeChecked();
+  await gone.click();
+  await expect(gone).toHaveCount(0);
+  expect(await saved()).toEqual(['none']);
+  await main.check();
+  expect(await saved()).toEqual(['br0']);
+});
+
+test('A device pairs with the snakey server by matching icons', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const body = page.locator('#snake');
+  const card = body.locator('[data-snakey-server]');
+  // The router's own server waits for a device.
+  await page.getByRole('button', { name: 'Pair a device (match icons)' }).click();
+  await expect(card).toContainText('Waiting for a device');
+  await expect(page.getByRole('img', { name: 'QR code with this router\'s address' })).toBeVisible();
+  // A new outbound tunnel of the same router joins it (address typed).
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
+  await page.getByLabel('Server address for skx2').fill('127.0.0.1');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  // Both show the same 7 icons, with their names.
+  const asked = body.getByText('Does the server show these 7 icons');
+  await expect(asked).toBeVisible();
+  await expect(card).toContainText('Does it show these 7 icons');
+  const icons = body.locator('[aria-label^="Icons: "]');
+  await expect(icons).toHaveCount(2);
+  const a = await icons.nth(0).getAttribute('aria-label'), b = await icons.nth(1).getAttribute('aria-label');
+  expect(a).toBe(b);
+  expect(a.split(', ')).toHaveLength(7);
+  await expect(icons.first().locator('svg')).toHaveCount(7);
+  // Yes on the server, then on the device: the tunnel gets its configuration.
+  await card.getByRole('button', { name: 'They match' }).click();
+  await expect(card).toContainText('Waiting for the device to confirm too');
+  await body.getByRole('button', { name: 'They match' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'Save & apply to connect' })).toBeVisible();
+  await expect(page.getByLabel('snakey configuration of skx2')).toHaveValue(/"server_pin"/);
+  // The server added the device and saved it.
+  const cfg = await page.evaluate(async () => (await fetch('/api/config', { headers: { Authorization: 'Bearer testtoken' } })).json());
+  expect(cfg.snakey_server.devices.map((d) => d.name)).toContain('router');
+  await page.getByRole('button', { name: 'Discard' }).click();
+});
+
+test('Icons that differ stop the pairing', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const body = page.locator('#snake');
+  const card = body.locator('[data-snakey-server]');
+  await page.getByRole('button', { name: 'Pair a device (match icons)' }).click();
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
+  await page.getByLabel('Server address for skx2').fill('snakey-pair:127.0.0.1:7445');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(card).toContainText('Does it show these 7 icons');
+  await card.getByRole('button', { name: 'They differ' }).click();
+  await expect(card).toContainText('nothing was added');
+  await body.getByRole('button', { name: 'They match' }).click();
+  await expect(body).toContainText('did not add this router');
+  await page.getByRole('button', { name: 'Discard' }).click();
 });

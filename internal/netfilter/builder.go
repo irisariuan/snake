@@ -130,6 +130,8 @@ type Options struct {
 	// to it (families with NAT), so they open and then stay silent. 0, or
 	// a family without NAT: those connections are discarded unanswered.
 	SinkPort int
+	// Snakey is the running inbound snakey server (nil: none).
+	Snakey *SnakeyServer
 	// LANAddr is the router's LAN IPv4 address. DNS hijacking on routed
 	// client interfaces (VPN servers) DNATs to it: dnsmasq may not listen
 	// on those interfaces' own addresses.
@@ -242,6 +244,31 @@ func Build(s config.Settings, states []PolicyState, opt Options) Plan {
 	}
 	return plan
 }
+
+// SnakeyServer describes the inbound snakey server to the firewall: its
+// port is opened, and its devices (IPv4 only) are let through to the home
+// network and the Internet.
+type SnakeyServer struct {
+	Iface string // sks1
+	Port  int    // UDP (Viper), and TCP with WS (Boa)
+	// NoViper leaves Viper's UDP port closed.
+	NoViper bool
+	WS      bool
+	// MambaPort is Mamba's UDP port (0: off).
+	MambaPort int
+	// CobraPort is Cobra's TCP port (0: off).
+	CobraPort int
+	Net       string // the tunnel network, e.g. 10.99.0.0/24
+	MTU       int
+	// Homes are the home networks (bridge interfaces) whose devices may
+	// open connections to the server's devices. The other bridges among
+	// the client interfaces (guest networks) may not.
+	Homes []string
+}
+
+// Bridges matches the interfaces package fwnet lists as the router's
+// networks: the main one, and every live interface with this prefix.
+const Bridges = "br+"
 
 // raw reports whether the family has the raw table.
 func (o Options) raw(v6 bool) bool {
@@ -588,6 +615,38 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 			for _, w := range who(st.Clients) {
 				nat.add(ChainDNS, append(w, "-p tcp -j", kc)...)
+			}
+		}
+		// A client tag on an IPv6 connection of a policy that leaves
+		// IPv6 alone. The device's app chose the policy for this
+		// connection, and IPv6 cannot be carried by it: left alone, the
+		// connection would go out on WAN, outside the tunnel, with the
+		// tag still on its packets. It is refused instead, so the
+		// program falls back to IPv4, which the policy carries (as a
+		// policy that blocks IPv6 does for its own devices). A policy
+		// that would let the connection out directly in IPv4 too (no
+		// usable tunnel, no kill switch) only has the tag cleared.
+		if v6 && st.IPv6Mode == V6Off && p.ClientTag != 0 {
+			tagArg := []string{"-m dscp --dscp", fmt.Sprint(p.ClientTag)}
+			if st.ActiveTunnel != "" || p.KillSwitch {
+				into := ChainFwd
+				if len(st.Excluded) > 0 {
+					into = GuardChain(p.ID, "tag6")
+					guard(filter, into, st.Excluded)
+					filter.add(ChainFwd, "-j", into)
+				}
+				matches := [][]string{tagArg}
+				if opt.ClientFlows {
+					matches = append(matches, []string{"-m set --match-set", SetName(p.ID, KindFlow, true), "src,src,dst"})
+				}
+				for _, m := range matches {
+					for _, w := range who(st.Clients) {
+						filter.add(into, append(append(append([]string(nil), w...), m...), "-p tcp -j REJECT --reject-with tcp-reset")...)
+						filter.add(into, append(append(append([]string(nil), w...), m...), "-j REJECT --reject-with icmp6-adm-prohibited")...)
+					}
+				}
+			} else {
+				mangle.add(ChainMain, append(tagArg, "-j DSCP --set-dscp 0")...)
 			}
 		}
 		if v6 && st.IPv6Mode == V6Off {
@@ -1000,6 +1059,66 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		for _, lan := range lans {
 			filter.add(ChainFwd, "-i", ifc, "-o", lan, "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT")
+		}
+	}
+	if k := opt.Snakey; k != nil && k.Iface != "" && k.Port > 0 {
+		// The server's port, from anywhere (the firmware's INPUT chain
+		// drops what it does not know from WAN). Both families: the
+		// listener takes IPv6 too, although the tunnel carries IPv4.
+		if !k.NoViper {
+			filter.add(ChainIn, "-p udp --dport", fmt.Sprint(k.Port), "-j ACCEPT")
+		}
+		if k.MambaPort > 0 {
+			filter.add(ChainIn, "-p udp --dport", fmt.Sprint(k.MambaPort), "-j ACCEPT")
+		}
+		if k.CobraPort > 0 {
+			filter.add(ChainIn, "-p tcp --dport", fmt.Sprint(k.CobraPort), "-j ACCEPT")
+		}
+		if k.WS {
+			filter.add(ChainIn, "-p tcp --dport", fmt.Sprint(k.Port), "-j ACCEPT")
+		}
+		if !v6 && k.Net != "" {
+			// Connected devices are trusted like the home network's:
+			// they reach the router, the home network and the
+			// Internet. Nothing reaches them unasked from outside.
+			filter.add(ChainIn, "-i", k.Iface, "-s", k.Net, "-j ACCEPT")
+			filter.add(ChainFwd, "-i", k.Iface, "-s", k.Net, "-j ACCEPT")
+			filter.add(ChainFwd, "-o", k.Iface, "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT")
+			// Who may open connections to them: the chosen home
+			// networks, and the clients of the router's VPN servers
+			// (routed interfaces, as before). The other home networks
+			// are stopped here, not left to the rules after this
+			// chain, which know nothing of the server's interface:
+			// every other bridge (guest networks; also when the
+			// bridges are not among the client interfaces) and every
+			// other Ethernet-like client interface.
+			for _, home := range k.Homes {
+				if home != k.Iface {
+					filter.add(ChainFwd, "-i", home, "-o", k.Iface, "-j ACCEPT")
+				}
+			}
+			filter.add(ChainFwd, "-i", Bridges, "-o", k.Iface, "-j DROP")
+			for _, lan := range lans {
+				switch {
+				case lan == k.Iface || lan == Bridges:
+				case config.L2Interface(lan):
+					filter.add(ChainFwd, "-i", lan, "-o", k.Iface, "-j DROP")
+				default:
+					filter.add(ChainFwd, "-i", lan, "-o", k.Iface, "-j ACCEPT")
+				}
+			}
+			// Leaving for the Internet they need the router's address
+			// (the firmware's own rule covers its WAN interface only
+			// in some setups). Towards the home network they keep
+			// their own, so devices there see who is talking.
+			for _, lan := range lans {
+				nat.add(ChainNAT, "-s", k.Net, "-o", lan, "-j RETURN")
+			}
+			nat.add(ChainNAT, "-s", k.Net, "-j MASQUERADE")
+			mangle.add(ChainMSS, "-o", k.Iface, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu")
+			if mss := k.MTU - 40; mss >= 536 {
+				mangle.add(ChainMSS, "-i", k.Iface, "-p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss", fmt.Sprint(mss))
+			}
 		}
 	}
 	return raw, mangle, nat, filter

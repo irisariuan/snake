@@ -237,7 +237,7 @@ func (e *Engine) routerRoute(cfg *config.Config, name string) []Hop {
 		if !p.Enabled || !p.Leak.DNSViaTunnel || p.Leak.DNSServer == "" || !p.HasDomains() {
 			continue
 		}
-		for _, b := range p.DomainRules().Bases() {
+		for _, b := range e.domainSet(p).Bases() {
 			if (name == b || strings.HasSuffix(name, "."+b)) && len(b) > len(base) {
 				best, base = p, b
 			}

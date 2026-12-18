@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +60,25 @@ func (f fakeMerlin) RunInput(in, name string, args ...string) (string, error) {
 		return "peerkey\t" + strconv.FormatInt(time.Now().Unix(), 10), nil
 	}
 	return f.real.RunInput(in, name, args...)
+}
+
+// syncOutput collects the output of a command that is still running, for
+// a test that reads it meanwhile: os/exec writes from its own goroutine.
+type syncOutput struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (o *syncOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.Write(p)
+}
+
+func (o *syncOutput) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.String()
 }
 
 func sh(t *testing.T, cmd string) string {

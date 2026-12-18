@@ -335,6 +335,10 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 	}
 }
 
+// ValidIfname reports whether s can stand in a firewall rule as the name
+// of one interface.
+func ValidIfname(s string) bool { return validIfname(s) }
+
 func validIfname(s string) bool {
 	if s == "" || len(s) > 15 {
 		return false

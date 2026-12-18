@@ -35,6 +35,7 @@ import (
 	"github.com/irisariuan/snake/internal/portal"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/sink"
+	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
@@ -114,6 +115,7 @@ type Engine struct {
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates
 	cfgMu       sync.Mutex     // serialises read-modify-write config updates
+	pair        pairing        // pairing by matching icons (snakey_pair.go)
 	cfg         *config.Config // as stored (rule lists referenced by name)
 	rt          *config.Config // runtime copy: rule lists merged into policies
 	caps        Caps
@@ -135,8 +137,13 @@ type Engine struct {
 	ifaces      func() []fwnet.Iface // test hook for fwnet.Live
 	wg          *wireguard.Manager   // snake's own WireGuard tunnels (wgx1...)
 	ovpn        *openvpn.Manager     // snake's own OpenVPN clients (ovx1...)
-	sess        sessionStore         // device sessions (session: rules, WebRTC peers)
-	idle        idleState            // tunnels disconnected while their policies are idle
+	sk          *snakey.Manager      // snake's outbound snakey tunnels (skx1...)
+	sks         *snakey.Server       // the inbound snakey server (sks1)
+	// skHost is the name devices reach the inbound server at, as of
+	// the last syncSnakey (its invite names it).
+	skHost atomic.Value
+	sess   sessionStore // device sessions (session: rules, WebRTC peers)
+	idle   idleState    // tunnels disconnected while their policies are idle
 	// ifaceTx reads an interface's sent bytes (tests replace it).
 	ifaceTx func(iface string) (uint64, bool)
 	// sniStats reads the SNI proxy's counters (tests replace it).
@@ -145,11 +152,13 @@ type Engine struct {
 	cond        condStore  // addresses of route: rules' if: atoms
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
-	sniErr        string // why the SNI proxy is not running
-	quicNote      string // why QUIC is not read (last logged)
-	clientFlows   bool   // the client connection sets exist (see client.go)
-	clientNote    string // why connections cannot be registered (last logged)
-	sniBeatFailed bool   // the SNI heartbeat sets could not be refreshed (logged once)
+	sniErr        string               // why the SNI proxy is not running
+	quicNote      string               // why QUIC is not read (last logged)
+	clientFlows   bool                 // the client connection sets exist (see client.go)
+	passFails     map[string]time.Time // failed pass requests last logged (client.go)
+	directWhy     map[int]string       // per policy: may apps go straight to the server (client.go)
+	clientNote    string               // why connections cannot be registered (last logged)
+	sniBeatFailed bool                 // the SNI heartbeat sets could not be refreshed (logged once)
 	portalOnce    sync.Once
 	// Networks that require the certificate (guarded by mu): their names
 	// and prefixes as of the last apply, and the addresses this process
@@ -197,6 +206,8 @@ func New(p Paths, r system.Runner) *Engine {
 		sink:        &sink.Sink{},
 		wg:          NewWireGuard(r),
 		ovpn:        NewOpenVPN(r),
+		sk:          &snakey.Manager{R: r, Log: newSnakeyLogger()},
+		sks:         &snakey.Server{R: r, Log: newSnakeyLogger()},
 		active:      map[int]string{},
 		cands:       map[int][]Candidate{},
 		activeSince: map[int]time.Time{},
@@ -205,10 +216,26 @@ func New(p Paths, r system.Runner) *Engine {
 		started:     time.Now(),
 		kick:        make(chan struct{}, 1),
 	}
+	e.sks.Host = e.snakeyHost
+	e.sk.OnInvite = e.saveSnakeyInvite
 	if p.Disabled != "" {
 		if _, err := os.Stat(p.Disabled); err == nil {
 			e.disabled.Store(true)
 		}
+	}
+	e.mon.Snakey = e.sk.Up
+	e.sk.DialVia = func(tunnel string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+		d := dnsfwd.Dialer(e.runtime().Settings.ProbeMark(tunnel), config.TunnelInterface(tunnel), 8*time.Second)
+		return d.DialContext
+	}
+	e.sk.PassStillOK = e.passStillOK
+	e.sk.OnChange = func(name string, up bool) {
+		if up {
+			e.event("", "tunnel", "snakey tunnel %s connected", name)
+		} else {
+			e.event("", "tunnel", "snakey tunnel %s lost its connection", name)
+		}
+		e.Kick() // check its health now, not at the next interval
 	}
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
@@ -805,7 +832,7 @@ func (e *Engine) Apply(reason string) error {
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
-		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK})
+		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
 	} else if len(sessIDs) > 0 {
@@ -1518,7 +1545,7 @@ func (e *Engine) PreResolve() {
 		if !p.Enabled {
 			continue
 		}
-		for _, d := range p.DomainRules().Bases() {
+		for _, d := range e.domainSet(p).Bases() {
 			for _, h := range []string{d, "www." + d} {
 				wg.Add(1)
 				sem <- struct{}{}

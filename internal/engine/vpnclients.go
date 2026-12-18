@@ -19,11 +19,11 @@ var wgPeerKey = regexp.MustCompile(`^wgs(\d+)_c(\d+)_(enable|name|addr)$`)
 // VPNClients lists VPN server clients from NVRAM. Client.MAC holds the
 // device entry to use in a policy (an address or subnet).
 func (e *Engine) VPNClients() []Client {
-	out, err := e.R.Run("nvram", "show")
-	if err != nil {
-		return nil
+	var out []Client
+	if show, err := e.R.Run("nvram", "show"); err == nil {
+		out = parseVPNClients(show)
 	}
-	return parseVPNClients(out)
+	return append(out, snakeyClients(e.runtime())...)
 }
 
 func parseVPNClients(show string) []Client {

@@ -426,9 +426,23 @@ func (i *Inspector) handle(raw []byte) func() {
 	return nil
 }
 
+// routable leaves out 0.0.0.0 and ::. They are how a blocking resolver
+// says "nowhere": not an address to route, to drop or to count for a
+// condition, and a hash:ip set refuses them.
+func routable(ips []net.IP) []net.IP {
+	out := ips[:0]
+	for _, ip := range ips {
+		if !ip.IsUnspecified() {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
 // handleMsg inspects one DNS message sent to dst.
 func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	ans, ok := ParseAnswer(msg)
+	ans.IPs = routable(ans.IPs)
 	if !ok || len(ans.IPs) == 0 {
 		return nil
 	}
