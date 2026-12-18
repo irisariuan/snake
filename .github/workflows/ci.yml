@@ -13,9 +13,12 @@ on:
 permissions:
   contents: read
 
+# Every job is kept under 7 minutes of run time (timeout-minutes: 7).
+# The tests and the router build run side by side as two jobs.
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,6 +33,12 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build web UI (Astro + Tailwind → static page)
         run: make web
+      # Playwright's own Chromium, kept between runs. The key holds the
+      # lockfile, so a new Playwright version downloads its own browser.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
       - name: Install Chromium for the UI smoke test
         run: cd web && npx playwright install --with-deps chromium
       - name: Test (gofmt, JS tests, go vet, Go unit tests, UI smoke test)
@@ -40,6 +49,22 @@ jobs:
           name: ui-test-results-${{ github.sha }}
           path: web/test-results/
           retention-days: 7
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: Build
         run: make arm64 armv7
       - name: Build the helper's Docker images and start one
@@ -60,6 +85,7 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
