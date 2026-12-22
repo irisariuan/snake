@@ -473,18 +473,16 @@ func (e *Engine) decide() []int { return e.decideFresh(nil) }
 // decideFresh is decide; the policies in fresh choose without the waits
 // that keep them on a working tunnel.
 func (e *Engine) decideFresh(fresh map[int]bool) []int {
-	e.mu.Lock()
-	cfg := e.rt
-	e.mu.Unlock()
-	snap := e.mon.Snapshot()
-	now := time.Now()
 	var changed []int
 	type change struct {
 		name, from, to string
 		why            string // why it left a working tunnel, when that was not a failover
 	}
 	var changes []change
+	// The health results are read under the lock too: a second decision
+	// running now must not go by older ones and undo this one.
 	e.mu.Lock()
+	cfg, snap, now := e.rt, e.mon.Snapshot(), time.Now()
 	// Temporary choices that are over: their policies choose anew, or one
 	// with auto fail-back off would stay on the tunnel for good.
 	ended := map[int]bool{}
@@ -567,7 +565,7 @@ func orNone(s string) string {
 }
 
 // activeTunnel is the policy's active tunnel, "" when the policy no longer
-// lists it (its tunnels changed since the last health check).
+// lists it (its tunnels changed since the last health check). e.mu is held.
 func (e *Engine) activeTunnel(p config.Policy) string {
 	cur := e.active[p.ID]
 	for _, t := range p.Tunnels {
@@ -581,12 +579,18 @@ func (e *Engine) activeTunnel(p config.Policy) string {
 // states computes the runtime state for each enabled policy.
 func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 	snap := e.mon.Snapshot()
+	active := map[int]string{}
+	e.mu.Lock()
+	for _, p := range cfg.Policies {
+		active[p.ID] = e.activeTunnel(p)
+	}
+	e.mu.Unlock()
 	var out []netfilter.PolicyState
 	for _, p := range cfg.Policies {
 		if !p.Enabled {
 			continue
 		}
-		st := netfilter.PolicyState{Policy: p, Clients: cfg.ResolveDevices(p), Excluded: cfg.ResolveExcluded(p), ActiveTunnel: e.activeTunnel(p)}
+		st := netfilter.PolicyState{Policy: p, Clients: cfg.ResolveDevices(p), Excluded: cfg.ResolveExcluded(p), ActiveTunnel: active[p.ID]}
 		switch {
 		case !caps.IPv6 || p.Leak.IPv6 == config.IPv6Off:
 			st.IPv6Mode = netfilter.V6Off

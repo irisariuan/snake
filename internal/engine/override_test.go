@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -279,4 +280,32 @@ func TestReconsiderAutoSelect(t *testing.T) {
 	if got, _ := choose(p, "wgc1", "", true, now, st, s, now); got != "wgc2" {
 		t.Fatalf("stayed on %s when asked", got)
 	}
+}
+
+// The web page's requests, the timers and the health check decide, apply
+// and read the state at the same time.
+func TestOverrideParallel(t *testing.T) {
+	e := overrideEngine(t)
+	stop := time.Now().Add(1500 * time.Millisecond)
+	var wg sync.WaitGroup
+	loop := func(f func(i int)) {
+		wg.Go(func() {
+			for i := 0; time.Now().Before(stop); i++ {
+				f(i)
+			}
+		})
+	}
+	loop(func(i int) { _ = e.SetOverride(1, []string{"wgc2", "wgc3"}[i%2], time.Millisecond, i%3 == 0) })
+	loop(func(int) { _ = e.ClearOverride(1) })
+	loop(func(int) { _ = e.Reconsider(0) })
+	loop(func(i int) { setHealth(e, "wgc1", i%2 == 0, time.Hour); _ = e.choose(nil, "test") })
+	loop(func(int) { _ = e.Status() })
+	loop(func(int) { _ = e.SetConfig(e.Config()) })
+	wg.Wait()
+	if err := e.ClearOverride(1); err != nil {
+		t.Fatal(err)
+	}
+	setHealth(e, "wgc1", true, time.Hour)
+	_ = e.choose(map[int]bool{1: true}, "test")
+	wantActive(t, e, "wgc1")
 }

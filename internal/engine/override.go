@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -87,13 +88,16 @@ func (e *Engine) SetOverride(policy int, tunnel string, d time.Duration, permane
 
 // ClearOverride takes a manual choice back; the policy chooses again at once.
 func (e *Engine) ClearOverride(policy int) error {
+	e.cfgMu.Lock()
 	e.mu.Lock()
 	_, ok := e.overrides[policy]
 	e.mu.Unlock()
-	if !ok {
-		return nil
+	var err error
+	if ok {
+		err = e.putOverride(policy, nil)
 	}
-	if err := e.putOverride(policy, nil); err != nil {
+	e.cfgMu.Unlock()
+	if !ok || err != nil {
 		return err
 	}
 	name := ""
@@ -107,60 +111,63 @@ func (e *Engine) ClearOverride(policy int) error {
 }
 
 // putOverride stores (nil: removes) a choice. One that cannot be saved is
-// not made: it would be gone after a restart without a word.
+// not made: it would be gone after a restart without a word. cfgMu is held.
 func (e *Engine) putOverride(policy int, o *Override) error {
 	e.overrideMu.Lock()
 	defer e.overrideMu.Unlock()
 	e.mu.Lock()
-	old, had := e.overrides[policy]
-	if o == nil {
-		delete(e.overrides, policy)
-	} else {
-		if e.overrides == nil {
-			e.overrides = map[int]Override{}
-		}
-		e.overrides[policy] = *o
-	}
+	next := maps.Clone(e.overrides)
 	e.mu.Unlock()
-	err := e.saveOverridesLocked()
-	if err != nil {
-		e.mu.Lock()
-		if had {
-			e.overrides[policy] = old
-		} else {
-			delete(e.overrides, policy)
-		}
-		e.mu.Unlock()
+	if next == nil {
+		next = map[int]Override{}
+	}
+	if o == nil {
+		delete(next, policy)
+	} else {
+		next[policy] = *o
+	}
+	if err := e.writeOverrides(next); err != nil {
 		return fmt.Errorf("the choice could not be saved: %w", err)
 	}
+	// Only this policy's: another choice may have run out meanwhile.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if o == nil {
+		delete(e.overrides, policy)
+		return nil
+	}
+	if e.overrides == nil {
+		e.overrides = map[int]Override{}
+	}
+	e.overrides[policy] = *o
 	return nil
 }
 
 func (e *Engine) saveOverrides() {
 	e.overrideMu.Lock()
 	defer e.overrideMu.Unlock()
-	if err := e.saveOverridesLocked(); err != nil {
+	e.mu.Lock()
+	m := maps.Clone(e.overrides)
+	e.mu.Unlock()
+	if err := e.writeOverrides(m); err != nil {
 		logx.Warnf("save manual tunnel choices: %v", err)
 	}
 }
 
-// saveOverridesLocked is saveOverrides for callers holding overrideMu.
-func (e *Engine) saveOverridesLocked() error {
+// writeOverrides writes the choices file. overrideMu is held.
+func (e *Engine) writeOverrides(m map[int]Override) error {
 	if e.DryRun || e.P.Overrides == "" {
 		return nil
 	}
-	e.mu.Lock()
-	b, err := json.MarshalIndent(e.overrides, "", "  ")
-	n := len(e.overrides)
-	e.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
+	if len(m) == 0 {
 		if err := os.Remove(e.P.Overrides); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
+	}
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
 	}
 	tmp := e.P.Overrides + ".tmp"
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {

@@ -1037,7 +1037,7 @@ function chooseTunnel(p) {
     if (!ok) return;
     var perm = time.value === 'permanent';
     api('PUT', '/api/policies/' + p.id + '/tunnel', { tunnel: tun.value, seconds: perm ? 0 : Number(time.value), permanent: perm })
-      .then(function () { toast(p.name + ' uses ' + tunLabel(tun.value)); refreshStatus(); })
+      .then(function () { toast(tunLabel(tun.value) + ' chosen for ' + p.name); refreshStatus(); })
       .catch(function (e) { toast(e.message); refreshStatus(); });
   });
 }
