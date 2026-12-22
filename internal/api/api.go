@@ -144,6 +144,63 @@ func (s *Server) routes(authed bool) http.Handler {
 		s.E.Kick()
 		writeJSON(w, map[string]string{"result": "scheduled"})
 	})
+	// Choose the tunnels again now (policy: one policy's id; every policy
+	// without it), and choose one by hand.
+	mux.HandleFunc("POST /api/reconsider", func(w http.ResponseWriter, r *http.Request) {
+		id := 0
+		if v := r.URL.Query().Get("policy"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				writeErr(w, 400, errors.New("policy: a policy's id"))
+				return
+			}
+			id = n
+		}
+		if err := s.E.Reconsider(id); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]string{"result": "scheduled"})
+	})
+	mux.HandleFunc("PUT /api/policies/{id}/tunnel", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		var req struct {
+			Tunnel string `json:"tunnel"`
+			// Seconds a temporary choice lasts; 0: until the next
+			// regular health check.
+			Seconds   int  `json:"seconds"`
+			Permanent bool `json:"permanent"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if req.Seconds < 0 || req.Seconds > int(engine.MaxOverride/time.Second) {
+			writeErr(w, 400, errors.New("seconds: 0 to 2592000 (30 days)"))
+			return
+		}
+		if err := s.E.SetOverride(id, req.Tunnel, time.Duration(req.Seconds)*time.Second, req.Permanent); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]string{"result": "chosen"})
+	})
+	mux.HandleFunc("DELETE /api/policies/{id}/tunnel", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.E.ClearOverride(id); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]string{"result": "automatic"})
+	})
 	mux.HandleFunc("POST /api/recheck-speed", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"result": "scheduled", "tunnels": s.E.RecheckSpeed()})
 	})

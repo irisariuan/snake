@@ -11,7 +11,7 @@
  *   passwordInput, ipInput,   its <input>, or a wrapper with the input in
  *   urlInput, hexInput,       .input when it has buttons of its own
  *   searchInput, textArea
- *   confirmBox, promptBox     modal dialogs (promises) for confirm/prompt
+ *   confirmBox, promptBox, formBox  modal dialogs (promises) for confirm/prompt
  *   installTooltips           one tooltip for every title in the page
  *
  * Controls keep the native element where one exists (input, textarea), so
@@ -198,7 +198,8 @@ export function select(attrs) {
     // The focus stays where it is (the button or the search field): a
     // press on the list must not take it.
     pop.addEventListener('pointerdown', function (e) { if (e.target !== q) e.preventDefault(); });
-    host(b).appendChild(pop);
+    // An open dialog covers everything outside itself, the layer too.
+    (b.closest('dialog') || host(b)).appendChild(pop);
     fit();
     b.setAttribute('aria-expanded', 'true'); b.setAttribute('aria-controls', list.id);
     var at = index(value);
@@ -533,6 +534,22 @@ export function promptBox(text, opt) {
       el('button', { type: 'button', class: 'btn', onclick: function () { done(null); } }, opt.cancel || tx`Cancel`),
       el('button', { type: 'button', class: 'btn pri', onclick: function () { done(inp.value); } }, opt.ok || tx`OK`)));
     return inp;
+  });
+}
+/**
+ * Asks with fields of the caller's: kids are the elements shown under the
+ * text. opt: confirmBox's. Resolves to true or false; the caller reads its
+ * fields.
+ */
+export function formBox(text, kids, opt) {
+  opt = opt || {};
+  return dialog(false, function (box, done, titleId) {
+    message(box, text, titleId);
+    box.appendChild(el('div', { class: 'dlg-field' }, kids));
+    var yes = el('button', { type: 'button', class: 'btn pri', onclick: function () { done(true); } }, opt.ok || tx`OK`);
+    box.appendChild(el('div', { class: 'dlg-btns' },
+      el('button', { type: 'button', class: 'btn', onclick: function () { done(false); } }, opt.cancel || tx`Cancel`), yes));
+    return yes;
   });
 }
 

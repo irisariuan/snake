@@ -82,6 +82,7 @@ a device has no name
 a device sent wrong icons, by mistake or as a guess: start again for new ones
 a group holds at most {0} servers
 a rule list named "{0}" already exists
+a temporary choice lasts at most {0} days
 action "{0}" needs a policy with a tunnel and domain rules (the site's address joins the policy's learned addresses)
 action must be "{0}", "{1}", "{2}" or "{3}"
 active tunnel {0}
@@ -121,6 +122,7 @@ cannot wait for a device on {0}: {1}
 check for updates: release has no tag
 check for updates: {0}
 checksum mismatch for {0}: download corrupted
+chosen by hand
 client
 client_tag {0} invalid (one of {1})
 client_tag {0} is already used by policy {1}
@@ -251,6 +253,8 @@ mamba has no address
 mamba key: {0}
 mamba public does not belong to key
 mamba server_key: {0}
+manual choice of tunnel {0} ended: its policy was removed or no longer uses it
+manual tunnel choice taken back
 mark_mask 0x{0} uses bits 24-31, which Broadcom routers use for egress port, IPsec and policy routing (routed traffic breaks); use 0x{1}
 mark_mask bits must be contiguous
 mark_mask has too few bits for snake's own tunnels; use 0x{0}
@@ -309,6 +313,7 @@ no previous version to roll back to
 no releases published in {0}
 no such device
 no such policy
+no such policy, or it is off
 no such rule list
 no usable tunnel (was {0})
 no valid Mamba key for the server
@@ -342,12 +347,14 @@ policy domains resolved via WAN DNS: CDNs may pick servers near your real locati
 policy is limited to selected devices
 policy name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
 policy {0}
+policy {0} does not exist
 policy {0} is not in this router's configuration
 policy {0} is not offered to client apps
 policy {0} routes it for {1} device(s) through a session (Learnings → Policy addresses)
 policy {0} uses interface {1}: snake only routes through VPN clients, skipped
 policy {0}: invalid rule "{1}": {2}
 policy {0}: {1}
+policy: a policy's id
 port must be 1-65535
 port {0} is outside 1..65535
 port {0} out of range
@@ -381,6 +388,7 @@ rule list {0}: rule "{1}": {2}
 rule list {0}: {1}
 saved, but applying had errors: {0}
 saving the firmware's settings
+seconds: 0 to 2592000 (30 days)
 selection "{0}" invalid (priority, latency, speed or balanced)
 server answered {0}
 session: must be followed by a domain rule (a session starts with a DNS lookup)
@@ -445,6 +453,7 @@ the WebSocket transport has no path
 the address answered with a TCP reset: nothing listens on that port, or a firewall on the way rejects it
 the address belongs to the request: use direction "{0}"
 the certificate authority has expired; create a new one
+the choice could not be saved: {0}
 the configuration names no way to reach the server
 the connection to the server ended: connect again, and if it no longer waits, start again there
 the connection to the site has ended
@@ -459,6 +468,7 @@ the invite is damaged; copy the whole line
 the invite was not turned into a configuration: save it again
 the kill switch blocks it: the policy has no healthy tunnel
 the list needs a name (@name ...)
+the manual choice ended
 the network on {0}
 the pattern is empty
 the pattern is longer than {0} characters
@@ -517,10 +527,16 @@ ttl "{0}": seconds or a duration such as 90s, 10m, 1h
 ttl "{0}": seconds or a duration such as 90s, 10m, 1h; negative: never expires
 ttl must be 0 (default) or 60-{0} seconds
 tunnel
+tunnel "{0}" is not one of this policy's tunnels: add it to the policy first
 tunnel "{0}" is not set up (add it under Tunnels)
 tunnel interface {0} ({1}) uses the same address range as {2} ({3}): replies to that network's devices go into the tunnel, so they have no Internet. {4}.
 tunnel restart
 tunnel state change
+tunnel {0} chosen by hand, for {1}
+tunnel {0} chosen by hand, until it is taken back
+tunnels reconsidered: stays on {0}
+tunnels reconsidered: stays on {0} (chosen by hand)
+tunnels reconsidered: still none usable
 turn on at least one protocol: Viper, Boa, Mamba or Cobra
 two devices are named "{0}"
 type must be reject or pretend, not "{0}"

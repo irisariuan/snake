@@ -1444,6 +1444,29 @@ If the active tunnel fails, the policy switches immediately to the
 highest-priority usable one. With auto fail-back on, it returns to a better
 tunnel once that tunnel has been healthy for `failback_hold` seconds.
 
+### Choosing again, and choosing by hand
+
+The Status tab has two ways to step in:
+
+* **Reconsider tunnels** (one policy: **Reconsider**) checks the tunnels now
+  and chooses again without the waits that normally keep a policy on a
+  working tunnel (`failback_hold`, the auto-switch margin and hold, and auto
+  fail-back being off).
+* **Choose tunnel…** puts a policy on one of its own tunnels: for a time you
+  pick, or permanently until you press **Back to automatic**. Health checks
+  go on as usual meanwhile. When the time is over, the policy chooses anew by
+  its normal order.
+
+A tunnel chosen by hand must still be usable (healthy, right exit country).
+While it is not, the policy uses its other tunnels, and returns to the chosen
+one after it has been healthy for `failback_hold` seconds. With no usable
+tunnel at all, the kill switch decides as always. A choice survives a restart
+and an update (`overrides.json`); removing the tunnel from the policy ends it.
+
+The API: `POST /api/reconsider[?policy=ID]`, `PUT /api/policies/ID/tunnel`
+with `{"tunnel": "wgc1", "seconds": 3600}` or `"permanent": true` (0 seconds:
+one `health_interval`), and `DELETE` on the same path.
+
 ### Automatic tunnel selection
 
 By default a policy uses its tunnels in list order (*Tunnel selection:

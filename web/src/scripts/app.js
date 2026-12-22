@@ -11,7 +11,7 @@ import { el, add } from './dom.js';
 import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { protoIcon } from './protoicons.js';
-import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, installTooltips, host } from './controls.js';
+import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
 var TUNNELS = ['wgc1', 'wgc2', 'wgc3', 'wgc4', 'wgc5', 'ovpnc1', 'ovpnc2', 'ovpnc3', 'ovpnc4', 'ovpnc5'];
@@ -1012,6 +1012,56 @@ function tunnelBadge(t, id) {
   if (!t.exists) return badge(tx`missing`, 'bad');
   return badge(t.reason || tx`unhealthy`, 'bad');
 }
+// Choose the tunnels again: one policy's, or every policy's without p.
+function reconsider(p) {
+  api('POST', '/api/reconsider' + (p ? '?policy=' + p.id : '')).then(function () {
+    toast(p ? tx`Checking the tunnels of ${p.name} and choosing again` : tx`Checking the tunnels and choosing again`);
+    refreshStatus(); setTimeout(refreshStatus, 4000); setTimeout(refreshStatus, 10000);
+  }).catch(function (e) { toast(e.message); });
+}
+// A policy's manual tunnel choice in the Status table: what is chosen, and
+// the buttons to change it.
+function tunnelChoice(p, s) {
+  if (!p.enabled || s.disabled) return null;
+  var o = p.override, note = null;
+  if (o) {
+    var end = o.until ? new Date(o.until).toLocaleString(lang === 'en' ? [] : lang, { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+    var back = (p.candidates || []).some(function (c) { return c.tunnel === o.tunnel && c.ok; });
+    note = el('div', { class: 'small' + (p.active === o.tunnel ? '' : ' tw:text-warn'), 'data-override': o.tunnel },
+      p.active === o.tunnel ? (end ? tx`Chosen by hand, until ${end}` : tx`Chosen by hand, until you take it back`)
+        : [end ? tx`You chose ${tunLabel(o.tunnel)} until ${end}.` : tx`You chose ${tunLabel(o.tunnel)} until you take it back.`, ' ',
+          back ? tx`It is healthy again. The policy returns to it once it has been healthy for ${state.cfg.settings.failback_hold} seconds.` : tx`But it is not usable now. The policy returns to it once it is healthy again.`]);
+  }
+  return el('div', null, note, el('div', { class: 'row tw:mt-1' },
+    btn(tx`Choose tunnel…`, function () { chooseTunnel(p); }, 'btn-sm'),
+    o ? btn(tx`Back to automatic`, function () {
+      var was = p.override;
+      delete p.override; render(); // shown at once; the answer or an error corrects it
+      api('DELETE', '/api/policies/' + p.id + '/tunnel').then(function () { toast(tx`${p.name} chooses its tunnel by itself again`); refreshStatus(); })
+        .catch(function (e) { p.override = was; render(); toast(e.message); });
+    }, 'btn-sm') : btn(tx`Reconsider`, function () { reconsider(p); }, 'btn-sm')));
+}
+var CHOICE_TIMES = [['3600', tx`For 1 hour`], ['900', tx`For 15 minutes`], ['14400', tx`For 4 hours`], ['28800', tx`For 8 hours`], ['86400', tx`For 1 day`], ['0', tx`Until the next regular check`], ['permanent', tx`Permanently, until I take it back`]];
+function chooseTunnel(p) {
+  // The tunnels the running policy has, not those of unsaved edits.
+  var tuns = (p.candidates || []);
+  if (!tuns.length) { toast(tx`The tunnels of this policy have not been checked yet. Try again in a moment.`); return; }
+  var cur = p.override ? p.override.tunnel : p.active;
+  var tun = select({ 'aria-label': tx`Tunnel`, class: 'tw:w-full' }, tuns.map(function (c) {
+    return el('option', { value: c.tunnel, selected: c.tunnel === cur }, c.ok ? tunLabel(c.tunnel) : tx`${tunLabel(c.tunnel)} (not usable now: ${c.reason || tx`unhealthy`})`);
+  }));
+  var time = select({ 'aria-label': tx`How long`, class: 'tw:w-full' }, CHOICE_TIMES.map(function (t) {
+    return el('option', { value: t[0] }, t[0] === '0' ? tx`${t[1]} (${state.cfg.settings.health_interval} seconds)` : t[1]);
+  }));
+  formBox(tx`Choose the tunnel of ${p.name}\n\nThe policy's open connections break when the tunnel changes. If the chosen tunnel goes down, the policy uses its other tunnels until it is healthy again.`, [
+    el('label', { class: 'f' }, tx`Tunnel`), tun, el('label', { class: 'f' }, tx`How long`), time], { ok: tx`Use this tunnel` }).then(function (ok) {
+    if (!ok) return;
+    var perm = time.value === 'permanent';
+    api('PUT', '/api/policies/' + p.id + '/tunnel', { tunnel: tun.value, seconds: perm ? 0 : Number(time.value), permanent: perm })
+      .then(function () { toast(tx`${tunLabel(tun.value)} chosen for ${p.name}`); refreshStatus(); })
+      .catch(function (e) { toast(e.message); refreshStatus(); });
+  });
+}
 function viewStatus(b) {
   var s = state.status;
   if (!s) return;
@@ -1019,6 +1069,7 @@ function viewStatus(b) {
   (s.warnings || []).forEach(function (w) { b.appendChild(el('div', { class: 'banner' }, w)); });
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
     btn(tx`Re-check tunnels`, function () { api('POST', '/api/recheck').then(function () { toast(tx`Health check scheduled`); setTimeout(refreshStatus, 4000); }); }),
+    btn(tx`Reconsider tunnels`, function () { reconsider(); }),
     btn(tx`Re-check speed`, function () {
       api('POST', '/api/recheck-speed').then(function (r) {
         if (!r.tunnels) { toast(tx`No tunnels are speed tested: only policies selecting by speed or balanced use speed tests.`); return; }
@@ -1068,7 +1119,7 @@ function viewStatus(b) {
           p.dns_upstream && p.dns_upstream.last_error && (Date.now() - new Date(p.dns_upstream.last_error_at).getTime()) < 600000 ?
             el('div', { class: 'small tw:text-warn' }, tx`DNS error ${ago(p.dns_upstream.last_error_at)}: ${p.dns_upstream.last_error}`) : null),
         el('td', null, p.scope),
-        el('td', null, route, cands),
+        el('td', null, route, cands, tunnelChoice(p, s)),
         el('td', null, said(p.ipv6_mode || '')),
         el('td', null, said(p.webrtc_mode || ''), p.webrtc ? el('div', { class: 'small muted' }, tx`stun ${p.webrtc.stun} · peers ${p.webrtc.learned} · servers ${p.webrtc.servers || 0}`) : null),
         el('td', { class: 'mono' }, sets),
