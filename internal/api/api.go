@@ -267,6 +267,21 @@ func (s *Server) routes(authed bool) http.Handler {
 	s.pairRoutes(mux)
 	s.learnRoutes(mux)
 	s.experimentRoutes(mux)
+	// The page's texts in the browser's language. No token: a <script>
+	// cannot send one, and the texts are the same on every router.
+	mux.HandleFunc("GET /lang.js", func(w http.ResponseWriter, r *http.Request) {
+		lang := webui.PickLang(r.Header.Get("Accept-Language"))
+		plain, gz := webui.Lang(lang)
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Vary", "Accept-Encoding, Accept-Language")
+		if acceptsGzip(r) {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(gz)
+			return
+		}
+		_, _ = w.Write(plain)
+	})
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -303,7 +318,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			w.WriteHeader(204)
 			return
 		}
-		if r.URL.Path == "/" || publicPath(r) || strings.HasPrefix(r.URL.Path, "/api/client/") {
+		if r.URL.Path == "/" || r.URL.Path == "/lang.js" || publicPath(r) || strings.HasPrefix(r.URL.Path, "/api/client/") {
 			next.ServeHTTP(w, r)
 			return
 		}

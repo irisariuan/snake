@@ -30,6 +30,8 @@ window.SNAKE_CTX = (function () {
     apiBase: location.protocol + '//' + location.hostname + ':' + (https ? port + 1 : port)
   };
 })();
+// The texts in the browser's language. defer: before the script below.
+document.write('<script defer src="' + window.SNAKE_CTX.apiBase + '/lang.js"><\/script>');
 function initial() { show_menu(); }
 </script>
 </head>

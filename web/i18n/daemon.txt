@@ -1,0 +1,589 @@
+! and drop: cannot be combined; write !name to exempt a name from drop rules
+! and session: cannot be combined; write !name to exempt a name
+! is for domain lists; to leave something out, use an exclusion list
+"{0}" has no topic: use a URL like https://ntfy.sh/my-topic
+"{0}" is not a release version (vX.Y.Z)
+"{0}" is not an IP address
+"{0}" must be the http(s) URL of an ntfy topic, or "{1}"
+"{0}" would match a whole top-level domain; use **.{1} if you really mean it
+"{0}": only domain rules (and not:, and:, or:) go in an expression; write regexes as /.../
+<{0}> is not closed
+AS{0} refresh failed, using cache: {1}
+Address "{0}" invalid
+AllowedIPs "{0}" invalid
+Boa already uses TCP port {0}: give Cobra another port
+Change that network's address range
+Change the VPN server's subnet (VPN > VPN Server), for example to 10.9.0.0
+Cobra port {0} is outside 1..65535
+DNS hijack off: devices with hardcoded DNS bypass the domain sets
+DNS over HTTPS ({0})
+DNS over TLS ({0})
+DNS server {0} is not an IPv4 address
+DNS-over-TLS servers
+DoH allowed{0}: lookups are hidden, connections are routed by SNI
+DoH not blocked{0}: browsers/apps with DoH bypass the domain sets
+DoT allowed{0}: lookups are hidden, connections are routed by SNI
+DoT not blocked{0} (Android Private DNS bypasses the domain sets)
+DoT/DoQ (853) blocked{0}
+Encrypted Client Hello connections all go through the tunnel, whatever their public name
+Encrypted Client Hello connections are passed through via WAN untouched, unless an earlier policy takes them (no drop: rules apply to them)
+Encrypted Client Hello connections are refused
+Encrypted Client Hello connections are routed by their public name
+Endpoint "{0}" must be host:port
+For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. Sites that are not listed pass through untouched.
+GitHub returned {0}
+HTTPS the domain sets miss is routed by TLS server name (SNI proxy {0}); {1}; {2}
+IPv6 HTTPS over TCP is not sniffed (no ip6tables NAT): devices using encrypted DNS over IPv6 bypass the domain rules
+IPv6 blocked by policy and connection has no TLS server name
+IPv6 blocked for policy traffic
+IPv6 protection off: IPv6 traffic may leak
+IPv6 routed through tunnel
+Kernel route
+Kernel route unknown
+Leaves the tunnel at {0}
+ListenPort "{0}" invalid
+MTU "{0}" invalid (1280-9000)
+Main network
+Mamba port {0} is outside 1..65535
+Network on {0}
+No healthy tunnel: the query is not sent
+No policy resolves this name through a tunnel
+OpenVPN server {0} clients
+Out interface {0}
+Out interface {0} (WAN, the ISP sees this query)
+PersistentKeepalive "{0}" invalid
+SNI sniffing on but the proxy is not running
+SNI sniffing on but the proxy is not running: {0}
+Sent by the router itself, without a policy mark
+Sent over TLS to {0}
+Sent through tunnel {0}
+Stubby on {0}
+TCP port {0} (Boa): {1}
+TCP port {0} (Cobra): {1}
+TLS handshake with {0}: {1}
+TLS interception with Encrypted Client Hello upstream
+The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.
+The router's WAN DNS servers
+The router's WAN DNS: {0}
+Tunnel exit
+UDP port {0} (Mamba): {1}
+UDP port {0} (Viper): {1}
+URL must be http:// or https://
+Viper already uses UDP port {0}: give Mamba another port
+WebRTC tracked (STUN learning via NFQUEUE; servers of learning groups routed via this policy are covered before a session starts)
+WebRTC tracked in fallback mode (NFQUEUE unavailable: only STUN/TURN ports during sessions)
+WebRTC tracking off: peer-to-peer media of this service uses WAN
+[Interface] needs a PrivateKey
+[Interface] needs an Address
+a conditional rule starts with if: (if:COND;then:route:EXPR) or route:
+a device has no name
+a device sent wrong icons, by mistake or as a guess: start again for new ones
+a group holds at most {0} servers
+a rule list named "{0}" already exists
+action "{0}" needs a policy with a tunnel and domain rules (the site's address joins the policy's learned addresses)
+action must be "{0}", "{1}", "{2}" or "{3}"
+active tunnel {0}
+address {0}: {1}
+an update is already in progress
+api_port out of range
+apps go through the router: snakey tunnel {0} is not connected
+apps go through the router: the active tunnel {0} is not a snakey tunnel
+apps go through the router: the policy has no healthy tunnel
+apps go through the router: the policy is limited to selected devices, so it gives no passes
+apps may connect straight to the server of snakey tunnel {0}
+as LAN devices ask it; it may answer from its cache
+at least one tunnel is required
+at most {0} {1} tunnels
+auto_switch_margin {0} must be 1-90 (percent)
+bad group id
+bad name
+bad regex: {0}
+bad resolver "{0}"
+bad resolver port "{0}"
+bad wildcard: {0}
+better {0}: score {1} vs {2}
+block
+blocked by a content rule
+blocked by a drop rule ({0}): devices of that policy cannot connect
+blocked by a drop: rule that pretends: connections to these addresses open and are never answered for the policy's devices
+blocked by a drop: rule: connections to these addresses are rejected for the policy's devices
+bound to {0}, mark 0x{1}
+bring up: {0}
+cannot merge a group into itself
+cannot reach the server (does it wait for a device?): {0}
+cannot read the firmware's settings: {0}
+cannot read the {0} file {1}
+cannot wait for a device on {0}: {1}
+check for updates: release has no tag
+check for updates: {0}
+checksum mismatch for {0}: download corrupted
+client
+client_tag {0} invalid (one of {1})
+client_tag {0} is already used by policy {1}
+cobra has no address
+cobra key: {0}
+cobra lanes {0} is outside 1..{1}
+cobra public does not belong to key
+cobra server_key: {0}
+config
+config change
+configuration saved
+configured WireGuard tunnel {0}
+conn_mark_mask must be contiguous bits
+conn_mark_mask must have at least as many bits as mark_mask
+conn_mark_mask must not overlap Adaptive QoS bits (0x{0})
+connection closed
+connection lost
+connection lost: {0}
+connection policy marks now use isolated mask 0x{0}; retired mark mask 0x{1}
+connection policy marks overlap Adaptive QoS; use the default connection mark mask
+connection refused
+copying is closed on the router: on the router's snake page, open Policies, press "Let a device copy" and try again within 10 minutes
+could not give {0} a pass for policy {1}, so it goes through the router: {2}
+could not reserve a UDP/TCP DNS listener pair
+create interface (does this firmware have WireGuard?): {0}
+degraded: plain rules only
+destinations
+destinations, some devices excluded
+device "{0}" repeats the pin of another device
+device "{0}": address {1} is already used by {2}
+device "{0}": address {1} is outside the tunnel network {2}
+device "{0}": the Mamba key is not valid (copy it as the device shows it)
+device "{0}": the pin is not valid (copy it as the device shows it)
+device {0}: {1}
+devices "{0}" and "{1}" have the same Mamba key
+devices+destinations
+direction must be "{0}" or "{1}"
+disable
+dns_doh_path must start with /
+dns_forward_port + policy id exceeds 65535
+dns_forward_port must be between 1024 and 65000
+dns_protocol "{0}" invalid (udp, dot or doh)
+dns_server must be an IPv4 address when dns_via_tunnel is on
+dns_tls_name is required for {0} (the name on {1}'s certificate, e.g. dns.quad9.net)
+dnsmasq + inspector (CNAME)
+dnsmasq answers the name locally (no address)
+dnsmasq forwards it to the router's WAN DNS
+dnsmasq on the router (127.0.0.1:53)
+domain or IP address required
+domain rules matched by DNS inspection (wildcards, regexes, CNAME chains)
+domain set empty: no client has resolved these domains through the router yet
+download {0}: too large
+download {0}: {1}
+downloaded binary does not run on this router: {0}
+drop: must be followed by a domain rule, asn: or cidr:
+drop: needs a rule, e.g. drop:ads.example.com
+drop[...] session options need a domain rule (a drop session starts with a DNS lookup); drop:asn:/cidr: block for every device and take type= only
+drop_mode "{0}" invalid (reject or pretend)
+dropping its connections to it
+duplicate group "{0}"
+duplicate id {0}
+duplicate policy name "{0}"
+duplicate rule list "{0}"
+duplicate {0} tunnel "{1}"
+ech mode "{0}" invalid (drop, relay, route or passthrough)
+empty rule
+enable
+enter all {0} icons: start again
+enter at least one DNS server for devices, or choose another DNS option
+enter the server's address, or paste its snakey-pair: line
+exit country unknown
+exit country unknown (geo lookup failed)
+exit country {0} matches
+exit country {0}, expected {1}
+expected , or ) in {0}:( ... )
+expected ;then:ACTION after the if: condition (if:COND;then:route:EXPR)
+expected a domain rule
+expected a domain rule at "{0}"
+expected key = value
+expected_country "{0}" must be a 2-letter code
+experiments.{0}: "{1}" is not a network interface name
+experiments.{0}: no policy with id {1}
+failover
+file larger than 4 MB
+firewall restart detected
+flush
+flushed learned addresses of policy {0}
+gave a device a pass to snakey tunnel {0}'s server (policy {1})
+geo lookup HTTP {0}
+geo response has no "{0}" field
+group name "{0}" invalid
+group {0}: {1}
+hardcoded DNS (port 53) redirected to router
+hung up right after the handshake several times (certificate pinning?)
+id {0} out of range 1-{1}
+if: and route: rules are compiled with the rule list (if:...;then:...)
+if: needs at least one condition that is not negated
+inspector
+interface down
+interface missing
+invalid ASN "{0}"
+invalid CIDR "{0}"
+invalid CIDR/IP "{0}"
+invalid MAC "{0}"
+invalid address
+invalid config: {0}
+invalid device "{0}" (MAC address, IP address or subnet)
+invalid device "{0}": use the IPv4 form
+invalid domain "{0}"
+ipset add {0}: the set is full
+ipv6 mode "{0}" invalid
+keep previous binary: {0}
+keyword must be non-empty
+keyword must be non-empty and contain no spaces
+known DoH resolvers blocked{0}
+lan_interfaces needs at least one interface pattern
+lan_interfaces: "{0}" is not an interface name or pattern (e.g. br+, wgs1)
+learn
+learning group not found
+learnings are not loaded
+line {0}: enter the username and password in the fields, not inline
+line {0}: {1}
+list not found or has no @source
+list or policy required
+list releases: {0}
+mamba has no address
+mamba key: {0}
+mamba public does not belong to key
+mamba server_key: {0}
+mark_mask 0x{0} uses bits 24-31, which Broadcom routers use for egress port, IPsec and policy routing (routed traffic breaks); use 0x{1}
+mark_mask bits must be contiguous
+mark_mask has too few bits for snake's own tunnels; use 0x{0}
+mark_mask must contain at least 6 contiguous bits
+matches the if: part of a conditional rule: routed for every device, and connections to these addresses make that rule's condition hold for the device
+mitm.domains: "{0}" is not a domain name (use a name like example.com, !example.com to exclude one, or * for every site)
+mitm.helper.addr: "{0}" is not a private IPv4 address on the LAN
+mitm.helper.port must be between 1024 and 65534
+mitm.helper.token: the pairing token must have at least 32 characters
+mitm.max_conns must be between 0 and 4096
+mitm.strict_networks needs the join page: a device could never pass with mitm.portal_off
+mitm.strict_networks: "{0}" is not a network interface name
+mitm.strict_networks: "{0}" is not one of the networks the mitm experiment is on for (experiments.mitm.networks)
+mitm: authority key does not match its certificate
+mitm: benchmark moved no data
+mitm: certificate authority files are not PEM
+mitm: the router's clock ({0}) is not set yet; not creating a certificate authority
+mtu {0} is outside 576..1372
+name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+name is required
+name must be 1-100 characters
+name required
+needs a [Peer] section
+needs a client line: this does not look like a client configuration
+needs a remote line (the VPN server)
+needs at least one domain, ASN, CIDR, device or drop: rule, or a client tag
+new learning group "{0}" (#{1}): STUN/TURN server {2} from {3}
+no IPv4 address for {0} ({1})
+no address
+no answer from the server (is this router's pin allowed there, and the server reachable?): {0}
+no answer within {0}
+no certificate authority
+no certificate authority yet: turn the mitm experiment on first
+no configuration loaded
+no device was paired within 10 minutes
+no experimental build is published; pick a release under "Install another version"
+no firmware VPN client can be taken over
+no free OpenVPN slot for {0} (all {1} saved tunnels are in use)
+no free WireGuard slot for {0} (all {1} saved tunnels are in use)
+no healthy tunnel and kill switch off: traffic is using WAN
+no healthy tunnel for DNS
+no healthy tunnel: kill switch engaged (traffic blocked)
+no healthy tunnel: kill switch is blocking this traffic
+no healthy tunnel: traffic currently goes via WAN
+no helper is configured for a network of the experiment
+no host name: enter the name or address devices reach this router at
+no icons to confirm
+no name for this router: enter the name or public address devices reach it at (the router has no DDNS name)
+no output from ip route get
+no policy "{0}"
+no policy matches: traffic goes via WAN
+no policy's addresses hold it: traffic goes via WAN (a domain rule adds an address only after a device looks the name up through the router)
+no prefixes announced
+no previous version to roll back to
+no releases published in {0}
+no such device
+no such policy
+no such rule list
+no usable tunnel (was {0})
+no valid Mamba key for the server
+no valid Mamba key for the server (Cobra uses it)
+no valid knock key
+no valid server pin
+none listed in nvram dnspriv_rulelist
+not a WireGuard key (44 characters of base64)
+not a configured firmware VPN client: {0}
+not in this router's configuration
+not known yet
+notes are limited to 4000 characters
+nothing to import
+off
+onlookup has no effect with a negative ttl (it never expires)
+onlookup must be 0 or 1, not "{0}"
+option "{0}" needs a value (name=value)
+pairing stopped
+pass service: {0}
+passes are not available on this router
+passing its connections through
+peer {0} needs AllowedIPs (0.0.0.0/0, ::/0 to send any traffic)
+peer {0} needs a PublicKey
+peer {0} needs an Endpoint (snake connects out to the VPN server)
+plain DNS
+policy "{0}", content rule {1}: {2}
+policy "{0}": at most {1} content rules
+policy "{0}": {1}
+policy domains resolved by {0} with {1} through the tunnel (CDN picks servers near the exit)
+policy domains resolved via WAN DNS: CDNs may pick servers near your real location
+policy is limited to selected devices
+policy name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+policy {0}
+policy {0} is not offered to client apps
+policy {0} is {1}
+policy {0} routes it for {1} device(s) through a session (Learnings → Policy addresses)
+policy {0} uses interface {1}: snake only routes through VPN clients, skipped
+policy {0}: invalid rule "{1}": {2}
+policy {0}: {1}
+port must be 1-65535
+port {0} is outside 1..65535
+port {0} out of range
+ports
+probe failed {0} times
+probe target "{0}" must be host:port
+protocol "{0}": want tcp or udp
+queue
+quic has no address
+refused the router's certificate: {0}
+regex must be written /.../
+release {0} has no {1} asset
+release {0} is a draft
+release {0} not found
+remote needs a host
+resolver must be an IP address
+resolver required
+restarting {0}
+route
+route[...]: type= is for drop rules and drop actions
+route_via must be 0 (off) or an existing policy id
+route_via must be a policy id or 0
+routed like the router's own traffic
+routed via {0}
+router has no IPv6
+rule "{0}": {1}
+rule list "{0}" is used by: {1}
+rule list name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+rule list {0}: invalid CIDR "{1}"
+rule list {0}: rule "{1}": {2}
+rule list {0}: {1}
+saved, but applying had errors: {0}
+saving the firmware's settings
+selection "{0}" invalid (priority, latency, speed or balanced)
+server answered {0}
+session: must be followed by a domain rule (a session starts with a DNS lookup)
+session: needs a domain rule, e.g. session:example.com
+session: rule: these addresses are routed only for the device that looked the name up, until {0} after its last connection to them; they are not added to the policy's sets
+session[...]: a negative ttl and set= are for route and drop actions
+session[...]: type= is for drop rules and drop actions
+sessions are shared with: {0}
+sessions last {0} from the lookup (onlookup=1)
+set must be 1, 0 or toggle, not "{0}"
+set= needs a negative ttl (ttl=-1): timed sessions end on their own
+share "{0}" is not global, a group name or a device (IP, subnet, MAC)
+share needs global, a device group or a device (IP, subnet, MAC)
+share={0}: no device group with that name
+site "{0}" is not a domain name (use example.com, example.com/path, */path, or ! in front to leave one out)
+site "{0}" leaves out everything
+site "{0}": the path must not contain spaces and is at most 512 characters
+skipped ASN line "{0}"
+skipped malformed line "{0}"
+snake DISABLED ({0}): all rules removed, traffic uses WAN
+snake enabled ({0})
+snake is disabled
+snake is disabled: enable it first
+snake's forwarder answers SERVFAIL without sending the query
+snakey not connected
+snakey server listening on port {0}
+snakey server: device name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+snakey server: home_networks: "{0}" is not the interface of a home network (a bridge like br0, or one of the client interfaces that is not a VPN server's)
+snakey server: home_networks: "{0}" stands alone
+snakey server: host "{0}" must be a plain name or address, without a port
+snakey server: port {0} is used by snake itself
+snakey server: reach must be "{0}" or "{1}"
+snakey server: {0}
+snakey tunnel not running
+snakey tunnel {0} connected
+snakey tunnel {0} is gone
+snakey tunnel {0} is not connected
+snakey tunnel {0} lost its connection
+snakey {0}: could not save the server's new invite: {1}
+snakey {0}: saved the server's new invite (addresses, ports, protocols or keys changed)
+sni_proxy_port must be between 1024 and 65535
+sni_proxy_port must differ from api_port
+sni_proxy_port {0} is inside the DoT/DoH forwarder range {1}-{2}
+sni_proxy_port {0} is one of the web interface's ports ({1}-{2})
+so is QUIC (HTTP/3), from its Initial packets
+socket mark 0x{0}, bound to {1} so it cannot leave by another interface
+speed test HTTP {0}
+speed test: only {0} bytes
+speed_test_url "{0}" must be an http(s) URL
+stale WireGuard handshake
+start (see the system log, tag snake-{0}): {1}
+started OpenVPN client {0}
+started snakey tunnel {0}
+switched {0} -> {1}
+switched {0} -> {1} ({2})
+switching off the OpenVPN clients' start at boot
+switching off {0}
+tap (bridged) tunnels are not supported, only tun
+the ISP sees TLS to port 853, not the query
+the WebSocket transport has no path
+the address answered with a TCP reset: nothing listens on that port, or a firewall on the way rejects it
+the address belongs to the request: use direction "{0}"
+the certificate authority has expired; create a new one
+the configuration names no way to reach the server
+the connection to the server ended: connect again, and if it no longer waits, start again there
+the connection to the site has ended
+the device did not confirm in time
+the device sent a bad pin
+the firmware has not written its configuration ({0}): start the client once in VPN → VPN Client, then try again
+the helper has not received the router's settings yet
+the helper's settings changed
+the icons differ from those of the server: start again there and enter its new ones. If it still shows the same icons, something else answered in its place: pair on a network you trust
+the icons differ, so someone may be in between: stopped
+the invite is damaged; copy the whole line
+the invite was not turned into a configuration: save it again
+the kill switch blocks it: the policy has no healthy tunnel
+the list needs a name (@name ...)
+the network on {0}
+the pattern is empty
+the pattern is longer than {0} characters
+the pattern is not a regular expression: {0}
+the pattern matches the empty text
+the policy has {0} active session(s) (Learnings → Policy addresses, kind session)
+the replacement is longer than 64 KB
+the resolver sees this address
+the route:...;if:... form was replaced; write it as: {0}
+the router could not add the device: {0}
+the router has no certificate authority yet
+the router's DNS-over-TLS client ({0})
+the router's VPN server on {0}
+the router's clock is before the certificate authority was created
+the router's clock is not set yet
+the server asks for a username and password (auth-user-pass): enter them
+the server asks for a username and password, and none is saved in the firmware
+the server asks for a username and password: enter them
+the server did not add this router
+the server did not add this router: {0}
+the server sent a bad invite: {0}
+the server went away
+the server went away before it confirmed
+the server's address in the tunnel, {0}, is also one of this router's own addresses, so the router cannot reach it: the tunnel's server and this router (its own Snakey server, most likely) use the same network; change the network of one of them
+the server's key: {0}
+the snakey server answered a malformed pass id "{0}"
+the snakey server did not give a pass (it must allow this router to hand out passes: snakey device passes NAME on): {0}
+the snakey server gave no pass: {0}
+the snakey server is off: enable and save it first
+the snakey server was turned off
+the tunnel network must be an IPv4 address with a prefix length of 16 to 30, like 10.99.0.1/24
+the tunnel network must look like {0}
+the tunnel network {0} has no free address
+the tunnel's server announced no address to ask
+these policies route every address for their devices and come first for those devices: {0}
+this device already holds {0} passes; end one first
+this invite is version {0}; snake understands version 1
+this is a server configuration; snake needs a client one
+this match needs the DNS inspector, which is not running (kernel without NFQUEUE?)
+this pairing is over: start again
+this policy has no healthy tunnel right now
+this policy is limited to selected devices; go through the router
+this policy is not offered to client apps
+this policy is off
+this policy uses tunnel {0} now, which is not a connected snakey tunnel; go through the router
+this router cannot register connections (no hash:ip,port,ip set type)
+this router's key: {0}
+this version does not have TLS interception
+timed out
+too many learning groups ({0})
+took over firmware VPN client {0} as {1}
+transport "{0}" is listed but not configured
+ttl "{0}" must be between 10s and 7 days (or negative: never expires)
+ttl "{0}": seconds or a duration such as 90s, 10m, 1h
+ttl "{0}": seconds or a duration such as 90s, 10m, 1h; negative: never expires
+ttl must be 0 (default) or 60-{0} seconds
+tunnel
+tunnel "{0}" is not set up (add it under Tunnels)
+tunnel interface {0} ({1}) uses the same address range as {2} ({3}): replies to that network's devices go into the tunnel, so they have no Internet. {4}.
+tunnel restart
+tunnel state change
+turn on at least one protocol: Viper, Boa, Mamba or Cobra
+two devices are named "{0}"
+type must be reject or pretend, not "{0}"
+unauthorized
+unclaimed QUIC is rejected so it falls back to TCP
+unexpected "{0}" at the end
+unexpected "{0}": the parts go in the order if:, then:, else:, finally:, each once
+unexpected version output "{0}"
+unhealthy
+unknown ({0} not readable, nvram wan0_dns empty)
+unknown DNS option {0}
+unknown [Interface] key {0}
+unknown [Peer] key {0}
+unknown directive @{0}
+unknown group "{0}"
+unknown option "{0}" (ttl, onlookup, share, set, type)
+unknown path {0}: router, wan or a tunnel in use
+unknown rule list "{0}"
+unknown section {0}
+unknown tunnel "{0}"
+unsupported record type {0}
+update_notices {0}
+updates are not available
+use * (one label) or ** (any labels)
+username and password must be single lines
+webrtc mode "{0}" invalid
+where must be "{0}", "{1}" or "{2}"
+whole device routed: WebRTC included
+whole-device
+wildcard "{0}": [ without ]
+wildcard "{0}": empty [ ]
+wildcard/regex/keyword rules and exclusions need NFQUEUE, which this kernel lacks: only plain domain rules are active
+wireguard {0}: not started: {1} connects to the same server with the same key, and the server keeps only one of them connected (both would keep dropping)
+wireguard {0}: remove: {1}
+wireguard {0}: {1}
+ws has no URL
+{0} (Settings: always, whole LAN)
+{0} (Settings: always, whole LAN): lookups are hidden, connections are routed by SNI
+{0} (Settings: never)
+{0} (the tunnel's interface does not exist: the tunnel is down, and the query was not sent another way)
+{0} cannot be taken over: {1}
+{0} did not stop when asked: its interface was removed; reboot the router to clear the firmware's rules for it
+{0} excluded device(s) or group(s) are never routed by this policy
+{0} failed: turn it off in VPN → VPN Client
+{0} has no checksum for {1}
+{0} idle: disconnected until its policies have traffic again
+{0} in use again: reconnected
+{0} is already in group "{1}" (move it instead)
+{0} is both included and excluded
+{0} is in {1}: connections to it are rejected (drop rule)
+{0} is in {1}: connections to it are rejected for that policy's devices (drop rule)
+{0} is not a public address
+{0} is not a saved tunnel: snake restarts only the tunnels it runs itself
+{0} is not in any set yet: is the router's dnsmasq the resolver? (check DNS hijack / DoH blocking)
+{0} is not in the drop set yet: is the router's dnsmasq the resolver? (check DNS hijack / DoH blocking)
+{0} is not running
+{0} is still running: turn it off in VPN → VPN Client
+{0} lookups failing ({1} of {2}): {3}
+{0} must be at most 2147483 seconds
+{0} must be policy, always or never
+{0} refers to the file "{1}": paste its contents inline as <{2}>...</{3}>
+{0} refused the certificate for {1}: {2}; {3} for {4}
+{0} route/drop rules match: a device's lookup applies them top to bottom, so for an address the last one wins
+{0} through its tunnel
+{0} tunnel id "{1}" invalid
+{0} was added, but went away before it got the invite: give it the invite by hand, or remove it and pair again
+{0}: "{1}" is not a hostname
+{0}: "{1}" is not an IP address or CIDR
+{0}: handshake with the site: {1}; passing through
+{0}: needs an action: route[options]:EXPR or drop[options]:EXPR
+{0}: no valid address
+{0}: rule "{1}": the route:...;if:... form was replaced; write it as: {2}
+{0}: {1}[...]: type= is for drop actions
+{0}; tunnel currently unhealthy: {1}

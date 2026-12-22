@@ -45,3 +45,32 @@ func TestStandalonePageGzip(t *testing.T) {
 		}
 	}
 }
+
+// The page's texts need no token (a script tag cannot send one) and
+// follow the browser's language; everything else still needs it.
+func TestLangScript(t *testing.T) {
+	s := &Server{Token: "secret"}
+	h := s.auth(s.routes(true))
+	get := func(path, lang string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Accept-Language", lang)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+	for lang, want := range map[string]string{"zh-TW,zh;q=0.9": "zh-Hant", "ja": "ja", "en-GB": "", "fr": ""} {
+		rr := get("/lang.js", lang)
+		plain, _ := webui.Lang(want)
+		if rr.Code != 200 || !bytes.Equal(rr.Body.Bytes(), plain) || (want != "") != (len(plain) > 0) {
+			t.Errorf("%s: status %d, %d bytes, want the %d of %q", lang, rr.Code, rr.Body.Len(), len(plain), want)
+		}
+		if ct := rr.Header().Get("Content-Type"); ct != "text/javascript; charset=utf-8" {
+			t.Errorf("%s: Content-Type %q", lang, ct)
+		}
+	}
+	for _, path := range []string{"/lang.js/x", "/api/status"} {
+		if rr := get(path, "ja"); rr.Code != 401 {
+			t.Errorf("%s without a token: status %d", path, rr.Code)
+		}
+	}
+}

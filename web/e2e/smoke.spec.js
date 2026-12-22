@@ -1175,3 +1175,60 @@ test('Icons of a wait that is over are taken down', async ({ page }) => {
   await expect(card.locator('[aria-label^="Icons: "]')).toHaveCount(0);
   problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('404'))); // the 404 made here
 });
+
+// Every choice of every dropdown on the page: what is stored, not what is
+// shown. Also in the editors of the first policy.
+async function stored(page) {
+  await page.goto('/#token=' + TOKEN);
+  await expect(page.locator('#snake .tabs')).toBeVisible();
+  const out = {}, pop = page.locator('#snake .dd-pop');
+  const read = async (where) => {
+    const shut = page.locator('#snake details:not([open]) > summary:visible');
+    while (await shut.count()) await shut.first().click();
+    const dds = page.locator('#snake button[data-value]:visible');
+    for (let i = 0; i < await dds.count(); i++) {
+      await dds.nth(i).click();
+      out[where + ' ' + i] = await pop.locator('[role=option]').evaluateAll((o) => o.map((x) => x.dataset.value));
+      await page.keyboard.press('Escape');
+      await expect(pop).toHaveCount(0);
+    }
+  };
+  for (const [tabNo, name] of [[1, 'policies'], [2, 'tunnels'], [4, 'devices'], [6, 'diagnostics'], [7, 'interception'], [8, 'settings']]) {
+    await page.locator('#snake .tabs .tab').nth(tabNo).click();
+    if (name === 'policies') await page.locator('#snake table tr button').nth(2).click(); // Edit
+    const subs = page.locator('#snake .subnav .subtab');
+    const n = await subs.count();
+    if (!n) await read(name);
+    for (let i = 0; i < n; i++) { await subs.nth(i).click(); await read(name + i); }
+  }
+  return out;
+}
+
+for (const [locale, lang, title] of [['zh-CN', 'zh-Hans', '分流隧道'], ['zh-TW', 'zh-Hant', '分割通道'], ['ja-JP', 'ja', 'スプリットトンネリング'], ['ko-KR', 'ko', '분할 터널링']]) {
+  test(`The page is in the browser's language: ${lang}`, async ({ browser }) => {
+    const ctx = await browser.newContext({ locale });
+    const page = await ctx.newPage();
+    const bad = watch(page);
+    await page.goto('/#token=' + TOKEN);
+    const body = page.locator('#snake');
+    await expect(body).toHaveAttribute('lang', lang);
+    await expect(body.locator('h2')).toContainText(title);
+    // The daemon's own texts too.
+    await expect(body).toContainText('wgc1');
+    await expect(body).not.toContainText('interface down');
+    await expect(body).not.toContainText('Emergency disable');
+    expect(bad).toEqual([]);
+    await ctx.close();
+  });
+}
+
+test('Another language stores the same choices', async ({ page, browser }) => {
+  test.slow();
+  const ctx = await browser.newContext({ locale: 'ja-JP' });
+  const [en, ja] = await Promise.all([stored(page), ctx.newPage().then(stored)]);
+  expect(Object.keys(en).length).toBeGreaterThan(8);
+  // The policy editor's IPv6 choice is among them.
+  expect(Object.values(en)).toContainEqual(['tunnel', 'block', 'off']);
+  expect(ja).toEqual(en);
+  await ctx.close();
+});

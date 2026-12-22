@@ -1,4 +1,5 @@
 import Button from './Button.jsx';
+import { tx } from '../../scripts/i18n.js';
 
 /**
  * Bulk actions for a list (select all, clear, invert, ...). Each action:
@@ -7,7 +8,7 @@ import Button from './Button.jsx';
  */
 export default function SelectionToolbar({ actions, scope }) {
   return (
-    <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-1" role="toolbar" aria-label="Selection">
+    <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-1" role="toolbar" aria-label={tx`Selection`}>
       {actions.map((a) => (
         <Button key={a.label} small variant={a.variant} title={a.title} disabled={a.disabled} onClick={a.onClick}>{a.label}</Button>
       ))}
