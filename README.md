@@ -478,7 +478,10 @@ an app chose go through it.
   the tag, so it never leaves the router.
 * Where a network strips the tag, the app registers the connection instead
   (its own address and port, the destination) just before it connects:
-  `POST /api/client/flows`.
+  `POST /api/client/flows`. From its first packet on, the router remembers the
+  connection for as long as it lives, so it stays with the policy when the
+  policy changes tunnel or the kernel forgets an idle one in between. (Once
+  the kernel has forgotten it, an hour of silence ends that.)
 * The app finds the router with `GET /api/client/hello`. The answer is signed
   with a key of the router, so the app can tell its home network from another
   one. It lists the offered policies by name. It holds no tunnel settings or

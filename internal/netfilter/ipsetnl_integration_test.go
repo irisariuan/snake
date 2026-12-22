@@ -122,10 +122,10 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 	addr := netip.MustParseAddr
 	src, dst := addr("192.168.50.10"), addr("203.0.113.9")
 
-	if err := x.AddFlow("NLF4", src, "tcp", 40001, dst); err != nil {
+	if err := x.AddFlow("NLF4", src, "tcp", 40001, dst, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.AddFlow("NLF4", addr("::ffff:192.168.50.10"), "udp", 53, dst); err != nil {
+	if err := x.AddFlow("NLF4", addr("::ffff:192.168.50.10"), "udp", 53, dst, 0); err != nil {
 		t.Fatal(err)
 	}
 	l := run("ipset list NLF4")
@@ -143,7 +143,7 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 	}
 	// Registering again starts the timeout again.
 	run("ipset -exist add NLF4 192.168.50.10,tcp:40001,203.0.113.9 timeout 3")
-	if err := x.AddFlow("NLF4", src, "tcp", 40001, dst); err != nil {
+	if err := x.AddFlow("NLF4", src, "tcp", 40001, dst, 0); err != nil {
 		t.Fatal(err)
 	}
 	left := 0
@@ -156,7 +156,7 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 		t.Errorf("registering again left the timeout at %d s", left)
 	}
 	if v6 {
-		if err := x.AddFlow("NLF6", addr("fd00::10"), "tcp", 40001, addr("2001:db8::9")); err != nil {
+		if err := x.AddFlow("NLF6", addr("fd00::10"), "tcp", 40001, addr("2001:db8::9"), 0); err != nil {
 			t.Fatal(err)
 		}
 		run("ipset test NLF6 fd00::10,tcp:40001,2001:db8::9")
@@ -166,15 +166,15 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 	// A full set and a missing set are errors, start no process and leave
 	// netlink in use.
 	for i := 0; i < 2; i++ {
-		if err := x.AddFlow("NLFULL", src, "tcp", 1000+i, dst); err != nil {
+		if err := x.AddFlow("NLFULL", src, "tcp", 1000+i, dst, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 	noTool := IPSet{R: &system.Recorder{Fail: map[string]bool{"ipset": true}}, NL: nl}
-	if err := noTool.AddFlow("NLFULL", src, "tcp", 2000, dst); err == nil || !strings.Contains(err.Error(), "full") {
+	if err := noTool.AddFlow("NLFULL", src, "tcp", 2000, dst, 0); err == nil || !strings.Contains(err.Error(), "full") {
 		t.Errorf("third entry of a set for two: %v", err)
 	}
-	if err := noTool.AddFlow("NOPE", src, "tcp", 40001, dst); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if err := noTool.AddFlow("NOPE", src, "tcp", 40001, dst, 0); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("missing set: %v", err)
 	}
 	if n := len(noTool.R.(*system.Recorder).Commands); n != 0 {
@@ -187,7 +187,7 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 	const n = 200
 	s := time.Now()
 	for i := 0; i < n; i++ {
-		if err := x.AddFlow("NLF4", src, "tcp", 10000+i, dst); err != nil {
+		if err := x.AddFlow("NLF4", src, "tcp", 10000+i, dst, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -195,7 +195,7 @@ func TestIntegrationIPSetNetlinkFlows(t *testing.T) {
 	cli := IPSet{R: system.Exec{Timeout: 5 * time.Second}}
 	s = time.Now()
 	for i := 0; i < n; i++ {
-		if err := cli.AddFlow("NLF4", src, "tcp", 20000+i, dst); err != nil {
+		if err := cli.AddFlow("NLF4", src, "tcp", 20000+i, dst, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,13 +228,13 @@ func TestIntegrationIPSetNetlinkFlowFaults(t *testing.T) {
 	// such (it is not an answer about the entry or the set).
 	refused := func() {
 		t.Helper()
-		if err := x.AddFlow("NLFF4", addr("fd00::10"), "tcp", 40001, addr("2001:db8::9")); err == nil {
+		if err := x.AddFlow("NLFF4", addr("fd00::10"), "tcp", 40001, addr("2001:db8::9"), 0); err == nil {
 			t.Fatal("IPv6 entry accepted by an IPv4 set")
 		}
 	}
 	good := func(port int) {
 		t.Helper()
-		if err := x.AddFlow("NLFF4", addr("192.168.50.10"), "tcp", port, addr("203.0.113.9")); err != nil {
+		if err := x.AddFlow("NLFF4", addr("192.168.50.10"), "tcp", port, addr("203.0.113.9"), 0); err != nil {
 			t.Fatal(err)
 		}
 	}

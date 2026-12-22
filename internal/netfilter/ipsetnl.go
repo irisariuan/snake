@@ -3,6 +3,7 @@
 package netfilter
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -29,6 +30,7 @@ const (
 	ipsetAttrIP       = 1
 	ipsetAttrCIDR     = 3
 	ipsetAttrPort     = 4
+	ipsetAttrTimeout  = 6
 	ipsetAttrProto    = 7
 	ipsetAttrIP2      = 20
 	ipsetAttrIPv4     = 1
@@ -161,7 +163,7 @@ func (n *NL) AddNets(set string, nets []*net.IPNet) error {
 // flowMessage is the add request for the entry src,proto:port,dst of a
 // hash:ip,port,ip set. The kernel wants the port in network byte order and
 // marked as such (ip_set_attr_netorder in the set type's uadt).
-func flowMessage(set string, src netip.Addr, proto uint8, port uint16, dst netip.Addr) (*netlink.AttributeEncoder, uint8, error) {
+func flowMessage(set string, src netip.Addr, proto uint8, port uint16, dst netip.Addr, seconds int) (*netlink.AttributeEncoder, uint8, error) {
 	src, dst = src.Unmap(), dst.Unmap()
 	if !src.IsValid() || !dst.IsValid() || src.Is4() != dst.Is4() {
 		return nil, 0, fmt.Errorf("ipset add %s: source %s and destination %s are not addresses of one family", set, src, dst)
@@ -184,16 +186,19 @@ func flowMessage(set string, src netip.Addr, proto uint8, port uint16, dst netip
 		d.Bytes(ipsetAttrPort|netlink.NetByteOrder, []byte{byte(port >> 8), byte(port)})
 		d.Uint8(ipsetAttrProto, proto)
 		d.Nested(ipsetAttrIP2, addr(dst))
+		if seconds > 0 {
+			d.Bytes(ipsetAttrTimeout|netlink.NetByteOrder, binary.BigEndian.AppendUint32(nil, uint32(seconds)))
+		}
 		return nil
 	})
 	return ae, family, nil
 }
 
 // AddFlow adds the entry src,proto:port,dst to a hash:ip,port,ip set (an
-// entry already there is refreshed: its timeout starts again). proto is
-// the IP protocol number.
-func (n *NL) AddFlow(set string, src netip.Addr, proto uint8, port uint16, dst netip.Addr) error {
-	ae, fam, err := flowMessage(set, src, proto, port, dst)
+// entry already there is refreshed: its timeout starts again) for a number
+// of seconds, 0 for the set's own timeout. proto is the IP protocol number.
+func (n *NL) AddFlow(set string, src netip.Addr, proto uint8, port uint16, dst netip.Addr, seconds int) error {
+	ae, fam, err := flowMessage(set, src, proto, port, dst, seconds)
 	if err != nil {
 		return err
 	}

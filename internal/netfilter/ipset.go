@@ -172,10 +172,11 @@ const nlFaultLimit = 3
 
 // AddFlow adds one connection to a hash:ip,port,ip set: the source
 // address, the protocol ("tcp" or "udp") with the source port, and the
-// destination address. An entry already there starts its timeout again.
+// destination address. It stays for the given seconds (0: the set's own
+// timeout); an entry already there starts its timeout again.
 // Client apps register every connection they open this way, so it goes
 // over netlink when it can: no process is started.
-func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst netip.Addr) error {
+func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst netip.Addr, seconds int) error {
 	var num uint8
 	switch proto {
 	case "tcp":
@@ -197,7 +198,7 @@ func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst 
 		return errors.New("source and destination must be addresses without a zone")
 	}
 	if x.NL.Usable() && x.NL.flowFaults.Load() < nlFaultLimit {
-		err := x.NL.AddFlow(name, src, num, uint16(port), dst)
+		err := x.NL.AddFlow(name, src, num, uint16(port), dst, seconds)
 		done, out, fault := addAnswer(name, err)
 		noteAnswer(&x.NL.flowFaults, fault, err, " for registered connections")
 		if done {
@@ -205,6 +206,9 @@ func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst 
 		}
 	}
 	entry := fmt.Sprintf("%s,%s:%d,%s", src, proto, port, dst)
+	if seconds > 0 {
+		entry += " timeout " + strconv.Itoa(seconds)
+	}
 	_, err := x.R.RunInput("add "+name+" "+entry+"\n", "ipset", "-exist", "restore")
 	return err
 }

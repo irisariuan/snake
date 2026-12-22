@@ -164,6 +164,17 @@ const ChainTag = "SNAKE_TAG"
 // waits for its first packet, in seconds.
 const ClientFlowTimeout = 30
 
+// ClientFlowKeep is how long, in seconds, the router remembers such a
+// connection from its first packet on, and again each time the daemon sees
+// it alive. The kernel can forget a connection that goes on: snake makes it
+// when the policy changes tunnel, and an idle UDP one times out. Its next
+// packet then counts as a new connection, and must find the policy again
+// instead of going out on WAN.
+const ClientFlowKeep = 3600
+
+// ClientFlowMax is how many of them a policy remembers.
+const ClientFlowMax = 65536
+
 // TagChain is where a policy's tagged connections go: the tag is cleared,
 // then the connection is marked for the policy.
 func TagChain(id int) string { return fmt.Sprintf("SNAKE_T%d", id) }

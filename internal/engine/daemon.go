@@ -99,6 +99,7 @@ func (e *Engine) Run(ctx context.Context) error {
 				e.mu.Lock()
 				hooks := e.plan.Hooks
 				e.mu.Unlock()
+				e.keepFlowsNow(time.Now())
 				if len(hooks) > 0 && !(netfilter.Applier{R: e.R}).HooksPresent(hooks) {
 					logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
 					_ = e.Apply("firewall restart detected")

@@ -315,7 +315,7 @@ func (e *Engine) ClientFlow(policy int, proto string, src netip.Addr, port int, 
 	if !ok {
 		return errors.New("this router cannot register connections (no hash:ip,port,ip set type)")
 	}
-	return e.ipset().AddFlow(netfilter.SetName(policy, netfilter.KindFlow, src.Is6()), src, proto, port, dst)
+	return e.ipset().AddFlow(netfilter.SetName(policy, netfilter.KindFlow, src.Is6()), src, proto, port, dst, netfilter.ClientFlowTimeout)
 }
 
 // clientFlowSpecs are the sets of registered connections, one per family
@@ -327,10 +327,10 @@ func clientFlowSpecs(states []netfilter.PolicyState, v6 bool) []netfilter.SetSpe
 			continue
 		}
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.SetName(st.Policy.ID, netfilter.KindFlow, false),
-			Type: "hash:ip,port,ip", Timeout: netfilter.ClientFlowTimeout, MaxElem: 8192})
+			Type: "hash:ip,port,ip", Timeout: netfilter.ClientFlowKeep, MaxElem: netfilter.ClientFlowMax})
 		if v6 {
 			specs = append(specs, netfilter.SetSpec{Name: netfilter.SetName(st.Policy.ID, netfilter.KindFlow, true),
-				Type: "hash:ip,port,ip", V6: true, Timeout: netfilter.ClientFlowTimeout, MaxElem: 8192})
+				Type: "hash:ip,port,ip", V6: true, Timeout: netfilter.ClientFlowKeep, MaxElem: netfilter.ClientFlowMax})
 		}
 	}
 	return specs

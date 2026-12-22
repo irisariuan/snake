@@ -527,7 +527,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				mangle.add(ChainTag, append(m, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-g", tc)...)
 			}
 			if opt.ClientFlows {
-				mangle.add(ChainTag, append(m, "-m set --match-set", SetName(p.ID, KindFlow, v6), "src,src,dst -g", tc)...)
+				// Its first packet is here: remembered from now on for the
+				// set's own timeout (ClientFlowKeep).
+				fs := SetName(p.ID, KindFlow, v6)
+				mangle.add(ChainTag, append(m, "-m set --match-set", fs, "src,src,dst -j SET --add-set", fs, "src,src,dst --exist")...)
+				mangle.add(ChainTag, append(m, "-m set --match-set", fs, "src,src,dst -g", tc)...)
 			}
 		}
 	}

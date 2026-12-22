@@ -180,6 +180,7 @@ type Engine struct {
 	cands        map[int][]Candidate
 	activeSince  map[int]time.Time // when the active tunnel was chosen
 	overrides    map[int]Override  // tunnels chosen by hand (override.go); nil: not loaded
+	flowsKept    time.Time         // keepFlowsNow (the daemon loop only)
 	reconsider   map[int]bool      // policies to choose anew at the next health check
 	overrideMu   sync.Mutex        // serialises writing overrides; taken before mu
 	events       []Event
@@ -342,7 +343,11 @@ func (e *Engine) setConfig(c *config.Config) error {
 		}
 	}
 	var dropped []int
+	// No apply of the new configuration before movePicks: it removes the
+	// sets the connections are moved from.
+	e.applyMu.Lock()
 	e.mu.Lock()
+	was := e.rt
 	e.cfg, e.rt = c, c.Runtime()
 	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
@@ -353,6 +358,8 @@ func (e *Engine) setConfig(c *config.Config) error {
 		}
 	}
 	e.mu.Unlock()
+	e.movePicks(was)
+	e.applyMu.Unlock()
 	e.event("", "config", "configuration saved")
 	e.pruneOverrides(c, added)
 	err := e.Apply("config change")
@@ -1693,6 +1700,12 @@ func (e *Engine) flushConntrack(id int) {
 	if cfg == nil || !cfg.Settings.FlushConntrack || !caps.Conntrack || e.DryRun {
 		return
 	}
+	e.dropConntrack(id)
+}
+
+// dropConntrack is flushConntrack whatever the settings say.
+func (e *Engine) dropConntrack(id int) {
+	cfg, caps := e.runtime(), e.Caps()
 	m := fmt.Sprintf("0x%x/0x%x", cfg.Settings.ConnMark(id), cfg.Settings.ConnMarkMask)
 	_, _ = e.R.Run("conntrack", "-D", "-f", "ipv4", "--mark", m)
 	if caps.IPv6 {

@@ -8,12 +8,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/system"
 )
+
+// realConntrack is fakeMerlin with a conntrack tool that also deletes.
+type realConntrack struct{ fakeMerlin }
+
+func (r realConntrack) Run(name string, args ...string) (string, error) {
+	if name == "conntrack" {
+		return system.Exec{Timeout: 5 * time.Second}.Run(name, args...)
+	}
+	return r.fakeMerlin.Run(name, args...)
+}
 
 // TestIntegrationClientTag: with real packets, a connection whose first
 // packet carries a policy's client tag is routed by that policy, and so is
@@ -56,6 +68,12 @@ func TestIntegrationClientTag(t *testing.T) {
 	sh(t, "ip netns exec snakevpn sh -c 'ip link set lo up; ip addr add 203.0.113.80/32 dev lo; sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.vpn1.rp_filter=0 net.ipv4.conf.vpn2.rp_filter=0'")
 	server := `
 import socket, sys
+import threading
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("203.0.113.80", 80))
+def udp():
+    while True:
+        _, a = u.recvfrom(100); u.sendto(("%s %s\n" % (sys.argv[1], a[0])).encode(), a)
+threading.Thread(target=udp, daemon=True).start()
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("203.0.113.80", 80)); s.listen()
 while True:
@@ -98,7 +116,7 @@ while True:
 	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
 		t.Fatal(err)
 	}
-	e := New(DefaultPaths(dir), fakeMerlin{})
+	e := New(DefaultPaths(dir), realConntrack{})
 	if err := e.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -185,4 +203,64 @@ print(c.recv(100).decode().strip())
 	if err := e.ClientFlow(9, "tcp", netip.MustParseAddr("192.168.77.2"), 40005, dst); err == nil {
 		t.Error("a policy without a tag accepted a registration")
 	}
+
+	// A registered connection stays with its policy however long it lives,
+	// also when its conntrack entry goes. A UDP socket on a fixed port:
+	udp := func(port int) string {
+		out, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", fmt.Sprintf(`
+import socket
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(1.5); c.bind(("0.0.0.0", %d))
+c.sendto(b"x", ("203.0.113.80", 80)); print(c.recv(100).decode().strip())
+`, port)).CombinedOutput()
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		return lines[len(lines)-1]
+	}
+	left := func(set, flow string) int {
+		for _, m := range e.ipset().Members(set, 0) {
+			if rest, ok := strings.CutPrefix(m, flow+" timeout "); ok {
+				n, _ := strconv.Atoi(rest)
+				return n
+			}
+		}
+		return -1
+	}
+	a, flow := netip.MustParseAddr("192.168.77.2"), "192.168.77.2,udp:40010,203.0.113.80"
+	if err := e.ClientFlow(7, "udp", a, 40010, dst); err != nil {
+		t.Fatal(err)
+	}
+	if n := left("SNK_7_c4", flow); n < 1 || n > 30 {
+		t.Errorf("a connection not opened yet is kept for %d s, want at most 30", n)
+	}
+	expect("picked, udp", udp(40010), "vpn 10.9.2.2")
+	if n := left("SNK_7_c4", flow); n < 3000 {
+		t.Errorf("an open connection is kept for %d s, want about an hour", n)
+	}
+	// The daemon renews it while it lives.
+	sh(t, "ipset -exist add SNK_7_c4 "+flow+" timeout 100")
+	e.keepFlows()
+	if n := left("SNK_7_c4", flow); n < 3000 {
+		t.Errorf("a live connection was not renewed: %d s left", n)
+	}
+	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
+	expect("idle until conntrack forgot it", udp(40010), "vpn 10.9.2.2")
+	// The picked tunnel goes down: the connection follows the policy.
+	st, _ := e.mon.Get("wgc2")
+	st.Healthy, st.Reason = false, "down"
+	e.mon.Set(st)
+	if err := e.choose(nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	expect("the picked tunnel is down", udp(40010), "vpn 10.9.1.2")
+	st.Healthy, st.Reason, st.HealthySince = true, "", time.Now().Add(-time.Hour)
+	e.mon.Set(st)
+	if err := e.choose(nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	expect("the picked tunnel is back", udp(40010), "vpn 10.9.2.2")
+	// The owner takes the pick away: the policy carries it.
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].ClientTunnels = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	expect("the pick was taken away", udp(40010), "vpn 10.9.1.2")
+	expect("another udp port", udp(40011), "wan 198.18.0.1")
 }
