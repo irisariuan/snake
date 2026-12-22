@@ -743,26 +743,26 @@ function pairPoll() {
 // was not a good one (it went away before it got the invite).
 function pairOver(s) {
   if (s.device) toast(s.state === 'done' ? s.device + ' was added and has the invite' : s.error);
-  if (s.pin) pairSync(s.pin);
+  if (s.pin) pairSync(s.pin, s.id);
   else if (pairUI.unsure === s.id) pairUI.unsure = '';
 }
 var PAIR_RELOAD = 'Reload this page before you save: the router may have added a device that this page does not know.';
 // Puts the device that the router added under this pin into the page's
 // configuration: with unsaved changes the page keeps its own, and saving
 // that would remove the device again.
-function pairTake(pin) {
+function pairTake(pin, id) {
   return api('GET', '/api/config').then(function (c) {
     fixCfg(c);
-    pairUI.unsure = '';
+    if (pairUI.unsure === id) pairUI.unsure = '';
     if (!state.dirty) { state.cfg = c; render(); return; }
     var has = function (d) { return d.pin === pin; };
     var added = c.snakey_server.devices.filter(has), here = state.cfg.snakey_server.devices;
     if (added.length && !here.some(has)) { here.push(added[0]); render(); }
   });
 }
-function pairSync(pin, tries) {
-  pairTake(pin).catch(function () {
-    if ((tries || 0) < 30) setTimeout(function () { pairSync(pin, (tries || 0) + 1); }, 2000);
+function pairSync(pin, id, tries) {
+  pairTake(pin, id).catch(function () {
+    if ((tries || 0) < 30) setTimeout(function () { pairSync(pin, id, (tries || 0) + 1); }, 2000);
     else toast(PAIR_RELOAD);
   });
 }
@@ -780,8 +780,12 @@ function pairBeforeSave(tries) {
     if ((s.state === 'waiting' || s.state === 'other') && (tries || 0) < 20) {
       return new Promise(function (go) { setTimeout(go, 500); }).then(function () { return pairBeforeSave((tries || 0) + 1); });
     }
-    return pairTake(s.pin);
-  }, function (e) { if (e.status !== 404) throw e; });
+    return pairTake(s.pin, s.id);
+  }, function (e) {
+    if (e.status !== 404) throw e;
+    pairUI.unsure = ''; // said once
+    throw new Error(PAIR_RELOAD);
+  });
 }
 // Stops wait w after call (an answer, if any) and follows it to its end:
 // the router may be adding the device just now, and then it is added.
@@ -842,13 +846,14 @@ function fillWait() {
         }, 'danger'),
         cancel)));
   } else if (w.state === 'waiting') {
+    var left = pairUI.compare === w.id; // the device compared with has gone
     box.appendChild(el('div', { class: 'card' },
       el('b', null, 'Enter these icons on the device, in this order'),
       w.enter ? pairIcons(w.enter) : el('p', { class: 'small muted' }, 'Getting ready…'),
       el('div', { class: 'small muted' }, 'Only a device with the right icons is added. Wrong ones end the wait, and new icons are needed.'),
       w.older ? el('div', { class: 'banner tw:my-1.5' }, 'A device with an older version connected from ' + w.older.from + '. It cannot take these icons, but you can compare its own. ',
         btn('Compare icons instead', function () { pairUI.compare = w.id; fillWait(); })) : null,
-      !w.older && w.older_refused ? el('div', { class: 'banner tw:my-1.5' }, 'A device with an older version tried to connect. To compare icons with it, start again. ',
+      !w.older && (left || w.older_refused) ? el('div', { class: left ? 'err' : 'banner tw:my-1.5' }, left ? 'The older device left or said the icons differ. Nothing was shared with it. To compare with it again, start again. ' : 'A device with an older version tried to connect. To compare icons with it, start again. ',
         btn('Start again', function () {
           api('POST', '/api/snakey/pair/wait/' + w.id + '/cancel').catch(function () {}).then(startWait);
         })) : null,

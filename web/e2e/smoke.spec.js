@@ -1070,6 +1070,11 @@ test('An older device compares icons only when chosen', async ({ page }) => {
   await expect(card.locator('[aria-label^="Icons: Icon 1,"]')).toBeVisible();
   await card.getByRole('button', { name: 'Compare icons instead' }).click();
   await expect(card.locator('[aria-label^="Icons: Icon 8,"]')).toBeVisible();
+  // The device goes, or its person says no: that is told.
+  const older = st.older;
+  delete st.older;
+  await expect(card).toContainText('The older device left or said the icons differ');
+  st.older = older;
   await card.getByRole('button', { name: 'They match' }).click();
   await expect(card).toContainText('Waiting for the device to confirm too');
   expect(answered).toEqual({ match: true });
