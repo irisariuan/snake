@@ -108,6 +108,42 @@ test('Status shows tunnel health, policies and events', async ({ page }) => {
   for (const b of ['Re-check tunnels', 'Re-check speed', 'Restart tunnels', 'Re-apply rules']) await expect(page.getByRole('button', { name: b })).toBeVisible();
 });
 
+test('A policy\'s tunnel can be chosen by hand, for a time or permanently, and given back', async ({ page }) => {
+  const problems = watch(page);
+  await open(page);
+  const row = page.locator('#snake tr', { has: page.locator('b', { hasText: 'Netflix US' }) });
+  await expect(row.locator('.badge').first()).toContainText('wgc1');
+  await row.getByRole('button', { name: 'Choose tunnel…' }).click();
+  const dlg = page.locator('#snake dialog');
+  await expect(dlg).toContainText('Choose the tunnel of Netflix US');
+  // Escape closes the open list, not the dialog around it.
+  await dlg.getByLabel('Tunnel', { exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#snake .dd-pop')).toHaveCount(0);
+  await expect(dlg).toBeVisible();
+  await choose(dlg.getByLabel('Tunnel', { exact: true }), 'ovx1');
+  await expect(dlg.getByLabel('How long')).toHaveAttribute('data-value', '3600');
+  if (process.env.SNAKE_SHOTS) await page.screenshot({ path: process.env.SNAKE_SHOTS + '/choose-tunnel.png' });
+  await dlg.getByRole('button', { name: 'Use this tunnel' }).click();
+  // Not usable in the harness: the policy expects another country. It
+  // stays where it is and the page says why.
+  await expect(row.locator('[data-override=ovx1]')).toContainText('it is not usable now');
+  await expect(row.locator('.badge').first()).toContainText('wgc1');
+  await row.getByRole('button', { name: 'Choose tunnel…' }).click();
+  await choose(dlg.getByLabel('Tunnel', { exact: true }), 'wgc1');
+  await choose(dlg.getByLabel('How long'), 'permanent');
+  await dlg.getByRole('button', { name: 'Use this tunnel' }).click();
+  await expect(row.locator('[data-override=wgc1]')).toContainText('Chosen by hand, until you take it back');
+  if (process.env.SNAKE_SHOTS) await page.screenshot({ path: process.env.SNAKE_SHOTS + '/chosen.png', fullPage: true });
+  await row.getByRole('button', { name: 'Back to automatic' }).click();
+  await expect(row.locator('[data-override]')).toHaveCount(0);
+  await row.getByRole('button', { name: 'Reconsider' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'choosing again' })).toBeVisible();
+  await page.getByRole('button', { name: 'Reconsider tunnels' }).click();
+  await expect(row.locator('.badge').first()).toContainText('wgc1');
+  expect(problems).toEqual([]);
+});
+
 test('Policies lists policies and opens the editor', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');

@@ -63,6 +63,33 @@ func Select(p config.Policy, current string, since time.Time, st map[string]heal
 	return current, cands
 }
 
+// choose is Select under a manual choice (pin, "" for none) and on
+// request (fresh). fresh drops the waits that keep a policy on a working
+// tunnel. pin wins while it is usable; a policy that had to leave it
+// returns once it has been healthy for FailbackHold, or at once when the
+// policy has nothing better than a dead tunnel.
+func choose(p config.Policy, current, pin string, fresh bool, since time.Time, st map[string]health.Status, s config.Settings, now time.Time) (string, []Candidate) {
+	if fresh {
+		s.AutoFailback, s.FailbackHold, s.AutoSwitchMargin, s.AutoSwitchHold = true, 0, 0, 0
+	}
+	next, cands := Select(p, current, since, st, s, now)
+	usable := func(t string) bool {
+		for _, c := range cands {
+			if c.Tunnel == t {
+				return c.OK
+			}
+		}
+		return false
+	}
+	if pin == "" || !usable(pin) {
+		return next, cands
+	}
+	if current == pin || fresh || !usable(current) || heldHealthy(st[pin], s, now) {
+		return pin, cands
+	}
+	return next, cands
+}
+
 // heldHealthy reports whether a tunnel has been healthy for FailbackHold.
 func heldHealthy(h health.Status, s config.Settings, now time.Time) bool {
 	return !h.HealthySince.IsZero() && now.Sub(h.HealthySince) >= time.Duration(s.FailbackHold)*time.Second

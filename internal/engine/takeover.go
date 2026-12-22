@@ -240,7 +240,14 @@ func (e *Engine) TakeOverClients(ids []string) (TakeOver, error) {
 			e.active[id] = n
 		}
 	}
+	for id, o := range e.overrides {
+		if n, ok := into[o.Tunnel]; ok {
+			o.Tunnel = n
+			e.overrides[id] = o
+		}
+	}
 	e.mu.Unlock()
+	e.saveOverrides()
 	if err := e.setConfig(c); err != nil {
 		res.Warnings = append(res.Warnings, "saved, but applying had errors: "+err.Error())
 	}

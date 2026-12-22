@@ -57,8 +57,10 @@ type Paths struct {
 	Learnings string
 	// Sessions holds the permanent (ttl=-1) device sessions.
 	Sessions string
-	Socket   string
-	PID      string
+	// Overrides holds the tunnels chosen by hand (override.go).
+	Overrides string
+	Socket    string
+	PID       string
 	// Disabled is the emergency-disable flag file; present = disabled.
 	Disabled string
 }
@@ -73,6 +75,7 @@ func DefaultPaths(base string) Paths {
 		ASNDir:    filepath.Join(base, "asn"),
 		Learnings: filepath.Join(base, "learnings.json"),
 		Sessions:  filepath.Join(base, "sessions.json"),
+		Overrides: filepath.Join(base, "overrides.json"),
 		Socket:    "/var/run/snake.sock",
 		PID:       "/var/run/snake.pid",
 		Disabled:  filepath.Join(base, "disabled"),
@@ -176,6 +179,9 @@ type Engine struct {
 	active       map[int]string
 	cands        map[int][]Candidate
 	activeSince  map[int]time.Time // when the active tunnel was chosen
+	overrides    map[int]Override  // tunnels chosen by hand (override.go); nil: not loaded
+	reconsider   map[int]bool      // policies to choose anew at the next health check
+	overrideMu   sync.Mutex        // serialises writing overrides; taken before mu
 	events       []Event
 	plan         netfilter.Plan
 	lastApply    time.Time
@@ -266,6 +272,8 @@ func (e *Engine) Load() error {
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	e.mu.Unlock()
 	e.loadPermanent()
+	e.loadOverrides()
+	e.pruneOverrides(c, nil)
 	return e.openLearnings()
 }
 
@@ -314,9 +322,19 @@ func (e *Engine) SetConfig(c *config.Config) error {
 // setConfig is SetConfig for callers holding cfgMu.
 func (e *Engine) setConfig(c *config.Config) error {
 	c.ApplyDefaults()
+	old := map[int]bool{} // policies that had an id before this save
+	for _, p := range c.Policies {
+		old[p.ID] = true
+	}
 	c.Normalize()
 	if err := c.Validate(); err != nil {
 		return err
+	}
+	added := map[int]bool{}
+	for _, p := range c.Policies {
+		if !old[p.ID] {
+			added[p.ID] = true
+		}
 	}
 	if !e.DryRun {
 		if err := config.Save(e.P.Config, c); err != nil {
@@ -336,6 +354,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	}
 	e.mu.Unlock()
 	e.event("", "config", "configuration saved")
+	e.pruneOverrides(c, added)
 	err := e.Apply("config change")
 	for _, id := range dropped {
 		e.flushConntrack(id)
@@ -449,7 +468,11 @@ func speedTunnels(c *config.Config) map[string]bool {
 }
 
 // decide runs failover for every policy; returns the ids whose active tunnel changed.
-func (e *Engine) decide() []int {
+func (e *Engine) decide() []int { return e.decideFresh(nil) }
+
+// decideFresh is decide; the policies in fresh choose without the waits
+// that keep them on a working tunnel.
+func (e *Engine) decideFresh(fresh map[int]bool) []int {
 	e.mu.Lock()
 	cfg := e.rt
 	e.mu.Unlock()
@@ -458,10 +481,19 @@ func (e *Engine) decide() []int {
 	var changed []int
 	type change struct {
 		name, from, to string
-		why            string // automatic selection: why it left a working tunnel
+		why            string // why it left a working tunnel, when that was not a failover
 	}
 	var changes []change
 	e.mu.Lock()
+	// Temporary choices that are over: their policies choose anew, or one
+	// with auto fail-back off would stay on the tunnel for good.
+	ended := map[int]bool{}
+	for id, o := range e.overrides {
+		if o.over(now) {
+			delete(e.overrides, id)
+			ended[id] = true
+		}
+	}
 	ids := map[int]bool{}
 	for _, p := range cfg.Policies {
 		if !p.Enabled {
@@ -469,14 +501,22 @@ func (e *Engine) decide() []int {
 		}
 		ids[p.ID] = true
 		cur := e.active[p.ID]
-		next, cands := Select(p, cur, e.activeSince[p.ID], snap, cfg.Settings, now)
+		pin := e.overrides[p.ID].Tunnel
+		next, cands := choose(p, cur, pin, fresh[p.ID] || ended[p.ID], e.activeSince[p.ID], snap, cfg.Settings, now)
 		e.cands[p.ID] = cands
 		if next != cur {
 			e.active[p.ID] = next
 			e.activeSince[p.ID] = now
 			changed = append(changed, p.ID)
 			c := change{name: p.Name, from: cur, to: next}
-			if p.AutoSelect() && cur != "" && next != "" {
+			switch {
+			case cur == "" || next == "":
+			case next == pin:
+				c.why = "chosen by hand"
+			case ended[p.ID]:
+				c.why = "the manual choice ended"
+			}
+			if c.why == "" && p.AutoSelect() && cur != "" && next != "" {
 				var from, to Candidate
 				for _, cd := range cands {
 					switch cd.Tunnel {
@@ -501,6 +541,9 @@ func (e *Engine) decide() []int {
 		}
 	}
 	e.mu.Unlock()
+	if len(ended) > 0 {
+		e.saveOverrides()
+	}
 	for _, c := range changes {
 		switch {
 		case c.to == "":

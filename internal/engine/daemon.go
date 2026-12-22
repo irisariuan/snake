@@ -48,6 +48,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err := e.Apply("startup"); err != nil {
 		logx.Warnf("startup apply had errors (continuing)")
 	}
+	e.startOverrideTimers()
 	go e.refreshASNs(false)
 	go e.PreResolve()
 	go e.sniHeartbeatLoop(ctx)
@@ -153,6 +154,7 @@ var shutdownGrace = 2 * time.Second
 // checkHealth probes all used tunnels in parallel, runs failover and applies
 // when needed.
 func (e *Engine) checkHealth(geo bool) {
+	asked := e.takeReconsider()
 	cfg := e.runtime()
 	if !e.DryRun && !e.Disabled() {
 		e.restartOpenVPN(cfg) // clients that exited (server down, network change)
@@ -203,7 +205,8 @@ func (e *Engine) checkHealth(geo bool) {
 	e.linkKey = linkKey
 	e.mu.Unlock()
 
-	changed := e.decide()
+	changed := e.decideFresh(asked)
+	e.noteReconsidered(asked, changed)
 	if len(changed) > 0 || linkChanged {
 		reason := "tunnel state change"
 		if len(changed) > 0 {
@@ -264,6 +267,9 @@ type PolicyStatus struct {
 	SNIMatched  *uint64        `json:"sni_matched,omitempty"`  // connections routed by server name (sniff_sni)
 	Sessions    int            `json:"sessions,omitempty"`     // active device sessions (session: rules, WebRTC peers)
 	Country     string         `json:"country,omitempty"`
+	// Override is the tunnel chosen by hand. Active differs from it while
+	// that tunnel is not usable (Candidates say why).
+	Override *Override `json:"override,omitempty"`
 }
 
 // Status is the API status document.
@@ -316,6 +322,10 @@ func (e *Engine) Status() Status {
 	cands := map[int][]Candidate{}
 	for k, v := range e.cands {
 		cands[k] = v
+	}
+	overrides := map[int]Override{}
+	for k, v := range e.overrides {
+		overrides[k] = v
 	}
 	asnErr := map[int]string{}
 	for k, v := range e.asnErrors {
@@ -372,6 +382,9 @@ func (e *Engine) Status() Status {
 			ps.KillEngaged = ps.Active == "" && p.KillSwitch
 			ps.Leaking = ps.Active == "" && !p.KillSwitch
 			ps.Candidates = cands[p.ID]
+			if o, ok := overrides[p.ID]; ok && !o.over(time.Now()) {
+				ps.Override = &o
+			}
 			s := stByID[p.ID]
 			ps.IPv6Mode, ps.WebRTCMode = s.IPv6Mode, s.WebRTCMode
 			for _, kind := range []string{netfilter.KindDomain, netfilter.KindNet, netfilter.KindSession, netfilter.KindServer, netfilter.KindDrop, netfilter.KindDropNet, netfilter.KindHold, netfilter.KindHoldNet} {
