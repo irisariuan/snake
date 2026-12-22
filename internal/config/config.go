@@ -741,13 +741,56 @@ func (c *Config) Runtime() *Config {
 	return &cp
 }
 
+// pick is a policy's tunnel devices may pick.
+type pick struct {
+	policy int
+	tunnel string
+}
+
+func (c *Config) pickIDs() map[int]pick {
+	out := map[int]pick{}
+	if c != nil {
+		for _, p := range c.Policies {
+			for _, ct := range p.ClientTunnels {
+				if ct.ID > 0 {
+					out[ct.ID] = pick{p.ID, ct.Tunnel}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// keepPickIDs gives each pick the id it has in the running configuration,
+// and takes away one that is another pick's there.
+func (c *Config) keepPickIDs(running *Config) {
+	theirs := running.pickIDs()
+	ids := map[pick]int{}
+	for id, k := range theirs {
+		ids[k] = id
+	}
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		for j := range p.ClientTunnels {
+			ct := &p.ClientTunnels[j]
+			k := pick{p.ID, strings.ToLower(strings.TrimSpace(ct.Tunnel))}
+			if id := ids[k]; id > 0 {
+				ct.ID = id
+			} else if _, taken := theirs[ct.ID]; taken {
+				ct.ID = 0
+			}
+		}
+	}
+}
+
 // normalizeClientTunnels drops the entries of tunnels a policy no longer
-// has and gives each entry an id no policy (used) or other entry has. An
+// has and gives each entry an id no policy (used), other entry or running pick
+// (reserved) has. An
 // entry keeps its id: connections and routing tables carry it.
-func (c *Config) normalizeClientTunnels(used map[int]bool) {
+func (c *Config) normalizeClientTunnels(used, reserved map[int]bool) {
 	free := func() int {
 		for id := 1; ; id++ {
-			if !used[id] {
+			if !used[id] && !reserved[id] {
 				return id
 			}
 		}
@@ -1070,7 +1113,14 @@ func ParseASN(s string) (int, error) {
 }
 
 // Normalize cleans user input in place (dedup, lowercase) and assigns ids.
-func (c *Config) Normalize() {
+func (c *Config) Normalize() { c.NormalizeAfter(nil) }
+
+// NormalizeAfter is Normalize for a configuration that takes the place of
+// a running one. A tunnel devices may pick keeps the id it has there, and
+// no other pick or new policy gets it: connections and the apps' lists
+// still carry it.
+func (c *Config) NormalizeAfter(running *Config) {
+	c.keepPickIDs(running)
 	c.normalizeExperiments()
 	used := map[int]bool{}
 	for _, p := range c.Policies {
@@ -1081,9 +1131,9 @@ func (c *Config) Normalize() {
 	// A new policy does not take the id of a tunnel devices may pick:
 	// connections with that id would change policy.
 	picks := map[int]bool{}
-	for _, p := range c.Policies {
-		for _, ct := range p.ClientTunnels {
-			picks[ct.ID] = true
+	for _, cfg := range []*Config{c, running} {
+		for id := range cfg.pickIDs() {
+			picks[id] = true
 		}
 	}
 	next := 1
@@ -1139,7 +1189,7 @@ func (c *Config) Normalize() {
 		}
 		p.Lists = dedup(mapStr(p.Lists, strings.TrimSpace))
 	}
-	c.normalizeClientTunnels(used)
+	c.normalizeClientTunnels(used, picks)
 	for i := range c.RuleLists {
 		l := &c.RuleLists[i]
 		l.Name = strings.TrimSpace(l.Name)

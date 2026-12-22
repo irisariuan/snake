@@ -213,6 +213,22 @@ func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst 
 	return err
 }
 
+// DelFlow takes one connection out of sets it may be in (AddFlow).
+func (x IPSet) DelFlow(names []string, src netip.Addr, proto string, port int, dst netip.Addr) {
+	src, dst = src.Unmap(), dst.Unmap()
+	num := map[string]uint8{"tcp": 6, "udp": 17}[proto]
+	var b strings.Builder
+	for _, n := range names {
+		if x.NL.Usable() && x.NL.DelFlow(n, src, num, uint16(port), dst) == nil {
+			continue
+		}
+		fmt.Fprintf(&b, "del %s %s,%s:%d,%s\n", n, src, proto, port, dst)
+	}
+	if b.Len() > 0 {
+		_, _ = x.R.RunInput(b.String(), "ipset", "-exist", "restore")
+	}
+}
+
 // addAnswer reads the kernel's answer to a netlink add: whether that
 // settles the call (done, with the error to return), or the ipset tool has
 // to be asked, and whether the failure is a fault of the netlink path

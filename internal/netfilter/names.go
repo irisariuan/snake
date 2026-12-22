@@ -166,11 +166,18 @@ const ClientFlowTimeout = 30
 
 // ClientFlowKeep is how long, in seconds, the router remembers such a
 // connection from its first packet on, and again each time the daemon sees
-// it alive. The kernel can forget a connection that goes on: snake makes it
+// it alive. It is well above the kernel's timeouts for a quiet UDP
+// connection, and short because a later connection from the same port to
+// the same address is taken for this one until then. The kernel can forget a connection that goes on: snake makes it
 // when the policy changes tunnel, and an idle UDP one times out. Its next
 // packet then counts as a new connection, and must find the policy again
 // instead of going out on WAN.
-const ClientFlowKeep = 3600
+const ClientFlowKeep = 600
+
+// ClientFlowMoved is the time for the connections snake makes the kernel
+// forget (the policy changed tunnel): the daemon does not see them alive
+// until they send again.
+const ClientFlowMoved = 3600
 
 // ClientFlowMax is how many of them a policy remembers.
 const ClientFlowMax = 65536
