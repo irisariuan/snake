@@ -648,9 +648,9 @@ daemon, in both directions, on the Tunnels tab.
 **Out: the router connects to a snakey server.** Up to 4 saved tunnels
 (`skx1`–`skx4`). Paste the server's invite line (`snakey-invite:...`) as
 the configuration and save: the router makes its own key pair and shows
-its **pin** (and, when the server offers Mamba, its **Mamba key**),
-which the server's owner must allow (`snakey device add -name <name>`
-there, then paste them). **Protocol** picks what the tunnel uses:
+its **device code** (its pin and, when the server offers Mamba, its
+Mamba key), which the server's owner adds (`snakey device add` there,
+which asks for the code; on another snake router "+ Add device"). **Protocol** picks what the tunnel uses:
 **Automatic** tries what the server offers in its order, or one protocol
 only. A policy then uses the tunnel like any saved tunnel. While it is not connected its health is "down", so a policy's
 fallbacks take over. Add `"congestion": "bbr"` to the configuration for
