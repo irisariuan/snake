@@ -29,6 +29,8 @@ import (
 const (
 	// PairWait is how long the router waits for a device.
 	PairWait = 10 * time.Minute
+	// pairGreet is how long the key agreement may take.
+	pairGreet = 15 * time.Second
 	// pairConfirm is how long the person joining a server may take.
 	pairConfirm = 5 * time.Minute
 	// pairFinish is how long handing over the invite may take, pairAdd
@@ -403,12 +405,19 @@ func JoinServer(ctx context.Context, targets []string, name string, dial func(ct
 	if conn == nil {
 		return nil, fmt.Errorf("cannot reach the server (does it wait for a device?): %w", lastErr)
 	}
-	conn.SetDeadline(time.Now().Add(pairConfirm))
+	// The person has not been asked anything yet: a server that does not
+	// answer, or a page that has gone, ends it soon.
+	conn.SetDeadline(time.Now().Add(pairGreet))
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	s, err := pair.Tunnel.DialEnter(conn)
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
+	conn.SetDeadline(time.Now().Add(pairConfirm))
 	j := &Joining{s: s, conn: conn, name: name, keys: keys}
 	j.st = PairStatus{ID: newID(), State: PairEnter}
 	if !s.Entering {

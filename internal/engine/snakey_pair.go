@@ -116,13 +116,13 @@ func (e *Engine) SnakeyPairWaitAnswer(id string, match bool) (snakey.PairStatus,
 }
 
 // SnakeyPairWaitCancel stops waiting.
-func (e *Engine) SnakeyPairWaitCancel(id string) error {
+func (e *Engine) SnakeyPairWaitCancel(id string) (snakey.PairStatus, error) {
 	w, err := e.pairWait(id)
 	if err != nil {
-		return err
+		return snakey.PairStatus{}, err
 	}
 	w.Cancel()
-	return nil
+	return w.Status(), nil
 }
 
 func (e *Engine) pairWait(id string) (*snakey.Waiting, error) {

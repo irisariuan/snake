@@ -42,11 +42,14 @@ func (s *Server) pairRoutes(mux *http.ServeMux) {
 		writeJSON(w, st)
 	})
 	mux.HandleFunc("POST /api/snakey/pair/wait/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.E.SnakeyPairWaitCancel(r.PathValue("id")); err != nil {
+		// The state may still say waiting: a device that is being added
+		// right now is added.
+		st, err := s.E.SnakeyPairWaitCancel(r.PathValue("id"))
+		if err != nil {
 			writeErr(w, 404, err)
 			return
 		}
-		writeJSON(w, map[string]string{"result": "canceled"})
+		writeJSON(w, st)
 	})
 	// All 64 icons, to choose from when joining a server.
 	mux.HandleFunc("GET /api/snakey/pair/icons", func(w http.ResponseWriter, r *http.Request) {

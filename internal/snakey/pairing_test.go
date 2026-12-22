@@ -258,3 +258,21 @@ func TestQRSVGAndTargets(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A server that connects and says nothing does not hold the page.
+func TestPairSilentServer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := JoinServer(ctx, []string{ln.Addr().String()}, "r2", nil); err == nil {
+		t.Fatal("joined a silent server")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("gave up after %v", d)
+	}
+}

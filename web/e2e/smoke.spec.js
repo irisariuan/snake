@@ -1074,3 +1074,44 @@ test('An older device compares icons only when chosen', async ({ page }) => {
   await expect(card).toContainText('Waiting for the device to confirm too');
   expect(answered).toEqual({ match: true });
 });
+
+test('A device that pairs while the page has unsaved changes is kept', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const card = page.locator('#snake [data-snakey-server]');
+  const row = { name: 'late', pin: 'sha256:' + 'ab'.repeat(32) };
+  let polls = 0, canceled = false;
+  await page.route('**/api/snakey/pair/wait**', (route) => {
+    const url = route.request().url();
+    if (url.endsWith('/cancel')) canceled = true;
+    // Stopped while the device is being added: it is added all the same.
+    const done = canceled && ++polls > 1;
+    return route.fulfill({ json: { id: 'a', state: done ? 'done' : 'waiting', device: done ? 'late' : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
+  });
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card).toContainText('Enter these icons');
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click(); // an unsaved change
+  await page.route('**/api/config', async (route) => {
+    const res = await route.fetch();
+    const cfg = await res.json();
+    cfg.snakey_server.devices = (cfg.snakey_server.devices || []).concat(row);
+    return route.fulfill({ json: cfg });
+  });
+  await card.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(card).toContainText('Paired: late was added');
+  await expect(card.getByLabel('Let late hand out passes')).toHaveCount(1);
+  await page.unroute('**/api/config');
+  await page.getByRole('button', { name: 'Discard' }).click();
+});
+
+test('Icons of a wait that is over are taken down', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const card = page.locator('#snake [data-snakey-server]');
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card.locator('[aria-label^="Icons: "]')).toBeVisible();
+  await page.route('**/api/snakey/pair/wait/*', (route) => route.fulfill({ status: 404, json: { error: 'this pairing is over: start again' } }));
+  await expect(card).toContainText('this wait is over');
+  await expect(card.locator('[aria-label^="Icons: "]')).toHaveCount(0);
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('404'))); // the 404 made here
+});
