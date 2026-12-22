@@ -313,7 +313,7 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(body).toContainText('snakey (2 of 4)');
   await expect(page.getByLabel('snakey configuration of skx2')).toBeVisible();
   await expect(body).toContainText('paste the server\'s invite line');
-  await expect(body).toContainText('Pair with a server (match icons)');
+  await expect(body).toContainText('Pair with a server (icons)');
   await page.getByLabel('New device name').fill('laptop');
   await page.getByLabel('New device pin').fill('not-checked-until-saved');
   await page.getByRole('button', { name: '+ Add device' }).click();
@@ -1002,54 +1002,176 @@ test('The snakey server lets chosen home networks connect to its devices', async
   expect(await saved()).toEqual(['br0']);
 });
 
-test('A device pairs with the snakey server by matching icons', async ({ page }) => {
+// Starts a wait on the router's own server and joins it from a new tunnel
+// of the same router: the card of the server and the names of its icons.
+async function pairItself(page, address) {
   await open(page);
   await go(page, 'Tunnels');
-  const body = page.locator('#snake');
-  const card = body.locator('[data-snakey-server]');
-  // The router's own server waits for a device.
-  await page.getByRole('button', { name: 'Pair a device (match icons)' }).click();
-  await expect(card).toContainText('Waiting for a device');
+  const card = page.locator('#snake [data-snakey-server]');
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(page.getByRole('img', { name: 'QR code with this router\'s address' })).toBeVisible();
-  // A new outbound tunnel of the same router joins it (address typed).
+  const icons = card.locator('[aria-label^="Icons: "]');
+  await expect(icons.locator('svg')).toHaveCount(7);
+  const names = (await icons.getAttribute('aria-label')).slice('Icons: '.length).split(', ');
+  expect(names).toHaveLength(7);
   await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
-  await page.getByLabel('Server address for skx2').fill('127.0.0.1');
+  await page.getByLabel('Server address for skx2').fill(address);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
-  // Both show the same 7 icons, with their names.
-  const asked = body.getByText('Does the server show these 7 icons');
-  await expect(asked).toBeVisible();
-  await expect(card).toContainText('Does it show these 7 icons');
-  const icons = body.locator('[aria-label^="Icons: "]');
-  await expect(icons).toHaveCount(2);
-  const a = await icons.nth(0).getAttribute('aria-label'), b = await icons.nth(1).getAttribute('aria-label');
-  expect(a).toBe(b);
-  expect(a.split(', ')).toHaveLength(7);
-  await expect(icons.first().locator('svg')).toHaveCount(7);
-  // Yes on the server, then on the device: the tunnel gets its configuration.
-  await card.getByRole('button', { name: 'They match' }).click();
-  await expect(card).toContainText('Waiting for the device to confirm too');
-  await body.getByRole('button', { name: 'They match' }).click();
+  await expect(page.getByText('Enter the 7 icons the server shows')).toBeVisible();
+  const pick = (name) => page.getByRole('group', { name: 'Icons to choose from' }).getByRole('button', { name, exact: true }).click();
+  return { card, names, pick };
+}
+
+test('A device pairs with the snakey server by entering its icons', async ({ page }) => {
+  const { card, names, pick } = await pairItself(page, '127.0.0.1');
+  const pair = page.getByRole('button', { name: 'Pair now' });
+  // Undo takes a wrong one back.
+  await pick('Fork');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  for (const name of names) {
+    await expect(pair).toBeDisabled();
+    await pick(name);
+  }
+  await expect(page.getByLabel('Entered 7 of 7: ' + names.join(', '))).toBeVisible();
+  await pair.click();
+  // Nobody confirms on the server; the tunnel gets its configuration.
   await expect(page.locator('#snake .toast', { hasText: 'Save & apply to connect' })).toBeVisible();
   await expect(page.getByLabel('snakey configuration of skx2')).toHaveValue(/"server_pin"/);
+  await expect(card).toContainText('was added and has the invite');
   // The server added the device and saved it.
   const cfg = await page.evaluate(async () => (await fetch('/api/config', { headers: { Authorization: 'Bearer testtoken' } })).json());
   expect(cfg.snakey_server.devices.map((d) => d.name)).toContain('router');
   await page.getByRole('button', { name: 'Discard' }).click();
 });
 
-test('Icons that differ stop the pairing', async ({ page }) => {
+test('Wrong icons stop the pairing on both sides', async ({ page }) => {
+  const { card, names, pick } = await pairItself(page, 'snakey-pair:127.0.0.1:7445');
+  names[6] = names[6] === 'Fork' ? 'Gaze' : 'Fork';
+  for (const name of names) await pick(name);
+  await page.getByRole('button', { name: 'Pair now' }).click();
+  await expect(page.locator('#snake')).toContainText('the icons differ from those of the server');
+  await expect(card).toContainText('sent wrong icons');
+  await page.getByRole('button', { name: 'Discard' }).click();
+});
+
+test('An older device compares icons only when chosen', async ({ page }) => {
+  const icons = (ns) => ns.map((n) => ({ n, name: 'Icon ' + n, svg: '<svg viewBox="0 0 32 32"></svg>' }));
+  const st = { id: 'a', state: 'waiting', enter: icons([1, 2, 3, 4, 5, 6, 7]), older: { from: '192.168.50.9', icons: icons([8, 9, 10, 11, 12, 13, 14]) }, addresses: ['192.168.50.1:7445'], nearby: true, until: Date.now() + 600000 };
+  let answered;
+  await page.route('**/api/snakey/pair/wait**', (route) => {
+    if (route.request().url().endsWith('/answer')) answered = route.request().postDataJSON();
+    return route.fulfill({ json: st });
+  });
   await open(page);
   await go(page, 'Tunnels');
-  const body = page.locator('#snake');
-  const card = body.locator('[data-snakey-server]');
-  await page.getByRole('button', { name: 'Pair a device (match icons)' }).click();
-  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
-  await page.getByLabel('Server address for skx2').fill('snakey-pair:127.0.0.1:7445');
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
-  await expect(card).toContainText('Does it show these 7 icons');
-  await card.getByRole('button', { name: 'They differ' }).click();
-  await expect(card).toContainText('nothing was added');
-  await body.getByRole('button', { name: 'They match' }).click();
-  await expect(body).toContainText('did not add this router');
+  const card = page.locator('#snake [data-snakey-server]');
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card).toContainText('older version connected from 192.168.50.9');
+  await expect(card.locator('[aria-label^="Icons: Icon 1,"]')).toBeVisible();
+  await card.getByRole('button', { name: 'Compare icons instead' }).click();
+  await expect(card.locator('[aria-label^="Icons: Icon 8,"]')).toBeVisible();
+  // The device goes, or its person says no: that is told.
+  const older = st.older;
+  delete st.older;
+  await expect(card).toContainText('The older device left or said the icons differ');
+  st.older = older;
+  await card.getByRole('button', { name: 'They match' }).click();
+  await expect(card).toContainText('Waiting for the device to confirm too');
+  expect(answered).toEqual({ match: true });
+});
+
+test('A device that pairs while the page has unsaved changes is kept', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const card = page.locator('#snake [data-snakey-server]');
+  const row = { name: 'late', pin: 'sha256:' + 'ab'.repeat(32) };
+  let polls = 0, canceled = false;
+  await page.route('**/api/snakey/pair/wait**', (route) => {
+    const url = route.request().url();
+    if (url.endsWith('/cancel')) canceled = true;
+    // Stopped while the device is being added: it is added all the same.
+    const done = canceled && ++polls > 1;
+    return route.fulfill({ json: { id: 'a', state: done ? 'done' : 'waiting', device: done ? 'late' : undefined, pin: done ? row.pin : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
+  });
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card).toContainText('Enter these icons');
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click(); // an unsaved change
+  await page.route('**/api/config', async (route) => {
+    const res = await route.fetch();
+    const cfg = await res.json();
+    cfg.snakey_server.devices = (cfg.snakey_server.devices || []).concat(row);
+    return route.fulfill({ json: cfg });
+  });
+  await card.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(card).toContainText('Paired: late was added');
+  await expect(card.getByLabel('Let late hand out passes')).toHaveCount(1);
+  await page.unroute('**/api/config');
   await page.getByRole('button', { name: 'Discard' }).click();
+});
+
+test('A device that was added but got no invite is shown, also after a lost answer', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const card = page.locator('#snake [data-snakey-server]');
+  let gets = 0;
+  await page.route('**/api/snakey/pair/wait**', (route) => {
+    const url = route.request().url(), get = route.request().method() === 'GET';
+    if (get && ++gets === 1) return route.fulfill({ status: 502, json: {} }); // snake is busy
+    const over = get && gets > 1;
+    return route.fulfill({ json: { id: 'b', state: over ? 'failed' : 'waiting', device: over ? 'late' : undefined, pin: over ? 'sha256:' + 'cd'.repeat(32) : undefined, error: over ? 'late was added, but went away' : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
+  });
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card).toContainText('Enter these icons');
+  await page.route('**/api/config', async (route) => {
+    const cfg = await (await route.fetch()).json();
+    cfg.snakey_server.devices = (cfg.snakey_server.devices || []).concat({ name: 'late', pin: 'sha256:' + 'cd'.repeat(32) });
+    return route.fulfill({ json: cfg });
+  });
+  await card.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(card).toContainText('late was added, but went away');
+  await expect(card.getByLabel('Let late hand out passes')).toHaveCount(1);
+  await page.unroute('**/api/config');
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('502'))); // the 502 made here
+});
+
+test('Saving keeps a device the router adds just now, and brings no other back', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const card = page.locator('#snake [data-snakey-server]');
+  const row = (name, x) => ({ name, pin: 'sha256:' + x.repeat(32) });
+  let gets = 0, adding = false, saved;
+  await page.route('**/api/snakey/pair/wait**', (route) => {
+    // The page's own look hangs, so that only saving asks.
+    if (route.request().method() === 'GET' && !adding) return route.fulfill({ status: 502, json: {} });
+    if (adding) gets++;
+    return route.fulfill({ json: { id: 'c', state: adding && gets > 1 ? 'done' : 'waiting', device: gets > 1 ? 'late' : undefined, pin: adding ? row('', 'ab').pin : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
+  });
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card).toContainText('Enter these icons');
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click(); // an unsaved change
+  await page.route('**/api/config', async (route) => {
+    if (route.request().method() === 'PUT') { saved = route.request().postDataJSON(); return route.fulfill({ status: 400, json: { error: 'not saved in this test' } }); }
+    const cfg = await (await route.fetch()).json();
+    // "gone" was removed on this page and not saved.
+    cfg.snakey_server.devices = [row('gone', 'ef'), row('late', 'ab')];
+    return route.fulfill({ json: cfg });
+  });
+  adding = true;
+  await page.getByRole('button', { name: 'Save & apply' }).first().click();
+  await expect.poll(() => saved ? saved.snakey_server.devices.map((d) => d.name).join() : '').toMatch(/^phone(,router)?,late$/);
+  await page.unroute('**/api/config');
+  await page.getByRole('button', { name: 'Discard' }).click();
+  problems.splice(0, problems.length, ...problems.filter((p) => !/502|400/.test(p))); // made here
+});
+
+test('Icons of a wait that is over are taken down', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const card = page.locator('#snake [data-snakey-server]');
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card.locator('[aria-label^="Icons: "]')).toBeVisible();
+  await page.route('**/api/snakey/pair/wait/*', (route) => route.fulfill({ status: 404, json: { error: 'this pairing is over: start again' } }));
+  await expect(card).toContainText('this wait is over');
+  await expect(card.locator('[aria-label^="Icons: "]')).toHaveCount(0);
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('404'))); // the 404 made here
 });

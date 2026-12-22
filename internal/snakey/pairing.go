@@ -20,16 +20,24 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
-// Pairing by matching icons (snakey-protocol snakey/pair): the router
-// either waits for a device to join its own snakey server (Waiting), or
-// joins someone else's server as a device (Joining). Both show the same 7
-// icons; the person confirms in the web UI.
+// Pairing by icons (snakey-protocol snakey/pair): the router either waits
+// for a device to join its own snakey server (Waiting), or joins someone
+// else's server as a device (Joining). The server shows 7 icons and the
+// person enters them on the device. With an older version on the other
+// side both show the same 7 icons, and the person compares them.
 
 const (
 	// PairWait is how long the router waits for a device.
 	PairWait = 10 * time.Minute
-	// pairConfirm is how long one pairing may take once connected.
+	// pairGreet is how long the key agreement may take.
+	pairGreet = 15 * time.Second
+	// pairConfirm is how long the person joining a server may take.
 	pairConfirm = 5 * time.Minute
+	// pairFinish is how long handing over the invite may take, pairAdd
+	// how long the other side may take to add this router: longer than
+	// restarting its servers takes.
+	pairFinish = 30 * time.Second
+	pairAdd    = 2 * time.Minute
 	// PairPrefix starts the text of the QR code: where to connect.
 	PairPrefix = "snakey-pair:"
 )
@@ -43,14 +51,18 @@ type Icon struct {
 }
 
 // IconsOf turns icon numbers into icons to show.
-func IconsOf(ns [pair.IconCount]int) []Icon {
+func IconsOf(ns pair.Icons) []Icon {
 	out := make([]Icon, len(ns))
 	for i, n := range ns {
-		svg, _ := pair.IconSVG(n)
-		svg = bytes.ReplaceAll(svg, []byte(`"#153f35"`), []byte(`"currentColor"`)) // fill and stroke
-		out[i] = Icon{N: n, Name: pair.IconName(n), SVG: string(svg)}
+		out[i] = icon(n)
 	}
 	return out
+}
+
+func icon(n int) Icon {
+	svg, _ := pair.IconSVG(n)
+	svg = bytes.ReplaceAll(svg, []byte(`"#153f35"`), []byte(`"currentColor"`)) // fill and stroke
+	return Icon{N: n, Name: pair.IconName(n), SVG: string(svg)}
 }
 
 // QRSVG draws text as a QR code in SVG, black on white with the 4-module
@@ -74,6 +86,15 @@ func QRSVG(text string) (string, error) {
 	return b.String(), nil
 }
 
+// AllIcons are the 64 icons to choose from, by number.
+var AllIcons = sync.OnceValue(func() []Icon {
+	out := make([]Icon, 64)
+	for n := range out {
+		out[n] = icon(n)
+	}
+	return out
+})
+
 func newID() string {
 	b := make([]byte, 8)
 	rand.Read(b)
@@ -83,8 +104,9 @@ func newID() string {
 // Pairing states.
 const (
 	PairWaiting  = "waiting"  // no device yet
-	PairIcons    = "icons"    // icons shown, waiting for the person here
-	PairOther    = "other"    // confirmed here, waiting for the other side
+	PairEnter    = "enter"    // the person enters the server's icons here (Joining)
+	PairIcons    = "icons"    // the person compares icons here (Joining an older server)
+	PairOther    = "other"    // answered here, waiting for the other side
 	PairDone     = "done"     // paired
 	PairFailed   = "failed"   // stopped; Error says why
 	PairCanceled = "canceled" // stopped by the person
@@ -94,13 +116,26 @@ const (
 type PairStatus struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
+	// Enter is the icons to enter on the device (Waiting).
+	Enter []Icon `json:"enter,omitempty"`
+	// Older is a connected device of an older version, while waiting:
+	// the person may compare its icons and Answer.
+	Older *OlderDevice `json:"older,omitempty"`
+	// OlderRefused says that an older device came that this wait cannot
+	// take any more: a new one can.
+	OlderRefused bool `json:"older_refused,omitempty"`
+	// Icons are the icons to compare.
 	Icons []Icon `json:"icons,omitempty"`
 	// From is where the device connected from (Waiting).
 	From string `json:"from,omitempty"`
-	// Device is the name the device was added under (Waiting, done), or
+	// Device is the name the device was added under (Waiting: done, or
+	// failed when it did not get the invite), or
 	// the name the server listed this router under (Joining, done).
 	Device string `json:"device,omitempty"`
-	Error  string `json:"error,omitempty"`
+	// Pin is the pin of the device the router adds (Waiting), set before
+	// it does: whatever happens then, the device may be on the list.
+	Pin   string `json:"pin,omitempty"`
+	Error string `json:"error,omitempty"`
 	// Addresses and QR (an SVG) say where devices reach the router
 	// (Waiting).
 	Addresses []string `json:"addresses,omitempty"`
@@ -111,6 +146,12 @@ type PairStatus struct {
 	Until int64 `json:"until,omitempty"`
 }
 
+// OlderDevice is a device that cannot take the icons to enter.
+type OlderDevice struct {
+	From  string `json:"from"`
+	Icons []Icon `json:"icons"`
+}
+
 // AddDevice adds a paired device to the router's own server and returns
 // the name it was added under and the invite to hand it.
 type AddDevice func(d pair.Device) (name, invite string, err error)
@@ -118,10 +159,11 @@ type AddDevice func(d pair.Device) (name, invite string, err error)
 // Waiting is the router's server waiting for one device.
 type Waiting struct {
 	mu     sync.Mutex
-	st     PairStatus
-	ln     net.Listener
+	st     PairStatus // while an older device waits, see Status
+	adding bool       // the device is being added: Cancel waits for the outcome
 	ann    *pair.Announcer
-	answer chan bool
+	wait   *pair.Waiter
+	addr   net.Addr
 	add    AddDevice
 	cancel context.CancelFunc
 }
@@ -140,15 +182,17 @@ func WaitForDevice(listen, name string, addrs []string, add AddDevice) (*Waiting
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), PairWait)
-	w := &Waiting{ln: ln, answer: make(chan bool, 1), add: add, cancel: cancel}
-	w.st = PairStatus{ID: newID(), State: PairWaiting, Addresses: addrs, Until: time.Now().Add(PairWait).UnixMilli()}
+	code := pair.NewCode()
+	w := &Waiting{addr: ln.Addr(), add: add, cancel: cancel}
+	w.st = PairStatus{ID: newID(), State: PairWaiting, Enter: IconsOf(code.Icons()), Addresses: addrs, Until: time.Now().Add(PairWait).UnixMilli()}
 	if len(addrs) > 0 {
 		w.st.QR, _ = QRSVG(PairPrefix + strings.Join(addrs, ","))
 	}
 	if a, err := pair.Announce(name, port); err == nil {
 		w.ann, w.st.Nearby = a, true
 	}
-	go w.run(ctx)
+	w.wait = pair.Tunnel.Wait(ctx, ln, pair.WaitOptions{Code: code})
+	go w.run()
 	return w, nil
 }
 
@@ -156,132 +200,135 @@ func WaitForDevice(listen, name string, addrs []string, add AddDevice) (*Waiting
 func (w *Waiting) Status() PairStatus {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.st
-}
-
-func (w *Waiting) set(f func(s *PairStatus)) {
-	w.mu.Lock()
-	f(&w.st)
-	w.mu.Unlock()
-}
-
-func (w *Waiting) fail(state, msg string) {
-	w.set(func(s *PairStatus) {
-		if s.State != PairDone && s.State != PairCanceled {
-			s.State, s.Error = state, msg
+	st := w.st
+	if st.State == PairWaiting {
+		st.OlderRefused = w.wait.TurnedAway()
+		if o := w.wait.Older(); o != nil {
+			st.Older = &OlderDevice{From: o.From.String(), Icons: IconsOf(o.Icons)}
 		}
-	})
+	}
+	return st
 }
 
-// Answer passes the person's verdict on the icons.
+// end ends the wait, unless it has already ended.
+func (w *Waiting) end(state, msg string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	switch w.st.State {
+	case PairWaiting, PairOther:
+		w.st.State, w.st.Error = state, msg
+	}
+}
+
+// Answer passes the person's verdict on the icons of an older device.
 func (w *Waiting) Answer(match bool) error {
-	if w.Status().State != PairIcons {
+	w.mu.Lock()
+	o, waiting := w.wait.Older(), w.st.State == PairWaiting
+	w.mu.Unlock()
+	if !waiting {
 		return errors.New("no icons to confirm")
 	}
-	select {
-	case w.answer <- match:
-	default:
+	// Not under w.mu: a no is sent to the device.
+	if err := w.wait.Compare(match); err != nil {
+		return err
 	}
-	if match {
-		w.set(func(s *PairStatus) { s.State = PairOther })
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if match && o != nil && w.st.State == PairWaiting {
+		w.st.State, w.st.From, w.st.Icons = PairOther, o.From.String(), IconsOf(o.Icons)
 	}
 	return nil
 }
 
-// Cancel stops waiting.
+// Cancel stops waiting. A device already being added is added (and the
+// state says so).
 func (w *Waiting) Cancel() {
-	w.set(func(s *PairStatus) {
-		if s.State != PairDone && s.State != PairFailed {
-			s.State = PairCanceled
-		}
-	})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.adding {
+		return
+	}
+	if w.st.State == PairWaiting || w.st.State == PairOther {
+		w.st.State = PairCanceled
+	}
 	w.cancel()
 }
 
 // Active reports whether the router still waits or pairs.
 func (w *Waiting) Active() bool {
 	switch w.Status().State {
-	case PairWaiting, PairIcons, PairOther:
+	case PairWaiting, PairOther:
 		return true
 	}
 	return false
 }
 
-func (w *Waiting) run(ctx context.Context) {
+func (w *Waiting) run() {
 	defer w.cancel()
-	defer w.ln.Close()
-	defer func() {
-		if w.ann != nil {
-			w.ann.Close()
-		}
-	}()
-	go func() { <-ctx.Done(); w.ln.Close() }()
-	conn, err := w.ln.Accept()
-	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			w.fail(PairFailed, "no device came within 10 minutes")
-		} else {
-			w.fail(PairCanceled, "")
-		}
-		return
-	}
-	w.ln.Close() // one device per wait
+	r := <-w.wait.Done()
 	if w.ann != nil {
 		w.ann.Close()
 	}
-	defer conn.Close()
-	go func() { <-ctx.Done(); conn.Close() }()
-	conn.SetDeadline(time.Now().Add(pairConfirm))
-	s, err := pair.Accept(conn)
-	if err != nil {
-		w.fail(PairFailed, err.Error())
-		return
+	switch {
+	case errors.Is(r.Err, context.DeadlineExceeded):
+		if w.Status().State == PairOther {
+			w.end(PairFailed, "the device did not confirm in time")
+			return
+		}
+		w.end(PairFailed, "no device was paired within 10 minutes")
+	case errors.Is(r.Err, context.Canceled):
+		w.end(PairCanceled, "")
+	case errors.Is(r.Err, pair.ErrWrongIcons):
+		w.end(PairFailed, "a device sent wrong icons, by mistake or as a guess: start again for new ones")
+	case r.Err != nil:
+		w.end(PairFailed, r.Err.Error())
+	default:
+		w.pair(r.Session, r.Device)
 	}
-	w.set(func(st *PairStatus) {
-		st.State, st.Icons, st.From = PairIcons, IconsOf(s.Icons), conn.RemoteAddr().String()
-	})
-	var match bool
-	select {
-	case match = <-w.answer:
-	case <-ctx.Done():
-		w.fail(PairCanceled, "")
-		return
-	}
-	if !match {
-		s.Send(pair.Message{Type: pair.NoMatch, Error: "the router's owner said the icons differ"})
-		w.fail(PairFailed, "the icons differ, so someone may be in between: nothing was added")
-		return
-	}
-	m, err := s.Recv()
-	if err != nil {
-		w.fail(PairFailed, "the device went away before it confirmed")
-		return
-	}
-	if m.Type != pair.Match || m.Device == nil {
-		w.fail(PairFailed, "the device said the icons differ: nothing was added")
-		return
-	}
-	if !auth.ValidPin(m.Device.Pin) {
+}
+
+// pair adds the device and hands it the invite.
+func (w *Waiting) pair(s *pair.Session, d pair.Device) {
+	defer s.Close()
+	s.SetDeadline(time.Now().Add(pairFinish))
+	if !auth.ValidPin(d.Pin) {
 		s.Send(pair.Message{Type: pair.NoMatch, Error: "bad pin"})
-		w.fail(PairFailed, "the device sent a bad pin")
+		w.end(PairFailed, "the device sent a bad pin")
 		return
 	}
-	if m.Device.MambaKey != "" {
-		if _, err := mamba.ParseKey(m.Device.MambaKey); err != nil {
-			m.Device.MambaKey = ""
+	if d.MambaKey != "" {
+		if _, err := mamba.ParseKey(d.MambaKey); err != nil {
+			d.MambaKey = ""
 		}
 	}
-	name, invite, err := w.add(*m.Device)
+	w.mu.Lock()
+	canceled := w.st.State != PairWaiting && w.st.State != PairOther
+	w.adding = !canceled
+	if w.adding {
+		w.st.Pin = d.Pin
+	}
+	w.mu.Unlock()
+	if canceled {
+		s.Send(pair.Message{Type: pair.NoMatch, Error: "the router's owner stopped the pairing"})
+		return
+	}
+	name, invite, err := w.add(d)
+	s.SetDeadline(time.Now().Add(pairFinish)) // adding may have taken a while
 	if err != nil {
 		s.Send(pair.Message{Type: pair.NoMatch, Error: "the router could not add the device: " + err.Error()})
-		w.fail(PairFailed, "could not add the device: "+err.Error())
+		w.end(PairFailed, "could not add the device: "+err.Error())
 		return
 	}
 	if err := s.Send(pair.Message{Type: pair.Match, Name: name, Invite: invite}); err != nil {
-		w.fail(PairFailed, name+" was added, but went away before it got the invite: give it the invite by hand, or remove it and pair again")
+		w.mu.Lock()
+		w.st.Device = name
+		w.mu.Unlock()
+		w.end(PairFailed, name+" was added, but went away before it got the invite: give it the invite by hand, or remove it and pair again")
 		return
 	}
-	w.set(func(st *PairStatus) { st.State, st.Device = PairDone, name })
+	w.mu.Lock()
+	w.st.State, w.st.Device = PairDone, name
+	w.mu.Unlock()
 }
 
 // Joining is this router joining someone else's server as a device: a
@@ -370,14 +417,24 @@ func JoinServer(ctx context.Context, targets []string, name string, dial func(ct
 	if conn == nil {
 		return nil, fmt.Errorf("cannot reach the server (does it wait for a device?): %w", lastErr)
 	}
-	conn.SetDeadline(time.Now().Add(pairConfirm))
-	s, err := pair.Dial(conn)
+	// The person has not been asked anything yet: a server that does not
+	// answer, or a page that has gone, ends it soon.
+	conn.SetDeadline(time.Now().Add(pairGreet))
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	s, err := pair.Tunnel.DialEnter(conn)
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
+	conn.SetDeadline(time.Now().Add(pairConfirm))
 	j := &Joining{s: s, conn: conn, name: name, keys: keys}
-	j.st = PairStatus{ID: newID(), State: PairIcons, Icons: IconsOf(s.Icons)}
+	j.st = PairStatus{ID: newID(), State: PairEnter}
+	if !s.Entering {
+		j.st.State, j.st.Icons = PairIcons, IconsOf(s.Icons)
+	}
 	return j, nil
 }
 
@@ -388,12 +445,21 @@ func (j *Joining) Status() PairStatus {
 	return j.st
 }
 
-// Answer passes the person's verdict. On a match it sends this router's
-// public keys, waits for the server to confirm too, and returns the new
-// tunnel's configuration.
-func (j *Joining) Answer(match bool) (*Conf, error) {
+// Verdict is the person's answer when joining a server: the icons
+// entered (state enter), or whether the compared ones match (state
+// icons). The zero value stops the pairing.
+type Verdict struct {
+	Icons []int
+	Match bool
+}
+
+// Answer passes the person's answer. When it is right it sends this
+// router's public keys, waits for the server to add them, and returns the
+// new tunnel's configuration.
+func (j *Joining) Answer(v Verdict) (*Conf, error) {
 	j.mu.Lock()
-	if j.st.State != PairIcons {
+	enter := j.st.State == PairEnter
+	if !enter && j.st.State != PairIcons {
 		j.mu.Unlock()
 		return nil, errors.New("no icons to confirm")
 	}
@@ -406,7 +472,23 @@ func (j *Joining) Answer(match bool) (*Conf, error) {
 		j.mu.Unlock()
 		return nil, errors.New(msg)
 	}
-	if !match {
+	if enter {
+		if len(v.Icons) == 0 {
+			return fail("pairing stopped") // the server goes on waiting
+		}
+		var icons pair.Icons
+		if len(v.Icons) != len(icons) {
+			return fail(fmt.Sprintf("enter all %d icons: start again", len(icons)))
+		}
+		copy(icons[:], v.Icons)
+		j.conn.SetDeadline(time.Now().Add(pairFinish))
+		if err := j.s.Enter(icons); errors.Is(err, pair.ErrWrongIcons) {
+			return fail("the icons differ from those of the server: start again there and enter its new ones. If it still shows the same icons, something else answered in its place: pair on a network you trust")
+		} else if err != nil {
+			return fail("the connection to the server ended: connect again, and if it no longer waits, start again there")
+		}
+		j.conn.SetDeadline(time.Now().Add(pairAdd))
+	} else if !v.Match {
 		j.s.Send(pair.Message{Type: pair.NoMatch, Error: "the router's owner said the icons differ"})
 		return fail("the icons differ, so someone may be in between: stopped")
 	}
@@ -436,7 +518,8 @@ func (j *Joining) Answer(match bool) (*Conf, error) {
 // Cancel stops the pairing.
 func (j *Joining) Cancel() {
 	j.mu.Lock()
-	if j.st.State == PairIcons || j.st.State == PairOther {
+	switch j.st.State {
+	case PairEnter, PairIcons, PairOther:
 		j.st.State = PairCanceled
 	}
 	j.mu.Unlock()
