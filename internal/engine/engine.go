@@ -260,12 +260,8 @@ func (e *Engine) Load() error {
 	if err != nil {
 		return err
 	}
-	was := e.runtime() // nil at the first load
-	if was != nil {
-		c.NormalizeAfter(e.Config())
-	} else {
-		c.Normalize()
-	}
+	was := e.runtime() // no policies at the first load
+	c.NormalizeAfter(e.Config())
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
