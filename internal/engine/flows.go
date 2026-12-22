@@ -27,7 +27,13 @@ func (e *Engine) keepFlowsNow(now time.Time) {
 		return
 	}
 	e.flowsKept = now
-	e.renewFlows("", 0)
+	var ids []int
+	for _, p := range e.runtime().Policies {
+		if p.Enabled {
+			ids = append(ids, p.ID)
+		}
+	}
+	e.renewFlows("", ids...)
 }
 
 // rememberFlows gives the live ones of a policy more time: the kernel is
@@ -36,18 +42,15 @@ func (e *Engine) rememberFlows(id int) {
 	e.renewFlows(fmt.Sprintf(" timeout %d", netfilter.ClientFlowMoved), id)
 }
 
-// renewFlows starts the time of the live registered connections of a policy
-// (0: of all) again, with an ipset option or for the set's own timeout.
-func (e *Engine) renewFlows(option string, id int) {
-	cfg, ips := e.runtime(), e.ipset()
+// renewFlows starts the time of the live registered connections of the
+// policies again, with an ipset option or for the set's own timeout.
+func (e *Engine) renewFlows(option string, ids ...int) {
+	ips := e.ipset()
 	counts := ips.Counts()
 	known := map[string]map[string]bool{} // set: its connections
-	for _, p := range cfg.Policies {
-		if !p.Enabled || id != 0 && p.ID != id {
-			continue
-		}
+	for _, id := range ids {
 		for _, v6 := range []bool{false, true} {
-			n := netfilter.SetName(p.ID, netfilter.KindFlow, v6)
+			n := netfilter.SetName(id, netfilter.KindFlow, v6)
 			if counts[n] == 0 {
 				continue
 			}
@@ -66,7 +69,7 @@ func (e *Engine) renewFlows(option string, id int) {
 		return
 	}
 	defer f.Close()
-	for n, flows := range liveFlows(f, cfg.Settings, known) {
+	for n, flows := range liveFlows(f, e.runtime().Settings, known) {
 		for i := range flows {
 			flows[i] += option
 		}
@@ -148,6 +151,7 @@ func (e *Engine) movePicks(was *config.Config) {
 		if !now[old.ChoiceOf].Enabled {
 			continue // the policy itself was turned off or removed
 		}
+		e.rememberFlows(old.ID)
 		for _, v6 := range []bool{false, true} {
 			from, to := netfilter.SetName(old.ID, netfilter.KindFlow, v6), netfilter.SetName(old.ChoiceOf, netfilter.KindFlow, v6)
 			if flows := ips.Members(from, 0); len(flows) > 0 { // each with the time it has left

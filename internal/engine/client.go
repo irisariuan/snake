@@ -336,7 +336,7 @@ func (e *Engine) ClientFlow(policy int, proto string, src netip.Addr, port int, 
 	// another policy.
 	var others []string
 	for _, p := range cfg.Policies {
-		if p.ID != policy && p.Enabled && p.Offered() {
+		if p.ID != policy && p.Enabled { // also one that only keeps its open ones
 			others = append(others, netfilter.SetName(p.ID, netfilter.KindFlow, src.Is6()))
 		}
 	}

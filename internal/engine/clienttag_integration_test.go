@@ -106,6 +106,7 @@ while True:
 		{Name: "only b", Enabled: true, Tunnels: []string{"wgc2"}, KillSwitch: true, ClientTag: 5, Devices: []string{"192.168.77.3"},
 			ClientTunnels: []config.ClientTunnel{{Tunnel: "wgc2", ID: 8}},
 			CIDRs:         []string{"198.51.100.0/24"}, Leak: leak},
+		{Name: "second", Enabled: true, Tunnels: []string{"wgc2"}, KillSwitch: true, ClientTag: 7, Leak: leak},
 	}
 	c.Settings.PreResolve = false
 	c.Settings.LANInterfaces = "br0"
@@ -284,6 +285,9 @@ c.sendto(b"x", ("203.0.113.80", 80)); print(c.recv(100).decode().strip())
 	if id := e.Config().Policies[0].ClientTunnels[0].ID; id == 7 {
 		t.Error("a pick's id went to another tunnel")
 	}
+	if n := left("SNK_1_c4", flow); n < 3000 {
+		t.Errorf("a connection of a pick that was taken away is kept for %d s, want an hour", n)
+	}
 	expect("the pick was taken away", udp(40010), "vpn 10.9.1.2")
 	expect("another udp port", udp(40011), "wan 198.18.0.1")
 	// The same when the file is changed and read again.
@@ -318,4 +322,10 @@ c.sendto(b"x", ("203.0.113.80", 80)); print(c.recv(100).decode().strip())
 	if err := e.ClientFlow(1, "udp", a, 40014, dst); err == nil {
 		t.Error("a policy no longer offered took a registration")
 	}
+	// Another policy can have the port of one it still remembers.
+	if err := e.ClientFlow(3, "udp", a, 40012, dst); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
+	expect("registered for another policy than the one no longer offered", udp(40012), "vpn 10.9.2.2")
 }
