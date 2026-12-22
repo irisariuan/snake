@@ -376,6 +376,9 @@ func (e *Engine) Status() Status {
 		stByID[s.Policy.ID] = s
 	}
 	for _, p := range cfg.Policies {
+		if p.ChoiceOf != 0 {
+			continue // shown by the policy it belongs to
+		}
 		ps := PolicyStatus{ID: p.ID, Name: p.Name, Enabled: p.Enabled, Scope: p.Scope(), Sets: map[string]int{}}
 		if p.Enabled {
 			ps.Active = active[p.ID]
@@ -736,7 +739,7 @@ func (e *Engine) LeakChecks() []LeakCheck {
 	}
 	var out []LeakCheck
 	for _, p := range cfg.Policies {
-		if !p.Enabled {
+		if !p.Enabled || p.ChoiceOf != 0 {
 			continue
 		}
 		ps := byID[p.ID]

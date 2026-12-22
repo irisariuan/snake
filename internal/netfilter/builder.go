@@ -504,7 +504,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// it never leaves the router.
 	for _, st := range states {
 		p := st.Policy
-		if !p.Enabled || p.ClientTag == 0 || (v6 && st.IPv6Mode == V6Off) {
+		if !p.Enabled || !p.Offered() || (v6 && st.IPv6Mode == V6Off) {
 			continue
 		}
 		if !mangle.seen[ChainTag] {
@@ -523,7 +523,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 		}
 		for _, m := range from {
-			mangle.add(ChainTag, append(m, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-g", tc)...)
+			if p.ClientTag != 0 {
+				mangle.add(ChainTag, append(m, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-g", tc)...)
+			}
 			if opt.ClientFlows {
 				mangle.add(ChainTag, append(m, "-m set --match-set", SetName(p.ID, KindFlow, v6), "src,src,dst -g", tc)...)
 			}
@@ -626,8 +628,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// policy that blocks IPv6 does for its own devices). A policy
 		// that would let the connection out directly in IPv4 too (no
 		// usable tunnel, no kill switch) only has the tag cleared.
-		if v6 && st.IPv6Mode == V6Off && p.ClientTag != 0 {
-			tagArg := []string{"-m dscp --dscp", fmt.Sprint(p.ClientTag)}
+		if v6 && st.IPv6Mode == V6Off && p.Offered() {
+			var matches [][]string
+			if p.ClientTag != 0 {
+				matches = append(matches, []string{"-m dscp --dscp", fmt.Sprint(p.ClientTag)})
+			}
 			if st.ActiveTunnel != "" || p.KillSwitch {
 				into := ChainFwd
 				if len(st.Excluded) > 0 {
@@ -635,7 +640,6 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 					guard(filter, into, st.Excluded)
 					filter.add(ChainFwd, "-j", into)
 				}
-				matches := [][]string{tagArg}
 				if opt.ClientFlows {
 					matches = append(matches, []string{"-m set --match-set", SetName(p.ID, KindFlow, true), "src,src,dst"})
 				}
@@ -645,8 +649,8 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 						filter.add(into, append(append(append([]string(nil), w...), m...), "-j REJECT --reject-with icmp6-adm-prohibited")...)
 					}
 				}
-			} else {
-				mangle.add(ChainMain, append(tagArg, "-j DSCP --set-dscp 0")...)
+			} else if p.ClientTag != 0 {
+				mangle.add(ChainMain, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-j DSCP --set-dscp 0")
 			}
 		}
 		if v6 && st.IPv6Mode == V6Off {
@@ -727,6 +731,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 		}
 		switch {
+		case p.TagOnly(): // only what ChainTag sent here
 		case len(st.Clients) > 0 && len(dsets) == 0: // whole device
 			for _, m := range sel {
 				mangle.add(pc, m, "-g", mc)

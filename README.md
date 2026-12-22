@@ -486,6 +486,18 @@ an app chose go through it.
   that sends the request tagged learns whether tags survive on this network
   (kernels from 4.2 on; older ones answer -1 and the app registers instead).
 
+**Tunnels devices may pick.** A policy with more than one tunnel shows this
+list under the switch (`client_tunnels` in the config). A device can send its
+own connections of the policy through a ticked tunnel while the policy uses
+another one. The policy and the other devices stay as they are, and the
+policy's device list, kill switch and expected country still count. The tunnel
+in use needs no tick: it is what a device that picks nothing gets. Any kind of
+tunnel can be picked; for a connected snakey tunnel the app can go straight to
+its server, unless the policy lists devices. While a picked tunnel is not
+usable, the device follows the policy's own tunnel. These connections are always registered, never tagged, so they take no
+tag, and they need a router kernel that can register connections. Without one
+the list is not offered to the app.
+
 These two endpoints need no token, and "pairing" is nothing more than the
 app's first request. What a device gains is limited to its own traffic: any
 device on the network can send its own connections through an offered

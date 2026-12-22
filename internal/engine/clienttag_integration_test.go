@@ -83,9 +83,11 @@ while True:
 	c := config.Default()
 	leak := config.Leak{IPv6: "off", WebRTC: "off"}
 	c.Policies = []config.Policy{
-		{Name: "anyone", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, ClientTag: 27, Leak: leak},
+		{Name: "anyone", Enabled: true, Tunnels: []string{"wgc1", "wgc2"}, KillSwitch: true, ClientTag: 27, Leak: leak,
+			ClientTunnels: []config.ClientTunnel{{Tunnel: "wgc2", ID: 7}}},
 		{Name: "only b", Enabled: true, Tunnels: []string{"wgc2"}, KillSwitch: true, ClientTag: 5, Devices: []string{"192.168.77.3"},
-			CIDRs: []string{"198.51.100.0/24"}, Leak: leak},
+			ClientTunnels: []config.ClientTunnel{{Tunnel: "wgc2", ID: 8}},
+			CIDRs:         []string{"198.51.100.0/24"}, Leak: leak},
 	}
 	c.Settings.PreResolve = false
 	c.Settings.LANInterfaces = "br0"
@@ -168,6 +170,18 @@ print(c.recv(100).decode().strip())
 		t.Fatal(err)
 	}
 	expect("registered for a policy that lists the device", get("snakeb", 0, 40004), "vpn 10.9.2.2")
+	// A tunnel the device picked, while the policy uses another one. The
+	// devices' other traffic is not affected (checked above).
+	if err := e.ClientFlow(7, "tcp", netip.MustParseAddr("192.168.77.2"), 40006, dst); err != nil {
+		t.Fatal(err)
+	}
+	expect("registered for a picked tunnel", get("snakea", 0, 40006), "vpn 10.9.2.2")
+	expect("the policy itself meanwhile", get("snakea", 27, 0), "vpn 10.9.1.2")
+	expect("no tag, a device a policy with a pick lists", get("snakeb", 0, 0), "wan 198.18.0.1")
+	if err := e.ClientFlow(8, "tcp", netip.MustParseAddr("192.168.77.2"), 40007, dst); err != nil {
+		t.Fatal(err)
+	}
+	expect("a pick of a policy that does not list the device", get("snakea", 0, 40007), "wan 198.18.0.1")
 	if err := e.ClientFlow(9, "tcp", netip.MustParseAddr("192.168.77.2"), 40005, dst); err == nil {
 		t.Error("a policy without a tag accepted a registration")
 	}

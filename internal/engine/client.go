@@ -37,6 +37,22 @@ type ClientPolicy struct {
 	// Direct: the active tunnel is a connected snakey tunnel, so an app
 	// may ask for a pass (ClientPass) and connect to its server itself.
 	Direct bool `json:"direct,omitempty"`
+	// Choices are the tunnels the device may pick instead of the one in
+	// use, for its own connections only. A pick is used like a policy: its
+	// ID goes where a policy's id does (ClientFlow, ClientPass). It has no
+	// tag, so its connections are registered.
+	Choices []ClientChoice `json:"choices,omitempty"`
+}
+
+// ClientChoice is a tunnel a device may pick for its connections.
+type ClientChoice struct {
+	ID     int    `json:"id"`
+	Tunnel string `json:"tunnel"`
+	Name   string `json:"name"` // the tunnel's name, for people
+	// Active and Direct are as in ClientPolicy. Active is another tunnel
+	// while this one cannot be used: the pick then follows the policy.
+	Active string `json:"active,omitempty"`
+	Direct bool   `json:"direct,omitempty"`
 }
 
 // ClientInfo is what the app learns from the router.
@@ -61,10 +77,20 @@ func (e *Engine) ClientInfo() ClientInfo {
 		info.Flows = false
 		return info
 	}
+	at := map[int]int{} // policy id: place in info.Policies
 	for _, p := range cfg.Policies {
-		if !p.Enabled || p.ClientTag == 0 {
+		if !p.Enabled || !p.Offered() {
 			continue
 		}
+		if i, ok := at[p.ChoiceOf]; ok {
+			if info.Flows {
+				c := ClientChoice{ID: p.ID, Tunnel: p.Choice, Name: shownTunnel(cfg, p.Choice)}
+				c.Active, c.Direct = e.directTunnel(cfg, p)
+				info.Policies[i].Choices = append(info.Policies[i].Choices, c)
+			}
+			continue
+		}
+		at[p.ID] = len(info.Policies)
 		cp := ClientPolicy{ID: p.ID, Name: p.Name, Tag: p.ClientTag,
 			Tunnels: append([]string{}, p.Tunnels...), Restricted: len(p.Devices) > 0}
 		cp.Active, cp.Direct = e.directTunnel(cfg, p)
@@ -208,7 +234,7 @@ func (e *Engine) clientPass(ctx context.Context, policy int, req snakey.PassRequ
 		if !p.Enabled {
 			return snakey.PassAnswer{}, errors.New("this policy is off")
 		}
-		if p.ClientTag == 0 {
+		if !p.Offered() {
 			return snakey.PassAnswer{}, errors.New("this policy is not offered to client apps")
 		}
 		active, ok := e.directTunnel(cfg, p)
@@ -239,7 +265,7 @@ func (e *Engine) passStillOK(policy int, tunnel string) bool {
 	}
 	cfg := e.runtime()
 	for _, p := range cfg.Policies {
-		if p.ID == policy && p.Enabled && p.ClientTag != 0 {
+		if p.ID == policy && p.Enabled && p.Offered() {
 			active, ok := e.directTunnel(cfg, p)
 			return ok && active == tunnel
 		}
@@ -276,7 +302,7 @@ func (e *Engine) ClientFlow(policy int, proto string, src netip.Addr, port int, 
 	cfg := e.runtime()
 	var pol *config.Policy
 	for i := range cfg.Policies {
-		if p := &cfg.Policies[i]; p.ID == policy && p.Enabled && p.ClientTag != 0 {
+		if p := &cfg.Policies[i]; p.ID == policy && p.Enabled && p.Offered() {
 			pol = p
 		}
 	}
@@ -297,7 +323,7 @@ func (e *Engine) ClientFlow(policy int, proto string, src netip.Addr, port int, 
 func clientFlowSpecs(states []netfilter.PolicyState, v6 bool) []netfilter.SetSpec {
 	var specs []netfilter.SetSpec
 	for _, st := range states {
-		if st.Policy.ClientTag == 0 {
+		if !st.Policy.Offered() {
 			continue
 		}
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.SetName(st.Policy.ID, netfilter.KindFlow, false),
@@ -319,6 +345,23 @@ func (e *Engine) noteClientFlows(msg string) {
 	if !same {
 		logx.Warnf("client apps can only use the packet tag, not registered connections: %s", msg)
 	}
+}
+
+// shownTunnel is the name a saved tunnel has for people, else its id (the
+// firmware's own clients).
+func shownTunnel(cfg *config.Config, id string) string {
+	name := ""
+	if t, ok := cfg.WireGuardTunnel(id); ok {
+		name = t.Name
+	} else if t, ok := cfg.OpenVPNTunnel(id); ok {
+		name = t.Name
+	} else if t, ok := cfg.SnakeyTunnel(id); ok {
+		name = t.Name
+	}
+	if name == "" {
+		return id
+	}
+	return name
 }
 
 // CopyPolicy is a policy as the snake app on a device may copy it into
@@ -350,16 +393,6 @@ type CopyLeak struct {
 // out: a copy would match nothing.
 func (e *Engine) CopyPolicies() []CopyPolicy {
 	cfg := e.runtime()
-	names := map[string]string{}
-	for _, t := range cfg.WireGuard {
-		names[t.ID] = t.Name
-	}
-	for _, t := range cfg.OpenVPN {
-		names[t.ID] = t.Name
-	}
-	for _, t := range cfg.Snakey {
-		names[t.ID] = t.Name
-	}
 	out := []CopyPolicy{}
 	for _, p := range cfg.Policies {
 		if p.TagOnly() {
@@ -369,11 +402,7 @@ func (e *Engine) CopyPolicies() []CopyPolicy {
 			Domains: append([]string{}, p.Domains...), ASNs: append([]int{}, p.ASNs...), CIDRs: append([]string{}, p.CIDRs...),
 			Leak: CopyLeak{BlockDoT: p.Leak.BlockDoT, BlockDoH: p.Leak.BlockDoH, BlockQUIC: p.Leak.BlockQUIC, IPv6: "tunnel"}}
 		for _, id := range p.Tunnels {
-			if n := names[id]; n != "" {
-				c.Tunnels = append(c.Tunnels, n)
-			} else {
-				c.Tunnels = append(c.Tunnels, id)
-			}
+			c.Tunnels = append(c.Tunnels, shownTunnel(cfg, id))
 		}
 		if p.Leak.DNSViaTunnel && p.Leak.DNSProtocol != "dot" && p.Leak.DNSProtocol != "doh" {
 			c.Leak.DNSServer = p.Leak.DNSServer

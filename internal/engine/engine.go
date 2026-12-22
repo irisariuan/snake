@@ -500,7 +500,14 @@ func (e *Engine) decideFresh(fresh map[int]bool) []int {
 		ids[p.ID] = true
 		cur := e.active[p.ID]
 		pin := e.overrides[p.ID].Tunnel
-		next, cands := choose(p, cur, pin, fresh[p.ID] || ended[p.ID], e.activeSince[p.ID], snap, cfg.Settings, now)
+		if p.ChoiceOf != 0 {
+			pin = p.Choice
+		}
+		next, cands := choose(p, cur, pin, fresh[p.ID] || ended[p.ID] || fresh[p.ChoiceOf], e.activeSince[p.ID], snap, cfg.Settings, now)
+		if p.ChoiceOf != 0 && next != pin {
+			// Runtime lists it after its policy, which has decided.
+			next = e.active[p.ChoiceOf]
+		}
 		e.cands[p.ID] = cands
 		if next != cur {
 			e.active[p.ID] = next
@@ -509,12 +516,13 @@ func (e *Engine) decideFresh(fresh map[int]bool) []int {
 			c := change{name: p.Name, from: cur, to: next}
 			switch {
 			case cur == "" || next == "":
+			case p.ChoiceOf != 0:
 			case next == pin:
 				c.why = "chosen by hand"
 			case ended[p.ID]:
 				c.why = "the manual choice ended"
 			}
-			if c.why == "" && p.AutoSelect() && cur != "" && next != "" {
+			if c.why == "" && p.ChoiceOf == 0 && p.AutoSelect() && cur != "" && next != "" {
 				var from, to Candidate
 				for _, cd := range cands {
 					switch cd.Tunnel {

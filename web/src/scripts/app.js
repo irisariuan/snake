@@ -1541,7 +1541,27 @@ function routerKeyPrint() {
   }
   return keyPrint;
 }
-function clientTagRow(p) {
+// The tunnels a device's app may pick for its own connections while the
+// policy uses another. redraw is called when the policy's tunnels change.
+function clientTunnels(p) {
+  var box = el('div', { id: 'client-tunnels' });
+  function redraw() {
+    box.textContent = '';
+    if (!p.client_tag || p.tunnels.length < 2) return;
+    add(box, [el('label', { class: 'f' }, 'Tunnels devices may pick'),
+      el('div', { class: 'small muted' }, 'In the app, a device can send its own connections through one of these instead of the tunnel in use. Nothing changes for the policy or for other devices. The tunnel in use is always allowed. While a picked tunnel is down, the device follows the policy.')]);
+    p.tunnels.forEach(function (t) {
+      var on = (p.client_tunnels || []).some(function (c) { return c.tunnel === t; });
+      add(box, el('label', { class: 'chk' }, checkbox({ checked: on, onchange: function (e) {
+        p.client_tunnels = (p.client_tunnels || []).filter(function (c) { return c.tunnel !== t; });
+        if (e.target.checked) p.client_tunnels.push({ tunnel: t });
+      } }), el('span', null, tunLabel(t))));
+    });
+  }
+  redraw();
+  return { el: box, redraw: redraw };
+}
+function clientTagRow(p, changed) {
   var note = el('div', { class: 'small muted' });
   var print = el('div', { class: 'small muted', id: 'client-key' });
   function showPrint() {
@@ -1569,6 +1589,7 @@ function clientTagRow(p) {
     } else {
       delete p.client_tag;
     }
+    changed();
     text();
     showPrint();
   } });
@@ -1577,10 +1598,11 @@ function clientTagRow(p) {
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
   b.appendChild(el('h3', null, ed.idx < 0 ? 'New policy' : 'Edit policy ' + p.name));
+  var picks = clientTunnels(p);
   var tunBox = el('div');
   mountState(tunBox, TunnelPicker, {
     initial: p.tunnels.slice(),
-    onChange: function (v) { p.tunnels = v; },
+    onChange: function (v) { p.tunnels = v; picks.redraw(); },
     props: { options: tunnelOptions(), status: (state.status && state.status.tunnels) || {} },
   });
   var devBox = el('div');
@@ -1633,7 +1655,7 @@ function viewEditor(b) {
       el('div', { class: 'small muted' }, 'Need more than the router\'s ten VPN clients? Save WireGuard or OpenVPN configurations in the Tunnels tab; they run only while a policy uses them, unless "Always start saved tunnels" is on there.'),
       chk(p, 'kill_switch', 'Kill switch', 'When no tunnel is healthy, block this traffic instead of sending it via WAN.'),
       chk(p, 'stop_idle', 'Disconnect when idle', 'After ' + (state.cfg.settings.idle_stop_after || 300) + ' seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware\'s clients stay connected.'),
-      clientTagRow(p),
+      clientTagRow(p, picks.redraw), picks.el,
       el('label', { class: 'f' }, 'Expected exit country (ISO code, optional)'),
       textInput({ value: p.expected_country, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
       el('div', { class: 'small muted' }, 'A tunnel whose exit country differs is treated as failed for this policy.')], true),

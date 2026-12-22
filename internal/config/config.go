@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -211,6 +212,42 @@ type Policy struct {
 	// One of ClientTags, used by one policy only. With Devices set, only
 	// those devices may use it.
 	ClientTag int `json:"client_tag,omitempty"`
+	// ClientTunnels are the tunnels of Tunnels a device's app may pick for
+	// its own connections while the policy uses another one. The tunnel in
+	// use needs no entry: it is what a device that picks nothing gets.
+	ClientTunnels []ClientTunnel `json:"client_tunnels,omitempty"`
+
+	// ChoiceOf and Choice are set on the policies Runtime adds for
+	// ClientTunnels: the id of the policy the entry belongs to, and its
+	// tunnel. They are never saved.
+	ChoiceOf int    `json:"-"`
+	Choice   string `json:"-"`
+}
+
+// ClientTunnel is a tunnel devices may pick. ID is assigned by Normalize
+// from the policies' ids: connections of a pick are marked and routed as
+// a policy of their own.
+type ClientTunnel struct {
+	Tunnel string `json:"tunnel"`
+	ID     int    `json:"id"`
+}
+
+// Offered reports whether client apps may send connections to the policy.
+func (p Policy) Offered() bool { return p.ClientTag != 0 || p.ChoiceOf != 0 }
+
+// choice is the runtime policy of the connections devices send to one of
+// the policy's ClientTunnels: the same devices, kill switch and IPv6
+// handling, and no destinations. Everything that looks at other traffic of
+// the devices (DNS, DoH, QUIC, server names, WebRTC) stays with p alone.
+func (p Policy) choice(ct ClientTunnel) Policy {
+	return Policy{
+		ID: ct.ID, Name: p.Name + " via " + ct.Tunnel, Enabled: p.Enabled,
+		ChoiceOf: p.ID, Choice: ct.Tunnel,
+		Tunnels: p.Tunnels, Selection: p.Selection, ExpectedCountry: p.ExpectedCountry,
+		KillSwitch: p.KillSwitch, StopIdle: p.StopIdle,
+		Devices: p.Devices, ExcludeDevices: p.ExcludeDevices,
+		Leak: Leak{IPv6: p.Leak.IPv6, WebRTC: WebRTCOff},
+	}
 }
 
 // ClientTags are the DSCP values a policy can carry as its ClientTag.
@@ -224,7 +261,7 @@ var ClientTags = []int{3, 5, 7, 25, 27, 29, 31}
 // TagOnly reports whether the expanded policy matches nothing by itself:
 // only connections a client app chose for it belong to it.
 func (p Policy) TagOnly() bool {
-	return p.ClientTag != 0 && !p.HasDomains() && !p.HasDrops() && len(p.ASNs)+len(p.CIDRs)+len(p.Devices) == 0
+	return p.ChoiceOf != 0 || p.ClientTag != 0 && !p.HasDomains() && !p.HasDrops() && len(p.ASNs)+len(p.CIDRs)+len(p.Devices) == 0
 }
 
 // ValidClientTag reports whether v can be a policy's ClientTag.
@@ -679,14 +716,67 @@ func (c *Config) Expand(p Policy) Policy {
 	return q
 }
 
-// Runtime returns a copy with every policy expanded; the engine works on it.
+// Runtime returns a copy with every policy expanded, and after them one
+// policy (ChoiceOf set) for each tunnel devices may pick; the engine works
+// on it.
 func (c *Config) Runtime() *Config {
 	cp := *c
 	cp.Policies = make([]Policy, len(c.Policies))
 	for i, p := range c.Policies {
 		cp.Policies[i] = c.Expand(p)
 	}
+	for _, p := range c.Policies {
+		if !p.Enabled || p.ClientTag == 0 {
+			continue
+		}
+		for _, ct := range p.ClientTunnels {
+			cp.Policies = append(cp.Policies, p.choice(ct))
+		}
+	}
 	return &cp
+}
+
+// normalizeClientTunnels drops the entries of tunnels a policy no longer
+// has and gives each entry an id no policy (used) or other entry has. An
+// entry keeps its id: connections and routing tables carry it.
+func (c *Config) normalizeClientTunnels(used map[int]bool) {
+	free := func() int {
+		for id := 1; ; id++ {
+			if !used[id] {
+				return id
+			}
+		}
+	}
+	var unset []*ClientTunnel
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		seen := map[string]bool{}
+		var keep []ClientTunnel
+		for _, ct := range p.ClientTunnels {
+			ct.Tunnel = strings.ToLower(strings.TrimSpace(ct.Tunnel))
+			if seen[ct.Tunnel] || !slices.Contains(p.Tunnels, ct.Tunnel) {
+				continue
+			}
+			seen[ct.Tunnel] = true
+			if ct.ID < 0 || used[ct.ID] {
+				ct.ID = 0
+			}
+			if ct.ID > 0 {
+				used[ct.ID] = true
+			}
+			keep = append(keep, ct)
+		}
+		p.ClientTunnels = keep
+		for j := range keep {
+			if keep[j].ID == 0 {
+				unset = append(unset, &keep[j])
+			}
+		}
+	}
+	for _, ct := range unset {
+		ct.ID = free()
+		used[ct.ID] = true
+	}
 }
 
 func dedupKeepComments(in []string) []string {
@@ -983,11 +1073,19 @@ func (c *Config) Normalize() {
 			used[p.ID] = true
 		}
 	}
+	// A new policy does not take the id of a tunnel devices may pick:
+	// connections with that id would change policy.
+	picks := map[int]bool{}
+	for _, p := range c.Policies {
+		for _, ct := range p.ClientTunnels {
+			picks[ct.ID] = true
+		}
+	}
 	next := 1
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		if p.ID <= 0 || (used[p.ID] && countID(c.Policies[:i], p.ID) > 0) {
-			for used[next] {
+			for used[next] || picks[next] {
 				next++
 			}
 			p.ID = next
@@ -1036,6 +1134,7 @@ func (c *Config) Normalize() {
 		}
 		p.Lists = dedup(mapStr(p.Lists, strings.TrimSpace))
 	}
+	c.normalizeClientTunnels(used)
 	for i := range c.RuleLists {
 		l := &c.RuleLists[i]
 		l.Name = strings.TrimSpace(l.Name)
@@ -1359,6 +1458,19 @@ func (c *Config) Validate() error {
 		}
 		if p.Leak.Encrypted() && s.DNSForwardPort+p.ID > 65535 {
 			add("%sdns_forward_port + policy id exceeds 65535", pre)
+		}
+	}
+	for _, p := range c.Policies {
+		for _, ct := range p.ClientTunnels {
+			switch {
+			case !slices.Contains(p.Tunnels, ct.Tunnel):
+				add("policy %s: client_tunnels: %q is not one of its tunnels", p.Name, ct.Tunnel)
+			case ct.ID < 1 || ct.ID > s.MaxPolicyID():
+				add("policy %s: too many policies and tunnels devices may pick (at most %d together)", p.Name, s.MaxPolicyID())
+			case ids[ct.ID]:
+				add("policy %s: client_tunnels: id %d is used twice", p.Name, ct.ID)
+			}
+			ids[ct.ID] = true
 		}
 	}
 	c.validateExperiments(add)
