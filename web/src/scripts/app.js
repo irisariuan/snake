@@ -1009,7 +1009,7 @@ function tunnelChoice(p, s) {
     var end = o.until ? 'until ' + new Date(o.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'until you take it back';
     var back = (p.candidates || []).some(function (c) { return c.tunnel === o.tunnel && c.ok; });
     note = el('div', { class: 'small' + (p.active === o.tunnel ? '' : ' tw:text-warn'), 'data-override': o.tunnel },
-      p.active === o.tunnel ? 'Chosen by hand, ' + end : 'You chose ' + tunLabel(o.tunnel) + ' ' + end + ' + (back ? ', which is healthy again. The policy returns to it once it has been healthy for ' + state.cfg.settings.failback_hold + ' seconds.' : ', but it is not usable now. The policy returns to it once it is healthy again.'));
+      p.active === o.tunnel ? 'Chosen by hand, ' + end : 'You chose ' + tunLabel(o.tunnel) + ' ' + end + (back ? ', which is healthy again. The policy returns to it once it has been healthy for ' + state.cfg.settings.failback_hold + ' seconds.' : ', but it is not usable now. The policy returns to it once it is healthy again.'));
   }
   return el('div', null, note, el('div', { class: 'row tw:mt-1' },
     btn('Choose tunnel…', function () { chooseTunnel(p); }, 'btn-sm'),
