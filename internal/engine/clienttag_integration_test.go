@@ -232,13 +232,13 @@ c.sendto(b"x", ("203.0.113.80", 80)); print(c.recv(100).decode().strip())
 		t.Errorf("a connection not opened yet is kept for %d s, want at most 30", n)
 	}
 	expect("picked, udp", udp(40010), "vpn 10.9.2.2")
-	if n := left("SNK_7_c4", flow); n < 3000 {
-		t.Errorf("an open connection is kept for %d s, want about an hour", n)
+	if n := left("SNK_7_c4", flow); n < 500 {
+		t.Errorf("an open connection is kept for %d s, want 10 minutes", n)
 	}
 	// The daemon renews it while it lives.
 	sh(t, "ipset -exist add SNK_7_c4 "+flow+" timeout 100")
-	e.keepFlows()
-	if n := left("SNK_7_c4", flow); n < 3000 {
+	e.keepFlowsNow(time.Now())
+	if n := left("SNK_7_c4", flow); n < 500 {
 		t.Errorf("a live connection was not renewed: %d s left", n)
 	}
 	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
@@ -250,6 +250,9 @@ c.sendto(b"x", ("203.0.113.80", 80)); print(c.recv(100).decode().strip())
 	if err := e.choose(nil, "test"); err != nil {
 		t.Fatal(err)
 	}
+	if n := left("SNK_7_c4", flow); n < 3000 {
+		t.Errorf("a connection that has to move is kept for %d s, want an hour", n)
+	}
 	expect("the picked tunnel is down", udp(40010), "vpn 10.9.1.2")
 	st.Healthy, st.Reason, st.HealthySince = true, "", time.Now().Add(-time.Hour)
 	e.mon.Set(st)
@@ -257,10 +260,62 @@ c.sendto(b"x", ("203.0.113.80", 80)); print(c.recv(100).decode().strip())
 		t.Fatal(err)
 	}
 	expect("the picked tunnel is back", udp(40010), "vpn 10.9.2.2")
-	// The owner takes the pick away: the policy carries it.
-	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].ClientTunnels = nil; return nil }); err != nil {
+	// The device registers the same port and destination for the policy
+	// itself: that counts, not what is remembered.
+	if err := e.ClientFlow(1, "udp", a, 40010, dst); err != nil {
 		t.Fatal(err)
+	}
+	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
+	expect("registered again for the policy", udp(40010), "vpn 10.9.1.2")
+	if err := e.ClientFlow(7, "udp", a, 40010, dst); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
+	expect("and for the pick", udp(40010), "vpn 10.9.2.2")
+	change := func(f func(p *config.Policy)) {
+		t.Helper()
+		if _, err := e.UpdateConfig(func(c *config.Config) error { f(&c.Policies[0]); return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The owner takes the pick away: the policy carries it. Another pick
+	// does not get its id.
+	change(func(p *config.Policy) { p.ClientTunnels = []config.ClientTunnel{{Tunnel: "wgc1"}} })
+	if id := e.Config().Policies[0].ClientTunnels[0].ID; id == 7 {
+		t.Error("a pick's id went to another tunnel")
 	}
 	expect("the pick was taken away", udp(40010), "vpn 10.9.1.2")
 	expect("another udp port", udp(40011), "wan 198.18.0.1")
+	// The same when the file is changed and read again.
+	change(func(p *config.Policy) { p.ClientTunnels = []config.ClientTunnel{{Tunnel: "wgc2", ID: 7}} })
+	if err := e.ClientFlow(7, "udp", a, 40012, dst); err != nil {
+		t.Fatal(err)
+	}
+	expect("picked again", udp(40012), "vpn 10.9.2.2")
+	file := e.Config()
+	file.Policies[0].ClientTunnels = nil
+	if err := config.Save(filepath.Join(dir, "config.json"), file); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("reload"); err != nil {
+		t.Fatal(err)
+	}
+	expect("taken away in the file", udp(40012), "vpn 10.9.1.2")
+	// The policy is not offered any more: open connections stay in it,
+	// new ones are refused a place.
+	change(func(p *config.Policy) { p.ClientTunnels = []config.ClientTunnel{{Tunnel: "wgc2", ID: 7}} })
+	if err := e.ClientFlow(7, "udp", a, 40013, dst); err != nil {
+		t.Fatal(err)
+	}
+	expect("picked a third time", udp(40013), "vpn 10.9.2.2")
+	change(func(p *config.Policy) { p.ClientTag, p.CIDRs = 0, []string{"198.51.100.0/25"} })
+	expect("a pick of a policy no longer offered", udp(40013), "vpn 10.9.1.2")
+	expect("a connection of a policy no longer offered", udp(40012), "vpn 10.9.1.2")
+	expect("a tag of a policy no longer offered", get("snakea", 27, 0), "wan 198.18.0.1")
+	if err := e.ClientFlow(1, "udp", a, 40014, dst); err == nil {
+		t.Error("a policy no longer offered took a registration")
+	}
 }

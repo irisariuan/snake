@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -17,7 +18,7 @@ import (
 
 // keepFlowsEvery is how often the live ones are renewed, well within
 // ClientFlowKeep.
-const keepFlowsEvery = 10 * time.Minute
+const keepFlowsEvery = 2 * time.Minute
 
 // keepFlowsNow renews the live registered connections, every
 // keepFlowsEvery. Only the daemon's loop calls it.
@@ -26,15 +27,23 @@ func (e *Engine) keepFlowsNow(now time.Time) {
 		return
 	}
 	e.flowsKept = now
-	e.keepFlows()
+	e.renewFlows("", 0)
 }
 
-func (e *Engine) keepFlows() {
+// rememberFlows gives the live ones of a policy more time: the kernel is
+// about to forget them.
+func (e *Engine) rememberFlows(id int) {
+	e.renewFlows(fmt.Sprintf(" timeout %d", netfilter.ClientFlowMoved), id)
+}
+
+// renewFlows starts the time of the live registered connections of a policy
+// (0: of all) again, with an ipset option or for the set's own timeout.
+func (e *Engine) renewFlows(option string, id int) {
 	cfg, ips := e.runtime(), e.ipset()
 	counts := ips.Counts()
 	known := map[string]map[string]bool{} // set: its connections
 	for _, p := range cfg.Policies {
-		if !p.Enabled || !p.Offered() {
+		if !p.Enabled || id != 0 && p.ID != id {
 			continue
 		}
 		for _, v6 := range []bool{false, true} {
@@ -58,7 +67,28 @@ func (e *Engine) keepFlows() {
 	}
 	defer f.Close()
 	for n, flows := range liveFlows(f, cfg.Settings, known) {
+		for i := range flows {
+			flows[i] += option
+		}
 		_ = ips.AddMany(n, flows)
+	}
+}
+
+// keptFlows marks the policies no longer offered to apps that still have
+// registered connections.
+func keptFlows(states []netfilter.PolicyState, ips netfilter.IPSet) {
+	var counts map[string]int
+	for i := range states {
+		st := &states[i]
+		if st.Policy.Offered() {
+			continue
+		}
+		if counts == nil {
+			if counts = ips.Counts(); counts == nil {
+				return
+			}
+		}
+		st.KeptFlows = counts[netfilter.SetName(st.Policy.ID, netfilter.KindFlow, false)]+counts[netfilter.SetName(st.Policy.ID, netfilter.KindFlow, true)] > 0
 	}
 }
 
@@ -112,10 +142,10 @@ func (e *Engine) movePicks(was *config.Config) {
 	}
 	ips := e.ipset()
 	for _, old := range was.Policies {
-		if old.ChoiceOf == 0 || now[old.ID].ChoiceOf == old.ChoiceOf {
+		if old.ChoiceOf == 0 || now[old.ID].ChoiceOf == old.ChoiceOf && now[old.ID].Choice == old.Choice {
 			continue
 		}
-		if p := now[old.ChoiceOf]; !p.Enabled || !p.Offered() {
+		if !now[old.ChoiceOf].Enabled {
 			continue // the policy itself was turned off or removed
 		}
 		for _, v6 := range []bool{false, true} {

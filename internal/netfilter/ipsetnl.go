@@ -22,6 +22,7 @@ const (
 
 	ipsetCmdProtocol = 1
 	ipsetCmdAdd      = 9
+	ipsetCmdDel      = 10
 	ipsetCmdTest     = 11
 
 	ipsetAttrProtocol = 1
@@ -204,6 +205,18 @@ func (n *NL) AddFlow(set string, src netip.Addr, proto uint8, port uint16, dst n
 	}
 	if _, err := n.exec(ipsetCmdAdd, fam, ae); err != nil {
 		return fmt.Errorf("ipset add %s %s,%d:%d,%s: %w", set, src, proto, port, dst, err)
+	}
+	return nil
+}
+
+// DelFlow removes such an entry; one that is not there is no error.
+func (n *NL) DelFlow(set string, src netip.Addr, proto uint8, port uint16, dst netip.Addr) error {
+	ae, fam, err := flowMessage(set, src, proto, port, dst, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := n.exec(ipsetCmdDel, fam, ae); err != nil && errno(err) != ipsetErrExist {
+		return fmt.Errorf("ipset del %s %s,%d:%d,%s: %w", set, src, proto, port, dst, err)
 	}
 	return nil
 }

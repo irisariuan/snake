@@ -260,18 +260,26 @@ func (e *Engine) Load() error {
 	if err != nil {
 		return err
 	}
-	c.Normalize()
+	was := e.runtime() // nil at the first load
+	if was != nil {
+		c.NormalizeAfter(e.Config())
+	} else {
+		c.Normalize()
+	}
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	if old := c.MigratedMarkMask(); old != 0 {
 		e.migrateMarks(c, old)
 	}
+	e.applyMu.Lock() // as in setConfig
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()
 	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	e.mu.Unlock()
+	e.movePicks(was)
+	e.applyMu.Unlock()
 	e.loadPermanent()
 	e.loadOverrides()
 	e.pruneOverrides(c, nil)
@@ -327,7 +335,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	for _, p := range c.Policies {
 		old[p.ID] = true
 	}
-	c.Normalize()
+	c.NormalizeAfter(e.Config())
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -743,6 +751,7 @@ func (e *Engine) Apply(reason string) error {
 		}
 	}
 	states := e.states(cfg, caps)
+	keptFlows(states, ips)
 
 	// 1. ipsets
 	specs := setSpecs(cfg, states, caps.IPv6)
@@ -1700,6 +1709,7 @@ func (e *Engine) flushConntrack(id int) {
 	if cfg == nil || !cfg.Settings.FlushConntrack || !caps.Conntrack || e.DryRun {
 		return
 	}
+	e.rememberFlows(id)
 	e.dropConntrack(id)
 }
 

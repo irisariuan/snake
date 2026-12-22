@@ -51,7 +51,13 @@ type PolicyState struct {
 	// HoldSessions: some of those drop sessions can pretend, so the nat
 	// table has the policy's drop session chain too.
 	HoldSessions bool
+	// KeptFlows: the policy is no longer offered to client apps, and
+	// connections they registered for it are still open: they stay.
+	KeptFlows bool
 }
+
+// clientFlows: registered connections go to the policy.
+func (st PolicyState) clientFlows() bool { return st.Policy.Offered() || st.KeptFlows }
 
 // Options describe router capabilities and existing state.
 type Options struct {
@@ -504,7 +510,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// it never leaves the router.
 	for _, st := range states {
 		p := st.Policy
-		if !p.Enabled || !p.Offered() || (v6 && st.IPv6Mode == V6Off) {
+		if !p.Enabled || !st.clientFlows() || (v6 && st.IPv6Mode == V6Off) {
 			continue
 		}
 		if !mangle.seen[ChainTag] {
@@ -632,7 +638,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// policy that blocks IPv6 does for its own devices). A policy
 		// that would let the connection out directly in IPv4 too (no
 		// usable tunnel, no kill switch) only has the tag cleared.
-		if v6 && st.IPv6Mode == V6Off && p.Offered() {
+		if v6 && st.IPv6Mode == V6Off && st.clientFlows() {
 			var matches [][]string
 			if p.ClientTag != 0 {
 				matches = append(matches, []string{"-m dscp --dscp", fmt.Sprint(p.ClientTag)})

@@ -26,6 +26,9 @@ func (n *NL) AddNets(string, []*net.IPNet) error {
 func (n *NL) AddFlow(string, netip.Addr, uint8, uint16, netip.Addr, int) error {
 	return errors.New("ipset netlink requires Linux")
 }
+func (n *NL) DelFlow(string, netip.Addr, uint8, uint16, netip.Addr) error {
+	return errors.New("ipset netlink requires Linux")
+}
 func (n *NL) Test(string, net.IP) (bool, error) {
 	return false, errors.New("ipset netlink requires Linux")
 }

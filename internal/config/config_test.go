@@ -629,3 +629,29 @@ func TestClientTunnelRuntime(t *testing.T) {
 		t.Errorf("a policy that is not offered: %d runtime policies, want 2", n)
 	}
 }
+
+// Tunnels devices may pick keep their ids when the owner ticks others: an
+// id never comes to mean another tunnel from one save to the next.
+func TestClientTunnelIDsAfter(t *testing.T) {
+	running := pickConfig()
+	running.Normalize() // wgc2: 3, ovpnc1: 9
+	next := func(ts ...ClientTunnel) []ClientTunnel {
+		c := pickConfig()
+		c.Policies[0].ClientTunnels = ts
+		c.Policies = append(c.Policies, Policy{Name: "New", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a.example"}, Leak: DefaultLeak()})
+		c.NormalizeAfter(running)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if id := c.Policies[2].ID; id != 4 {
+			t.Errorf("the new policy has id %d, want 4 (3 is a running pick)", id)
+		}
+		return c.Policies[0].ClientTunnels
+	}
+	if got := next(ClientTunnel{Tunnel: "wgc1"}); !slices.Equal(got, []ClientTunnel{{"wgc1", 5}}) {
+		t.Errorf("another tunnel: %v", got)
+	}
+	if got := next(ClientTunnel{Tunnel: "wgc1", ID: 3}, ClientTunnel{Tunnel: "wgc2"}); !slices.Equal(got, []ClientTunnel{{"wgc1", 5}, {"wgc2", 3}}) {
+		t.Errorf("an id moved to another tunnel: %v", got)
+	}
+}

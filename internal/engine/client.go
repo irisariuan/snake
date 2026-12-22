@@ -315,6 +315,15 @@ func (e *Engine) ClientFlow(policy int, proto string, src netip.Addr, port int, 
 	if !ok {
 		return errors.New("this router cannot register connections (no hash:ip,port,ip set type)")
 	}
+	// The same port and destination may be remembered from a connection of
+	// another policy.
+	var others []string
+	for _, p := range cfg.Policies {
+		if p.ID != policy && p.Enabled && p.Offered() {
+			others = append(others, netfilter.SetName(p.ID, netfilter.KindFlow, src.Is6()))
+		}
+	}
+	e.ipset().DelFlow(others, src, proto, port, dst)
 	return e.ipset().AddFlow(netfilter.SetName(policy, netfilter.KindFlow, src.Is6()), src, proto, port, dst, netfilter.ClientFlowTimeout)
 }
 
@@ -323,7 +332,7 @@ func (e *Engine) ClientFlow(policy int, proto string, src netip.Addr, port int, 
 func clientFlowSpecs(states []netfilter.PolicyState, v6 bool) []netfilter.SetSpec {
 	var specs []netfilter.SetSpec
 	for _, st := range states {
-		if !st.Policy.Offered() {
+		if !st.Policy.Offered() && !st.KeptFlows {
 			continue
 		}
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.SetName(st.Policy.ID, netfilter.KindFlow, false),
