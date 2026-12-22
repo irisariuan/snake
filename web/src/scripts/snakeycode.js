@@ -32,6 +32,13 @@ export function deviceCode(name, pin, mambaKey) {
   return DEVICE_CODE_PREFIX + b64url(JSON.stringify(c));
 }
 
+// A device's name in the characters the router takes: "Ann's Büro-Mac"
+// becomes "Anns Buro-Mac", and "device" when nothing is left of it. The
+// router does the same when a device pairs (SnakeyDeviceName).
+export function deviceName(s) {
+  return String(s || '').normalize('NFKD').replace(/['’\p{Mn}]/gu, '').replace(/[^A-Za-z0-9_.\-+]+/g, ' ').trim().slice(0, 40).trim() || 'device';
+}
+
 export function isDeviceCode(s) {
   return String(s || '').trim().indexOf(DEVICE_CODE_PREFIX) === 0;
 }

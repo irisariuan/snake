@@ -361,6 +361,12 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: '+ Add device' }).click();
   await expect(card.locator('table')).toContainText(pin);
   await expect(page.getByLabel('Mamba key of office')).toHaveValue(mk);
+  // A name the router would refuse on save is written in what it takes.
+  await page.getByLabel('New device name').fill("Ann's tablet");
+  await page.getByLabel('New device pin').fill('not-checked-until-saved');
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'Added as Anns tablet' })).toBeVisible();
+  await expect(card.locator('table')).toContainText('Anns tablet');
   // Passes are off by default and can be ticked per device.
   await expect(page.getByLabel('Let phone hand out passes')).not.toBeChecked();
   await page.getByLabel('Let phone hand out passes').check();

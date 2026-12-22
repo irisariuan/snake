@@ -9,7 +9,7 @@ import TunnelPicker from '../components/TunnelPicker.jsx';
 import ChecklistPicker from '../components/ChecklistPicker.jsx';
 import { el, add } from './dom.js';
 import { tx, txn, said, lang } from './i18n.js';
-import { deviceCode, isDeviceCode, parseDeviceCode } from './snakeycode.js';
+import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { protoIcon } from './protoicons.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, host } from './controls.js';
 
@@ -684,10 +684,13 @@ function snakeyServerSection(b) {
       pin = code.pin; name = name || code.name; mk = code.mamba_key || mk;
     }
     if (!name || !pin) { toast(tx`Enter the device's name and the device code it shows`); return; }
+    var asked = name;
+    name = deviceName(name);
     if (sv.devices.some(function (d) { return d.name === name; })) { toast(tx`A device named ${name} exists already`); return; }
     var dev = { name: name, pin: pin, address: '' };
     if (mk) dev.mamba_key = mk;
     sv.devices.push(dev); markDirty(); render();
+    if (name !== asked) toast(tx`Added as ${name}: a device's name can have English letters, digits, spaces and _ . - +`);
     if ((sv.mamba || sv.cobra) && !mk) toast(tx`${name} has no Mamba key: Mamba and Cobra refuse it. Add its key, or set the device to Viper or Boa.`);
   }, 'pri')));
 

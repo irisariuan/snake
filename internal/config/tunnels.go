@@ -5,6 +5,9 @@ import (
 	"net/netip"
 	"sort"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/snakey"
@@ -631,13 +634,34 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// FreeSnakeyDeviceName is name, or the first of name-2, name-3, … that no
-// device of the inbound server uses yet; "device" if name is not valid.
-func (s *SnakeyServer) FreeSnakeyDeviceName(name string) string {
-	name = strings.TrimSpace(name)
-	if !nameRe.MatchString(name) {
-		name = "device"
+// SnakeyDeviceName is name in the characters a device's name may have
+// (nameRe): "Ann's Büro-Mac" becomes "Anns Buro-Mac". "device" when nothing
+// is left of it. The web page does the same (deviceName in snakeycode.js).
+func SnakeyDeviceName(name string) string {
+	var b strings.Builder
+	for _, r := range norm.NFKD.String(name) {
+		switch {
+		case r == '\'' || r == '’' || unicode.Is(unicode.Mn, r):
+		case r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_.-+", r)):
+			b.WriteRune(r)
+		default:
+			b.WriteByte(' ')
+		}
 	}
+	name = strings.Join(strings.Fields(b.String()), " ")
+	if len(name) > 40 {
+		name = strings.TrimSpace(name[:40])
+	}
+	if name == "" {
+		return "device"
+	}
+	return name
+}
+
+// FreeSnakeyDeviceName is name as SnakeyDeviceName writes it, or the first
+// of name-2, name-3, … that no device of the inbound server uses yet.
+func (s *SnakeyServer) FreeSnakeyDeviceName(name string) string {
+	name = SnakeyDeviceName(name)
 	taken := func(n string) bool {
 		for _, d := range s.Devices {
 			if d.Name == n {
