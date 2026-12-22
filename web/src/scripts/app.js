@@ -697,8 +697,9 @@ function snakeyServerSection(b) {
 // icons, and the person compares them. pairUI keeps what survives a
 // redraw; the panel boxes are refilled in place while a pairing runs.
 // all: the 64 icons to choose from; compare: the wait whose older device
-// the person compares icons with.
-var pairUI = { wait: null, waitBox: null, timer: 0, join: {}, nearby: null, all: null, compare: '' };
+// the person compares icons with; known: the pins of the devices on the
+// list when the wait began.
+var pairUI = { wait: null, waitBox: null, timer: 0, join: {}, nearby: null, all: null, compare: '', known: [] };
 function pairIcon(ic, size) {
   var pic = el('span', { style: 'display:inline-block;width:' + size + 'px;height:' + size + 'px' });
   pic.innerHTML = ic.svg; // our own embedded SVG files (snakey/pair/icons)
@@ -727,47 +728,63 @@ function pairPoll() {
       if (w.state === 'other' && s.state === 'waiting') return;
       if (JSON.stringify(w) === JSON.stringify(s)) return;
       pairUI.wait = s; fillWait();
-      if (s.state === 'done') { pairStop(); pairAdded(s); }
+      if (!pairRuns()) { pairStop(); pairOver(s); }
     }).catch(function (e) {
       if (e.status !== 404 || !pairRuns() || pairUI.wait.id !== id) return;
       // Another page started a new wait, or snake restarted: these icons
       // are worth nothing now.
-      pairUI.wait = { id: id, state: 'failed', error: 'this wait is over (it was started again elsewhere, or snake restarted). Start again.' }; fillWait();
+      pairUI.wait = { id: id, state: 'failed', error: 'this wait is over (it was started again elsewhere, or snake restarted). Start again.' }; fillWait(); pairSync();
     });
   }, 1000);
 }
-// The router has saved a paired device. With unsaved changes here the page
-// keeps its own configuration: put the device into it, or saving it would
-// remove the device again.
-function pairAdded(s) {
-  toast(s.device + ' was added and has the invite');
-  if (!state.dirty) { load(); return; }
-  api('GET', '/api/config').then(function (c) {
-    var here = state.cfg.snakey_server.devices;
-    fixCfg(c).snakey_server.devices.forEach(function (d) {
-      if (d.name === s.device && !here.some(function (x) { return x.pin === d.pin; })) here.push(d);
-    });
-    render();
-  }).catch(function (e) { toast('Reload this page before you save, or ' + s.device + ' is removed again: ' + e.message); });
+// A wait is over. The router may have added a device, also when the end
+// was not a good one (it went away before it got the invite).
+function pairOver(s) {
+  if (s.device) toast(s.state === 'done' ? s.device + ' was added and has the invite' : s.error);
+  pairSync();
 }
-// Stops wait id after call (an answer, if any). The router may be adding
-// the device just now: then it is added, and the page has to say so.
-function pairEnd(id, call) {
-  (call || Promise.resolve()).catch(function () {}).then(function () {
-    return api('POST', '/api/snakey/pair/wait/' + id + '/cancel');
-  }).then(function look(s) {
-    if (s.state === 'done') {
-      if (pairUI.wait && pairUI.wait.id === id) { pairUI.wait = s; fillWait(); }
-      pairAdded(s);
-    } else if (s.state === 'waiting' || s.state === 'other') {
-      return new Promise(function (go) { setTimeout(go, 1000); }).then(function () { return api('GET', '/api/snakey/pair/wait/' + id); }).then(look);
-    }
-  }).catch(function () {});
+// Puts the devices the router has added since the wait began into the
+// page's configuration: with unsaved changes the page keeps its own, and
+// saving that would remove them again.
+function pairSync(tries) {
+  api('GET', '/api/config').then(function (c) {
+    fixCfg(c);
+    if (!state.dirty) { state.cfg = c; render(); return; }
+    var here = state.cfg.snakey_server.devices;
+    var added = c.snakey_server.devices.filter(function (d) {
+      return pairUI.known.indexOf(d.pin) < 0 && !here.some(function (x) { return x.pin === d.pin; });
+    });
+    if (added.length) { here.push.apply(here, added); render(); }
+  }).catch(function () {
+    if ((tries || 0) < 30) setTimeout(function () { pairSync((tries || 0) + 1); }, 2000);
+    else toast('Reload this page before you save: the router may have added a device that this page does not know.');
+  });
+}
+// Stops wait w after call (an answer, if any) and follows it to its end:
+// the router may be adding the device just now, and then it is added.
+function pairEnd(w, call) {
+  var stopped = false, until = w.until + 120000;
+  function again() { setTimeout(step, 1000); }
+  function step() {
+    api(stopped ? 'GET' : 'POST', '/api/snakey/pair/wait/' + w.id + (stopped ? '' : '/cancel')).then(function (s) {
+      stopped = true;
+      if (pairRuns() && pairUI.wait.id === w.id) return; // followed again by the page
+      if (s.state === 'waiting' || s.state === 'other') { again(); return; }
+      if (s.device && pairUI.wait && pairUI.wait.id === w.id) { pairUI.wait = s; fillWait(); }
+      pairOver(s);
+    }, function (e) {
+      if (e.status === 404) pairSync();
+      else if (Date.now() < until) again();
+      else toast('The router did not say how the pairing ended: ' + e.message);
+    });
+  }
+  (call || Promise.resolve()).catch(function () {}).then(step);
 }
 function startWait() {
+  pairUI.known = state.cfg.snakey_server.devices.map(function (d) { return d.pin; });
   var first = pairUI.wait = { id: '', state: 'waiting', addresses: [], until: Date.now() + 600000, nearby: true }; fillWait(); // at once
   api('POST', '/api/snakey/pair/wait').then(function (s) {
-    if (pairUI.wait !== first) { pairEnd(s.id); return; } // stopped meanwhile
+    if (pairUI.wait !== first) { pairEnd(s); return; } // stopped meanwhile
     pairUI.wait = s; fillWait(); pairPoll();
   })
     .catch(function (e) { pairUI.wait = { state: 'failed', error: e.message }; fillWait(); });
@@ -779,7 +796,7 @@ function fillWait() {
   if (!w) return;
   var cancel = btn('Stop', function () {
     pairUI.wait = Object.assign({}, w, { state: 'canceled' }); fillWait(); pairStop(); // at once; the router follows
-    if (w.id) pairEnd(w.id);
+    if (w.id) pairEnd(w);
   });
   if (w.state === 'waiting' && w.older && pairUI.compare === w.id) {
     box.appendChild(el('div', { class: 'card' },
@@ -795,7 +812,7 @@ function fillWait() {
         }, 'pri'),
         btn('They differ', function () {
           pairUI.wait = Object.assign({}, w, { state: 'failed', error: 'You said the icons differ: nothing was added. ' + PAIR_DIFFER }); fillWait();
-          pairEnd(w.id, api('POST', '/api/snakey/pair/wait/' + w.id + '/answer', { match: false }));
+          pairEnd(w, api('POST', '/api/snakey/pair/wait/' + w.id + '/answer', { match: false }));
         }, 'danger'),
         cancel)));
   } else if (w.state === 'waiting') {
@@ -845,11 +862,11 @@ function pairJoinPanel(w) {
   function answer(what) {
     j.state = 'other'; fill(); // at once
     api('POST', '/api/snakey/pair/join/' + j.id + '/answer', what).then(function (r) {
-      if (r.error || !r.conf) { j.state = 'failed'; j.error = r.error || 'the server sent nothing'; render(); return; }
+      if (r.error || !r.conf) { j.state = 'failed'; j.error = r.error || 'the server sent nothing'; j.fill(); return; }
       j.state = 'done'; j.device = r.status && r.status.device;
       w.conf = r.conf; markDirty(); render();
       toast('Paired' + (j.device ? ' as ' + j.device : '') + '. Save & apply to connect.');
-    }).catch(function (e) { j.state = 'failed'; j.error = e.message; render(); });
+    }).catch(function (e) { j.state = 'failed'; j.error = e.message; j.fill(); });
   }
   // All 64 icons to pick from, and the 7 picked so far.
   function fillEnter() {
@@ -892,8 +909,8 @@ function pairJoinPanel(w) {
         api('POST', '/api/snakey/pair/join', { where: to, name: name }).then(function (s) {
           if (s.state !== 'enter' || pairUI.all) return s;
           return api('GET', '/api/snakey/pair/icons').then(function (all) { pairUI.all = all; return s; });
-        }).then(function (s) { Object.assign(j, s); render(); })
-          .catch(function (e) { j.state = 'failed'; j.error = e.message; render(); });
+        }).then(function (s) { Object.assign(j, s); j.fill(); })
+          .catch(function (e) { j.state = 'failed'; j.error = e.message; j.fill(); });
       }
       box.appendChild(el('b', null, 'Pair with a server (icons)'));
       box.appendChild(el('p', { class: 'small muted' }, 'On the server: "Pair a device" on its router page, or "snakey device pair". Then pick it below or enter its address, and enter the icons it shows. This router asks to be listed as "' + name + '".'));
@@ -932,6 +949,7 @@ function pairJoinPanel(w) {
       box.appendChild(pairIcons(entered ? j.picks.map(function (n) { return pairUI.all[n]; }) : j.icons || []));
     }
   }
+  j.fill = fill; // the panel on screen, for answers that come after a redraw
   fill();
   return box;
 }

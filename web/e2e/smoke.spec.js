@@ -1104,6 +1104,31 @@ test('A device that pairs while the page has unsaved changes is kept', async ({ 
   await page.getByRole('button', { name: 'Discard' }).click();
 });
 
+test('A device that was added but got no invite is shown, also after a lost answer', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const card = page.locator('#snake [data-snakey-server]');
+  let gets = 0;
+  await page.route('**/api/snakey/pair/wait**', (route) => {
+    const url = route.request().url(), get = route.request().method() === 'GET';
+    if (get && ++gets === 1) return route.fulfill({ status: 502, json: {} }); // snake is busy
+    const over = get && gets > 1;
+    return route.fulfill({ json: { id: 'b', state: over ? 'failed' : 'waiting', device: over ? 'late' : undefined, error: over ? 'late was added, but went away' : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
+  });
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card).toContainText('Enter these icons');
+  await page.route('**/api/config', async (route) => {
+    const cfg = await (await route.fetch()).json();
+    cfg.snakey_server.devices = (cfg.snakey_server.devices || []).concat({ name: 'late', pin: 'sha256:' + 'cd'.repeat(32) });
+    return route.fulfill({ json: cfg });
+  });
+  await card.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(card).toContainText('late was added, but went away');
+  await expect(card.getByLabel('Let late hand out passes')).toHaveCount(1);
+  await page.unroute('**/api/config');
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('502'))); // the 502 made here
+});
+
 test('Icons of a wait that is over are taken down', async ({ page }) => {
   await open(page);
   await go(page, 'Tunnels');

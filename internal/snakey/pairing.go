@@ -128,7 +128,8 @@ type PairStatus struct {
 	Icons []Icon `json:"icons,omitempty"`
 	// From is where the device connected from (Waiting).
 	From string `json:"from,omitempty"`
-	// Device is the name the device was added under (Waiting, done), or
+	// Device is the name the device was added under (Waiting: done, or
+	// failed when it did not get the invite), or
 	// the name the server listed this router under (Joining, done).
 	Device string `json:"device,omitempty"`
 	Error  string `json:"error,omitempty"`
@@ -240,12 +241,14 @@ func (w *Waiting) Answer(match bool) error {
 // state says so).
 func (w *Waiting) Cancel() {
 	w.mu.Lock()
-	adding := w.adding
-	w.mu.Unlock()
-	if !adding {
-		w.end(PairCanceled, "")
-		w.cancel()
+	defer w.mu.Unlock()
+	if w.adding {
+		return
 	}
+	if w.st.State == PairWaiting || w.st.State == PairOther {
+		w.st.State = PairCanceled
+	}
+	w.cancel()
 }
 
 // Active reports whether the router still waits or pairs.
@@ -311,6 +314,9 @@ func (w *Waiting) pair(s *pair.Session, d pair.Device) {
 		return
 	}
 	if err := s.Send(pair.Message{Type: pair.Match, Name: name, Invite: invite}); err != nil {
+		w.mu.Lock()
+		w.st.Device = name
+		w.mu.Unlock()
 		w.end(PairFailed, name+" was added, but went away before it got the invite: give it the invite by hand, or remove it and pair again")
 		return
 	}
