@@ -14,6 +14,7 @@ daemon:  "no such policy"     ──key──►    "daemon": { "no such policy"
    - ``tx`Delete ${name}?` `` gives a string.
    - ``txn`Open ${link} first.` `` gives a list for `el()`, for a sentence with elements in it.
    - Mark whole sentences. Do not join pieces: the word order differs between languages. Write one text for one thing and one for several (`1 rule`, `${n} rules`).
+   - One English text with two meanings: put a note behind `##`, which the page does not show: ``tx`never##expires` ``.
    - Leave names, protocol names, rule syntax and commands unmarked.
 2. A new message of the daemon that the page shows (an error, an event, a check): add it to `daemon.txt`, with `{0}`, `{1}` for its values. The page finds it with `said()`; `api()` does this for the usual fields of an answer.
 3. `node i18n/phrases.mjs --missing` (in `web/`) prints what has no translation. Add it to the four files in `internal/webui/lang/`.

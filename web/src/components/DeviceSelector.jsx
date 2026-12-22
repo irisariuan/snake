@@ -85,7 +85,7 @@ export default function DeviceSelector({
   const actions = [
     { label: tx`Include all`, title: tx`Include the ${visible.length} shown`, onClick: () => set(ids, 'include'), disabled: !visible.length },
     allowExclude && { label: tx`Exclude all`, title: tx`Exclude the ${visible.length} shown`, onClick: () => set(ids, 'exclude'), disabled: !visible.length },
-    { label: tx`Clear`, title: tx`Unselect the ${visible.length} shown`, onClick: () => set(ids, 'none'), disabled: !visible.some((r) => stateOf(r.id) !== 'none') },
+    { label: tx`Clear##selection`, title: tx`Unselect the ${visible.length} shown`, onClick: () => set(ids, 'none'), disabled: !visible.some((r) => stateOf(r.id) !== 'none') },
     {
       label: tx`Invert`, title: tx`Included ⇄ not selected, for the rows shown${allowExclude ? tx` (excluded rows stay excluded)` : ''}`,
       onClick: () => {

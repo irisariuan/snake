@@ -103,7 +103,7 @@ function ago(ts) {
   return tx`${Math.round(s / 3600)}h ago`;
 }
 function until(ts) {
-  if (!ts) return tx`never`;
+  if (!ts) return tx`never##expires`;
   var s = Math.round((new Date(ts).getTime() - Date.now()) / 1000);
   if (s <= 0) return tx`now`;
   if (s < 90) return tx`in ${s}s`;
@@ -1464,7 +1464,7 @@ function viewPolicies(b) {
         el('td', null, toggle({ checked: p.enabled, 'aria-label': tx`Policy ${p.name} enabled`, title: tx`Enabled`, onchange: function (e) { p.enabled = e.target.checked; markDirty(); } })),
         el('td', null, el('b', null, p.name), p.expected_country ? el('div', { class: 'small muted' }, tx`expects ${p.expected_country}`) : null),
         el('td', null, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),
-          p.selection && p.selection !== 'priority' ? el('div', { class: 'small muted' }, tx`auto: ${p.selection}`) : null),
+          p.selection && p.selection !== 'priority' ? el('div', { class: 'small muted' }, { latency: tx`auto: latency`, speed: tx`auto: speed`, balanced: tx`auto: balanced` }[p.selection] || p.selection) : null),
         el('td', { class: 'small' }, m.join(', ')),
         el('td', { class: 'small muted' }, prot.join(' · ')),
         el('td', { class: 'row' },
@@ -1852,7 +1852,7 @@ function viewDiag(b) {
       if ((r.probes || []).length) {
         out.appendChild(el('div', { class: 'small muted tw:mt-2' }, tx`Connection from the router over the same path (TCP port ${r.probes[0].port})`));
         out.appendChild(el('div', { class: 'scroll' }, el('table', { 'data-probes': '' },
-          el('tr', null, [tx`Address`, tx`Path`, tx`Result`, tx`Time`, tx`Detail`].map(function (h) { return el('th', null, h); })),
+          el('tr', null, [tx`Address`, tx`Path`, tx`Result`, tx`Time##duration`, tx`Detail`].map(function (h) { return el('th', null, h); })),
           r.probes.map(function (x) {
             return el('tr', null, el('td', { class: 'mono' }, x.ip),
               el('td', null, !x.path ? '-' : x.path === 'wan' ? 'WAN' : tx`Tunnel ${tunLabel(x.path.slice(7))}`),
@@ -1991,7 +1991,7 @@ function dnsLookupCard(testRouting) {
 }
 
 function browserLeakTest(box) {
-  box.innerHTML = 'Running...';
+  box.textContent = tx`Running...`;
   var s = state.status || {};
   var known = {};
   if (s.wan_ip) known[s.wan_ip] = tx`WAN (real IP)`;
@@ -2016,7 +2016,7 @@ function browserLeakTest(box) {
     box.appendChild(el('div', { class: 'kv' },
       el('span', null, tx`HTTP exit`), el('span', null, res.http + ' → ' + label(res.http)),
       el('span', null, tx`WebRTC public IPs`), el('span', null, Object.keys(res.stun).filter(function (k) { return k !== 'error'; }).map(function (ip) {
-        return el('div', null, ip + ' → ' + label(ip), known[ip] && known[ip].indexOf('WAN') === 0 ? ' ' : '', known[ip] && known[ip].indexOf('WAN') === 0 ? badge(tx`real IP visible`, 'warn') : null);
+        return el('div', null, ip + ' → ' + label(ip), ip === s.wan_ip ? ' ' : '', ip === s.wan_ip ? badge(tx`real IP visible`, 'warn') : null);
       }), res.stun.error || (Object.keys(res.stun).length ? '' : tx`none (STUN blocked or no public candidates)`))));
     box.appendChild(el('div', { class: 'small muted tw:mt-1.5' },
       tx`The test page itself and the STUN test servers are not policy destinations, so they normally exit via WAN. A WAN IP here is expected unless this device is in a whole-device policy. To test a policy, add api.ipify.org and the STUN server host to it temporarily.`));
@@ -2120,7 +2120,7 @@ function dnsUpstream(L) {
     var known = KNOWN_DNS[L.dns_server];
     extra.appendChild(el('div', { class: 'row' }, el('span', { class: 'small muted' }, tx`Certificate name`),
       textInput({ value: L.dns_tls_name || '', size: 22, placeholder: known || tx`e.g. dns.quad9.net`, oninput: function (e) { L.dns_tls_name = e.target.value.trim(); } })));
-    if (L.dns_protocol === 'doh') extra.appendChild(el('div', { class: 'row tw:mt-1' }, el('span', { class: 'small muted' }, tx`Path`),
+    if (L.dns_protocol === 'doh') extra.appendChild(el('div', { class: 'row tw:mt-1' }, el('span', { class: 'small muted' }, tx`Path##of an address`),
       textInput({ value: L.dns_doh_path || '/dns-query', size: 16, oninput: function (e) { L.dns_doh_path = e.target.value.trim(); } })));
     extra.appendChild(el('div', { class: 'small muted' }, (L.dns_protocol === 'dot' ? tx`DNS over TLS (port 853) from the router to the resolver, through the tunnel. ` : tx`DNS over HTTPS (port 443) from the router to the resolver, through the tunnel. `) + tx`Leave the name empty for well-known resolvers. If the resolver cannot be reached, lookups for this policy fail instead of falling back to plain DNS.`));
   }
@@ -2965,13 +2965,13 @@ function viewLearnedAddrs(b) {
   if (!v || v.policy_id !== la.policy || v.kind !== la.kind) { out.appendChild(el('p', { class: 'muted' }, tx`Loading...`)); if (!la.loading) { la.loading = true; setTimeout(function () { la.loading = false; loadLA(); }, 0); } return; }
   var info = tx`${v.total} in the kernel set${v.matching !== v.total ? tx` · ${v.matching} match the filter` : ''}`;
   var dnsKind = v.kind === 'dns' || v.kind === 'drop' || v.kind === 'hold';
-  var kind = { dns: 'DNS', drop: tx`blocked`, session: tx`session`, peer: tx`peer` }[v.kind] || v.kind;
+  var kind = { dns: 'DNS', session: tx`session`, peer: tx`peer` }[v.kind] || v.kind;
   if (dnsKind) {
     if (v.unknown) info += tx` · ${v.unknown} without DNS details (added by dnsmasq, or before details were recorded)`;
     if (!v.inspector) info += tx` · DNS inspector off: new answers are added by dnsmasq without details`;
   }
   out.appendChild(el('div', { class: 'row tw:mb-2' }, el('span', { class: 'small muted' }, info),
-    v.total ? btn(tx`Remove all`, function () { ask(tx`Remove all ${v.total} learned ${kind} addresses of ${v.policy}?`, function () { forget({ all: true }, tx`Removed`); }, { ok: tx`Remove`, danger: true }); }, 'danger') : null));
+    v.total ? btn(tx`Remove all`, function () { ask(v.kind === 'drop' ? tx`Remove all ${v.total} learned blocked addresses of ${v.policy}?` : tx`Remove all ${v.total} learned ${kind} addresses of ${v.policy}?`, function () { forget({ all: true }, tx`Removed`); }, { ok: tx`Remove`, danger: true }); }, 'danger') : null));
   if (dnsKind && (v.rules || []).length) {
     out.appendChild(el('details', { class: 'card', open: la.rulesOpen ? true : null, ontoggle: function (e) { la.rulesOpen = e.target.open; } },
       el('summary', { class: 'tw:cursor-pointer' }, el('b', null, tx`By rule`), el('span', { class: 'small muted' }, ' (' + v.rules.length + ')')),
@@ -2989,7 +2989,7 @@ function viewLearnedAddrs(b) {
   out.appendChild(el('div', { class: 'scroll' }, el('table', null,
     el('tr', null, head.map(function (h) { return el('th', null, h); })),
     v.addrs.map(function (a) {
-      var exp = a.expires ? fmtDur(a.expires) : tx`never`;
+      var exp = a.expires ? fmtDur(a.expires) : tx`never##expires`;
       var rm = btn(tx`Remove`, function () { forget({ addrs: [a.addr] }, tx`Removed`); }, 'danger');
       if (!dnsKind) return el('tr', null, el('td', { class: 'mono' }, a.addr), el('td', { class: 'small' }, exp), el('td', null, rm));
       return el('tr', null,
@@ -3075,7 +3075,7 @@ function groupCard(g) {
         el('td', { class: 'small' }, ago(x.first_seen)),
         el('td', { class: 'small' }, ago(x.last_seen)),
         el('td', { class: 'small' }, x.last_active && x.last_active.indexOf('0001-') !== 0 ? ago(x.last_active) : tx`none seen`),
-        el('td', { class: 'small' }, x.expires_at ? until(x.expires_at) : (g.pinned ? tx`pinned` : tx`never`)),
+        el('td', { class: 'small' }, x.expires_at ? until(x.expires_at) : (g.pinned ? tx`pinned` : tx`never##expires`)),
         el('td', { class: 'row' }, others.length ? mv : null,
           btn(tx`Remove`, function () { learnCall('POST', path + '/servers', { remove: [x.addr] }, tx`Removed ${x.addr}`); }, 'danger')));
     }))));

@@ -274,7 +274,7 @@ func (s *Server) routes(authed bool) http.Handler {
 		plain, gz := webui.Lang(lang)
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Vary", "Accept-Encoding, Accept-Language")
+		w.Header().Set("Vary", "Accept-Encoding, Accept-Language, Origin")
 		if acceptsGzip(r) {
 			w.Header().Set("Content-Encoding", "gzip")
 			_, _ = w.Write(gz)

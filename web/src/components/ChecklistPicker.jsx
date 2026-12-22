@@ -46,7 +46,7 @@ export default function ChecklistPicker({ items = [], value = [], onChange, empt
         scope={visible.length !== items.length ? tx`acts on the ${visible.length} shown` : tx`${value.length} of ${items.length} selected`}
         actions={[
           { label: tx`Select all`, onClick: () => update((s) => ids.forEach((id) => s.add(id))), disabled: ids.every((id) => on.has(id)) },
-          { label: tx`Clear`, onClick: () => update((s) => ids.forEach((id) => s.delete(id))), disabled: !ids.some((id) => on.has(id)) },
+          { label: tx`Clear##selection`, onClick: () => update((s) => ids.forEach((id) => s.delete(id))), disabled: !ids.some((id) => on.has(id)) },
           { label: tx`Invert`, onClick: () => update((s) => ids.forEach((id) => (s.has(id) ? s.delete(id) : s.add(id)))), disabled: !ids.length },
         ]}
       />

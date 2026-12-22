@@ -52,6 +52,8 @@ OpenVPN server {0} clients
 Out interface {0}
 Out interface {0} (WAN, the ISP sees this query)
 PersistentKeepalive "{0}" invalid
+Policy {0} resolves {1} through its tunnel
+Resolver {0}
 SNI sniffing on but the proxy is not running
 SNI sniffing on but the proxy is not running: {0}
 Sent by the router itself, without a policy mark
@@ -101,7 +103,9 @@ bad regex: {0}
 bad resolver "{0}"
 bad resolver port "{0}"
 bad wildcard: {0}
-better {0}: score {1} vs {2}
+better balanced: score {0} vs {1}
+better latency: score {0} vs {1}
+better speed: score {0} vs {1}
 block
 blocked by a content rule
 blocked by a drop rule ({0}): devices of that policy cannot connect
@@ -184,6 +188,7 @@ duplicate {0} tunnel "{1}"
 ech mode "{0}" invalid (drop, relay, route or passthrough)
 empty rule
 enable
+encrypts the query
 enter all {0} icons: start again
 enter at least one DNS server for devices, or choose another DNS option
 enter the server's address, or paste its snakey-pair: line
@@ -274,6 +279,7 @@ needs a remote line (the VPN server)
 needs at least one domain, ASN, CIDR, device or drop: rule, or a client tag
 new learning group "{0}" (#{1}): STUN/TURN server {2} from {3}
 no IPv4 address for {0} ({1})
+no WAN DNS setting found on the router, so {0} is asked
 no address
 no answer from the server (is this router's pin allowed there, and the server reachable?): {0}
 no answer within {0}
@@ -336,8 +342,8 @@ policy domains resolved via WAN DNS: CDNs may pick servers near your real locati
 policy is limited to selected devices
 policy name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
 policy {0}
+policy {0} is not in this router's configuration
 policy {0} is not offered to client apps
-policy {0} is {1}
 policy {0} routes it for {1} device(s) through a session (Learnings → Policy addresses)
 policy {0} uses interface {1}: snake only routes through VPN clients, skipped
 policy {0}: invalid rule "{1}": {2}
@@ -399,6 +405,7 @@ snake enabled ({0})
 snake is disabled
 snake is disabled: enable it first
 snake's forwarder answers SERVFAIL without sending the query
+snake's forwarder {0}
 snakey not connected
 snakey server listening on port {0}
 snakey server: device name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
@@ -465,6 +472,7 @@ the router could not add the device: {0}
 the router has no certificate authority yet
 the router's DNS-over-TLS client ({0})
 the router's VPN server on {0}
+the router's WAN DNS setting
 the router's clock is before the certificate authority was created
 the router's clock is not set yet
 the server asks for a username and password (auth-user-pass): enter them

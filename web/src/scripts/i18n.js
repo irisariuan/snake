@@ -16,7 +16,8 @@ const WIDE = /^zh|^ja/.test(lang);
 function look(key) {
   const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(key);
   const t = APP[m[2]];
-  if (t === undefined) return key;
+  // "never##expires": the part behind ## tells two meanings of a text apart.
+  if (t === undefined) return key.replace(/##[^{}]*$/, '');
   return (WIDE && /^[（，。、：；]/.test(t) ? m[1].replace(/^ $/, '') : m[1]) + t +
     (WIDE && /[）。，、：；]$/.test(t) ? m[3].replace(/^ $/, '') : m[3]);
 }

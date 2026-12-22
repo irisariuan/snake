@@ -30,8 +30,17 @@ window.SNAKE_CTX = (function () {
     apiBase: location.protocol + '//' + location.hostname + ':' + (https ? port + 1 : port)
   };
 })();
-// The texts in the browser's language. defer: before the script below.
-document.write('<script defer src="' + window.SNAKE_CTX.apiBase + '/lang.js"><\/script>');
+// The texts in the browser's language, for the script at the end. Not a
+// <script src>: that would hold up the router's own menu while snake does
+// not answer. After 3 seconds the page starts in English.
+window.SNAKE_LANG_READY = (function () {
+  var stop = new AbortController();
+  setTimeout(function () { stop.abort(); }, 3000);
+  return fetch(window.SNAKE_CTX.apiBase + '/lang.js', { signal: stop.signal })
+    .then(function (r) { return r.text(); })
+    .then(function (t) { window.SNAKE_LANG = JSON.parse(t.replace(/^[^=]*=|;\s*$/g, '')); })
+    .catch(function () {});
+})();
 function initial() { show_menu(); }
 </script>
 </head>
@@ -66,6 +75,7 @@ function initial() { show_menu(); }
 </tr>
 </table>
 <div id="footer"></div>
-<script type="module">{{JS}}</script>
+<script type="module">await window.SNAKE_LANG_READY;
+{{JS}}</script>
 </body>
 </html>
