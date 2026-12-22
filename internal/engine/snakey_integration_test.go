@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/system"
 )
@@ -189,7 +190,9 @@ func TestIntegrationSnakey(t *testing.T) {
 		CIDRs: []string{"203.0.113.80/32"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}},
 		// Offered to snake apps and open to every device: apps may get a
 		// pass to skx1's server.
-		{ID: 2, Name: "direct", Enabled: true, Tunnels: []string{"skx1"}, ClientTag: 3, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
+		{ID: 2, Name: "direct", Enabled: true, Tunnels: []string{"skx1"}, ClientTag: 3, Leak: config.Leak{IPv6: "off", WebRTC: "off"}},
+		// Moves to skx1 while an app holds a pass.
+		{ID: 3, Name: "together", Enabled: true, Tunnels: []string{"wgc1", "skx1"}, KillSwitch: true, ClientTag: 5, ClientSync: true, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
 	// The guest network's bridge is not among the client interfaces.
 	c.Settings.LANInterfaces = "br0"
@@ -374,6 +377,44 @@ func TestIntegrationSnakey(t *testing.T) {
 	if got := ask("passes"); got != "OK " && got != "OK" {
 		t.Fatalf("far end's passes after cancel: %q", got)
 	}
+
+	// 1c. A policy that keeps the router and its devices together: on
+	// another tunnel until an app gets a pass, then on skx1 until the last
+	// pass is gone for a while.
+	wgc1 := health.Status{Tunnel: "wgc1", Exists: true, Healthy: true, HealthySince: time.Now().Add(-time.Hour)}
+	e.mon.Set(wgc1)
+	together := func(when, tunnel string, offered bool) {
+		t.Helper()
+		for _, p := range e.ClientInfo().Policies {
+			if p.ID == 3 && (p.Active != tunnel || p.Direct != offered) {
+				t.Fatalf("%s: %+v, want tunnel %s, direct %v", when, p, tunnel, offered)
+			}
+		}
+	}
+	_ = e.choose(map[int]bool{3: true}, "test") // there is no wgc1 device to route to
+	together("no device", "wgc1", true)
+	ans, err = e.ClientPass(context.Background(), 3, snakey.PassRequest{Name: "laptop", Pin: guestPin})
+	if err != nil || ans.Tunnel != "skx1" {
+		t.Fatalf("pass of the policy that moves: %+v, %v", ans, err)
+	}
+	together("a device connected", "skx1", true)
+	if r := sh(t, "ip -4 route show table 1003"); !strings.Contains(r, "default dev skx1") {
+		t.Fatalf("policy table: %s", r)
+	}
+	if !e.passStillOK(3, "skx1") {
+		t.Error("the pass would not be renewed")
+	}
+	e.ClientCancelPass(ans.ID)
+	e.decide()
+	together("just left", "skx1", true)
+	e.mu.Lock()
+	e.sync[3] = time.Now()
+	e.mu.Unlock()
+	e.decide()
+	together("left for a while", "wgc1", true)
+	wgc1.Healthy = false
+	e.mon.Set(wgc1)
+	e.decide()
 
 	// 2. In: the far end as a device of the router's server, through a
 	// firewall that drops by default.

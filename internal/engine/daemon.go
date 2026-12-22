@@ -253,6 +253,7 @@ type PolicyStatus struct {
 	Enabled     bool           `json:"enabled"`
 	Scope       string         `json:"scope"`
 	Active      string         `json:"active"`
+	Synced      bool           `json:"synced,omitempty"` // on a snakey tunnel because devices are connected (sync.go)
 	KillEngaged bool           `json:"kill_engaged"`
 	Leaking     bool           `json:"leaking"` // no tunnel and no kill switch: traffic uses WAN
 	IPv6Mode    string         `json:"ipv6_mode"`
@@ -388,6 +389,11 @@ func (e *Engine) Status() Status {
 			ps.Candidates = cands[p.ID]
 			if o, ok := overrides[p.ID]; ok && !o.over(time.Now()) {
 				ps.Override = &o
+			}
+			if _, ok := cfg.SnakeyTunnel(ps.Active); ok && syncs(p) && ps.Override == nil {
+				e.mu.Lock()
+				ps.Synced = time.Now().Before(e.sync[p.ID])
+				e.mu.Unlock()
 			}
 			s := stByID[p.ID]
 			ps.IPv6Mode, ps.WebRTCMode = s.IPv6Mode, s.WebRTCMode

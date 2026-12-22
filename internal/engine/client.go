@@ -35,7 +35,8 @@ type ClientPolicy struct {
 	// healthy).
 	Active string `json:"active,omitempty"`
 	// Direct: the active tunnel is a connected snakey tunnel, so an app
-	// may ask for a pass (ClientPass) and connect to its server itself.
+	// may ask for a pass (ClientPass) and connect to its server itself; or
+	// the policy moves to one when an app asks (ClientSync).
 	Direct bool `json:"direct,omitempty"`
 	// Choices are the tunnels the device may pick instead of the one in
 	// use, for its own connections only. A pick is used like a policy: its
@@ -94,7 +95,14 @@ func (e *Engine) ClientInfo() ClientInfo {
 		cp := ClientPolicy{ID: p.ID, Name: p.Name, Tag: p.ClientTag,
 			Tunnels: append([]string{}, p.Tunnels...), Restricted: len(p.Devices) > 0}
 		cp.Active, cp.Direct = e.directTunnel(cfg, p)
-		e.noteDirect(cfg, p, cp.Active, cp.Direct)
+		why := cp.Active
+		if !cp.Direct {
+			// The policy moves to a snakey tunnel when a device asks.
+			if t := e.syncTarget(cfg, p); t != "" {
+				why, cp.Direct = t, true
+			}
+		}
+		e.noteDirect(cfg, p, why, cp.Direct)
 		info.Policies = append(info.Policies, cp)
 	}
 	return info
@@ -238,10 +246,19 @@ func (e *Engine) clientPass(ctx context.Context, policy int, req snakey.PassRequ
 			return snakey.PassAnswer{}, errors.New("this policy is not offered to client apps")
 		}
 		active, ok := e.directTunnel(cfg, p)
+		issue := e.sk.IssuePass
+		if !ok {
+			if t := e.syncTarget(cfg, p); t != "" {
+				active, ok = t, true
+				issue = func(ctx context.Context, tunnel string, req snakey.PassRequest) (snakey.PassAnswer, error) {
+					return e.syncPass(ctx, p, tunnel, req)
+				}
+			}
+		}
 		switch {
 		case ok:
 			req.Policy = p.ID
-			ans, err := e.sk.IssuePass(ctx, active, req)
+			ans, err := issue(ctx, active, req)
 			if err == nil {
 				e.event("", "client", "gave a device a pass to snakey tunnel %s's server (policy %s)", active, p.Name)
 			}

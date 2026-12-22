@@ -318,6 +318,18 @@ func (m *Manager) PassCount() int {
 	return len(d.passes)
 }
 
+// PassPolicies returns the policies the router holds passes of.
+func (m *Manager) PassPolicies() map[int]bool {
+	d := m.desk()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[int]bool{}
+	for _, h := range d.passes {
+		out[h.policy] = true
+	}
+	return out
+}
+
 // renewLoop renews passes whose app still sends heartbeats and cancels
 // the others.
 func (m *Manager) renewLoop(d *passDesk, stop <-chan struct{}) {

@@ -226,6 +226,37 @@ test('A policy can be offered to the snake app on devices', async ({ page }) => 
   await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
 });
 
+// With a snakey tunnel an offered policy can keep the router and all devices
+// on one tunnel; devices have nothing to pick then. The save is answered
+// here: other tests go by the harness's configuration.
+test('A policy can keep the router and all devices on one snakey tunnel', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const offer = page.locator('#snake #client-tag input'), sync = page.locator('#snake #client-sync input');
+  const picks = page.locator('#snake #client-tunnels');
+  if (!(await offer.isChecked())) await offer.check();
+  await expect(sync).toHaveCount(0);
+  await choose(page.getByLabel('Tunnel to add'), 'skx1');
+  await page.getByRole('button', { name: 'Add backup' }).click();
+  await expect(picks.locator('input')).toHaveCount(5); // the switch and four tunnels
+  await sync.check();
+  await expect(picks.locator('input')).toHaveCount(1);
+  if (process.env.SNAKE_SHOTS) await picks.screenshot({ path: process.env.SNAKE_SHOTS + '/client-sync.png' });
+  await sync.uncheck();
+  await expect(picks.locator('input')).toHaveCount(5);
+  await sync.check();
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  let sent = null;
+  await page.route('**/api/config', (r) => {
+    if (r.request().method() !== 'PUT') return r.fallback();
+    sent = r.request().postDataJSON();
+    return r.fulfill({ json: sent });
+  });
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await expect.poll(() => sent && sent.policies[0].client_sync).toBe(true);
+});
+
 // Devices may copy the policies only while the owner has opened copying
 // here for a few minutes; it can be closed again.
 test('Policies can be opened for a device to copy, then closed', async ({ page }) => {

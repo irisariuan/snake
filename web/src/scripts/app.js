@@ -1011,6 +1011,7 @@ function tunnelChoice(p, s) {
     note = el('div', { class: 'small' + (p.active === o.tunnel ? '' : ' tw:text-warn'), 'data-override': o.tunnel },
       p.active === o.tunnel ? 'Chosen by hand, ' + end : 'You chose ' + tunLabel(o.tunnel) + ' ' + end + (back ? ', which is healthy again. The policy returns to it once it has been healthy for ' + state.cfg.settings.failback_hold + ' seconds.' : ', but it is not usable now. The policy returns to it once it is healthy again.'));
   }
+  if (p.synced) note = el('div', { class: 'small', 'data-synced': '' }, 'Kept on this tunnel for the connected devices');
   return el('div', null, note, el('div', { class: 'row tw:mt-1' },
     btn('Choose tunnel…', function () { chooseTunnel(p); }, 'btn-sm'),
     o ? btn('Back to automatic', function () {
@@ -1548,6 +1549,14 @@ function clientTunnels(p) {
   function redraw() {
     box.textContent = '';
     if (!p.client_tag || p.tunnels.length < 2) return;
+    if (p.client_sync || p.tunnels.some(function (t) { return t.indexOf('skx') === 0; })) {
+      add(box, el('label', { class: 'chk', id: 'client-sync' }, checkbox({ checked: !!p.client_sync, onchange: function (e) {
+        if (e.target.checked) p.client_sync = true; else delete p.client_sync;
+        redraw();
+      } }), el('span', null, 'Keep the router and all devices on one snakey tunnel', el('div', { class: 'small muted' },
+        'When a device\'s app connects straight to the server of one of this policy\'s snakey tunnels, the policy switches to that tunnel for everybody, and goes back to its normal order 2 minutes after the last device has left. A tunnel you choose by hand on the Status tab comes first. Any device on the network can cause the switch. Has no effect while the policy lists devices.'))));
+    }
+    if (p.client_sync) return;
     add(box, [el('label', { class: 'f' }, 'Tunnels devices may pick'),
       el('div', { class: 'small muted' }, 'In the app, a device can send its own connections through one of these instead of the tunnel in use. Nothing changes for the policy or for other devices. The tunnel in use is always allowed. While a picked tunnel is down, the device follows the policy.')]);
     p.tunnels.forEach(function (t) {
