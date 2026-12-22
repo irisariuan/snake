@@ -216,6 +216,11 @@ type Policy struct {
 	// its own connections while the policy uses another one. The tunnel in
 	// use needs no entry: it is what a device that picks nothing gets.
 	ClientTunnels []ClientTunnel `json:"client_tunnels,omitempty"`
+	// ClientSync keeps the router and the devices on one tunnel: while a
+	// device is connected straight to the server of a snakey tunnel of the
+	// policy, the policy uses that tunnel. ClientTunnels are not offered
+	// then.
+	ClientSync bool `json:"client_sync,omitempty"`
 
 	// ChoiceOf and Choice are set on the policies Runtime adds for
 	// ClientTunnels: the id of the policy the entry belongs to, and its
@@ -726,7 +731,7 @@ func (c *Config) Runtime() *Config {
 		cp.Policies[i] = c.Expand(p)
 	}
 	for _, p := range c.Policies {
-		if !p.Enabled || p.ClientTag == 0 {
+		if !p.Enabled || p.ClientTag == 0 || p.ClientSync {
 			continue
 		}
 		for _, ct := range p.ClientTunnels {
