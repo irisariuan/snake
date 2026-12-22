@@ -505,7 +505,7 @@ the list is not offered to the app.
 **One tunnel for the router and all devices.** With **Keep the router and all
 devices on one snakey tunnel** (`client_sync`), the policy switches to one of
 its snakey tunnels when a device's app connects straight to that tunnel's
-server, and stays there while any device is connected. Two minutes after the
+server, and stays there while any device is connected. Five minutes after the
 last one left it chooses anew by its normal order. The switch happens only
 once the server has let the device in, so a server that refuses moves
 nothing.
@@ -514,7 +514,8 @@ nothing.
   while it is usable, the policy and all devices stay on it, through the
   router when it is not a snakey tunnel.
 * If that snakey tunnel fails, the policy moves to its next snakey tunnel, and
-  to its other tunnels when none is left.
+  to its other tunnels when none is left. From those it returns once a snakey
+  tunnel has been healthy for `failback_hold`.
 * Devices cannot pick a tunnel of their own in this mode.
 * Any device on the network can cause the switch. A policy that lists devices
   lets no app connect to the server itself, so the option does nothing there.

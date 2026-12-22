@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -21,8 +22,9 @@ import (
 
 // syncHold is how long a policy stays on its snakey tunnel without a pass:
 // a device that changes network or restarts its app asks for a new one well
-// within it.
-const syncHold = 2 * time.Minute
+// within it. An app that got a pass but could not reach the server tries
+// again after at most 2 minutes, which must not move the policy each time.
+var syncHold = 5 * time.Minute // changed only by a test
 
 // syncs reports whether a policy keeps the router and its devices
 // together. A policy limited to devices gives no passes.
@@ -42,11 +44,32 @@ func snakeyOnly(cfg *config.Config, p config.Policy) config.Policy {
 	return p
 }
 
-// syncLocked notes whether devices hold passes of a policy, and returns
+// syncChoose is the snakey tunnel a policy kept on one uses, "" for none.
+// From another tunnel that works it goes only to one that has been healthy
+// for FailbackHold: a tunnel that comes and goes would break everybody's
+// connections each time.
+func syncChoose(cfg *config.Config, p config.Policy, cur string, fresh bool, since time.Time, st map[string]health.Status, now time.Time) string {
+	only := snakeyOnly(cfg, p)
+	if !fresh && slices.Contains(p.Tunnels, cur) && !slices.Contains(only.Tunnels, cur) {
+		if ok, _ := health.PolicyOK(st[cur], p, cfg.Settings.GeoStrict); ok {
+			only.Tunnels = slices.DeleteFunc(only.Tunnels, func(t string) bool {
+				return !heldHealthy(st[t], cfg.Settings, now)
+			})
+		}
+	}
+	t, _ := choose(only, cur, "", fresh, since, st, cfg.Settings, now)
+	return t
+}
+
+// syncLocked notes whether devices hold passes of a policy (left: when one
+// last ended), and returns
 // whether it is kept on a snakey tunnel now and whether that just ended.
 // e.mu is held.
-func (e *Engine) syncLocked(p config.Policy, held bool, now time.Time) (on, ended bool) {
+func (e *Engine) syncLocked(p config.Policy, held bool, left, now time.Time) (on, ended bool) {
 	until, was := e.sync[p.ID]
+	if end := left.Add(syncHold); was && end.After(until) {
+		until = end // it ended after the last decision
+	}
 	switch {
 	case syncs(p) && held:
 		if e.sync == nil {
@@ -55,6 +78,7 @@ func (e *Engine) syncLocked(p config.Policy, held bool, now time.Time) (on, ende
 		e.sync[p.ID] = now.Add(syncHold)
 		return true, false
 	case syncs(p) && was && now.Before(until):
+		e.sync[p.ID] = until
 		return true, false
 	}
 	delete(e.sync, p.ID)
@@ -77,7 +101,7 @@ func (e *Engine) syncTarget(cfg *config.Config, p config.Policy) string {
 			return ""
 		}
 	}
-	t, _ := choose(snakeyOnly(cfg, p), cur, "", false, since, snap, cfg.Settings, now)
+	t := syncChoose(cfg, p, cur, false, since, snap, now)
 	if t == "" {
 		return ""
 	}

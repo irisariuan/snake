@@ -497,7 +497,7 @@ func (e *Engine) decideFresh(fresh map[int]bool) []int {
 	var changes []change
 	// Before the lock: a renewal of passes asks passStillOK, which takes
 	// e.mu, while it holds theirs.
-	held := e.sk.PassPolicies()
+	held, left := e.sk.PassPolicies()
 	// The health results are read under the lock too: a second decision
 	// running now must not go by older ones and undo this one.
 	e.mu.Lock()
@@ -522,7 +522,7 @@ func (e *Engine) decideFresh(fresh map[int]bool) []int {
 		if p.ChoiceOf != 0 {
 			pin = p.Choice
 		}
-		synced, syncEnded := e.syncLocked(p, held[p.ID], now)
+		synced, syncEnded := e.syncLocked(p, held[p.ID], left[p.ID], now)
 		anew := fresh[p.ID] || ended[p.ID] || fresh[p.ChoiceOf] || syncEnded
 		next, cands := choose(p, cur, pin, anew, e.activeSince[p.ID], snap, cfg.Settings, now)
 		if p.ChoiceOf != 0 && next != pin {
@@ -530,7 +530,7 @@ func (e *Engine) decideFresh(fresh map[int]bool) []int {
 			next = e.active[p.ChoiceOf]
 		}
 		if synced && (pin == "" || next != pin) {
-			if t, _ := choose(snakeyOnly(cfg, p), cur, "", anew, e.activeSince[p.ID], snap, cfg.Settings, now); t != "" {
+			if t := syncChoose(cfg, p, cur, anew, e.activeSince[p.ID], snap, now); t != "" {
 				next = t
 			}
 		}

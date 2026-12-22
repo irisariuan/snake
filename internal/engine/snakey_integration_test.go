@@ -383,6 +383,9 @@ func TestIntegrationSnakey(t *testing.T) {
 	// pass is gone for a while.
 	wgc1 := health.Status{Tunnel: "wgc1", Exists: true, Healthy: true, HealthySince: time.Now().Add(-time.Hour)}
 	e.mon.Set(wgc1)
+	steady := e.mon.Snapshot()["skx1"]
+	steady.HealthySince = wgc1.HealthySince
+	e.mon.Set(steady)
 	together := func(when, tunnel string, offered bool) {
 		t.Helper()
 		for _, p := range e.ClientInfo().Policies {
@@ -410,6 +413,8 @@ func TestIntegrationSnakey(t *testing.T) {
 	e.mu.Lock()
 	e.sync[3] = time.Now()
 	e.mu.Unlock()
+	defer func(d time.Duration) { syncHold = d }(syncHold)
+	syncHold = 0
 	e.decide()
 	together("left for a while", "wgc1", true)
 	wgc1.Healthy = false

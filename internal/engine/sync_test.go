@@ -123,3 +123,53 @@ func TestSyncOnlyWhenAsked(t *testing.T) {
 		}
 	}
 }
+
+// A snakey tunnel that comes and goes does not take the policy along each
+// time, neither for the devices connected now nor for a new one.
+func TestSyncFlapping(t *testing.T) {
+	e := syncEngine(t)
+	connected(e, time.Minute)
+	setHealth(e, "skx2", false, 0)
+	e.decide()
+	wantActive(t, e, "skx1")
+	for range 3 {
+		setHealth(e, "skx1", false, 0)
+		e.decide()
+		wantActive(t, e, "wgc1")
+		setHealth(e, "skx1", true, time.Second)
+		e.decide()
+		wantActive(t, e, "wgc1")
+		if got := syncChoose(e.runtime(), e.runtime().Policies[0], "wgc1", false, time.Time{}, e.mon.Snapshot(), time.Now()); got != "" {
+			t.Fatalf("a new pass would move the policy to %s", got)
+		}
+	}
+	// Nothing else works: at once.
+	setHealth(e, "wgc1", false, 0)
+	setHealth(e, "wgc2", false, 0)
+	e.decide()
+	wantActive(t, e, "skx1")
+	setHealth(e, "wgc1", true, time.Hour)
+	e.decide()
+	wantActive(t, e, "skx1")
+}
+
+// The hold counts from the end of the last pass, however long ago the last
+// decision was.
+func TestSyncHoldFromEnd(t *testing.T) {
+	e := syncEngine(t)
+	p, now := e.runtime().Policies[0], time.Now()
+	step := func(held bool, left, at time.Duration, on, ended bool) {
+		t.Helper()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if gotOn, gotEnded := e.syncLocked(p, held, now.Add(left), now.Add(at)); gotOn != on || gotEnded != ended {
+			t.Errorf("at %v: on %v, ended %v", at, gotOn, gotEnded)
+		}
+	}
+	step(false, -time.Second, 0, false, false) // a pass from before
+	step(true, -time.Hour, 0, true, false)
+	step(false, 10*time.Minute, 11*time.Minute, true, false)
+	step(false, 10*time.Minute, 14*time.Minute, true, false)
+	step(false, 10*time.Minute, 15*time.Minute, false, true)
+	step(false, 10*time.Minute, 16*time.Minute, false, false)
+}

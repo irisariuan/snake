@@ -392,7 +392,7 @@ func (e *Engine) Status() Status {
 			}
 			if _, ok := cfg.SnakeyTunnel(ps.Active); ok && syncs(p) && ps.Override == nil {
 				e.mu.Lock()
-				ps.Synced = time.Now().Before(e.sync[p.ID])
+				_, ps.Synced = e.sync[p.ID]
 				e.mu.Unlock()
 			}
 			s := stByID[p.ID]

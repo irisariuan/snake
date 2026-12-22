@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -70,10 +71,25 @@ type heldPass struct {
 	renewed time.Time // last renewal the server confirmed
 }
 
+// drop takes a pass out. d.mu is held.
+func (d *passDesk) drop(id string, now time.Time) *heldPass {
+	h := d.passes[id]
+	if h == nil {
+		return nil
+	}
+	delete(d.passes, id)
+	if d.left == nil {
+		d.left = map[int]time.Time{}
+	}
+	d.left[h.policy] = now
+	return h
+}
+
 // passDesk keeps the router's passes.
 type passDesk struct {
 	mu      sync.Mutex
 	passes  map[string]*heldPass
+	left    map[int]time.Time // by policy: when a pass last ended
 	stop    chan struct{}
 	running bool
 }
@@ -302,10 +318,9 @@ func (m *Manager) Heartbeat(ids []string) []string {
 func (m *Manager) CancelPass(id string) {
 	d := m.desk()
 	d.mu.Lock()
-	h, ok := d.passes[id]
-	delete(d.passes, id)
+	h := d.drop(id, time.Now())
 	d.mu.Unlock()
-	if ok {
+	if h != nil {
 		m.cancelAtServer(h)
 	}
 }
@@ -318,16 +333,17 @@ func (m *Manager) PassCount() int {
 	return len(d.passes)
 }
 
-// PassPolicies returns the policies the router holds passes of.
-func (m *Manager) PassPolicies() map[int]bool {
+// PassPolicies returns the policies the router holds passes of, and when a
+// pass of a policy last ended.
+func (m *Manager) PassPolicies() (held map[int]bool, left map[int]time.Time) {
 	d := m.desk()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := map[int]bool{}
+	held = map[int]bool{}
 	for _, h := range d.passes {
-		out[h.policy] = true
+		held[h.policy] = true
 	}
-	return out
+	return held, maps.Clone(d.left)
 }
 
 // renewLoop renews passes whose app still sends heartbeats and cancels
@@ -372,7 +388,7 @@ func (m *Manager) renewOnce(d *passDesk, now time.Time) {
 			continue
 		}
 		cancel = append(cancel, h)
-		delete(d.passes, id)
+		d.drop(id, now)
 	}
 	d.mu.Unlock()
 	for i, h := range cancel {
@@ -395,7 +411,7 @@ func (m *Manager) renewOnce(d *passDesk, now time.Time) {
 		d.mu.Lock()
 		for _, id := range ids {
 			if !keep[id] {
-				delete(d.passes, id) // ended at the server
+				d.drop(id, now) // ended at the server
 			} else if h := d.passes[id]; h != nil {
 				h.renewed = now
 			}

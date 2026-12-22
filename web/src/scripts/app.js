@@ -1554,7 +1554,7 @@ function clientTunnels(p) {
         if (e.target.checked) p.client_sync = true; else delete p.client_sync;
         redraw();
       } }), el('span', null, 'Keep the router and all devices on one snakey tunnel', el('div', { class: 'small muted' },
-        'When a device\'s app connects straight to the server of one of this policy\'s snakey tunnels, the policy switches to that tunnel for everybody, and goes back to its normal order 2 minutes after the last device has left. A tunnel you choose by hand on the Status tab comes first. Any device on the network can cause the switch. Has no effect while the policy lists devices.'))));
+        'When a device\'s app connects straight to the server of one of this policy\'s snakey tunnels, the policy switches to that tunnel for everybody, and goes back to its normal order 5 minutes after the last device has left. A tunnel you choose by hand on the Status tab comes first. Any device on the network can cause the switch. Has no effect while the policy lists devices.'))));
     }
     if (p.client_sync) return;
     add(box, [el('label', { class: 'f' }, 'Tunnels devices may pick'),
