@@ -72,7 +72,7 @@ func TestFlowMessage(t *testing.T) {
 		{"fd00::10", "2001:db8::9", 17, 443, unix.AF_INET6, 2},
 	} {
 		src, dst := netip.MustParseAddr(c.src), netip.MustParseAddr(c.dst)
-		ae, fam, err := flowMessage("SNK_1_c4", src, c.proto, c.port, dst)
+		ae, fam, err := flowMessage("SNK_1_c4", src, c.proto, c.port, dst, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,10 +115,10 @@ func TestFlowMessage(t *testing.T) {
 			t.Errorf("protocol attribute %+v, want %d", p, c.proto)
 		}
 	}
-	if _, _, err := flowMessage("S", netip.MustParseAddr("192.168.50.10"), 6, 1, netip.MustParseAddr("2001:db8::9")); err == nil {
+	if _, _, err := flowMessage("S", netip.MustParseAddr("192.168.50.10"), 6, 1, netip.MustParseAddr("2001:db8::9"), 0); err == nil {
 		t.Error("addresses of two families accepted")
 	}
-	if _, _, err := flowMessage("S", netip.Addr{}, 6, 1, netip.MustParseAddr("2001:db8::9")); err == nil {
+	if _, _, err := flowMessage("S", netip.Addr{}, 6, 1, netip.MustParseAddr("2001:db8::9"), 0); err == nil {
 		t.Error("no source address accepted")
 	}
 }
@@ -128,7 +128,7 @@ func TestFlowMessage(t *testing.T) {
 func TestAddFlowTool(t *testing.T) {
 	rec := &system.Recorder{}
 	x := IPSet{R: rec}
-	if err := x.AddFlow("SNK_1_c4", netip.MustParseAddr("::ffff:192.168.50.10"), "tcp", 40001, netip.MustParseAddr("203.0.113.9")); err != nil {
+	if err := x.AddFlow("SNK_1_c4", netip.MustParseAddr("::ffff:192.168.50.10"), "tcp", 40001, netip.MustParseAddr("203.0.113.9"), 0); err != nil {
 		t.Fatal(err)
 	}
 	want := "ipset -exist restore <<EOF\nadd SNK_1_c4 192.168.50.10,tcp:40001,203.0.113.9\nEOF"
@@ -152,7 +152,7 @@ func TestAddFlowTool(t *testing.T) {
 		{addr("fe80::1%br0"), "tcp", 1, addr("2001:db8::9")},
 		{addr("fd00::10"), "tcp", 1, addr("2001:db8::9%eth0")},
 	} {
-		if err := x.AddFlow("SNK_1_c4", bad.src, bad.proto, bad.port, bad.dst); err == nil {
+		if err := x.AddFlow("SNK_1_c4", bad.src, bad.proto, bad.port, bad.dst, 0); err == nil {
 			t.Errorf("%v %s port %d %v accepted", bad.src, bad.proto, bad.port, bad.dst)
 		}
 	}

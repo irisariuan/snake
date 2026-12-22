@@ -180,6 +180,7 @@ type Engine struct {
 	cands        map[int][]Candidate
 	activeSince  map[int]time.Time // when the active tunnel was chosen
 	overrides    map[int]Override  // tunnels chosen by hand (override.go); nil: not loaded
+	flowsKept    time.Time         // keepFlowsNow (the daemon loop only)
 	reconsider   map[int]bool      // policies to choose anew at the next health check
 	overrideMu   sync.Mutex        // serialises writing overrides; taken before mu
 	events       []Event
@@ -259,18 +260,22 @@ func (e *Engine) Load() error {
 	if err != nil {
 		return err
 	}
-	c.Normalize()
+	was := e.runtime() // no policies at the first load
+	c.NormalizeAfter(e.Config())
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	if old := c.MigratedMarkMask(); old != 0 {
 		e.migrateMarks(c, old)
 	}
+	e.applyMu.Lock() // as in setConfig
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()
 	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	e.mu.Unlock()
+	e.movePicks(was)
+	e.applyMu.Unlock()
 	e.loadPermanent()
 	e.loadOverrides()
 	e.pruneOverrides(c, nil)
@@ -326,7 +331,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	for _, p := range c.Policies {
 		old[p.ID] = true
 	}
-	c.Normalize()
+	c.NormalizeAfter(e.Config())
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -342,7 +347,11 @@ func (e *Engine) setConfig(c *config.Config) error {
 		}
 	}
 	var dropped []int
+	// No apply of the new configuration before movePicks: it removes the
+	// sets the connections are moved from.
+	e.applyMu.Lock()
 	e.mu.Lock()
+	was := e.rt
 	e.cfg, e.rt = c, c.Runtime()
 	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
@@ -353,6 +362,8 @@ func (e *Engine) setConfig(c *config.Config) error {
 		}
 	}
 	e.mu.Unlock()
+	e.movePicks(was)
+	e.applyMu.Unlock()
 	e.event("", "config", "configuration saved")
 	e.pruneOverrides(c, added)
 	err := e.Apply("config change")
@@ -500,7 +511,14 @@ func (e *Engine) decideFresh(fresh map[int]bool) []int {
 		ids[p.ID] = true
 		cur := e.active[p.ID]
 		pin := e.overrides[p.ID].Tunnel
-		next, cands := choose(p, cur, pin, fresh[p.ID] || ended[p.ID], e.activeSince[p.ID], snap, cfg.Settings, now)
+		if p.ChoiceOf != 0 {
+			pin = p.Choice
+		}
+		next, cands := choose(p, cur, pin, fresh[p.ID] || ended[p.ID] || fresh[p.ChoiceOf], e.activeSince[p.ID], snap, cfg.Settings, now)
+		if p.ChoiceOf != 0 && next != pin {
+			// Runtime lists it after its policy, which has decided.
+			next = e.active[p.ChoiceOf]
+		}
 		e.cands[p.ID] = cands
 		if next != cur {
 			e.active[p.ID] = next
@@ -509,12 +527,13 @@ func (e *Engine) decideFresh(fresh map[int]bool) []int {
 			c := change{name: p.Name, from: cur, to: next}
 			switch {
 			case cur == "" || next == "":
+			case p.ChoiceOf != 0:
 			case next == pin:
 				c.why = "chosen by hand"
 			case ended[p.ID]:
 				c.why = "the manual choice ended"
 			}
-			if c.why == "" && p.AutoSelect() && cur != "" && next != "" {
+			if c.why == "" && p.ChoiceOf == 0 && p.AutoSelect() && cur != "" && next != "" {
 				var from, to Candidate
 				for _, cd := range cands {
 					switch cd.Tunnel {
@@ -728,6 +747,7 @@ func (e *Engine) Apply(reason string) error {
 		}
 	}
 	states := e.states(cfg, caps)
+	keptFlows(states, ips)
 
 	// 1. ipsets
 	specs := setSpecs(cfg, states, caps.IPv6)
@@ -1685,6 +1705,13 @@ func (e *Engine) flushConntrack(id int) {
 	if cfg == nil || !cfg.Settings.FlushConntrack || !caps.Conntrack || e.DryRun {
 		return
 	}
+	e.rememberFlows(id)
+	e.dropConntrack(id)
+}
+
+// dropConntrack is flushConntrack whatever the settings say.
+func (e *Engine) dropConntrack(id int) {
+	cfg, caps := e.runtime(), e.Caps()
 	m := fmt.Sprintf("0x%x/0x%x", cfg.Settings.ConnMark(id), cfg.Settings.ConnMarkMask)
 	_, _ = e.R.Run("conntrack", "-D", "-f", "ipv4", "--mark", m)
 	if caps.IPv6 {

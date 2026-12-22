@@ -208,11 +208,21 @@ test('A policy can be offered to the snake app on devices', async ({ page }) => 
   await row.locator('input').check();
   await expect(row).toContainText('Tag 3.');
   await expect(row.locator('#client-key')).toContainText(/fingerprint: [0-9a-f]{4}( [0-9a-f]{4}){3}\./);
+  // Which tunnels a device may pick itself: those of the policy.
+  const picks = page.locator('#snake #client-tunnels');
+  await expect(picks.locator('input')).toHaveCount(3);
+  await picks.locator('label', { hasText: 'ovx1' }).locator('input').check();
+  if (process.env.SNAKE_SHOTS) await page.screenshot({ path: process.env.SNAKE_SHOTS + '/client-tunnels.png', fullPage: true });
+  await row.locator('input').uncheck();
+  await expect(picks.locator('input')).toHaveCount(0);
+  await row.locator('input').check();
+  await expect(picks.locator('label', { hasText: 'ovx1' }).locator('input')).toBeChecked();
   await page.getByRole('button', { name: 'Update policy' }).click();
   const saved = page.waitForRequest((r) => r.url().endsWith('/api/config') && r.method() === 'PUT');
   await page.getByRole('button', { name: 'Save & apply' }).click();
   const sent = (await saved).postDataJSON();
   expect(sent.policies[0].client_tag).toBe(3);
+  expect(sent.policies[0].client_tunnels).toEqual([{ tunnel: 'ovx1' }]);
   await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
 });
 

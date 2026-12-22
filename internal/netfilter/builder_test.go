@@ -1056,3 +1056,40 @@ func TestBuildSnakeyServer(t *testing.T) {
 		t.Error("TCP port open without the fallback")
 	}
 }
+
+// A tunnel devices may pick has a policy of its own without a tag: only
+// registered connections of the policy's devices reach it, never the
+// devices' other traffic.
+func TestBuildClientPick(t *testing.T) {
+	c, st := states(t)
+	pick := func(from PolicyState) PolicyState {
+		p := from.Policy
+		return PolicyState{Policy: config.Policy{ID: 40 + p.ID, Name: "pick", Enabled: true, KillSwitch: true, Tunnels: p.Tunnels, Devices: p.Devices,
+			ChoiceOf: p.ID, Choice: p.Tunnels[0], Leak: config.Leak{IPv6: p.Leak.IPv6, WebRTC: config.WebRTCOff}},
+			Clients: from.Clients, ActiveTunnel: p.Tunnels[0], IPv6Mode: from.IPv6Mode, WebRTCMode: RTCOff}
+	}
+	if len(st[1].Clients) == 0 || st[2].IPv6Mode != V6Off {
+		t.Fatal("the test's policies changed")
+	}
+	st = append(st, pick(st[0]), pick(st[1]), pick(st[2]))
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, ClientFlows: true})
+	m4 := plan.Restore["4/mangle"]
+	mustContain(t, m4, "-A SNAKE_TAG -m set --match-set SNK_41_c4 src,src,dst -g SNAKE_T41", "-A SNAKE_T42 -g SNAKE_M42")
+	for _, m := range clientMatches(st[1].Clients, false) {
+		mustContain(t, m4, "-A SNAKE_TAG "+m+" -m set --match-set SNK_42_c4 src,src,dst -g SNAKE_T42")
+	}
+	for _, l := range strings.Split(m4, "\n") {
+		if strings.HasPrefix(l, "-A SNAKE_P42") && strings.Contains(l, "SNAKE_M42") {
+			t.Errorf("the devices' own traffic goes to the pick: %s", l)
+		}
+	}
+	for name, rules := range plan.Restore {
+		if strings.Contains(rules, "--dscp 0x") || strings.Contains(rules, "-m dscp --dscp") {
+			t.Errorf("%s: tag rules for a pick without a tag", name)
+		}
+	}
+	f6 := plan.Restore["6/filter"]
+	if !strings.Contains(f6, "--match-set SNK_43_c6 src,src,dst -p tcp -j REJECT") {
+		t.Error("registered IPv6 of a pick with IPv6 off is not refused")
+	}
+}

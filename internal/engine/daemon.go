@@ -99,6 +99,7 @@ func (e *Engine) Run(ctx context.Context) error {
 				e.mu.Lock()
 				hooks := e.plan.Hooks
 				e.mu.Unlock()
+				e.keepFlowsNow(time.Now())
 				if len(hooks) > 0 && !(netfilter.Applier{R: e.R}).HooksPresent(hooks) {
 					logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
 					_ = e.Apply("firewall restart detected")
@@ -376,6 +377,9 @@ func (e *Engine) Status() Status {
 		stByID[s.Policy.ID] = s
 	}
 	for _, p := range cfg.Policies {
+		if p.ChoiceOf != 0 {
+			continue // shown by the policy it belongs to
+		}
 		ps := PolicyStatus{ID: p.ID, Name: p.Name, Enabled: p.Enabled, Scope: p.Scope(), Sets: map[string]int{}}
 		if p.Enabled {
 			ps.Active = active[p.ID]
@@ -736,7 +740,7 @@ func (e *Engine) LeakChecks() []LeakCheck {
 	}
 	var out []LeakCheck
 	for _, p := range cfg.Policies {
-		if !p.Enabled {
+		if !p.Enabled || p.ChoiceOf != 0 {
 			continue
 		}
 		ps := byID[p.ID]
