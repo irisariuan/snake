@@ -81,7 +81,7 @@ func TestPairRouterToRouter(t *testing.T) {
 	if _, err := Parse(conf.Text()); err != nil {
 		t.Fatal(err)
 	}
-	if st := waitState(t, w.Status, PairDone); st.Device != "added-r2" {
+	if st := waitState(t, w.Status, PairDone); st.Device != "added-r2" || st.Pin == "" {
 		t.Fatalf("%+v", st)
 	}
 	if j.Status().Device != "added-r2" {

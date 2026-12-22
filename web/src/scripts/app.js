@@ -186,7 +186,9 @@ function save() {
   // An open policy editor holds changes that are not in the configuration
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast('Finish the policy you are editing first ("' + (state.edit.idx < 0 ? 'Add policy' : 'Update policy') + '" or "Cancel")'); return Promise.resolve(); }
-  return api('PUT', '/api/config', state.cfg).then(function (c) {
+  return pairBeforeSave().then(function () {
+    return api('PUT', '/api/config', state.cfg);
+  }).then(function (c) {
     state.cfg = fixCfg(c); state.dirty = false; state.edit = null; state.exp = null;
     // The redraw in load() empties the page, a toast shown before it included.
     return load().then(function () { toast('Saved and applied'); });
@@ -697,9 +699,9 @@ function snakeyServerSection(b) {
 // icons, and the person compares them. pairUI keeps what survives a
 // redraw; the panel boxes are refilled in place while a pairing runs.
 // all: the 64 icons to choose from; compare: the wait whose older device
-// the person compares icons with; known: the pins of the devices on the
-// list when the wait began.
-var pairUI = { wait: null, waitBox: null, timer: 0, join: {}, nearby: null, all: null, compare: '', known: [] };
+// the person compares icons with; unsure: the wait that may have added a
+// device this page does not have yet.
+var pairUI = { wait: null, waitBox: null, timer: 0, join: {}, nearby: null, all: null, compare: '', unsure: '' };
 function pairIcon(ic, size) {
   var pic = el('span', { style: 'display:inline-block;width:' + size + 'px;height:' + size + 'px' });
   pic.innerHTML = ic.svg; // our own embedded SVG files (snakey/pair/icons)
@@ -733,7 +735,7 @@ function pairPoll() {
       if (e.status !== 404 || !pairRuns() || pairUI.wait.id !== id) return;
       // Another page started a new wait, or snake restarted: these icons
       // are worth nothing now.
-      pairUI.wait = { id: id, state: 'failed', error: 'this wait is over (it was started again elsewhere, or snake restarted). Start again.' }; fillWait(); pairSync();
+      pairUI.wait = { id: id, state: 'failed', error: 'this wait is over (it was started again elsewhere, or snake restarted). Start again.' }; fillWait(); pairLost();
     });
   }, 1000);
 }
@@ -741,24 +743,45 @@ function pairPoll() {
 // was not a good one (it went away before it got the invite).
 function pairOver(s) {
   if (s.device) toast(s.state === 'done' ? s.device + ' was added and has the invite' : s.error);
-  pairSync();
+  if (s.pin) pairSync(s.pin);
+  else if (pairUI.unsure === s.id) pairUI.unsure = '';
 }
-// Puts the devices the router has added since the wait began into the
-// page's configuration: with unsaved changes the page keeps its own, and
-// saving that would remove them again.
-function pairSync(tries) {
-  api('GET', '/api/config').then(function (c) {
+var PAIR_RELOAD = 'Reload this page before you save: the router may have added a device that this page does not know.';
+// Puts the device that the router added under this pin into the page's
+// configuration: with unsaved changes the page keeps its own, and saving
+// that would remove the device again.
+function pairTake(pin) {
+  return api('GET', '/api/config').then(function (c) {
     fixCfg(c);
+    pairUI.unsure = '';
     if (!state.dirty) { state.cfg = c; render(); return; }
-    var here = state.cfg.snakey_server.devices;
-    var added = c.snakey_server.devices.filter(function (d) {
-      return pairUI.known.indexOf(d.pin) < 0 && !here.some(function (x) { return x.pin === d.pin; });
-    });
-    if (added.length) { here.push.apply(here, added); render(); }
-  }).catch(function () {
-    if ((tries || 0) < 30) setTimeout(function () { pairSync((tries || 0) + 1); }, 2000);
-    else toast('Reload this page before you save: the router may have added a device that this page does not know.');
+    var has = function (d) { return d.pin === pin; };
+    var added = c.snakey_server.devices.filter(has), here = state.cfg.snakey_server.devices;
+    if (added.length && !here.some(has)) { here.push(added[0]); render(); }
   });
+}
+function pairSync(pin, tries) {
+  pairTake(pin).catch(function () {
+    if ((tries || 0) < 30) setTimeout(function () { pairSync(pin, (tries || 0) + 1); }, 2000);
+    else toast(PAIR_RELOAD);
+  });
+}
+// The router does not know the wait any more, so not what it added either.
+function pairLost() {
+  pairUI.unsure = '';
+  if (state.dirty) toast(PAIR_RELOAD); else load();
+}
+// Before the page's configuration replaces the router's: takes over a
+// device that the router has added since the last look, or adds just now.
+function pairBeforeSave(tries) {
+  if (!pairUI.unsure) return Promise.resolve();
+  return api('GET', '/api/snakey/pair/wait/' + pairUI.unsure).then(function (s) {
+    if (!s.pin) return;
+    if ((s.state === 'waiting' || s.state === 'other') && (tries || 0) < 20) {
+      return new Promise(function (go) { setTimeout(go, 500); }).then(function () { return pairBeforeSave((tries || 0) + 1); });
+    }
+    return pairTake(s.pin);
+  }, function (e) { if (e.status !== 404) throw e; });
 }
 // Stops wait w after call (an answer, if any) and follows it to its end:
 // the router may be adding the device just now, and then it is added.
@@ -773,7 +796,7 @@ function pairEnd(w, call) {
       if (s.device && pairUI.wait && pairUI.wait.id === w.id) { pairUI.wait = s; fillWait(); }
       pairOver(s);
     }, function (e) {
-      if (e.status === 404) pairSync();
+      if (e.status === 404) pairLost();
       else if (Date.now() < until) again();
       else toast('The router did not say how the pairing ended: ' + e.message);
     });
@@ -781,13 +804,16 @@ function pairEnd(w, call) {
   (call || Promise.resolve()).catch(function () {}).then(step);
 }
 function startWait() {
-  pairUI.known = state.cfg.snakey_server.devices.map(function (d) { return d.pin; });
   var first = pairUI.wait = { id: '', state: 'waiting', addresses: [], until: Date.now() + 600000, nearby: true }; fillWait(); // at once
   api('POST', '/api/snakey/pair/wait').then(function (s) {
+    pairUI.unsure = s.id;
     if (pairUI.wait !== first) { pairEnd(s); return; } // stopped meanwhile
     pairUI.wait = s; fillWait(); pairPoll();
   })
-    .catch(function (e) { pairUI.wait = { state: 'failed', error: e.message }; fillWait(); });
+    .catch(function (e) {
+      if (pairUI.wait !== first) return;
+      pairUI.wait = { state: 'failed', error: e.message }; fillWait();
+    });
 }
 function fillWait() {
   var box = pairUI.waitBox, w = pairUI.wait;

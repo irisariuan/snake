@@ -132,7 +132,10 @@ type PairStatus struct {
 	// failed when it did not get the invite), or
 	// the name the server listed this router under (Joining, done).
 	Device string `json:"device,omitempty"`
-	Error  string `json:"error,omitempty"`
+	// Pin is the pin of the device the router adds (Waiting), set before
+	// it does: whatever happens then, the device may be on the list.
+	Pin   string `json:"pin,omitempty"`
+	Error string `json:"error,omitempty"`
 	// Addresses and QR (an SVG) say where devices reach the router
 	// (Waiting).
 	Addresses []string `json:"addresses,omitempty"`
@@ -301,6 +304,9 @@ func (w *Waiting) pair(s *pair.Session, d pair.Device) {
 	w.mu.Lock()
 	canceled := w.st.State != PairWaiting && w.st.State != PairOther
 	w.adding = !canceled
+	if w.adding {
+		w.st.Pin = d.Pin
+	}
 	w.mu.Unlock()
 	if canceled {
 		s.Send(pair.Message{Type: pair.NoMatch, Error: "the router's owner stopped the pairing"})

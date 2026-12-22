@@ -1086,7 +1086,7 @@ test('A device that pairs while the page has unsaved changes is kept', async ({ 
     if (url.endsWith('/cancel')) canceled = true;
     // Stopped while the device is being added: it is added all the same.
     const done = canceled && ++polls > 1;
-    return route.fulfill({ json: { id: 'a', state: done ? 'done' : 'waiting', device: done ? 'late' : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
+    return route.fulfill({ json: { id: 'a', state: done ? 'done' : 'waiting', device: done ? 'late' : undefined, pin: done ? row.pin : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
   });
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
@@ -1113,7 +1113,7 @@ test('A device that was added but got no invite is shown, also after a lost answ
     const url = route.request().url(), get = route.request().method() === 'GET';
     if (get && ++gets === 1) return route.fulfill({ status: 502, json: {} }); // snake is busy
     const over = get && gets > 1;
-    return route.fulfill({ json: { id: 'b', state: over ? 'failed' : 'waiting', device: over ? 'late' : undefined, error: over ? 'late was added, but went away' : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
+    return route.fulfill({ json: { id: 'b', state: over ? 'failed' : 'waiting', device: over ? 'late' : undefined, pin: over ? 'sha256:' + 'cd'.repeat(32) : undefined, error: over ? 'late was added, but went away' : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
   });
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
@@ -1127,6 +1127,36 @@ test('A device that was added but got no invite is shown, also after a lost answ
   await expect(card.getByLabel('Let late hand out passes')).toHaveCount(1);
   await page.unroute('**/api/config');
   problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('502'))); // the 502 made here
+});
+
+test('Saving keeps a device the router adds just now, and brings no other back', async ({ page }) => {
+  await open(page);
+  await go(page, 'Tunnels');
+  const card = page.locator('#snake [data-snakey-server]');
+  const row = (name, x) => ({ name, pin: 'sha256:' + x.repeat(32) });
+  let gets = 0, adding = false, saved;
+  await page.route('**/api/snakey/pair/wait**', (route) => {
+    // The page's own look hangs, so that only saving asks.
+    if (route.request().method() === 'GET' && !adding) return route.fulfill({ status: 502, json: {} });
+    if (adding) gets++;
+    return route.fulfill({ json: { id: 'c', state: adding && gets > 1 ? 'done' : 'waiting', device: gets > 1 ? 'late' : undefined, pin: adding ? row('', 'ab').pin : undefined, enter: [], nearby: true, until: Date.now() + 600000 } });
+  });
+  await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
+  await expect(card).toContainText('Enter these icons');
+  await page.getByRole('button', { name: '+ Add snakey tunnel' }).click(); // an unsaved change
+  await page.route('**/api/config', async (route) => {
+    if (route.request().method() === 'PUT') { saved = route.request().postDataJSON(); return route.fulfill({ status: 400, json: { error: 'not saved in this test' } }); }
+    const cfg = await (await route.fetch()).json();
+    // "gone" was removed on this page and not saved.
+    cfg.snakey_server.devices = [row('gone', 'ef'), row('late', 'ab')];
+    return route.fulfill({ json: cfg });
+  });
+  adding = true;
+  await page.getByRole('button', { name: 'Save & apply' }).first().click();
+  await expect.poll(() => saved ? saved.snakey_server.devices.map((d) => d.name).join() : '').toMatch(/^phone(,router)?,late$/);
+  await page.unroute('**/api/config');
+  await page.getByRole('button', { name: 'Discard' }).click();
+  problems.splice(0, problems.length, ...problems.filter((p) => !/502|400/.test(p))); // made here
 });
 
 test('Icons of a wait that is over are taken down', async ({ page }) => {
