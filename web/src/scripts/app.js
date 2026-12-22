@@ -2470,9 +2470,9 @@ function viewVersions(u, busy) {
   if (!r.list.length) { box.appendChild(el('p', { class: 'muted small' }, tx`No releases published.`)); return box; }
   function label(x) {
     var tags = [];
-    if (x.running) tags.push('running');
+    if (x.running) tags.push(tx`running`);
     if (x.previous) tags.push(tx`kept for rollback`);
-    if (x.prerelease && !x.experimental) tags.push('pre-release');
+    if (x.prerelease && !x.experimental) tags.push(tx`pre-release`);
     if (!x.installable) tags.push(tx`no binary for this router`);
     return x.version + (x.published ? '  ·  ' + new Date(x.published).toLocaleDateString() : '') + (tags.length ? '  (' + tags.join(', ') + ')' : '');
   }
