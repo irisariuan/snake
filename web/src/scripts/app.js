@@ -684,14 +684,19 @@ function snakeyServerSection(b) {
       pin = code.pin; name = name || code.name; mk = code.mamba_key || mk;
     }
     if (!name || !pin) { toast(tx`Enter the device's name and the device code it shows`); return; }
-    var asked = name;
-    name = deviceName(name);
-    if (sv.devices.some(function (d) { return d.name === name; })) { toast(tx`A device named ${name} exists already`); return; }
+    var taken = function (n) { return sv.devices.some(function (d) { return d.name === n; }); };
+    var asked = name, base = deviceName(name);
+    name = base;
+    // A name the page made up gets a number when it is taken, as in pairing.
+    if (base !== asked) for (var i = 2; taken(name); i++) name = base.slice(0, 36) + '-' + i;
+    if (taken(name)) { toast(tx`A device named ${name} exists already`); return; }
     var dev = { name: name, pin: pin, address: '' };
     if (mk) dev.mamba_key = mk;
     sv.devices.push(dev); markDirty(); render();
-    if (name !== asked) toast(tx`Added as ${name}: a device's name can have English letters, digits, spaces and _ . - +`);
-    if ((sv.mamba || sv.cobra) && !mk) toast(tx`${name} has no Mamba key: Mamba and Cobra refuse it. Add its key, or set the device to Viper or Boa.`);
+    var notes = [];
+    if (name !== asked) notes.push(tx`Added as ${name}: a device's name can have English letters, digits, spaces and _ . - +.`);
+    if ((sv.mamba || sv.cobra) && !mk) notes.push(tx`${name} has no Mamba key: Mamba and Cobra refuse it. Add its key, or set the device to Viper or Boa.`);
+    if (notes.length) toast(notes.join(' '));
   }, 'pri')));
 
   pairWaitPanel(box);
