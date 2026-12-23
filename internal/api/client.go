@@ -20,6 +20,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/snakey"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // Endpoints for the snake app on a device (connected mode). hello and
@@ -69,7 +70,7 @@ func LoadClientKey(path string) (ed25519.PrivateKey, error) {
 	if _, err := rand.Read(seed); err != nil {
 		return nil, err
 	}
-	if err := writeKeyFile(path, []byte(hex.EncodeToString(seed)+"\n")); err != nil {
+	if err := system.WriteFile(path, []byte(hex.EncodeToString(seed)+"\n"), 0o600); err != nil {
 		return nil, err
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
@@ -77,30 +78,6 @@ func LoadClientKey(path string) (ed25519.PrivateKey, error) {
 
 // readKeyFile is os.ReadFile; tests replace it to fail.
 var readKeyFile = os.ReadFile
-
-// writeKeyFile puts data at path in one step, so a power cut leaves the
-// old file or the whole new one, never a part of a key.
-func writeKeyFile(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
-}
 
 // keyRetry is how long the key is left alone after it could not be loaded.
 var keyRetry = 30 * time.Second

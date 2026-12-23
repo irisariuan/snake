@@ -91,6 +91,12 @@ func TestInstallAndRollback(t *testing.T) {
 		t.Fatalf("check: %+v", in)
 	}
 
+	// Left by an update that was cut short.
+	for _, s := range []string{".new.tmp", ".tmp"} {
+		if err := os.WriteFile(bin+s, []byte("part"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	corrupt = true
 	if _, err := u.Install(context.Background()); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("corrupt download should fail the checksum: %v", err)
@@ -109,6 +115,9 @@ func TestInstallAndRollback(t *testing.T) {
 	}
 	if got, _ := BinaryVersion(bin); got != "v1.1.0" {
 		t.Fatalf("binary is %q", got)
+	}
+	if left, _ := filepath.Glob(bin + "*tmp"); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 	if u.PreviousVersion() != "v1.0.0" {
 		t.Fatalf("previous = %q", u.PreviousVersion())

@@ -63,6 +63,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // SkipFor is how long "Not now" silences the window for a device.
@@ -165,12 +166,7 @@ func (s *Server) save() {
 		return
 	}
 	path := filepath.Join(s.Dir, fileName)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		s.lastErr = err.Error()
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := system.WriteFile(path, b, 0o600); err != nil {
 		s.lastErr = err.Error()
 	}
 }
