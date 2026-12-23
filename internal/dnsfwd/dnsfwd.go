@@ -12,20 +12,20 @@ package dnsfwd
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
+	"net/netip"
 	"sort"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/securedns"
 
 	"github.com/irisariuan/snake/internal/logx"
 )
@@ -50,7 +50,11 @@ type Upstream struct {
 	RootCAs *x509.CertPool
 }
 
-func (u Upstream) addr() string {
+func (u Upstream) addr() (netip.AddrPort, error) {
+	ip, err := netip.ParseAddr(u.IP)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
 	p := u.Port
 	if p == 0 {
 		p = 853
@@ -58,7 +62,7 @@ func (u Upstream) addr() string {
 			p = 443
 		}
 	}
-	return net.JoinHostPort(u.IP, strconv.Itoa(p))
+	return netip.AddrPortFrom(ip, uint16(p)), nil
 }
 
 func (u Upstream) String() string {
@@ -86,109 +90,39 @@ type Stats struct {
 	LastErrAt time.Time `json:"last_error_at,omitempty"`
 }
 
-const queryTimeout = 5 * time.Second
+const (
+	queryTimeout = 5 * time.Second
+	// idleTime is how long an unused connection to a resolver is kept: a
+	// new one takes several round trips through the tunnel.
+	idleTime = 90 * time.Second
+	// quietTime is how long a kept connection may be silent on a lookup
+	// before it is taken for dead. A tunnel full of other traffic can take
+	// seconds for a round trip, and a new connection takes three; dead ones
+	// still leave time for a new one within queryTimeout.
+	quietTime = 3 * time.Second
+	// httpConns is how many connections a resolver without HTTP/2 gets.
+	httpConns = 16
+)
 
-// exchanger sends one DNS message and returns the answer.
-type exchanger interface {
-	exchange(ctx context.Context, q []byte) ([]byte, error)
-	close()
-}
-
-func tlsConfig(u Upstream) *tls.Config {
-	c := &tls.Config{ServerName: u.TLSName, MinVersion: tls.VersionTLS12, RootCAs: u.RootCAs}
-	if u.Proto == DoH {
-		c.NextProtos = []string{"h2", "http/1.1"}
+// newClient is the client that asks u (snake-core's shared/securedns).
+func newClient(u Upstream) (*securedns.Client, error) {
+	if u.Proto != DoT && u.Proto != DoH {
+		return nil, fmt.Errorf("dnsfwd: unknown protocol %q", u.Proto)
 	}
-	return c
-}
-
-// ---------- DoT ----------
-
-type dot struct {
-	up   Upstream
-	pool chan *tls.Conn
-}
-
-func newDoT(u Upstream) *dot { return &dot{up: u, pool: make(chan *tls.Conn, 4)} }
-
-func (d *dot) dial(ctx context.Context) (*tls.Conn, error) {
-	nd := upstreamDialer(d.up, queryTimeout)
-	// No TCP keepalive: a pooled connection would send a probe through
-	// the tunnel every 15 seconds for as long as the server keeps it
-	// open, and a tunnel that disconnects when idle (stop_idle) never
-	// would. A connection that died is found by the retry in exchange.
-	nd.KeepAlive = -1
-	raw, err := nd.DialContext(ctx, "tcp", d.up.addr())
+	addr, err := u.addr()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("dnsfwd: %w", err)
 	}
-	c := tls.Client(raw, tlsConfig(d.up))
-	if err := c.HandshakeContext(ctx); err != nil {
-		raw.Close()
-		return nil, err
-	}
-	return c, nil
-}
-
-func (d *dot) exchange(ctx context.Context, q []byte) ([]byte, error) {
-	// A pooled connection may have been closed by the server while idle:
-	// on failure retry once on a fresh one.
-	for attempt := 0; attempt < 2; attempt++ {
-		var c *tls.Conn
-		fresh := false
-		// A retry must not consume another stale idle entry.
-		if attempt == 0 {
-			select {
-			case c = <-d.pool:
-			default:
-			}
-		}
-		if c == nil {
-			var err error
-			if c, err = d.dial(ctx); err != nil {
-				return nil, err
-			}
-			fresh = true
-		}
-		resp, err := dotRoundTrip(ctx, c, q)
-		if err == nil {
-			select {
-			case d.pool <- c:
-			default:
-				c.Close()
-			}
-			return resp, nil
-		}
-		c.Close()
-		if fresh {
-			return nil, err
-		}
-	}
-	return nil, errors.New("dot: no connection")
-}
-
-func dotRoundTrip(ctx context.Context, c *tls.Conn, q []byte) ([]byte, error) {
-	dl := time.Now().Add(queryTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(dl) {
-		dl = d
-	}
-	_ = c.SetDeadline(dl)
-	msg := make([]byte, 2+len(q))
-	binary.BigEndian.PutUint16(msg, uint16(len(q)))
-	copy(msg[2:], q)
-	if _, err := c.Write(msg); err != nil {
-		return nil, err
-	}
-	for {
-		resp, err := readMsg(c)
-		if err != nil {
-			return nil, err
-		}
-		// Skip a stale answer left over from a timed-out query.
-		if len(resp) >= 2 && resp[0] == q[0] && resp[1] == q[1] {
-			return resp, nil
-		}
-	}
+	d := upstreamDialer(u, queryTimeout)
+	// No TCP keepalive: a kept connection would send a probe through the
+	// tunnel every 15 seconds, and a tunnel that disconnects when idle
+	// (stop_idle) never would. A connection that died is found by the
+	// next lookup, which then goes over a new one.
+	d.KeepAlive = -1
+	return securedns.New(securedns.Options{
+		Server: securedns.Server{Addr: addr, Name: u.TLSName, HTTPS: u.Proto == DoH, Path: u.Path},
+		Dial:   d.DialContext, Roots: u.RootCAs, Idle: idleTime, Quiet: quietTime, Conns: httpConns,
+	}), nil
 }
 
 func readMsg(r io.Reader) ([]byte, error) {
@@ -203,80 +137,11 @@ func readMsg(r io.Reader) ([]byte, error) {
 	return b, nil
 }
 
-func (d *dot) close() {
-	for {
-		select {
-		case c := <-d.pool:
-			c.Close()
-		default:
-			return
-		}
-	}
-}
-
-// ---------- DoH ----------
-
-type doh struct {
-	up  Upstream
-	url string
-	hc  *http.Client
-	tr  *http.Transport
-}
-
-func newDoH(u Upstream) *doh {
-	tr := &http.Transport{
-		Proxy: nil, // never through an HTTP proxy: the tunnel is the path
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			nd := upstreamDialer(u, queryTimeout)
-			return nd.DialContext(ctx, "tcp", u.addr()) // always the configured IP
-		},
-		TLSClientConfig:     tlsConfig(u),
-		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        4,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     90 * time.Second,
-		TLSHandshakeTimeout: queryTimeout,
-	}
-	return &doh{up: u, url: "https://" + u.TLSName + u.Path, tr: tr, hc: &http.Client{Transport: tr, Timeout: queryTimeout}}
-}
-
-func (d *doh) exchange(ctx context.Context, q []byte) ([]byte, error) {
-	// RFC 8484: use ID 0 (cache friendly); restore the client's ID after.
-	body := append([]byte(nil), q...)
-	id0, id1 := body[0], body[1]
-	body[0], body[1] = 0, 0
-	req, err := http.NewRequestWithContext(ctx, "POST", d.url, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/dns-message")
-	req.Header.Set("Accept", "application/dns-message")
-	resp, err := d.hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("doh: %s", resp.Status)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 65535))
-	if err != nil {
-		return nil, err
-	}
-	if len(b) < 12 {
-		return nil, errors.New("doh: short answer")
-	}
-	b[0], b[1] = id0, id1
-	return b, nil
-}
-
-func (d *doh) close() { d.tr.CloseIdleConnections() }
-
 // ---------- server ----------
 
 type server struct {
 	spec   Spec
-	ex     exchanger
+	ex     *securedns.Client
 	udp    net.PacketConn
 	tcp    net.Listener
 	sem    chan struct{}
@@ -290,18 +155,13 @@ type server struct {
 }
 
 func start(sp Spec) (*server, error) {
-	var ex exchanger
-	switch sp.Up.Proto {
-	case DoT:
-		ex = newDoT(sp.Up)
-	case DoH:
-		ex = newDoH(sp.Up)
-	default:
-		return nil, fmt.Errorf("dnsfwd: unknown protocol %q", sp.Up.Proto)
+	ex, err := newClient(sp.Up)
+	if err != nil {
+		return nil, err
 	}
 	udp, tcp, err := listenPair(sp.Listen)
 	if err != nil {
-		ex.close()
+		ex.Close()
 		return nil, fmt.Errorf("dns forwarder for policy %d: %w", sp.ID, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -359,7 +219,7 @@ func (s *server) resolve(ctx context.Context, q []byte) ([]byte, error) {
 	if s.spec.Up.Disabled {
 		err = errors.New("no healthy tunnel for DNS")
 	} else {
-		resp, err = s.ex.exchange(ctx, q)
+		resp, err = s.ex.Exchange(ctx, q)
 	}
 	if err != nil {
 		s.errs.Add(1)
@@ -397,79 +257,6 @@ func servfail(q []byte) []byte {
 	return r
 }
 
-// udpSize is the largest answer the sender of a UDP query takes: the
-// size its EDNS OPT record advertises, or 512 without one.
-func udpSize(q []byte) int {
-	const plain = 512
-	if len(q) < 12 {
-		return plain
-	}
-	i := 12
-	for n := int(binary.BigEndian.Uint16(q[4:6])); n > 0; n-- {
-		if i = skipName(q, i); i < 0 || i+4 > len(q) {
-			return plain
-		}
-		i += 4
-	}
-	rrs := int(binary.BigEndian.Uint16(q[6:8])) + int(binary.BigEndian.Uint16(q[8:10])) + int(binary.BigEndian.Uint16(q[10:12]))
-	for ; rrs > 0; rrs-- {
-		if i = skipName(q, i); i < 0 || i+10 > len(q) {
-			return plain
-		}
-		if binary.BigEndian.Uint16(q[i:i+2]) == 41 { // OPT: CLASS is the size
-			if n := int(binary.BigEndian.Uint16(q[i+2 : i+4])); n > plain {
-				return n
-			}
-			return plain
-		}
-		i += 10 + int(binary.BigEndian.Uint16(q[i+8:i+10]))
-	}
-	return plain
-}
-
-// skipName returns the offset after the name at q[i:], or -1.
-func skipName(q []byte, i int) int {
-	for i < len(q) {
-		switch l := int(q[i]); {
-		case l == 0:
-			return i + 1
-		case l&0xc0 == 0xc0:
-			return i + 2
-		default:
-			i += l + 1
-		}
-	}
-	return -1
-}
-
-// truncate cuts an answer that is too big for UDP down to its header and
-// question with the TC bit set, so the asker repeats the query over TCP
-// (a datagram that large is fragmented or lost on the way instead).
-func truncate(resp []byte, limit int) []byte {
-	if len(resp) <= limit || len(resp) < 12 {
-		return resp
-	}
-	end := 12
-	for n := int(binary.BigEndian.Uint16(resp[4:6])); n > 0; n-- {
-		j := skipName(resp, end)
-		if j < 0 || j+4 > len(resp) || j+4 > limit {
-			end = -1
-			break
-		}
-		end = j + 4
-	}
-	var r []byte
-	if end < 0 {
-		r = append(r, resp[:12]...)
-		r[4], r[5] = 0, 0
-	} else {
-		r = append(r, resp[:end]...)
-	}
-	r[2] |= 0x02 // TC
-	r[6], r[7], r[8], r[9], r[10], r[11] = 0, 0, 0, 0, 0, 0
-	return r
-}
-
 func (s *server) serveUDP(ctx context.Context) {
 	defer s.wg.Done()
 	buf := make([]byte, 65535)
@@ -487,7 +274,7 @@ func (s *server) serveUDP(ctx context.Context) {
 		go func() {
 			defer func() { <-s.sem }()
 			resp, _ := s.resolve(ctx, q)
-			_, _ = s.udp.WriteTo(truncate(resp, udpSize(q)), addr)
+			_, _ = s.udp.WriteTo(securedns.FitDatagram(resp, q), addr)
 		}()
 	}
 }
@@ -524,7 +311,7 @@ func (s *server) stop() {
 	s.udp.Close()
 	s.tcp.Close()
 	s.wg.Wait()
-	s.ex.close()
+	s.ex.Close()
 }
 
 func (s *server) stats() Stats {

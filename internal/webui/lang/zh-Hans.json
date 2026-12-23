@@ -1822,6 +1822,8 @@
   "the device does not ask any more: start again on the device": "该设备已不再请求：请在设备上重新开始",
   "the device is not on the list any more": "该设备已不在列表中",
   "the device sent a bad pin": "设备发送了无效的指纹",
+  "the encrypted DNS server refused the lookup": "加密 DNS 服务器拒绝了查询",
+  "the encrypted DNS server refused the lookup (HTTP {0})": "加密 DNS 服务器拒绝了查询（HTTP {0}）",
   "the firmware has not written its configuration ({0}): start the client once in VPN → VPN Client, then try again": "固件尚未写入其配置（{0}）：请在 VPN → VPN 客户端中启动一次该客户端，然后重试",
   "the helper has not received the router's settings yet": "辅助设备尚未收到路由器的设置",
   "the helper's settings changed": "辅助设备的设置已更改",

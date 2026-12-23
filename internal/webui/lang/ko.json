@@ -1822,6 +1822,8 @@
   "the device does not ask any more: start again on the device": "기기가 더 이상 요청하지 않습니다. 기기에서 다시 시작하십시오",
   "the device is not on the list any more": "기기가 더 이상 목록에 없습니다",
   "the device sent a bad pin": "기기가 잘못된 핀을 보냄",
+  "the encrypted DNS server refused the lookup": "암호화된 DNS 서버가 조회를 거부함",
+  "the encrypted DNS server refused the lookup (HTTP {0})": "암호화된 DNS 서버가 조회를 거부함(HTTP {0})",
   "the firmware has not written its configuration ({0}): start the client once in VPN → VPN Client, then try again": "펌웨어가 아직 구성을 기록하지 않음({0}): VPN → VPN 클라이언트에서 클라이언트를 한 번 시작한 다음 다시 시도하십시오",
   "the helper has not received the router's settings yet": "도우미가 아직 라우터의 설정을 받지 못함",
   "the helper's settings changed": "도우미의 설정이 변경됨",
