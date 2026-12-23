@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -55,10 +56,13 @@ func IconsOf(in []snakeypair.Icon) []Icon {
 	return out
 }
 
+var svgTitle = regexp.MustCompile(`\s*<title>[^<]*</title>`)
+
 // IconOf is the icon with the number n, with its picture.
 func IconOf(n int) Icon {
 	svg, _ := pair.IconSVG(n)
 	svg = bytes.ReplaceAll(svg, []byte(`"#153f35"`), []byte(`"currentColor"`)) // fill and stroke
+	svg = svgTitle.ReplaceAll(svg, nil)                                        // a browser shows it as a tooltip
 	return Icon{N: n, Name: pair.IconName(n), Group: pair.GroupOf(n), SVG: string(svg)}
 }
 

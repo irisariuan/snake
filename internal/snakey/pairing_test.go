@@ -68,7 +68,7 @@ func entered(icons []ColorIcon) (out []snakeypair.ColorIcon) {
 func TestAllIcons(t *testing.T) {
 	seen := map[int]bool{}
 	for i, ic := range AllIcons() {
-		if seen[ic.N] || ic.Group != pair.IconGroups[i/8].Name || !strings.Contains(ic.SVG, "currentColor") {
+		if seen[ic.N] || ic.Group != pair.IconGroups[i/8].Name || !strings.Contains(ic.SVG, "currentColor") || strings.Contains(ic.SVG, "<title") {
 			t.Errorf("place %d: %d in %q", i, ic.N, ic.Group)
 		}
 		seen[ic.N] = true

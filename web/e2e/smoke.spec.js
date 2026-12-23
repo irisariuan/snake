@@ -1275,7 +1275,7 @@ test('A device pairs with the snakey server by entering its icons', async ({ pag
     await expect(pair).toBeDisabled();
     await pick(name);
   }
-  await expect(page.getByLabel('Entered 5 of 5: ' + names.join(', '))).toBeVisible();
+  await expect(page.getByText('Entered 5 of 5: ' + names.join(', '))).toBeVisible();
   await pair.click();
   // Nobody confirms on the server; the tunnel gets its configuration.
   await expect(page.locator('#snake .toast', { hasText: 'Save & apply to connect' })).toBeVisible();

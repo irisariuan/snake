@@ -774,10 +774,12 @@ function pairTile(ic, c) {
   return el('span', { class: 'pi-tile' + (has ? ' pi-tinted pi-c' + c : ''), 'aria-hidden': 'true' }, pic, has ? pairMark(c) : null);
 }
 // Icons to look at, in order: to enter on the device (with the group it is
-// found in there), or to compare.
+// found in there), or to compare. Icons to compare have no colour and show
+// their names: snakey's command line writes only the names of those.
 function pairIcons(icons, find) {
+  function below(ic) { return find ? said(ic.group || '') : ic.color == null ? ic.name : ''; }
   return el('div', { class: 'pi-row', role: 'img', 'aria-label': tx`Icons: ${icons.map(function (i) { return i.name; }).join(', ')}` }, icons.map(function (ic) {
-    return el('span', { class: 'pi-show' }, pairTile(ic, ic.color), find && ic.group ? el('span', { class: 'small muted', 'aria-hidden': 'true' }, said(ic.group)) : null);
+    return el('span', { class: 'pi-show' }, pairTile(ic, ic.color), below(ic) ? el('span', { class: 'small muted', 'aria-hidden': 'true' }, below(ic)) : null);
   }));
 }
 var PAIR_DIFFER = tx`Someone may be in between; try again, and if it happens again, pair on a network you trust.`;
@@ -967,7 +969,7 @@ function pairJoinPanel(w) {
   // The colour comes first and stays, then the icon: all 64, group by
   // group, in that colour. Below, what is picked so far.
   function fillEnter() {
-    var slots = el('div', { class: 'pi-slots', role: 'status' });
+    var slots = el('div', { class: 'pi-slots', 'aria-hidden': 'true' }), told = el('span', { class: 'tw:sr-only', role: 'status' });
     var undo = btn(tx`Undo`, function () { j.picks.pop(); show(); });
     var pair = btn(tx`Pair now`, function () { answer({ entered: j.picks.map(function (p) { return { n: p.ic.n, color: p.color }; }) }); }, 'pri');
     var pad = el('div', { class: 'pi-pad', role: 'group', 'aria-label': tx`Icons to choose from` });
@@ -1000,10 +1002,12 @@ function pairJoinPanel(w) {
         var p = j.picks[k];
         slots.appendChild(p ? pairTile(p.ic, p.color) : el('span', { class: 'pi-tile pi-empty' + (k === j.picks.length ? ' pi-next' : ''), 'aria-hidden': 'true' }));
       }
-      slots.setAttribute('aria-label', tx`Entered ${j.picks.length} of ${PAIR_COUNT}: ${j.picks.map(pickName).join(', ')}`);
+      told.textContent = tx`Entered ${j.picks.length} of ${PAIR_COUNT}: ${j.picks.map(pickName).join(', ')}`;
       undo.disabled = !j.picks.length;
       pair.disabled = j.picks.length < PAIR_COUNT;
-      buttons.forEach(function (x) { x.b.disabled = j.picks.length >= PAIR_COUNT; });
+      var full = j.picks.length >= PAIR_COUNT;
+      if (full && pad.contains(document.activeElement)) pair.focus(); // the icon in focus is switched off now
+      buttons.forEach(function (x) { x.b.disabled = full; });
     }
     paint(); show();
     box.appendChild(el('b', null, tx`Enter the 5 icons the server shows, in the same order`));
@@ -1011,6 +1015,7 @@ function pairJoinPanel(w) {
     box.appendChild(el('div', { class: 'pi-colors', role: 'group', 'aria-label': tx`Color` }, colors));
     box.appendChild(pad);
     box.appendChild(slots);
+    box.appendChild(told);
     box.appendChild(el('div', { class: 'row' }, pair, undo, btn(tx`Stop`, function () {
       j.state = 'canceled'; j.error = ''; fill();
       api('POST', '/api/snakey/pair/join/' + j.id + '/answer', { match: false }).catch(function () {});
