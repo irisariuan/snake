@@ -1,11 +1,18 @@
 package api
 
 import (
-	"github.com/irisariuan/snake-core/shared/rulefile"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/irisariuan/snake-core/shared/rulefile"
+
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/engine"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 func TestSaveList(t *testing.T) {
@@ -93,5 +100,41 @@ func TestWrongDrop(t *testing.T) {
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%q: %v, want %q", text, err, want)
 		}
+	}
+}
+
+func TestRefreshList(t *testing.T) {
+	text := ""
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, text) }))
+	defer src.Close()
+	dir := t.TempDir()
+	e := engine.New(engine.Paths{Base: dir, Config: filepath.Join(dir, "config.json"), DNSMasq: filepath.Join(dir, "dnsmasq")}, &system.Recorder{})
+	c := config.Default()
+	c.RuleLists = []config.RuleList{{Name: "L", Source: src.URL, Domains: []string{"old.example"}}}
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func() (int, string) {
+		mux := http.NewServeMux()
+		(&Server{E: e}).ruleRoutes(mux)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/lists/L/refresh", nil))
+		return rec.Code, rec.Body.String()
+	}
+	// Lines that were left out are counted.
+	text = "new.example\nbad domain name\n"
+	if code, body := refresh(); code != 200 || !strings.Contains(body, `"skipped":1`) {
+		t.Errorf("refresh: %d %s", code, body)
+	}
+	// A page instead of a list does not empty it.
+	text = "<html>\n<body>please sign in</body>\n"
+	if code, body := refresh(); code != 400 || !strings.Contains(body, "no rules") {
+		t.Errorf("refresh with a web page: %d %s", code, body)
+	}
+	if l, _ := e.Config().List("L"); len(l.Domains) != 1 || l.Domains[0] != "new.example" {
+		t.Errorf("the list has %q", l.Domains)
 	}
 }

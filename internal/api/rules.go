@@ -299,28 +299,32 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := wrongDrop(rulefile.Parse(text, true).Errors); err != nil {
+	res := rulefile.Parse(text, true)
+	if err := wrongDrop(res.Errors); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	var res rulefile.Result
+	if len(res.File.Domains)+len(res.File.ASNs)+len(res.File.CIDRs) == 0 {
+		// A sign-in or error page: its policies would lose their rules.
+		writeErr(w, 400, errors.New("the list was not changed: the download has no rules"))
+		return
+	}
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
-		res = rulefile.Parse(text, true)
 		// Keep our name and source even if the remote file says otherwise.
 		f := res.File
 		f.Name, f.Source = name, l.Source
 		if f.Description == "" {
 			f.Description = l.Description
 		}
-		var err error
-		res, err = SaveList(c, name, rulefile.Format(f), false)
+		_, err := SaveList(c, name, rulefile.Format(f), false)
 		return err
 	})
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings})
+	// Of the downloaded text: a line with an error was left out of the list.
+	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings, "skipped": len(res.Errors)})
 }
 
 // wrongDrop is an error for a list with a wrong drop: rule of several names.

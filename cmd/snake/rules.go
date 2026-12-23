@@ -108,6 +108,9 @@ func rulesImport(src, name string, convert bool) error {
 	for _, e := range res.Errors {
 		fmt.Printf("line %d: skipped: %s\n", e.Line, e.Message)
 	}
+	for _, w := range res.Warnings {
+		fmt.Printf("line %d: warning: %s\n", w.Line, w.Message)
+	}
 	f := res.File
 	if name != "" {
 		f.Name = name
