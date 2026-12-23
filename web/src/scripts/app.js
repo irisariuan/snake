@@ -1588,25 +1588,50 @@ function defaultPolicy() {
     leak: { dns_via_tunnel: true, dns_server: '9.9.9.9', dns_protocol: 'udp', hijack_dns: true, block_dot: true, block_doh: true, block_quic: false, sniff_sni: false, ech: 'relay', ipv6: 'tunnel', webrtc: 'track' } };
 }
 // The snake app on a device can copy these policies (their rules and
-// options, never devices or keys) only while copying is open: a few
-// minutes after the owner presses the button here.
+// options, never devices or keys) after the owner presses the button here:
+// the page shows four icons for a few minutes, and the device where they are
+// entered gets the policies. The box looks again while they show, so it says
+// when a device has copied.
+var copyWindow = null; // the last answer, so that a redraw keeps the icons
 function copyWindowCtl() {
-  var box = el('span', { class: 'row', id: 'copy-window' });
+  var box = el('div', { id: 'copy-window' }), last = '', busy = 0;
+  function open() { return !!copyWindow && copyWindow.open; }
   function show(w) {
+    copyWindow = w;
+    var now = JSON.stringify(w);
+    if (now === last) return;
+    last = now;
     box.textContent = '';
-    if (w && w.open) {
-      var t = new Date(w.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      box.appendChild(el('span', { class: 'small' }, tx`The snake app on your devices can copy these policies until ${t}.`));
-      box.appendChild(btn(tx`Stop copying`, function () { set(0); }));
-    } else {
-      box.appendChild(btn(tx`Let a device copy`, function () { set(10); }));
-      box.appendChild(el('span', { class: 'small muted' }, tx`Opens for 10 minutes, so the snake app on a device can copy these policies.`));
+    if (open()) {
+      box.appendChild(el('div', { class: 'card tw:mb-2.5' },
+        el('b', null, tx`Enter these icons in the snake app, in this order`),
+        pairIcons(w.icons),
+        el('div', { class: 'small muted' }, tx`In the app, choose to copy the policies of this router. The device gets their rules and options, never the tunnels' keys. The icons work for one device, until ${new Date(w.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}; three wrong tries end them. If the app does not ask for icons, update it.`),
+        el('div', { class: 'row tw:mt-2.5' }, btn(tx`Stop copying`, function () { set(0); }))));
+      return;
     }
+    box.appendChild(el('div', { class: 'row tw:mb-2.5' },
+      btn(tx`Let a device copy`, function () { set(10); }),
+      el('span', { class: w && w.ended === 'wrong' ? 'small tw:text-warn' : 'small muted' },
+        w && w.ended === 'copied' ? tx`A device (${w.from}) copied the policies. For another one, press again.`
+          : w && w.ended === 'wrong' ? tx`Copying was closed after three wrong tries. Press again for new icons.`
+            : tx`Shows four icons for 10 minutes. Enter them in the snake app on a device to copy these policies.`)));
   }
+  // An answer from before a press here is not shown over the press's own.
+  var presses = 0;
   function set(m) {
-    api('POST', '/api/copy-window', { minutes: m }).then(show).catch(function (e) { toast(e.message); });
+    presses++; busy++;
+    api('POST', '/api/copy-window', { minutes: m }).then(show).catch(function (e) { toast(e.message); }).then(function () { busy--; });
   }
-  api('GET', '/api/copy-window').then(show).catch(function () { show(null); });
+  function look() {
+    if (busy || document.hidden) return;
+    var mine = presses;
+    busy++;
+    api('GET', '/api/copy-window').then(function (w) { if (mine === presses) show(w); }).catch(function () {}).then(function () { busy--; });
+  }
+  show(copyWindow);
+  look();
+  var timer = setInterval(function () { if (!box.isConnected) clearInterval(timer); else if (open()) look(); }, 3000);
   return box;
 }
 // The devices whose snake app follows these policies, and those that ask
@@ -1658,8 +1683,8 @@ function viewPolicies(b) {
   if (state.edit) return viewEditor(b);
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
-    btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: defaultPolicy() }; render(); }, 'pri'),
-    copyWindowCtl()));
+    btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: defaultPolicy() }; render(); }, 'pri')));
+  b.appendChild(copyWindowCtl());
   b.appendChild(followersBox());
   if (!pols.length) { b.appendChild(el('p', { class: 'muted' }, tx`No policies yet.`)); return; }
   b.appendChild(el('p', { class: 'muted small' }, tx`Policies are evaluated top to bottom; the first match wins.`));

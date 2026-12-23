@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/match"
@@ -50,9 +49,9 @@ type Server struct {
 	keyTried      time.Time
 	keyLoading    bool
 	keyErr        string
-	// copyUntil is when the window for devices to copy the policies
-	// closes, in Unix nanoseconds; 0 or past: closed (see client.go).
-	copyUntil atomic.Int64
+	// copying is the window for a device to copy the policies
+	// (copywindow.go).
+	copying copyWindow
 	// FollowersPath is where the devices that may follow the policies are
 	// kept (follow.go; "": in memory only).
 	FollowersPath string
