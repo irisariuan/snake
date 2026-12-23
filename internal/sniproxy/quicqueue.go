@@ -325,14 +325,17 @@ func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) 
 		}
 	}()
 	client, dst := f.key.src.Addr(), f.key.dst
-	d := p.decide(client, dst, hello, "sni proxy (quic)")
+	// The site is not asked about ECH here: that would hold the packets,
+	// and unlike a TCP connection that reaches the proxy, these may belong
+	// to a policy or a network the proxy knows nothing of.
+	d := p.decide(client, dst, hello, "sni proxy (quic)", false)
 	switch {
 	case !d.reset && p.quicMITM(client, dst, hello, d):
 		// The mitm experiment intercepts this name over TCP: without
 		// QUIC the device falls back to it.
 		done.verdict = verdictDrop
 	case d.reset && !d.res.Drop:
-		done.verdict = verdictDrop // ech: drop
+		done.verdict = verdictDrop // ech: drop, or not known yet whether it applies
 	case d.reset:
 		// A drop: rule: the destination is in the drop set now (or a drop
 		// session started), so the router rejects the connection. If it
@@ -388,9 +391,11 @@ func (q *quicState) sweepLocked(now time.Time) {
 // quicMITM reports whether a QUIC connection must be dropped because the
 // mitm experiment would intercept the same connection over TCP: the name
 // is covered for the client and the site publishes an ECH configuration
-// (or sites without one are intercepted too).
+// (or sites without one are intercepted too). While it is not known
+// whether the connection hides its name, it is dropped too: that is found
+// out over TCP.
 func (p *Proxy) quicMITM(client netip.Addr, dst netip.AddrPort, hello Hello, d decision) bool {
-	if !p.wantsMITM(client, dst, hello) {
+	if !p.wantsMITM(client, dst, hello) || hello.ECH && p.echKnown(hello.ServerName, dst) == echHides {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

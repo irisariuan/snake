@@ -19,7 +19,9 @@ var (
 // Hello is what snake needs from a ClientHello.
 type Hello struct {
 	ServerName string // SNI host name, lowercase, no trailing dot ("" if absent)
-	ECH        bool   // encrypted_client_hello present: ServerName is the outer (public) name
+	// ECH: encrypted_client_hello is present. ServerName is the outer
+	// (public) name, unless the extension is made up (ech.go).
+	ECH bool
 	// ALPN are the application protocols offered (e.g. h2, http/1.1).
 	ALPN []string
 }

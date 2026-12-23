@@ -7,7 +7,7 @@
 // It only ever takes a connection when all of this holds:
 //   - the experiment is on for the client (router, policy or network),
 //   - the server name is one of the listed domains,
-//   - the client's ClientHello is not already ECH,
+//   - the client does not hide the name itself (ECH; see HidesName),
 //   - the site publishes an ECH configuration (HTTPS DNS record),
 //   - the router's TLS handshake with the site succeeded with ECH accepted
 //     and a certificate valid for the name under the router's roots,

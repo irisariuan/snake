@@ -195,7 +195,9 @@ relayed untouched, exactly as without the experiment:
   involved; no other network gets any new rule. With "whole router" or a
   policy scope, only devices of a policy with "Route HTTPS by TLS server
   name" on pass the proxy;
-- the device is not using ECH itself already;
+- the device does not hide the name itself with ECH already. (The made-up
+  ECH extension that Chrome and Firefox send to every site without ECH does
+  not count: see *Encrypted Client Hello* under the SNI proxy);
 - with `mitm.ech_only` on: the site publishes an ECH configuration in its
   HTTPS DNS record (asked through the policy's resolver and tunnel for
   routed connections, otherwise the router's resolver). By default every
@@ -336,7 +338,7 @@ listed sites leaves a device unread. That breaks every pinning app
 (banking, app stores, system updates, much of Apple's and Google's own
 services) and every device without the authority; exclude what you still
 need with `!name`. "Try them again" on the Overview lifts the block until
-the next refusal. Connections in which the device itself uses ECH, and
+the next refusal. Connections in which the device itself hides the name with ECH, and
 anything not on TCP port 443, are not covered.
 
 **iCloud Private Relay.** With the relay on, Safari sends its traffic
@@ -1154,6 +1156,26 @@ What it costs and where it stops:
   took: put it first if its `drop:` rules must not be bypassed. The Status tab
   counts ECH connections, and how many were dropped, routed or passed
   through.
+
+  Chrome and Firefox also send a **made-up ECH extension** to every site they
+  have no ECH configuration for (RFC 9849, section 6.2), and nothing in the
+  packet tells it from a real one. Such a connection names its site openly
+  and is matched like one without ECH. To find out, the proxy asks the site:
+  it opens a connection of its own with a made-up extension for the same
+  name. A site that does ECH must answer with its current configurations;
+  only if one of them has this very name as its public name may the
+  connection hide another. The site is asked only when the answer matters
+  (Drop, Route, Passthrough, or the interception experiment), through a
+  policy that takes the connection, and its answer is kept for an hour per
+  name and address. The first connection to a site waits for it: one more TLS
+  handshake, 5 seconds at most. QUIC does not ask: where the answer matters
+  and is not known, it is dropped, so the device goes on over TCP (*Route*
+  keeps it in the tunnel). A site that gives no valid answer is asked again
+  after a minute. Until then Drop refuses the connection and Route sends it
+  through the tunnel, while Passthrough follows the rules for the name, if
+  there are any; a `drop:` rule for it always applies. The counter in the
+  Status tab includes made-up ECH.
+
   Older configs convert by themselves: `refuse_ech: true` becomes Drop,
   anything else Relay (`refuse_ech` is kept in step for older versions).
 * **Only TLS on port 443.** Other ports, plain HTTP, and non-TLS protocols

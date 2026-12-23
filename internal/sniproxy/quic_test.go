@@ -370,7 +370,7 @@ func udp4(src string, sport uint16, dst string, payload []byte) []byte {
 
 func quicProxy(pols ...Policy) (*Proxy, *quicState, *fakeSets) {
 	sets := &fakeSets{}
-	p := &Proxy{Sets: sets}
+	p := &Proxy{Sets: sets, askSite: realECHSite}
 	p.pol.Store(&pols)
 	return p, newQUICState(4455, 0x00ff0000), sets
 }
