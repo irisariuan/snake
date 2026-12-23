@@ -1268,6 +1268,7 @@
   "! is for domain lists; to leave something out, use an exclusion list": "! 用于域名列表；要排除内容，请使用排除列表",
   "\"{0}\" has no topic: use a URL like https://ntfy.sh/my-topic": "“{0}”没有主题：请使用类似 https://ntfy.sh/my-topic 的 URL",
   "\"{0}\" is not a release version (vX.Y.Z)": "“{0}”不是正式版本号（vX.Y.Z）",
+  "\"{0}\" is not a rule": "“{0}”不是规则",
   "\"{0}\" is not an IP address": "“{0}”不是 IP 地址",
   "\"{0}\" must be the http(s) URL of an ntfy topic, or \"{1}\"": "“{0}”必须是 ntfy 主题的 http(s) URL，或“{1}”",
   "\"{0}\" would match a whole top-level domain; use **.{1} if you really mean it": "“{0}”会匹配整个顶级域名；如果确实需要，请使用 **.{1}",

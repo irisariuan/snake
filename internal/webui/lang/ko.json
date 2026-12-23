@@ -1268,6 +1268,7 @@
   "! is for domain lists; to leave something out, use an exclusion list": "!는 도메인 목록용입니다. 제외하려면 제외 목록을 사용하십시오",
   "\"{0}\" has no topic: use a URL like https://ntfy.sh/my-topic": "“{0}”에 토픽이 없음: https://ntfy.sh/my-topic 같은 URL을 사용하십시오",
   "\"{0}\" is not a release version (vX.Y.Z)": "“{0}”은(는) 릴리스 버전이 아님(vX.Y.Z)",
+  "\"{0}\" is not a rule": "“{0}”은(는) 규칙이 아닙니다",
   "\"{0}\" is not an IP address": "“{0}”은(는) IP 주소가 아님",
   "\"{0}\" must be the http(s) URL of an ntfy topic, or \"{1}\"": "“{0}”은(는) ntfy 토픽의 http(s) URL 또는 “{1}”이어야 함",
   "\"{0}\" would match a whole top-level domain; use **.{1} if you really mean it": "“{0}”은(는) 최상위 도메인 전체와 일치함. 정말 필요하면 **.{1}을(를) 사용하십시오",
