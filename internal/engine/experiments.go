@@ -59,7 +59,7 @@ func (e *Engine) Experiments() ExperimentsInfo {
 		in.MITM = &st
 		in.Portal = e.portalInfo()
 		in.Helper = e.helperInfo()
-		cs := e.Hub().Stats()
+		cs := inspect.Stats(e.Hub())
 		in.Content = &cs
 	}
 	return in

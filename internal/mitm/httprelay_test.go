@@ -130,7 +130,7 @@ func TestHTTPRelayRules(t *testing.T) {
 	}
 	for proto, want := range map[string]string{"h2": "HTTP/2.0", "http/1.1": "HTTP/1.1"} {
 		t.Run(proto, func(t *testing.T) {
-			hub := &inspect.Hub{}
+			hub := inspect.NewHub()
 			c := relayFixture(t, proto, rules, hub, site)
 			// A compressed page: rewritten, sent on decompressed.
 			res, err := c.Get("https://site.test/page")
@@ -190,12 +190,13 @@ func TestHTTPRelayRules(t *testing.T) {
 			if string(body) != "100 EUR classified" {
 				t.Errorf("image: %q", body)
 			}
-			st := hub.Stats()
+			st := inspect.Stats(hub)
 			if st.Replaced < 2000+4 || st.Blocked != 2 {
 				t.Errorf("counters %+v", st)
 			}
-			past, _, cancel := hub.Subscribe()
-			cancel()
+			viewer := hub.Subscribe()
+			past := viewer.Events()
+			viewer.Close()
 			if len(past) != 5 || past[0].Path != "/page" || past[0].Status != 200 || !past[0].Done || !past[0].Edited || past[2].Blocked != "upload" {
 				t.Errorf("events: %+v", past)
 			}
@@ -267,7 +268,7 @@ func TestBlockedAnswers(t *testing.T) {
 				t.Errorf("%s %q, empty: %q, %v", proto, enc, b, err)
 			}
 		}
-		if st := hub.Stats(); st.Blocked != 8 {
+		if st := inspect.Stats(hub); st.Blocked != 8 {
 			t.Errorf("%s: counters %+v", proto, st)
 		}
 	}
@@ -281,8 +282,8 @@ func TestHTTPRelayOnlyWhenNeeded(t *testing.T) {
 	if set := inspect.Compile(1, "p", []config.ContentRule{{Direction: "upload", Where: "url", Pattern: "x", Action: "record"}}); !useHTTP("h2", set, nil) || useHTTP("", set, nil) || useHTTP("imap", set, nil) {
 		t.Fatal("rules: HTTP for h2 only")
 	}
-	_, ch, cancel := hub.Subscribe()
-	defer cancel()
+	viewer := hub.Subscribe()
+	defer viewer.Close()
 	hub.SetContent(true)
 	c := relayFixture(t, "h2", nil, hub, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -297,10 +298,12 @@ func TestHTTPRelayOnlyWhenNeeded(t *testing.T) {
 	deadline := time.After(5 * time.Second)
 	for {
 		select {
-		case ev := <-ch:
-			if !ev.Done {
+		case <-viewer.Wake():
+			evs := viewer.Events()
+			if len(evs) == 0 || !evs[0].Done {
 				continue
 			}
+			ev := evs[0]
 			if ev.Host != "site.test" || ev.Path != "/api?x=1" || ev.Status != 200 || ev.RespBody != `{"ok":true}` || ev.Client != "192.168.52.9" || len(ev.ReqHeaders) == 0 {
 				t.Errorf("event %+v", ev)
 			}

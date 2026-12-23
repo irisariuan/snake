@@ -1,7 +1,8 @@
 // Package inspect applies a policy's content rules to the HTTP messages the
 // mitm experiment relays, in each direction, and shows the traffic to the
-// live viewer. The matching and editing is that of package shared/content of
-// snake-core, which the client apps use too.
+// live viewer. The matching, the editing and the viewer are those of packages
+// shared/content and shared/inspect of snake-core, which the client apps use
+// too.
 package inspect
 
 import (
@@ -55,13 +56,4 @@ func (s *Set) Covers(name string) bool {
 		}
 	}
 	return false
-}
-
-// pick returns the set's rules for a request to a site (its path without
-// the query), direction and place, in order.
-func (s *Set) pick(name, path, direction, where string) []*content.Rule {
-	if s == nil {
-		return nil
-	}
-	return content.Pick(s.Rules, name, path, direction, where)
 }
