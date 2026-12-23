@@ -46,9 +46,16 @@ var (
 	takeOverTries = 10
 )
 
+// nvramShow returns the firmware's settings, a name=value a line. The tool
+// ends with its size on stderr while the last settings are still in its
+// buffer: in one output the size would stand in the middle of a setting.
+func (e *Engine) nvramShow() (string, error) {
+	return e.R.Run("sh", "-c", "exec nvram show 2>/dev/null")
+}
+
 // firmwareClients reads the firmware's configured VPN clients and NVRAM.
 func (e *Engine) firmwareClients() ([]fwvpn.Client, map[string]string, error) {
-	out, err := e.R.Run("nvram", "show")
+	out, err := e.nvramShow()
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot read the firmware's settings: %w", err)
 	}
