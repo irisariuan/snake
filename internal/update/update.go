@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // DefaultRepo is where releases are published.
@@ -537,7 +539,7 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 	}
 
 	tmp := u.Bin + ".new"
-	if err := os.WriteFile(tmp, bin, 0o755); err != nil {
+	if err := system.WriteFile(tmp, bin, 0o755); err != nil {
 		return "", err
 	}
 	v, err := BinaryVersion(tmp)

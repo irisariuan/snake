@@ -26,6 +26,7 @@ import (
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/importdvr"
 	"github.com/irisariuan/snake/internal/logx"
+	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 	"github.com/irisariuan/snake/internal/webui"
 )
@@ -83,7 +84,7 @@ func PublishToken(customSettings, token string) error {
 		lines = append(lines, l)
 	}
 	lines = append(lines, "snake_token "+token)
-	return os.WriteFile(customSettings, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	return system.WriteFile(customSettings, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 }
 
 // Handler is the unauthenticated handler served on the unix socket.
