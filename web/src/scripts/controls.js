@@ -11,6 +11,7 @@
  *   passwordInput, ipInput,   its <input>, or a wrapper with the input in
  *   urlInput, hexInput,       .input when it has buttons of its own
  *   searchInput, textArea
+ *   suggestions               a list of suggestions at the cursor of a textArea
  *   confirmBox, promptBox, formBox  modal dialogs (promises) for confirm/prompt
  *   installTooltips           one tooltip for every title in the page
  *
@@ -342,6 +343,78 @@ export function slider(attrs) {
 export function textInput(attrs) { return el('input', withClass(Object.assign({ type: 'text' }, attrs), 'in')); }
 /** A multi-line text field; text is its content. */
 export function textArea(attrs, text) { return el('textarea', withClass(attrs, 'in'), text == null ? '' : text); }
+
+// ---------- suggestions while typing ----------
+/**
+ * A list of suggestions at the cursor of a textarea, which keeps the
+ * focus. { label, rect(start), choose(item) }: rect gives the place of a
+ * character of the text, choose is told the item that was picked.
+ * Returns { show(items, start), hide(), open(), key(event) }: items are
+ * { text, detail }, key() goes first in the textarea's keydown handler
+ * and is true when the list used the key.
+ */
+export function suggestions(ta, o) {
+  var pop = null, nodes = [], items = [], active = -1, start = 0;
+  var id = uid('sg');
+  ta.setAttribute('aria-autocomplete', 'list');
+  function setActive(i) {
+    if (nodes[active]) { nodes[active].classList.remove('act'); nodes[active].setAttribute('aria-selected', 'false'); }
+    active = i;
+    nodes[i].classList.add('act'); nodes[i].setAttribute('aria-selected', 'true');
+    ta.setAttribute('aria-activedescendant', nodes[i].id);
+    nodes[i].scrollIntoView({ block: 'nearest' });
+  }
+  function hide() {
+    if (!pop) return;
+    pop.remove(); pop = null; nodes = []; items = []; active = -1;
+    ta.removeAttribute('aria-activedescendant'); ta.removeAttribute('aria-controls');
+    window.removeEventListener('scroll', moved, true);
+    window.removeEventListener('resize', hide);
+  }
+  // The page or the text scrolls under the list.
+  function moved(e) { if (pop && !pop.contains(e.target)) { if (ta.isConnected) fit(); else hide(); } }
+  function fit() {
+    var r = o.rect(start), box = ta.getBoundingClientRect();
+    // The word is scrolled out of the box.
+    if (!r || r.bottom <= box.top || r.top >= box.bottom || r.left < box.left - 1 || r.left > box.right) { hide(); return; }
+    place(pop, { getBoundingClientRect: function () { return r; } });
+  }
+  function choose(i) { var it = items[i]; hide(); if (it) o.choose(it); }
+  function show(list, at) {
+    hide();
+    if (!list.length || !ta.isConnected) return;
+    items = list; start = at;
+    var box = el('div', { class: 'dd-list', role: 'listbox', id: id, 'aria-label': o.label });
+    nodes = items.map(function (it, i) {
+      return el('div', { class: 'dd-opt sg-opt', role: 'option', id: id + '-' + i, 'aria-selected': 'false', 'data-value': it.text,
+        onpointermove: function () { if (active !== i) setActive(i); }, onclick: function () { choose(i); } },
+      el('span', { class: 'sg-text' }, it.text), it.detail ? el('span', { class: 'sg-detail' }, it.detail) : null);
+    });
+    box.appendChild(el('div', { class: 'sg-in' }, nodes));
+    pop = el('div', { class: 'dd-pop sg-pop' }, box);
+    // The focus stays in the text.
+    pop.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    (ta.closest('dialog') || host(ta)).appendChild(pop);
+    ta.setAttribute('aria-controls', id);
+    window.addEventListener('scroll', moved, true);
+    window.addEventListener('resize', hide);
+    fit();
+    if (pop) setActive(0);
+  }
+  function key(e) {
+    if (!pop || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return false;
+    var n = items.length;
+    if (e.key === 'ArrowDown') setActive((active + 1) % n);
+    else if (e.key === 'ArrowUp') setActive((active - 1 + n) % n);
+    else if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) choose(active);
+    else if (e.key === 'Escape') { e.stopPropagation(); hide(); }
+    else return false;
+    e.preventDefault();
+    return true;
+  }
+  ta.addEventListener('blur', hide);
+  return { show: show, hide: hide, open: function () { return !!pop; }, key: key };
+}
 
 // A field that checks what is typed: check(value) returns '' or what is
 // wrong. A wrong value is marked (aria-invalid, red edge, the reason as

@@ -288,6 +288,51 @@ test('Save & apply keeps an open policy editor and its rule text', async ({ page
   await expect(rules).toHaveValue('typed-but-not-updated.example');
 });
 
+// The suggestions come from the daemon and open under the word; the focus
+// stays in the text.
+test('The rule editor suggests rule words, options and their values', async ({ page }) => {
+  const problems = watch(page);
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const rules = page.locator('#snake textarea.redit-ta');
+  const list = page.locator('#snake .sg-pop');
+  const words = async () => { await expect(list).toBeVisible(); return list.locator('.sg-text').allTextContents(); };
+  await rules.fill('example.com\n');
+  await rules.press('Control+End');
+  await rules.pressSequentially('dro');
+  expect(await words()).toEqual(['drop:', 'drop[', 'drop[blockDNS=true]:']);
+  await rules.press('ArrowDown');
+  await rules.press('Enter');
+  await expect(rules).toHaveValue('example.com\ndrop[');
+  await expect(list).toContainText('what the app sees when it is blocked');
+  // The list hangs under the bracket, not at the edge of the box.
+  const box = await rules.boundingBox(), at = await list.boundingBox();
+  expect(at.x).toBeGreaterThan(box.x + 30);
+  expect(at.y).toBeGreaterThan(box.y + 36);
+  expect(at.y).toBeLessThan(box.y + 60);
+  await list.getByRole('option', { name: 'type=' }).click();
+  await expect(list).toContainText('refused at once');
+  await rules.press('Tab');
+  await expect(list).toContainText('end the options');
+  await rules.press('Enter');
+  await expect(rules).toHaveValue('example.com\ndrop[type=reject]:');
+  await expect(rules).toBeFocused();
+  // Undo takes back what was put in, Escape closes the list only.
+  await rules.press('Control+z');
+  await expect(rules).toHaveValue('example.com\ndrop[type=reject');
+  await rules.fill('session[share=');
+  await expect(list).toHaveCount(0);
+  await rules.press('Control+Space');
+  expect(await words()).toEqual(['global', 'living-room', 'kids']);
+  await rules.press('Escape');
+  await expect(list).toHaveCount(0);
+  // Enter is a new line again.
+  await rules.press('Enter');
+  await expect(rules).toHaveValue('session[share=\n');
+  expect(problems).toEqual([]);
+});
+
 test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
   await open(page);
   await go(page, 'Tunnels');

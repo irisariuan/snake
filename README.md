@@ -956,6 +956,7 @@ editor for the format:
 * syntax highlighting (wildcards, regexes, exclusions, ASNs/CIDRs, directives, comments)
 * line numbers, with errors and warnings marked in the gutter and listed below (click to jump)
 * live validation as you type, with a summary of rule kinds and counts
+* suggestions while you type, as in the apps: rule words, options in brackets with their values, your device groups (arrow keys, then Enter or Tab; Ctrl+Space asks for them)
 * a *test a name* box showing which rule matches or which exclusion vetoes
 * *Tidy* (canonical formatting and de-duplication), import/append file, export
 * Ctrl/Cmd+S to save, Tab inserts spaces

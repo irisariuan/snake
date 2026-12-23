@@ -7,12 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake-core/shared/suggest"
 	"github.com/irisariuan/snake/internal/config"
 )
 
@@ -20,6 +22,7 @@ const maxRuleFile = 4 << 20
 
 func (s *Server) ruleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/rulefile/parse", s.parseRuleFile)
+	mux.HandleFunc("POST /api/rulefile/suggest", s.suggestRule)
 	mux.HandleFunc("POST /api/rulefile/fetch", s.fetchRuleFile)
 	mux.HandleFunc("GET /api/rulefile/export", s.exportRuleFile)
 	mux.HandleFunc("PUT /api/lists/{name}", s.putList)
@@ -78,6 +81,47 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 		out["result"] = set.MatchAny(match.Normalize(req.Name))
 	}
 	writeJSON(w, out)
+}
+
+// listStart are the lines a rule list has besides its rules.
+var listStart = []suggest.Item{
+	{Text: "@name ", Detail: "the list's name", Kind: "keyword"},
+	{Text: "@description ", Detail: "what the list is for", Kind: "keyword"},
+	{Text: "@source ", Detail: "the address the list comes from", Kind: "keyword"},
+}
+
+// suggestRule says how the rule at the cursor can go on. The editor sends
+// the lines around the cursor, not a whole list.
+func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text   string `json:"text"`
+		Cursor int    `json:"cursor"` // in UTF-16 code units, as JavaScript counts
+		List   bool   `json:"list"`   // the text is a rule list's, not a policy's
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	var groups []string
+	for _, g := range s.E.Config().Groups {
+		groups = append(groups, g.Name)
+	}
+	writeJSON(w, suggestions(req.Text, max(req.Cursor, 0), req.List, groups))
+}
+
+// suggestions never returns nil: Items is empty when nothing fits.
+func suggestions(text string, cursor int, list bool, groups []string) *suggest.Completion {
+	rule := suggest.Rule{Start: suggest.Start}
+	if list {
+		rule.Start = slices.Concat(suggest.Start, listStart)
+	}
+	for _, g := range groups {
+		rule.Share = append(rule.Share, suggest.Item{Text: g, Detail: "a device group", Kind: "value"})
+	}
+	if c := rule.Complete(text, cursor); c != nil {
+		return c
+	}
+	return &suggest.Completion{Start: cursor, End: cursor, Items: []suggest.Item{}}
 }
 
 // fetchRuleFile downloads a rule list through the router.

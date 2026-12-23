@@ -95,3 +95,30 @@ func TestWrongDrop(t *testing.T) {
 		}
 	}
 }
+
+func TestSuggestions(t *testing.T) {
+	texts := func(text string, list bool) string {
+		var out []string
+		for _, it := range suggestions(text, len(text), list, []string{"kids", "Living room"}).Items {
+			out = append(out, it.Text)
+		}
+		return strings.Join(out, " ")
+	}
+	for _, c := range []struct {
+		text string
+		list bool
+		want string
+	}{
+		{"example.com\ndr", false, "drop: drop[ drop[blockDNS=true]:"},
+		{"drop[", false, "type= blockDNS= ttl= onlookup= share="},
+		{"route[ttl=", false, "10m 1h 24h -1"},
+		{"session[share=", false, "global kids Living room"},
+		{"@", false, ""},
+		{"@", true, "@name  @description  @source "},
+		{"asn:29", false, ""},
+	} {
+		if got := texts(c.text, c.list); got != c.want {
+			t.Errorf("%q: %q, want %q", c.text, got, c.want)
+		}
+	}
+}
