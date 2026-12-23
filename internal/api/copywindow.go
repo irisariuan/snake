@@ -146,9 +146,8 @@ func (c *copyWindow) view(now time.Time) CopyWindow {
 		return CopyWindow{Ended: c.ended, From: c.from}
 	}
 	w := CopyWindow{Open: true, Until: c.until.UTC().Format(time.RFC3339)}
-	all := snakey.AllIcons()
 	for _, n := range c.icons {
-		w.Icons = append(w.Icons, all[n])
+		w.Icons = append(w.Icons, snakey.IconOf(n))
 	}
 	return w
 }

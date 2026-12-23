@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake/internal/snakey"
 )
 
@@ -88,15 +89,15 @@ func (s *Server) pairRoutes(mux *http.ServeMux) {
 	// configuration.
 	mux.HandleFunc("POST /api/snakey/pair/join/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Icons []int `json:"icons"`
-			Match bool  `json:"match"`
+			Entered []snakeypair.ColorIcon `json:"entered"`
+			Match   bool                   `json:"match"`
 		}
 		if !decode(w, r, &req) {
 			return
 		}
 		rc := http.NewResponseController(w)
 		rc.SetWriteDeadline(time.Now().Add(6 * time.Minute))
-		st, conf, err := s.E.SnakeyPairJoinAnswer(r.PathValue("id"), snakey.Verdict{Icons: req.Icons, Match: req.Match})
+		st, conf, err := s.E.SnakeyPairJoinAnswer(r.PathValue("id"), snakey.Verdict{Entered: req.Entered, Match: req.Match})
 		if err != nil && st.ID == "" {
 			writeErr(w, 400, err)
 			return
