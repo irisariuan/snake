@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Button, FilterChips, SearchBox, SelectionToolbar, TextInput, TriState } from './controls/index.js';
 import { parseDevice, summary } from './device.js';
+import { tx } from '../scripts/i18n.js';
 
 /**
  * Picks devices to include and, optionally, to exclude.
@@ -20,7 +21,7 @@ import { parseDevice, summary } from './device.js';
  */
 export default function DeviceSelector({
   include = [], exclude = [], onChange, devices = [], groups = [], allowExclude = true,
-  emptyMeaning = 'every device', noun = 'This policy',
+  emptyMeaning = tx`every device`, noun = tx`This policy`,
 }) {
   const [q, setQ] = useState('');
   const [show, setShow] = useState('all');
@@ -38,18 +39,18 @@ export default function DeviceSelector({
     for (const g of groups) {
       const id = 'group:' + g.name;
       seen.add(id);
-      out.push({ id, kind: 'group', name: g.name, detail: `${g.members.length} device${g.members.length === 1 ? '' : 's'}`, members: g.members });
+      out.push({ id, kind: 'group', name: g.name, detail: g.members.length === 1 ? tx`1 device` : tx`${g.members.length} devices`, members: g.members });
     }
     for (const d of devices) {
       if (seen.has(d.id)) continue;
       seen.add(d.id);
       const vpn = !/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(d.id);
-      out.push({ id: d.id, kind: vpn ? 'vpn' : 'device', name: d.name || 'unnamed device', detail: d.id + (d.ip && d.ip !== d.id ? ' · ' + d.ip : '') });
+      out.push({ id: d.id, kind: vpn ? 'vpn' : 'device', name: d.name || tx`unnamed device`, detail: d.id + (d.ip && d.ip !== d.id ? ' · ' + d.ip : '') });
     }
     for (const id of [...include, ...exclude]) {
       if (seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, kind: id.startsWith('group:') ? 'group' : 'manual', name: id.startsWith('group:') ? id.slice(6) + ' (missing group)' : 'added by hand', detail: id.startsWith('group:') ? '' : id });
+      out.push({ id, kind: id.startsWith('group:') ? 'group' : 'manual', name: id.startsWith('group:') ? tx`${id.slice(6)} (missing group)` : tx`added by hand`, detail: id.startsWith('group:') ? '' : id });
     }
     return out;
   }, [devices, groups, include, exclude]);
@@ -82,11 +83,11 @@ export default function DeviceSelector({
   const ids = visible.map((r) => r.id);
   const filtered = visible.length !== rows.length;
   const actions = [
-    { label: 'Include all', title: `Include the ${visible.length} shown`, onClick: () => set(ids, 'include'), disabled: !visible.length },
-    allowExclude && { label: 'Exclude all', title: `Exclude the ${visible.length} shown`, onClick: () => set(ids, 'exclude'), disabled: !visible.length },
-    { label: 'Clear', title: `Unselect the ${visible.length} shown`, onClick: () => set(ids, 'none'), disabled: !visible.some((r) => stateOf(r.id) !== 'none') },
+    { label: tx`Include all`, title: tx`Include the ${visible.length} shown`, onClick: () => set(ids, 'include'), disabled: !visible.length },
+    allowExclude && { label: tx`Exclude all`, title: tx`Exclude the ${visible.length} shown`, onClick: () => set(ids, 'exclude'), disabled: !visible.length },
+    { label: tx`Clear##selection`, title: tx`Unselect the ${visible.length} shown`, onClick: () => set(ids, 'none'), disabled: !visible.some((r) => stateOf(r.id) !== 'none') },
     {
-      label: 'Invert', title: 'Included ⇄ not selected, for the rows shown' + (allowExclude ? ' (excluded rows stay excluded)' : ''),
+      label: tx`Invert`, title: tx`Included ⇄ not selected, for the rows shown${allowExclude ? tx` (excluded rows stay excluded)` : ''}`,
       onClick: () => {
         const i = new Set(include);
         for (const r of visible) {
@@ -98,7 +99,7 @@ export default function DeviceSelector({
       disabled: !visible.length,
     },
     allowExclude && {
-      label: 'Swap include ⇄ exclude', title: 'Turn "only these devices" into "every device except these", and back, for the rows shown',
+      label: tx`Swap include ⇄ exclude`, title: tx`Turn "only these devices" into "every device except these", and back, for the rows shown`,
       onClick: () => {
         const i = new Set(include), e = new Set(exclude);
         for (const r of visible) {
@@ -119,36 +120,36 @@ export default function DeviceSelector({
 
   const counts = { include: include.length, exclude: exclude.length };
   const chips = [
-    { id: 'all', label: 'All', count: rows.length },
-    { id: 'include', label: 'Included', count: counts.include },
-    allowExclude && { id: 'exclude', label: 'Excluded', count: counts.exclude },
-    { id: 'none', label: 'Not selected', count: rows.length - counts.include - counts.exclude },
+    { id: 'all', label: tx`All`, count: rows.length },
+    { id: 'include', label: tx`Included`, count: counts.include },
+    allowExclude && { id: 'exclude', label: tx`Excluded`, count: counts.exclude },
+    { id: 'none', label: tx`Not selected`, count: rows.length - counts.include - counts.exclude },
   ].filter(Boolean);
 
   return (
     <div className="picker">
       <p className="picker-summary" aria-live="polite">{summary({ include, exclude, emptyMeaning, noun, allowExclude })}</p>
       <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-2 tw:mb-1.5">
-        <SearchBox value={q} onChange={setQ} placeholder="Search name, MAC or address" label="Search devices" />
+        <SearchBox value={q} onChange={setQ} placeholder={tx`Search name, MAC or address`} label={tx`Search devices`} />
         <FilterChips options={chips} value={show} onChange={setShow} />
       </div>
-      <SelectionToolbar actions={actions} scope={filtered ? `acts on the ${visible.length} shown` : ''} />
-      <div className="pick-list" role="list" aria-label="Devices">
-        {visible.length === 0 ? <div className="small muted tw:p-2">{rows.length ? 'Nothing matches.' : 'No known devices yet: add one below.'}</div> : null}
+      <SelectionToolbar actions={actions} scope={filtered ? tx`acts on the ${visible.length} shown` : ''} />
+      <div className="pick-list" role="list" aria-label={tx`Devices`}>
+        {visible.length === 0 ? <div className="small muted tw:p-2">{rows.length ? tx`Nothing matches.` : tx`No known devices yet: add one below.`}</div> : null}
         {visible.map((r) => {
           const st = stateOf(r.id);
           const via = viaGroup.get(r.id);
-          let hint = '';
-          if (via && st === 'none') hint = 'included through group ' + via.join(', ');
-          if (via && st === 'exclude') hint = 'excluded although group ' + via.join(', ') + ' is included';
-          if (st === 'exclude' && include.length && !via && !inc.has(r.id) && r.kind !== 'group') hint = 'no effect: not included anyway';
+          let hint = '', noEffect = false;
+          if (via && st === 'none') hint = tx`included through group ${via.join(', ')}`;
+          if (via && st === 'exclude') hint = tx`excluded although group ${via.join(', ')} is included`;
+          if (st === 'exclude' && include.length && !via && !inc.has(r.id) && r.kind !== 'group') { hint = tx`no effect: not included anyway`; noEffect = true; }
           return (
             <div key={r.id} role="listitem" className={'pick-row st-' + st}>
               <TriState value={st} allowExclude={allowExclude} label={r.name} onChange={(v) => set([r.id], v)} />
               <span className={'kind kind-' + r.kind}>{KIND[r.kind]}</span>
               <span className="tw:min-w-0 tw:flex-1">
                 <b>{r.name}</b> <span className="mono muted">{r.detail}</span>
-                {hint ? <div className={'small ' + (hint.startsWith('no effect') ? 'tw:text-warn' : 'muted')}>{hint}</div> : null}
+                {hint ? <div className={'small ' + (noEffect ? 'tw:text-warn' : 'muted')}>{hint}</div> : null}
               </span>
             </div>
           );
@@ -158,20 +159,20 @@ export default function DeviceSelector({
         <TextInput
           className="tw:flex-1 tw:min-w-[180px]"
           value={manual}
-          placeholder="Other device: aa:bb:cc:dd:ee:ff, 10.6.0.2 or 10.8.0.0/24"
-          aria-label="Add a device by MAC, IP address or subnet"
+          placeholder={tx`Other device: aa:bb:cc:dd:ee:ff, 10.6.0.2 or 10.8.0.0/24`}
+          aria-label={tx`Add a device by MAC, IP address or subnet`}
           aria-invalid={manualErr ? 'true' : undefined}
           spellCheck={false}
           autoCapitalize="off"
           onChange={(v) => { setManual(v); setManualErr(''); }}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addManual('include'); } }}
         />
-        <Button small onClick={() => addManual('include')} disabled={!manual.trim()}>Include</Button>
-        {allowExclude ? <Button small onClick={() => addManual('exclude')} disabled={!manual.trim()}>Exclude</Button> : null}
+        <Button small onClick={() => addManual('include')} disabled={!manual.trim()}>{tx`Include`}</Button>
+        {allowExclude ? <Button small onClick={() => addManual('exclude')} disabled={!manual.trim()}>{tx`Exclude`}</Button> : null}
       </div>
       {manualErr ? <div className="small tw:text-warn tw:mt-1">{manualErr}</div> : null}
     </div>
   );
 }
 
-const KIND = { group: 'Group', device: 'Device', vpn: 'VPN client', manual: 'Manual' };
+const KIND = { group: tx`Group`, device: tx`Device`, vpn: tx`VPN client`, manual: tx`Manual` };

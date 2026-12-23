@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Badge, Button, Select, TunnelHealth } from './controls/index.js';
+import { tx } from '../scripts/i18n.js';
 
 /**
  * A policy's tunnels in failover order: the first healthy one carries the
@@ -25,22 +26,22 @@ export default function TunnelPicker({ value = [], onChange, options = [], statu
   };
   return (
     <div className="picker">
-      <ol className="tun-order" aria-label="Tunnels in failover order">
-        {value.length === 0 ? <li className="muted small">Add at least one tunnel. Tunnels after the first are failover backups, in order.</li> : null}
+      <ol className="tun-order" aria-label={tx`Tunnels in failover order`}>
+        {value.length === 0 ? <li className="muted small">{tx`Add at least one tunnel. Tunnels after the first are failover backups, in order.`}</li> : null}
         {value.map((t, i) => {
           const o = byId[t] || { label: t };
           return (
             <li key={t} className="tun-row">
               <div className="tw:flex tw:items-center tw:gap-2">
-                <span className={'tun-role' + (i === 0 ? ' primary' : '')}>{i === 0 ? 'Primary' : 'Backup ' + i}</span>
+                <span className={'tun-role' + (i === 0 ? ' primary' : '')}>{i === 0 ? tx`Primary` : tx`Backup ${i}`}</span>
                 <b className="tw:flex-1 tw:break-words">{o.label}</b>
-                {o.disabled ? <Badge kind="warn" title="Enable it in the Tunnels tab">disabled</Badge> : <TunnelHealth status={status[t]} />}
+                {o.disabled ? <Badge kind="warn" title={tx`Enable it in the Tunnels tab`}>{tx`disabled`}</Badge> : <TunnelHealth status={status[t]} />}
               </div>
               <div className="tw:flex tw:justify-end tw:gap-1 tw:mt-1">
-                <Button small aria-label={'Move ' + t + ' up'} title="Move up" disabled={i === 0} onClick={() => move(i, i - 1)}>↑</Button>
-                <Button small aria-label={'Move ' + t + ' down'} title="Move down" disabled={i === value.length - 1} onClick={() => move(i, i + 1)}>↓</Button>
-                <Button small aria-label={'Make ' + t + ' the primary tunnel'} title="Make it the primary tunnel" disabled={i === 0} onClick={() => move(i, 0)}>⤒ Primary</Button>
-                <Button small variant="danger" aria-label={'Remove ' + t} title="Remove" onClick={() => onChange(value.filter((x) => x !== t))}>✕</Button>
+                <Button small aria-label={tx`Move ${t} up`} title={tx`Move up`} disabled={i === 0} onClick={() => move(i, i - 1)}>↑</Button>
+                <Button small aria-label={tx`Move ${t} down`} title={tx`Move down`} disabled={i === value.length - 1} onClick={() => move(i, i + 1)}>↓</Button>
+                <Button small aria-label={tx`Make ${t} the primary tunnel`} title={tx`Make it the primary tunnel`} disabled={i === 0} onClick={() => move(i, 0)}>{tx`⤒ Primary`}</Button>
+                <Button small variant="danger" aria-label={tx`Remove ${t}`} title={tx`Remove`} onClick={() => onChange(value.filter((x) => x !== t))}>✕</Button>
               </div>
             </li>
           );
@@ -51,12 +52,12 @@ export default function TunnelPicker({ value = [], onChange, options = [], statu
           <Select
             value={chosen}
             onChange={setPick}
-            label="Tunnel to add"
+            label={tx`Tunnel to add`}
             options={left.map((o) => ({ value: o.id, label: o.label + (o.note ? ' (' + o.note + ')' : ''), group: o.group }))}
           />
-          <Button onClick={() => chosen && onChange([...value, chosen])}>{value.length ? 'Add backup' : 'Add tunnel'}</Button>
+          <Button onClick={() => chosen && onChange([...value, chosen])}>{value.length ? tx`Add backup` : tx`Add tunnel`}</Button>
         </div>
-      ) : <div className="small muted tw:mt-1.5">Every tunnel is in the list.</div>}
+      ) : <div className="small muted tw:mt-1.5">{tx`Every tunnel is in the list.`}</div>}
     </div>
   );
 }
