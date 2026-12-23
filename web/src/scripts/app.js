@@ -1373,7 +1373,7 @@ function ruleEditor(opt) {
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (opt.onSave) opt.onSave(); }
     if (e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();
-      var a = ta.selectionStart; ta.setRangeText('  ', a, ta.selectionEnd, 'end'); paint(); schedule();
+      var a = ta.selectionStart; ta.setRangeText('  ', a, ta.selectionEnd, 'end'); paint(); schedule(); if (opt.onChange) opt.onChange(ta.value);
     }
   });
   testIn.addEventListener('input', schedule);
@@ -1390,7 +1390,7 @@ function ruleEditor(opt) {
     tidy: function (clean) {
       var sent = ta.value, self = this;
       return check().then(function (r) {
-        if (ta.value !== sent) return; // typed on meanwhile: that text stays
+        if (ta.value !== sent || !root.isConnected) return; // typed on meanwhile, or redrawn: that text stays
         if (r && r.formatted != null) self.set(clean ? clean(r.formatted) : r.formatted);
         else toast(tx`Fix the errors first`);
       });
@@ -1522,12 +1522,11 @@ function viewListEditor(b) {
     if (saving) return;
     saving = true;
     var name = encodeURIComponent(le.orig || 'new');
-    var sent = ed.get();
+    var sent = le.text = ed.get();
     api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: sent }).then(function (r) {
       adoptConfig(r.config);
-      var parsed = ed.last() && ed.last().file;
-      le.orig = (parsed && parsed.name) || le.orig;
-      le.changed = ed.get() !== sent; // typed on meanwhile
+      le.orig = r.name;
+      le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
       saving = false;
     }).catch(function (e) { saving = false; toast(e.message); });

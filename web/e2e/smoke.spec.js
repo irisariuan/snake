@@ -1446,9 +1446,17 @@ test('What is typed while a rule list is tidied or saved is kept', async ({ page
   await tidy();
   await expect(ta).toHaveValue(/^# snake rules v1\n@name Typed\n/);
   // Text typed during a save still counts as not saved.
-  await typeDuring('**/api/lists/**', () => ta.press('ControlOrMeta+s'), 'd.example');
+  await typeDuring('**/api/lists/**', () => ta.press('ControlOrMeta+s'), 'd.example\n@name Renamed\n');
   await expect(page.locator('#snake .toast')).toContainText('Saved rule list Typed');
+  // The new name renames the list that was saved.
+  await ta.press('ControlOrMeta+s');
+  await expect(page.locator('#snake .toast', { hasText: 'Saved rule list Renamed' })).toBeVisible();
+  const headers = { Authorization: 'Bearer ' + TOKEN };
+  const cfg = await (await page.request.get('/api/config', { headers })).json();
+  expect(cfg.rule_lists.map((l) => l.name).filter((n) => /Typed|Renamed/.test(n))).toEqual(['Renamed']);
+  await typeDuring('**/api/lists/**', () => ta.press('ControlOrMeta+s'), 'e.example');
+  await expect(page.locator('#snake .toast', { hasText: 'Saved rule list Renamed' })).toHaveCount(2);
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page.locator('#snake')).toContainText('Discard unsaved changes to this list?');
-  await page.request.delete('/api/lists/Typed', { headers: { Authorization: 'Bearer ' + TOKEN } });
+  await page.request.delete('/api/lists/Renamed', { headers });
 });

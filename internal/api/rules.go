@@ -304,7 +304,11 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings, "converted": res.Converted})
+	name := res.File.Name
+	if name == "" {
+		name = orig
+	}
+	writeJSON(w, map[string]any{"config": c, "name": name, "warnings": res.Warnings, "converted": res.Converted})
 }
 
 func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
