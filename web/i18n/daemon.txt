@@ -7,6 +7,9 @@
 "{0}" must be the http(s) URL of an ntfy topic, or "{1}"
 "{0}" would match a whole top-level domain; use **.{1} if you really mean it
 "{0}": only domain rules (and not:, and:, or:) go in an expression; write regexes as /.../
+1 day
+1 hour
+10 minutes
 <{0}> is not closed
 AS{0} refresh failed, using cache: {1}
 Address "{0}" invalid
@@ -78,16 +81,27 @@ WebRTC tracking off: peer-to-peer media of this service uses WAN
 [Interface] needs a PrivateKey
 [Interface] needs an Address
 a conditional rule starts with if: (if:COND;then:route:EXPR) or route:
+a device group
 a device has no name
 a device sent wrong icons, by mistake or as a guess: start again for new ones
 a group holds at most {0} servers
+a lookup answers that there is no such name
+a network by its number, such as asn:13335
+a regular expression
 a rule list named "{0}" already exists
+a rule that depends on which sites are open
+a session with options, such as ttl=10m
 a temporary choice lasts at most {0} days
 action "{0}" needs a policy with a tunnel and domain rules (the site's address joins the policy's learned addresses)
 action must be "{0}", "{1}", "{2}" or "{3}"
 active tunnel {0}
+add another option
 address {0}: {1}
+all of them hold
+an address counts by its own name too
+an address range, such as cidr:203.0.113.0/24
 an update is already in progress
+any of the sites, with commas between them
 api_port out of range
 apps go through the router: snakey tunnel {0} is not connected
 apps go through the router: the active tunnel {0} is not a snakey tunnel
@@ -108,17 +122,57 @@ better balanced: score {0} vs {1}
 better latency: score {0} vs {1}
 better speed: score {0} vs {1}
 block
+block a site and the lookups of its name
+block these sites
+block these sites and the lookups of their names
+block what the rule matches
+block with options, such as type=pretend
 blockdns must be 0 or 1, not "{0}"
 blockdns=1 does not go with ttl, onlookup, share or set: those start with the answer to a lookup
 blockdns=1 does not work on this router, so the name is still looked up; connections to it are blocked
 blockdns=1 works for lookups sent over IPv4 only on this router: over IPv6 the name is still looked up
 blockdns=1: while that rule blocks the name for a device, the device's lookups of it are refused too
+either way
+end the options
+every device of the policy
+every name that contains a word
+every site under a name
+exactly this name, not its subdomains
+how long the rule holds
+it never ends by itself
+leave out what the rule matches
 matchreversedns must be 0 or 1, not "{0}"
 matchreversedns=1 does not work on this router: addresses are not matched by their reverse DNS names
+only connections are blocked (the default)
+only names that were looked up (the default)
+opened, then never answered
+refused at once
+route only for the device that looked the name up
+route these sites
+route what and:( ), or:( ) and not: describe
+route with options, such as ttl=10m
+switches it off
+switches it on (the default)
+switches it on and off in turn
+the address the list comes from
+the last connection (the default)
+the last lookup; without one, no effect
+the list's name
+the site is not it
+the sites, with commas between them
 this test does not look up the address's reverse DNS name; policies with matchreversedns=1 rules may still take it: {0}
 matchreversedns=1 does not go with onlookup=1, set=0 or set=toggle: those act when a device looks a name up
 drop[...]: matchreversedns= is for route: rules and route actions
 session[...]: matchreversedns= is for route: rules and route actions
+what a lookup does to the rule
+what the app sees when it is blocked
+what the list is for
+what the time is counted from
+when an app uses an address it never looked up
+whether lookups of the name are blocked too
+while none is
+while one of the if: sites is open
+who else the rule holds for
 {0}: {1}[...]: matchreversedns= is for route actions
 blocked by a content rule
 blocked by a drop rule ({0}): devices of that policy cannot connect

@@ -168,6 +168,12 @@
 #snake .dd-opt.act { @apply tw:bg-panel2; }
 #snake .dd-opt.sel { @apply tw:text-accent; }
 #snake .dd-opt[aria-disabled=true] { @apply tw:opacity-45 tw:cursor-default; }
+/* suggestions at the cursor of the rule editor: the word, then what it means */
+#snake .sg-in { display: grid; grid-template-columns: auto 1fr; }
+#snake .sg-opt { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: 14px; align-items: baseline; }
+#snake .sg-pop .dd-list { max-height: 236px; }
+#snake .sg-text { white-space: nowrap; }
+#snake .sg-detail { @apply tw:text-muted tw:font-sans; font-size: 11px; }
 #snake .dd-grp { @apply tw:px-2 tw:pt-1.5 tw:pb-0.5 tw:text-muted tw:font-sans; font-size: 11px; }
 #snake [role=group] > .dd-opt { @apply tw:pl-4; }
 /* snakey protocol icons (protoicons.js): text colour, one line high. */

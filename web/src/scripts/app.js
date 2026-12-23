@@ -11,7 +11,7 @@ import { el, add } from './dom.js';
 import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { protoIcon } from './protoicons.js';
-import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, host } from './controls.js';
+import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
 var TUNNELS = ['wgc1', 'wgc2', 'wgc3', 'wgc4', 'wgc5', 'ovpnc1', 'ovpnc2', 'ovpnc3', 'ovpnc4', 'ovpnc5'];
@@ -1284,9 +1284,92 @@ function ruleEditor(opt) {
     }).catch(function (e) { status.textContent = e.message; });
   }
   function schedule() { clearTimeout(timer); timer = setTimeout(check, 300); }
-  ta.addEventListener('input', function () { paint(); schedule(); if (opt.onChange) opt.onChange(ta.value); });
+  // Suggestions for the rule at the cursor, from the daemon, which asks the
+  // parser of the rules. SG_LINES lines above the cursor are enough for a
+  // rule over several lines, so a long list is not sent at every key.
+  var SG_LINES = 100, SG_MAX = 10000;
+  var sgTimer = null, sgSeq = 0, asking = false, picking = false;
+  var sg = suggestions(ta, {
+    label: tx`Suggestions`,
+    // Where a character of the text is: the coloured copy shows it.
+    rect: function (at) {
+      var before = ta.value.slice(0, at), line = hl.children[before.split('\n').length - 1];
+      if (!line) return null;
+      var left = at - (before.lastIndexOf('\n') + 1), walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT), n, r = document.createRange();
+      while ((n = walk.nextNode())) {
+        if (left <= n.length) {
+          // Of a whole character: not every browser places an empty range.
+          var end = left === n.length;
+          r.setStart(n, end ? left - 1 : left); r.setEnd(n, end ? left : left + 1);
+          var b = r.getBoundingClientRect(), x = end ? b.right : b.left;
+          return { left: x, right: x, width: 0, top: b.top, bottom: b.bottom };
+        }
+        left -= n.length;
+      }
+      return null;
+    },
+    choose: function (it) {
+      var end = ta.selectionStart;
+      ta.setSelectionRange(it.start, end);
+      // As typed, so that Undo takes it back; it fires the input event.
+      picking = true;
+      if (!document.execCommand('insertText', false, it.text)) {
+        ta.setRangeText(it.text, it.start, end, 'end');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      picking = false;
+      // A rule word, an option or its value goes on: offer what comes next.
+      if (it.kind === 'value' || /[:=([;]$/.test(it.text)) suggest(0); else noSuggest();
+    }
+  });
+  function noSuggest() { clearTimeout(sgTimer); sgSeq++; asking = false; sg.hide(); }
+  // Where a rule can go on in the next line, Enter must stay a new line
+  // until a word is started: after ( , ; but not among options in [ ].
+  function newLineFits(text, at) {
+    var line = text.slice(text.lastIndexOf('\n', at - 1) + 1, at);
+    return line.lastIndexOf('[') <= line.lastIndexOf(']') && /(^|[(,;\s])$/.test(line);
+  }
+  function suggest(wait, asked) {
+    clearTimeout(sgTimer);
+    var my = ++sgSeq;
+    asking = true;
+    sgTimer = setTimeout(function () {
+      var text = ta.value, at = ta.selectionStart;
+      if (at !== ta.selectionEnd || document.activeElement !== ta) { sg.hide(); return; }
+      var from = at, to = text.indexOf('\n', at);
+      for (var i = 0; i <= SG_LINES && from > 0; i++) from = text.lastIndexOf('\n', from - 1);
+      from = i > SG_LINES ? from + 1 : 0;
+      if (to < 0) to = text.length;
+      if (to - from > SG_MAX) { // very long lines: this one alone
+        from = text.lastIndexOf('\n', at - 1) + 1;
+        if (at === 0) from = 0;
+        if (to - from > SG_MAX) { sg.hide(); return; }
+      }
+      api('POST', '/api/rulefile/suggest', { text: text.slice(from, to), cursor: at - from, list: !!opt.list }).then(function (r) {
+        if (my !== sgSeq || ta.value !== text || ta.selectionStart !== at || document.activeElement !== ta) return;
+        asking = false;
+        sg.show(r.items.map(function (it) { return Object.assign({ start: from + r.start }, it); }), from + r.start, asked || r.start < r.end || !newLineFits(text, at));
+      }).catch(function () { if (my === sgSeq) sg.hide(); });
+    }, wait);
+  }
+  ta.addEventListener('input', function (e) {
+    paint(); schedule(); if (opt.onChange) opt.onChange(ta.value);
+    if (picking) return;
+    // For letters typed, and for a correction while the list is open or on
+    // its way.
+    var open = sg.open() || asking;
+    sg.narrow();
+    if (/^insert(Composition)?Text$/.test(e.inputType) && /\S$/.test(e.data || '') || /^delete/.test(e.inputType) && open) suggest(120);
+    else noSuggest();
+  });
+  // The cursor went elsewhere.
+  ta.addEventListener('pointerdown', noSuggest);
+  ta.addEventListener('blur', noSuggest);
   ta.addEventListener('scroll', sync);
   ta.addEventListener('keydown', function (e) {
+    if (sg.key(e)) return;
+    if (/^(Arrow|Home$|End$|Page|Enter$|Escape$)/.test(e.key)) noSuggest();
+    if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Space') { e.preventDefault(); suggest(0, true); return; }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (opt.onSave) opt.onSave(); }
     if (e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();
@@ -1300,12 +1383,12 @@ function ruleEditor(opt) {
   return {
     el: root,
     get: function () { return ta.value; },
-    set: function (v) { ta.value = v; paint(); check(); if (opt.onChange) opt.onChange(v); },
+    set: function (v) { noSuggest(); ta.value = v; paint(); check(); if (opt.onChange) opt.onChange(v); },
     check: check,
     last: function () { return last; },
     tidy: function () {
       return check().then(function (r) {
-        if (r && r.formatted != null) { ta.value = r.formatted; paint(); check(); if (opt.onChange) opt.onChange(ta.value); }
+        if (r && r.formatted != null) { noSuggest(); ta.value = r.formatted; paint(); check(); if (opt.onChange) opt.onChange(ta.value); }
         else toast(tx`Fix the errors first`);
       });
     }
@@ -1431,7 +1514,7 @@ function viewLists(b) {
 function viewListEditor(b) {
   var le = state.listEdit;
   var saving = false;
-  var ed = ruleEditor({ value: le.text, height: 420, onChange: function (v) { le.text = v; le.changed = true; }, onSave: save });
+  var ed = ruleEditor({ value: le.text, height: 420, list: true, onChange: function (v) { le.text = v; le.changed = true; }, onSave: save });
   function save() {
     if (saving) return;
     saving = true;
