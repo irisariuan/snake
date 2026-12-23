@@ -691,11 +691,11 @@ func TestRedirectRules(t *testing.T) {
 		t.Error("matches")
 	}
 	for rule, want := range map[string]string{
-		"redirect[mode=browser]:a.example;to:b.example": "cannot send browsers on",
+		"redirect[mode=browser]:a.example;to:b.example": "",
 		"redirect:192.0.2.1;to:b.example":               "starts from a site",
 	} {
 		c.Policies[0].Domains = []string{rule}
-		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+		if err := c.Validate(); (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", rule, err)
 		}
 	}

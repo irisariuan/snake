@@ -437,6 +437,10 @@ func (s Settings) PortalPort() int { return s.APIPort + 2 }
 // unanswered instead.
 func (s Settings) SinkPort() int { return s.SNIProxyPort + 1 }
 
+// SenderPort is the port of what answers for the sites that
+// redirect[mode=browser]: rules send browsers away from.
+func (s Settings) SenderPort() int { return s.SNIProxyPort + 2 }
+
 func (s Settings) ClientInterfaces() []string {
 	f := strings.FieldsFunc(s.LANInterfaces, func(r rune) bool { return r == ' ' || r == ',' || r == '\t' })
 	if len(f) == 0 {
@@ -1440,10 +1444,7 @@ func (c *Config) Validate() error {
 			add(pre+"rule %q: %s", le.Rule, le.Error)
 		}
 		for _, r := range match.MustCompile(p.Domains).Redirects {
-			switch {
-			case r.Browser:
-				add(pre+"rule %q: the router cannot send browsers on yet: leave out [mode=browser]", r.Raw)
-			case r.Kind == match.CIDR:
+			if r.Kind == match.CIDR {
 				add(pre+"rule %q: on the router a redirect starts from a site, not from an address", r.Raw)
 			}
 		}

@@ -109,8 +109,7 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 // suggestions never returns nil: Items is empty when nothing fits.
 func suggestions(text string, cursor int, list bool, groups []string) *suggest.Completion {
 	start := slices.DeleteFunc(slices.Clone(suggest.Start), func(i suggest.Item) bool {
-		// Lists cannot redirect, and the router does not send browsers on.
-		return strings.HasPrefix(i.Text, "redirect") && (list || strings.Contains(i.Text, "browser"))
+		return list && strings.HasPrefix(i.Text, "redirect") // lists cannot
 	})
 	if list {
 		start = append(start, listStart...)

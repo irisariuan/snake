@@ -45,7 +45,7 @@ func TestIntegrationRedirect(t *testing.T) {
 		t.Skip("python3 needed for the test clients")
 	}
 	t.Cleanup(func() {
-		_ = exec.Command("sh", "-c", "ip netns del snakea; ip netns del snakeb; ip link del lanva; ip link del lanvb; ip link del br0; ip link del wgc1; "+
+		_ = exec.Command("sh", "-c", "ip netns del snakea; ip netns del snakeb; ip link del lanva; ip link del lanvb; ip link del br0; ip link del wan0; ip link del wgc1; "+
 			"for s in $(ipset list -n | grep ^SNK_); do ipset flush $s; done").Run()
 	})
 	for _, ns := range []string{"snakea", "snakeb"} {
@@ -56,6 +56,7 @@ func TestIntegrationRedirect(t *testing.T) {
 	sh(t, "ip link set lo up; sysctl -qw net.ipv4.ip_forward=1; ip link del br0 2>/dev/null; true")
 	sh(t, "ip link add br0 type bridge; ip link set br0 up; ip addr add 192.168.77.1/24 dev br0")
 	sh(t, "ip link show wgc1 >/dev/null 2>&1 || ip tuntap add mode tun dev wgc1; ip link set wgc1 up")
+	sh(t, "ip link add wan0 type veth peer name wan1; ip link set wan0 up; ip link set wan1 up; ip route add default dev wan0")
 	macs := map[string]string{}
 	for i, ns := range []string{"snakea", "snakeb"} {
 		v, n := "lanv"+ns[5:], []string{"2", "3"}[i]
@@ -103,8 +104,9 @@ func TestIntegrationRedirect(t *testing.T) {
 	dir := t.TempDir()
 	c := config.Default()
 	c.Policies = []config.Policy{{Name: "moved", Enabled: true, Tunnels: []string{"wgc1"}, Devices: []string{macs["snakea"]}, KillSwitch: true,
-		Domains: []string{"redirect:old.example.org;to:new.example.org", "redirect:gone.example.org;to:203.0.113.90", "redirect:led.example.org;to:bad.example.org", "drop:bad.example.org"},
-		Leak:    config.Leak{IPv6: "off", WebRTC: "off"}}}
+		Domains: []string{"redirect:old.example.org;to:new.example.org", "redirect:gone.example.org;to:203.0.113.90", "redirect:led.example.org;to:bad.example.org", "drop:bad.example.org",
+			"redirect[mode=browser]:sent.example.org;to:new.example.org"},
+		Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
 	c.Settings.LANInterfaces = "br0"
 	c.Normalize()
@@ -127,6 +129,7 @@ func TestIntegrationRedirect(t *testing.T) {
 	}
 	defer e.dns.Stop()
 	defer e.dnsBlock.Stop()
+	defer e.sender.Stop()
 	ask := func(ns, names string) string {
 		t.Helper()
 		mu.Lock()
@@ -167,6 +170,29 @@ func TestIntegrationRedirect(t *testing.T) {
 	}
 	if dt := e.TestDomain("old.example.org"); dt.Matched != "redirect:old.example.org;to:new.example.org" || len(dt.Addrs) != 1 || dt.Addrs[0].IP != "203.0.113.80" || dt.Addrs[0].InSet == "" {
 		t.Errorf("TestDomain = %+v", dt)
+	}
+	// Browsers are told that the page is at the other site.
+	if got, want := ask("snakea", "www.sent.example.org"), "198.19.0.1 | "; got != want {
+		t.Errorf("browser: got %s, want %s", got, want)
+	}
+	const getPy = `import socket, sys
+s = socket.create_connection(("198.19.0.1", int(sys.argv[1])), timeout=3)
+s.sendall(b"GET /a%2Fb?q HTTP/1.1\r\nHost: www.sent.example.org\r\n\r\n")
+print(s.recv(4096).decode())`
+	get := func(ns, port string) string {
+		out, _ := exec.Command("ip", "netns", "exec", ns, "python3", "-c", getPy, port).CombinedOutput()
+		return string(out)
+	}
+	if s := get("snakea", "80"); !strings.Contains(s, "Location: http://new.example.org/a%2Fb?q\r\n") {
+		t.Errorf("the page: %s", s)
+	}
+	for _, c := range [][2]string{{"snakea", "8080"}, {"snakeb", "8080"}, {"snakeb", "80"}} {
+		if s := get(c[0], c[1]); strings.Contains(s, "Location") || c[1] != "80" && !strings.Contains(s, "ConnectionRefused") {
+			t.Errorf("%s, port %s: %s", c[0], c[1], s)
+		}
+	}
+	if dt := e.TestDomain("sent.example.org"); dt.Matched == "" || dt.Error != "" || len(dt.Notes) == 0 {
+		t.Errorf("TestDomain of one that browsers are sent away from = %+v", dt)
 	}
 	if dt := e.TestDomain("led.example.org"); !dt.Blocked || dt.Matched == "" {
 		t.Errorf("TestDomain of one that leads to a blocked site = %+v", dt)

@@ -38,6 +38,7 @@ import (
 	"github.com/irisariuan/snake/internal/portal"
 	"github.com/irisariuan/snake/internal/reversedns"
 	"github.com/irisariuan/snake/internal/routing"
+	"github.com/irisariuan/snake/internal/sender"
 	"github.com/irisariuan/snake/internal/sink"
 	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/sniproxy"
@@ -141,6 +142,8 @@ type Engine struct {
 	fwd         dnsfwd.Manager           // DoT/DoH forwarders for resolve-via-tunnel
 	sni         *sniproxy.Proxy          // transparent SNI proxy (sniff_sni)
 	sink        *sink.Sink               // holds blocked connections (drop mode "pretend")
+	sender      *sender.Server           // sends browsers on (redirect[mode=browser]:)
+	senderErr   string                   // why it does not listen (mu)
 	mitm        *mitm.Proxy              // the mitm experiment, behind the SNI proxy
 	portal      *portal.Server           // the mitm experiment's join page
 	ifaces      func() []fwnet.Iface     // test hook for fwnet.Live
@@ -272,6 +275,7 @@ func New(p Paths, r system.Runner) *Engine {
 	e.rtc.OnPeer = func(policy int, client string, peers []string) error {
 		return e.AddSessions(policy, client, peers, SessionWebRTC, "", "", match.Opts{})
 	}
+	e.sender = &sender.Server{To: e.sendTo, Certificate: e.sendCert}
 	return e
 }
 
@@ -691,6 +695,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
 		st.BlockDNS = rs.BlocksDNS()
 		st.Redirects = rs.HasRedirects()
+		st.SendsOn = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Browser })
 		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
 		if p.Leak.WebRTC == config.WebRTCTrack && p.HasDestinations() {
@@ -948,6 +953,7 @@ func (e *Engine) Apply(reason string) error {
 		e.dns.SetCacheTTL(ttl)
 		e.dns.SetRules(dnsRules)
 	}
+	senderPort := e.configureSender(cfg, states, &errs)
 	dnsBlockQueue := e.configureDNSBlock(cfg, states, caps, &errs)
 	reverseQueue, reverseUDP := e.configureReverseDNS(cfg, states, caps, sniPort > 0, ips, want, &errs)
 	sessActive := map[int]sessionChains{}
@@ -986,7 +992,7 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse6.Store(false)
 	}
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.noteWAN(e.wanAddrs()), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.noteWAN(e.wanAddrs()), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, SenderPort: senderPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
@@ -1301,6 +1307,31 @@ func (e *Engine) configureSink(cfg *config.Config, states []netfilter.PolicyStat
 	return port
 }
 
+// configureSender starts or stops what answers for the sites that policies
+// send browsers away from, and returns its port (0: no policy does). It is
+// the same without a daemon: a connection to a port that nobody listens on is
+// refused, which is right for these.
+func (e *Engine) configureSender(cfg *config.Config, states []netfilter.PolicyState, errs *[]string) int {
+	want := slices.ContainsFunc(states, func(st netfilter.PolicyState) bool { return st.Policy.Enabled && st.SendsOn })
+	port := cfg.Settings.SenderPort()
+	why := ""
+	if !e.DryRun && e.isDaemon() {
+		if !want {
+			e.sender.Stop()
+		} else if err := e.sender.Listen(port); err != nil {
+			why = err.Error()
+			*errs = append(*errs, why)
+		}
+	}
+	e.mu.Lock()
+	e.senderErr = why
+	e.mu.Unlock()
+	if !want {
+		return 0
+	}
+	return port
+}
+
 // configureDNSBlock starts, updates or stops what refuses the lookups of
 // drop: rules with blockdns=1, and returns the queue the rules may send the
 // devices' DNS queries to (0: none).
@@ -1330,6 +1361,7 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		if st.Redirects {
 			leaders[id] = e.newLeader(cfg, st)
 			bp.Lead = leaders[id].lead
+			bp.SendsOn = e.sender.Addr() != ""
 		}
 		bp.MACs, bp.Nets = splitClients(st.Clients)
 		bp.ExcludeMACs, bp.ExcludeNets = splitClients(st.Excluded)

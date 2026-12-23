@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
 // Redirect: rules on the router: a device that looks up the site in front gets
@@ -201,6 +203,34 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 	return out, ttl, nil
 }
 
+// sendTo is sender.Server.To.
+func (e *Engine) sendTo(device netip.Addr, name string) (string, bool) {
+	_, r, ok := e.dnsBlock.Redirect(device, sniproxy.MAC(device), name)
+	return r.To, ok && r.Browser
+}
+
+// sendCert is sender.Server.Certificate: only for a site and a device that
+// the mitm experiment is on for, which have the authority's certificate.
+func (e *Engine) sendCert(device netip.Addr, name string) (*tls.Certificate, error) {
+	ca := e.mitm.CA()
+	if ca == nil || !e.mitm.Wants(device, e.sni.PoliciesOf(device), name) {
+		return nil, errors.New("HTTPS interception does not take this site for this device: only http:// pages can be sent on")
+	}
+	return ca.Leaf(name)
+}
+
+// sendTest is TestDomain for a site that browsers are sent away from.
+func (e *Engine) sendTest(cfg *config.Config, name, to string, res *DomainTest) {
+	res.Tunnel, res.Addrs = "", []AddrResult{}
+	res.Notes = append(res.Notes, fmt.Sprintf("redirect[mode=browser]: rule: the browsers of the policy's devices are sent on to %s, and nobody is asked for this name", to))
+	e.mu.Lock()
+	res.Error = e.senderErr
+	e.mu.Unlock()
+	if _, on := mitmScope(cfg); !on || !config.MITMCovers(cfg.MITM.Domains, name) {
+		res.Notes = append(res.Notes, "only http:// pages of this site can be sent on: for https:// ones HTTPS interception must be on for the device and have this site in its list")
+	}
+}
+
 // testRedirect is TestDomain for a site that a redirect: rule leads elsewhere.
 func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) bool {
 	for _, p := range cfg.Policies {
@@ -222,6 +252,16 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 			return false // TestDomain says why
 		}
 		res.Policy, res.PolicyID, res.Matched, res.Via, res.Tunnel = p.Name, p.ID, r.Raw, name, l.st.ActiveTunnel
+		if r.Browser {
+			e.sendTest(cfg, name, r.To, res)
+			if no6 {
+				res.Notes = append(res.Notes, "redirect: works for lookups sent over IPv4 only on this router: over IPv6 the name itself is looked up")
+			}
+			if len(p.Devices) > 0 {
+				res.Notes = append(res.Notes, "policy is limited to selected devices")
+			}
+			return true
+		}
 		res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: the policy's devices connect to %s instead, and nobody is asked for this name", r.To))
 		for _, s := range set.StepsFor(name) { // an if: may block it for a device
 			if s.Route != nil && s.Route.If != nil {
