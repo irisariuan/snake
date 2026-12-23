@@ -313,13 +313,9 @@ func (s *Server) readFollow(w http.ResponseWriter, r *http.Request) (q follow.Re
 		}
 		defer s.followers.large.Unlock()
 	}
-	c := http.NewResponseController(w)
-	_ = c.SetReadDeadline(time.Now().Add(followRead))
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, follow.MaxRequest))
 	if err == nil {
-		// Not after a timeout: the server reads what is left of the body
-		// before it answers.
-		_ = c.SetReadDeadline(time.Time{})
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 		err = json.Unmarshal(b, &q)
 	}
 	return q, err
@@ -328,6 +324,9 @@ func (s *Server) readFollow(w http.ResponseWriter, r *http.Request) (q follow.Re
 func (s *Server) followRoutes(mux *http.ServeMux) {
 	f := &s.followers
 	mux.HandleFunc("POST "+follow.Path, func(w http.ResponseWriter, r *http.Request) {
+		// Also for a request that is refused unread: the server reads what
+		// is left of it before it answers.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(followRead))
 		if r.Header.Get("X-Snake-Client") == "" || !hostIsIP(r.Host) {
 			writeErr(w, 403, errors.New("only for the snake app, which asks the router by its IP address"))
 			return
