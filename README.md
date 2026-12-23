@@ -568,7 +568,9 @@ few seconds snake resumes the keepalive and the health checks. A tunnel
 several policies use disconnects only when all of them have the switch on
 and are idle. A connection that stays open counts as a connection, also
 when it carries nothing. Saved OpenVPN tunnels and the firmware's clients
-are not covered: they hold a session for as long as they run.
+are not covered: they hold a session for as long as they run. With a
+[`matchReverseDNS`](#reverse-dns-names) rule, a connection to an address
+nobody looked up counts too, because its name is asked for through the tunnel.
 
 **Restart saved tunnels** (Tunnels tab; **Restart** on one tunnel;
 **Restart tunnels** on the Status tab; `POST /api/tunnels/restart?ids=wgx1,ovx2`)
@@ -1371,11 +1373,13 @@ name of such an address and matches the rule against it:
   thing that keeps traffic in a tunnel.
 * **Who sees the questions:** the policy's DNS server, through the policy's
   active tunnel, encrypted if the policy's DNS is. They never go out by WAN.
-  Private addresses are never asked about. Answers are kept for an hour,
-  failures for a minute.
+  Private addresses and the networks on the router are never asked about. A
+  question also wakes a tunnel that is disconnected for being idle. Answers
+  are kept for an hour, failures for a minute.
 * **When an address counts as looked up:** for 24 hours after any device was
-  answered with it. With reading of server names (SNI) on, port 443 is left to
-  that.
+  answered with it, as long as the daemon runs. After a restart of the daemon
+  every address is unknown until the next lookup. With reading of server
+  names (SNI) on, port 443 is left to that.
 * `!` rules veto here too: `!=host.example.net` keeps that address out. Plain
   rules, `drop:` and `session:` rules do not use reverse names.
 * An older version of snake does not load a configuration with this option:
@@ -1667,6 +1671,7 @@ filter FORWARD SNAKE_FWD: DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
 nat PREROUTING SNAKE_DNS: port-53 REDIRECT; TCP 443 → SNAKE_SNI: unclaimed → REDIRECT to the SNI proxy
 filter FORWARD SNAKE_QUIC: QUIC to intercepted names (SNK_QR), unclaimed → REJECT, the device falls back to TCP
 raw PREROUTING SNAKE_RAW: new UDP 443 flows (not in SNK_QF) → NFQUEUE → QUIC server name → policy set
+raw PREROUTING SNAKE_RDNS: new connections of matchreversedns=1 policies (UDP not in SNK_RF) → NFQUEUE → reverse DNS name → device session
 dnsmasq: ipset=/netflix.com/.../SNK_1_d4,SNK_1_d6   server=/netflix.com/9.9.9.9
 mangle OUTPUT SNAKE_DNSO: dnsmasq's UDP and TCP answers → NFQUEUE → DNS inspector → SNK_<id>_d4/d6
 ```

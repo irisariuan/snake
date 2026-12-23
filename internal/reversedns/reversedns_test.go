@@ -27,6 +27,7 @@ type rig struct {
 	mu       sync.Mutex
 	asked    []string
 	accepted []uint32
+	dropped  int
 	matched  []string
 	delay    time.Duration
 	named    map[string]bool // looked up addresses
@@ -84,6 +85,18 @@ func (r *rig) ask(who string) func(context.Context, []byte) []byte {
 
 // send queues the first packet of a connection from port.
 func (r *rig) send(id uint32, proto byte, dst string, port uint16) {
+	r.packet(id, packetTo(proto, dst, port), mac, func(id uint32, ok bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !ok {
+			r.dropped++
+			return
+		}
+		r.accepted = append(r.accepted, id)
+	})
+}
+
+func packetTo(proto byte, dst string, port uint16) []byte {
 	to := netip.MustParseAddrPort(dst)
 	b := make([]byte, 40)
 	b[0], b[9] = 0x45, proto
@@ -98,11 +111,7 @@ func (r *rig) send(id uint32, proto byte, dst string, port uint16) {
 	} else {
 		binary.BigEndian.PutUint16(b[24:], 20)
 	}
-	r.packet(id, b, mac, func(id uint32) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.accepted = append(r.accepted, id)
-	})
+	return b
 }
 
 func (r *rig) want(t *testing.T, what string, accepted, asked, matched int) {
@@ -133,9 +142,6 @@ func TestQueueHoldsAndMatches(t *testing.T) {
 		r.want(t, "known", 3, 2, 2)
 		r.send(4, 17, "203.0.113.30:5000", 4001)
 		r.want(t, "decided", 4, 2, 2)
-		if s := r.Stats(); s.Asked != 2 || s.Matched != 2 {
-			t.Errorf("%+v", s)
-		}
 		if len(r.flows)+len(r.clients) > 0 {
 			t.Error("connections left")
 		}
@@ -169,16 +175,18 @@ func TestQueueLetsThrough(t *testing.T) {
 		dst string
 		set func(*rig)
 	}{
-		"private":   {"192.168.7.7:80", func(*rig) {}},
-		"shared":    {"100.64.7.7:80", func(*rig) {}},
-		"looked up": {"203.0.113.30:80", func(r *rig) { r.named["203.0.113.30"] = true }},
-		"session":   {"203.0.113.30:80", func(r *rig) { r.decided["203.0.113.30"] = true }},
-		"no tunnel": {"203.0.113.30:80", func(r *rig) { r.c.Policies[0].Ask = nil }},
+		"private":      {"192.168.7.7:80", func(*rig) {}},
+		"shared":       {"100.64.7.7:80", func(*rig) {}},
+		"looked up":    {"203.0.113.30:80", func(r *rig) { r.named["203.0.113.30"] = true }},
+		"session":      {"203.0.113.30:80", func(r *rig) { r.decided["203.0.113.30"] = true }},
+		"this network": {"203.0.113.30:80", func(r *rig) { r.c.Local = func(a netip.Addr) bool { return a.String() == "203.0.113.30" } }},
+		"not ready":    {"203.0.113.30:80", func(r *rig) { r.c.Policies[0].Ready = func() bool { return false } }},
+		"no tunnel":    {"203.0.113.30:80", func(r *rig) { r.c.Policies[0].Ask = nil }},
 		"other device": {"203.0.113.30:80", func(r *rig) {
 			r.c.Policies[0].Devices.MACs = map[string]bool{"02:00:00:00:00:02": true}
 		}},
 		"excluded device":  {"203.0.113.30:80", func(r *rig) { r.c.Policies[0].Devices.ExcludeMACs = map[string]bool{mac: true} }},
-		"server name read": {"203.0.113.30:443", func(r *rig) { r.c.Named = []dnsinspect.Devices{{}} }},
+		"server name read": {"203.0.113.30:443", func(r *rig) { r.c.Named4 = []dnsinspect.Devices{{}} }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -226,18 +234,64 @@ func TestQueueLimits(t *testing.T) {
 		for i := range maxHeld + 5 {
 			r.send(uint32(1000+i), 17, "203.0.113.30:5000", 4000)
 		}
-		r.want(t, "packets", 16, 1, 0)
+		// None goes ahead of the held ones.
+		r.want(t, "packets", 10, 1, 0)
+		if r.dropped != 6 {
+			t.Errorf("%d dropped", r.dropped)
+		}
 		time.Sleep(20 * time.Second)
-		r.want(t, "all go on", perClient+10+maxHeld+5, 2, 0)
+		r.want(t, "all go on", perClient+10+maxHeld-1, 2, 0)
 	})
 }
 
 func TestQueueUnreadable(t *testing.T) {
 	r := newRig(rule)
 	n := 0
-	r.packet(1, []byte("?"), mac, func(uint32) { n++ })
-	(&Queue{}).packet(2, nil, mac, func(uint32) { n++ })
+	r.packet(1, []byte("?"), mac, func(uint32, bool) { n++ })
+	(&Queue{}).packet(2, nil, mac, func(uint32, bool) { n++ })
 	if n != 2 {
 		t.Errorf("%d released", n)
 	}
+}
+
+// A running flow is not stopped for a lookup later on.
+func TestQueueRunningFlows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(rule)
+		r.SetRunning([]Flow{{true, netip.MustParseAddrPort("192.168.1.5:4000"), netip.MustParseAddrPort("203.0.113.30:5000")}})
+		for i := range 5 {
+			r.send(uint32(i), 17, "203.0.113.30:5000", 4000)
+			time.Sleep(2 * time.Minute)
+		}
+		r.want(t, "before the queue", 5, 0, 0)
+
+		// Went on while there was no tunnel.
+		ready := false
+		r = newRig(rule)
+		r.c.Policies[0].Ready = func() bool { return ready }
+		r.Configure(r.c)
+		r.send(1, 17, "203.0.113.30:5000", 4000)
+		ready = true
+		time.Sleep(2 * time.Minute)
+		r.send(2, 17, "203.0.113.30:5000", 4000)
+		r.want(t, "tunnel came up", 2, 0, 0)
+		r.send(3, 17, "203.0.113.30:5000", 4001)
+		r.want(t, "new flow", 3, 2, 1)
+	})
+}
+
+// A packet is answered on the queue it came from.
+func TestQueueReopened(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(rule)
+		r.delay = 100 * time.Millisecond
+		r.send(1, 17, "203.0.113.30:5000", 4000)
+		var again []uint32
+		r.packet(1, packetTo(17, "203.0.113.30:5000", 4000), mac, func(id uint32, _ bool) { again = append(again, id) })
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(r.accepted) != 1 || len(again) != 1 {
+			t.Errorf("%v %v", r.accepted, again)
+		}
+	})
 }

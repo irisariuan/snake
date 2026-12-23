@@ -1,10 +1,14 @@
 package engine
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
+	"net/netip"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/match"
@@ -25,7 +29,7 @@ import (
 func (e *Engine) configureReverseDNS(cfg *config.Config, states []netfilter.PolicyState, caps Caps, sniffs bool, ips netfilter.IPSet, want map[string]bool, errs *[]string) (queue int, udp bool) {
 	c := reversedns.Config{Answered: e.dns.Answered, Refuses: e.dnsBlock.Refuses, Decided: func(policy int, client, addr string) bool {
 		return e.sessionState(policy, client, []string{addr}) != ""
-	}, Matched: e.reverseAction}
+	}, Matched: e.reverseAction, Local: e.localNets.has}
 	for _, st := range states {
 		p := st.Policy
 		if p.TagOnly() || !st.ReverseDNS && !(sniffs && p.Sniffs()) {
@@ -38,11 +42,19 @@ func (e *Engine) configureReverseDNS(cfg *config.Config, states []netfilter.Poli
 			continue // no usable device entry: the policy applies to no one here
 		}
 		if sniffs && p.Sniffs() {
-			c.Named = append(c.Named, d)
+			c.Named4 = append(c.Named4, d)
+			if caps.IPv6 && caps.IPv6NAT && st.IPv6Mode != netfilter.V6Off {
+				c.Named6 = append(c.Named6, d)
+			}
 		}
 		if st.ReverseDNS {
-			c.Policies = append(c.Policies, reversedns.Policy{ID: p.ID, Name: p.Name, Set: e.domainSet(p), Devices: d,
-				NoIPv6: st.IPv6Mode == netfilter.V6Off, Ask: e.askThrough(cfg, st), Encrypted: p.Leak.Encrypted()})
+			rp := reversedns.Policy{ID: p.ID, Name: p.Name, Set: e.domainSet(p), Devices: d,
+				NoIPv6: st.IPv6Mode == netfilter.V6Off, Ask: e.askThrough(cfg, st), Encrypted: p.Leak.Encrypted()}
+			if rp.Encrypted {
+				// The forwarder starts after the queue.
+				rp.Ready = func() bool { return e.fwd.Endpoint(p.ID) != "" }
+			}
+			c.Policies = append(c.Policies, rp)
 		}
 	}
 	note := func(why string) {
@@ -85,6 +97,9 @@ func (e *Engine) configureReverseDNS(cfg *config.Config, states []netfilter.Poli
 	if daemon {
 		e.dns.Remember(true)
 		e.reverse.Configure(c)
+		if !e.reverse.Running() {
+			e.reverse.SetRunning(e.repliedFlows())
+		}
 		if err := e.reverse.Start(uint16(queue)); err != nil {
 			*errs = append(*errs, err.Error())
 			note(err.Error())
@@ -94,6 +109,67 @@ func (e *Engine) configureReverseDNS(cfg *config.Config, states []netfilter.Poli
 	note("")
 	// Also for one-shot applies (firewall hooks), as for blockdns=1.
 	return queue, udp
+}
+
+// repliedFlows are the UDP flows in the connection table that had a reply.
+func (e *Engine) repliedFlows() []reversedns.Flow {
+	f, ok := e.conntrackTable()
+	if !ok {
+		return nil
+	}
+	defer f.Close()
+	var out []reversedns.Flow
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 64*1024)
+	for sc.Scan() {
+		if k, ok := repliedFlow(sc.Text()); ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// repliedFlow reads a UDP flow with a reply from a connection table line.
+func repliedFlow(line string) (k reversedns.Flow, ok bool) {
+	fields := strings.Fields(line)
+	if len(fields) < 3 || fields[2] != "udp" || slices.Contains(fields, "[UNREPLIED]") {
+		return k, false
+	}
+	v := map[string]string{}
+	for _, f := range fields {
+		if n, x, ok := strings.Cut(f, "="); ok && v[n] == "" { // the first one: as the device sent it
+			v[n] = x
+		}
+	}
+	src, err1 := netip.ParseAddrPort(net.JoinHostPort(v["src"], v["sport"]))
+	dst, err2 := netip.ParseAddrPort(net.JoinHostPort(v["dst"], v["dport"]))
+	return reversedns.Flow{UDP: true, Src: src, Dst: dst}, err1 == nil && err2 == nil
+}
+
+// localNets are the networks on this router's interfaces. Those of IPv6
+// have public addresses, and their hosts are nobody else's business.
+type localNets struct {
+	mu   sync.Mutex
+	at   time.Time
+	nets []netip.Prefix
+}
+
+// has reports whether an address is in one of the networks, which are read
+// again when they are 10 seconds old.
+func (l *localNets) has(a netip.Addr) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if time.Since(l.at) > 10*time.Second {
+		if addrs, err := net.InterfaceAddrs(); err == nil {
+			l.nets, l.at = l.nets[:0], time.Now()
+			for _, x := range addrs {
+				if p, err := netip.ParsePrefix(x.String()); err == nil && p.Bits() > 0 {
+					l.nets = append(l.nets, p.Masked())
+				}
+			}
+		}
+	}
+	return slices.ContainsFunc(l.nets, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // askThrough sends DNS questions to a policy's DNS server through its active

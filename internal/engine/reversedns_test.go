@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -67,6 +68,29 @@ func TestReverseAction(t *testing.T) {
 	}
 	if ok, _ := e.reverseAction(2, dev, addr, []string{"a.site.example"}); ok {
 		t.Error("a policy that is not there")
+	}
+}
+
+func TestRepliedFlow(t *testing.T) {
+	k, ok := repliedFlow("ipv4     2 udp      17 175 src=192.168.50.23 dst=203.0.113.80 sport=5000 dport=6000 src=203.0.113.80 dst=10.2.0.2 sport=6000 dport=5000 [ASSURED] mark=0 use=1")
+	if !ok || !k.UDP || k.Src.String() != "192.168.50.23:5000" || k.Dst.String() != "203.0.113.80:6000" {
+		t.Errorf("%+v %v", k, ok)
+	}
+	if k, ok := repliedFlow("ipv6     10 udp      17 175 src=2001:db8:0000:0000:0000:0000:0000:0023 dst=2001:db8:1::80 sport=5000 dport=6000 src=2001:db8:1::80 dst=2001:db8::23 sport=6000 dport=5000"); !ok || k.Src.String() != "[2001:db8::23]:5000" {
+		t.Errorf("%+v %v", k, ok)
+	}
+	for _, l := range []string{"", conn("192.168.50.23", "203.0.113.80"),
+		"ipv4     2 udp      17 20 src=192.168.50.23 dst=203.0.113.80 sport=5000 dport=6000 [UNREPLIED] src=203.0.113.80 dst=10.2.0.2 sport=6000 dport=5000"} {
+		if k, ok := repliedFlow(l); ok {
+			t.Errorf("%q: %+v", l, k)
+		}
+	}
+}
+
+func TestLocalNets(t *testing.T) {
+	var l localNets
+	if !l.has(netip.MustParseAddr("127.0.0.9")) || l.has(netip.MustParseAddr("203.0.113.80")) {
+		t.Errorf("%v", l.nets)
 	}
 }
 

@@ -161,8 +161,9 @@ type Engine struct {
 	cond        condStore  // addresses of route: rules' if: atoms
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
-	sniErr        string               // why the SNI proxy is not running
-	quicNote      string               // why QUIC is not read (last logged)
+	sniErr        string // why the SNI proxy is not running
+	quicNote      string // why QUIC is not read (last logged)
+	localNets     localNets
 	reverseNote   string               // why matchreversedns=1 does nothing ("": it works)
 	dnsBlockNote  string               // why blockdns=1 does nothing ("": it works)
 	dnsBlockNo6   bool                 // blockdns=1 does nothing for lookups sent over IPv6

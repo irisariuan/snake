@@ -1107,8 +1107,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			[]string{"-p tcp --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass"}))
 	}
 
-	// matchreversedns=1: a connection's first packets, unless it stays in
-	// the networks here. Before connection tracking, so that the packet sent
+	// matchreversedns=1: a connection's first packets, unless it goes to
+	// a private address (the daemon leaves out the networks here with public
+	// ones) or is a lookup. Before connection tracking, so that the packet sent
 	// again meanwhile makes no second entry. TCP connections are read once,
 	// UDP flows until they had a reply. Fail-open too.
 	if opt.reverse(v6) {
@@ -1124,7 +1125,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		local(raw)
 		raw.add(ChainReverse, "-p tcp -j NFQUEUE --queue-num", q, "--queue-bypass")
-		jumps := [][]string{{"-p tcp --syn -j", ChainReverse}}
+		jumps := [][]string{{"-p tcp --syn ! --dport 53 -j", ChainReverse}}
 		if opt.ReverseDNSUDP {
 			rf := ReverseFlowSet(v6)
 			raw.add(ChainReverse, "-p udp -m set ! --match-set", rf, "src,src,dst -j NFQUEUE --queue-num", q, "--queue-bypass")

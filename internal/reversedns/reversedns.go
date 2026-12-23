@@ -44,8 +44,12 @@ const (
 	// packets that come before the first reply.
 	doneLife = 30 * time.Second
 	maxDone  = 8192
-	// maxSeen bounds the addresses known to have been asked about.
+	// maxSeen bounds the addresses known to have been asked about, and the
+	// flows in went.
 	maxSeen = 16384
+	// wentLife is how long a flow in went stays there after its last packet
+	// that came here (one in netfilter.QUICFlowTimeout seconds at least).
+	wentLife = 5 * time.Minute
 )
 
 // Policy is a policy with a matchreversedns=1 rule.
@@ -60,14 +64,22 @@ type Policy struct {
 	Ask rdns.Ask
 	// Encrypted: Ask keeps the question from who runs the tunnel's exit.
 	Encrypted bool
+	// Ready reports whether Ask can be used by now (nil: always).
+	Ready func() bool
 }
+
+func (p *Policy) canAsk() bool { return p.Ask != nil && (p.Ready == nil || p.Ready()) }
 
 // Config is what the queue goes by.
 type Config struct {
 	Policies []Policy
-	// Named are the devices whose HTTPS is read for its server name, which
-	// says more than the address: port 443 is left to that.
-	Named []dnsinspect.Devices
+	// Named4 and Named6 are the devices whose HTTPS over IPv4 and IPv6 is
+	// read for its server name, which says more than the address: port 443
+	// is left to that.
+	Named4, Named6 []dnsinspect.Devices
+	// Local reports whether an address is in a network of this router
+	// (IPv6 networks have public addresses); nil: none is.
+	Local func(netip.Addr) bool
 	// Answered reports whether an address was in the answer to a lookup.
 	Answered func(netip.Addr) bool
 	// Refuses reports whether nobody may be asked about a name for a device
@@ -81,20 +93,25 @@ type Config struct {
 	Matched func(policy int, client, addr string, names []string) (bool, error)
 }
 
-// Stats are counters for the UI.
-type Stats struct {
-	Asked   uint64 `json:"asked"`   // connections whose address was looked up or known
-	Matched uint64 `json:"matched"` // of these, taken by a rule
+// Flow is a connection from a device.
+type Flow struct {
+	UDP      bool
+	Src, Dst netip.AddrPort
 }
 
-type flowKey struct {
-	udp      bool
-	src, dst netip.AddrPort
-}
+// Verdict lets a queued packet go on, or drops it.
+type Verdict func(id uint32, accept bool)
 
 // flow is a connection that is held.
 type flow struct {
-	held []uint32 // packet ids
+	held []heldPacket
+}
+
+// heldPacket is a packet that waits. verdict belongs to the queue it came
+// from, which may have been closed and opened again since.
+type heldPacket struct {
+	id      uint32
+	verdict Verdict
 }
 
 // Queue runs the queue. The zero value is ready.
@@ -102,22 +119,21 @@ type Queue struct {
 	cfg   atomic.Pointer[Config]
 	cache rdns.Cache
 
-	asked, matched atomic.Uint64
-
 	mu     sync.Mutex
 	nf     *nfqueue.Nfqueue
 	cancel context.CancelFunc
 	queue  uint16
 
 	fmu     sync.Mutex
-	flows   map[flowKey]*flow
+	flows   map[Flow]*flow
 	clients map[netip.Addr]int
-	done    map[flowKey]time.Time
+	done    map[Flow]time.Time
 	seen    map[netip.Addr]bool
+	// went are UDP flows that went on without a lookup, until when that
+	// counts: they have their route, holding them later would only stop them
+	// for a moment.
+	went map[Flow]time.Time
 }
-
-// Stats returns the counters.
-func (q *Queue) Stats() Stats { return Stats{q.asked.Load(), q.matched.Load()} }
 
 // Running reports whether the queue is open.
 func (q *Queue) Running() bool {
@@ -141,7 +157,14 @@ func (c *Config) policies(d device, dst netip.AddrPort) []*Policy {
 	if !rdns.Public(dst.Addr()) || c.Answered(dst.Addr()) {
 		return nil
 	}
-	if dst.Port() == 443 && slices.ContainsFunc(c.Named, func(n dnsinspect.Devices) bool { return n.Covers(d.addr, d.mac) }) {
+	if c.Local != nil && c.Local(dst.Addr()) {
+		return nil
+	}
+	named := c.Named4
+	if dst.Addr().Is6() {
+		named = c.Named6
+	}
+	if dst.Port() == 443 && slices.ContainsFunc(named, func(n dnsinspect.Devices) bool { return n.Covers(d.addr, d.mac) }) {
 		return nil
 	}
 	var out []*Policy
@@ -168,6 +191,9 @@ func (c *Config) lookup(ctx context.Context, pols []*Policy, a netip.Addr, skip 
 			continue
 		}
 		encrypted = encrypted || p.Encrypted
+		if !p.canAsk() {
+			continue
+		}
 		found, e := rdns.Lookup(ctx, a, p.Ask, skip)
 		if e == nil {
 			return found, nil
@@ -188,7 +214,6 @@ func (q *Queue) decide(ctx context.Context, c *Config, d device, dst netip.Addr,
 		}
 		return found, err
 	})
-	q.asked.Add(1)
 	if len(names) == 0 {
 		return
 	}
@@ -201,7 +226,6 @@ func (q *Queue) decide(ctx context.Context, c *Config, d device, dst netip.Addr,
 			logx.Warnf("reverse dns: %v", err)
 		}
 		if ok {
-			q.matched.Add(1)
 			logx.Debugf("reverse dns: %s is %s, for a rule of policy %s", dst, names[0], p.Name)
 			return
 		}
@@ -220,76 +244,118 @@ func (q *Queue) note(a netip.Addr) {
 	q.seen[a] = true
 }
 
-// packet decides one queued packet. accept releases it, now or later; packet
-// does not wait.
-func (q *Queue) packet(id uint32, raw []byte, mac string, accept func(id uint32)) {
+// SetRunning says which UDP flows had a reply when the queue was opened: they
+// keep their route.
+func (q *Queue) SetRunning(flows []Flow) {
+	q.fmu.Lock()
+	defer q.fmu.Unlock()
+	for _, k := range flows {
+		q.goesOnLocked(k)
+	}
+}
+
+// goesOnLocked puts a flow in went; q.fmu must be held.
+func (q *Queue) goesOnLocked(k Flow) {
+	if !k.UDP { // of a TCP connection only the first packet comes here
+		return
+	}
+	now := time.Now()
+	if len(q.went) >= maxSeen {
+		for k, until := range q.went {
+			if now.After(until) {
+				delete(q.went, k)
+			}
+		}
+		if len(q.went) >= maxSeen {
+			q.went = nil
+		}
+	}
+	if q.went == nil {
+		q.went = map[Flow]time.Time{}
+	}
+	q.went[k] = now.Add(wentLife)
+}
+
+// packet decides one queued packet, now or later; it does not wait.
+func (q *Queue) packet(id uint32, raw []byte, mac string, verdict Verdict) {
 	pk, ok := packet.Parse(raw)
 	c := q.cfg.Load()
 	if !ok || c == nil || !pk.UDP && !pk.TCP {
-		accept(id)
+		verdict(id, true)
 		return
 	}
 	src, _ := netip.AddrFromSlice(pk.Src)
 	dst, _ := netip.AddrFromSlice(pk.Dst)
-	k := flowKey{pk.UDP, netip.AddrPortFrom(src.Unmap(), pk.SrcPort), netip.AddrPortFrom(dst.Unmap(), pk.DstPort)}
-	d := device{k.src.Addr(), mac}
+	k := Flow{pk.UDP, netip.AddrPortFrom(src.Unmap(), pk.SrcPort), netip.AddrPortFrom(dst.Unmap(), pk.DstPort)}
+	d := device{k.Src.Addr(), mac}
 	now := time.Now()
 
 	q.fmu.Lock()
 	if f := q.flows[k]; f != nil {
+		// What is over the limit is dropped: a packet that goes ahead of the
+		// others would give the connection its route.
 		full := len(f.held) >= maxHeld
 		if !full {
-			f.held = append(f.held, id)
+			f.held = append(f.held, heldPacket{id, verdict})
 		}
 		q.fmu.Unlock()
 		if full {
-			accept(id)
+			verdict(id, false)
 		}
 		return
 	}
-	pass := now.Before(q.done[k]) || len(q.flows) >= maxFlows || q.clients[d.addr] >= perClient
+	went := now.Before(q.went[k]) || len(q.flows) >= maxFlows || q.clients[d.addr] >= perClient
+	if went {
+		q.goesOnLocked(k)
+	}
+	went = went || now.Before(q.done[k])
 	q.fmu.Unlock()
-	if pass {
-		accept(id)
+	if went {
+		verdict(id, true)
 		return
 	}
-	pols := c.policies(d, k.dst)
-	if !slices.ContainsFunc(pols, func(p *Policy) bool { return p.Ask != nil }) && len(q.cache.Known(k.dst.Addr())) == 0 {
-		accept(id)
+	pols := c.policies(d, k.Dst)
+	if !slices.ContainsFunc(pols, (*Policy).canAsk) && len(q.cache.Known(k.Dst.Addr())) == 0 {
+		if len(pols) > 0 {
+			q.fmu.Lock()
+			q.goesOnLocked(k)
+			q.fmu.Unlock()
+		}
+		verdict(id, true)
 		return
 	}
 
 	q.fmu.Lock()
 	if q.flows == nil {
-		q.flows, q.clients, q.done = map[flowKey]*flow{}, map[netip.Addr]int{}, map[flowKey]time.Time{}
+		q.flows, q.clients, q.done = map[Flow]*flow{}, map[netip.Addr]int{}, map[Flow]time.Time{}
 	}
-	f := &flow{held: []uint32{id}}
-	q.flows[k] = f
+	q.flows[k] = &flow{held: []heldPacket{{id, verdict}}}
 	q.clients[d.addr]++
-	known := q.seen[k.dst.Addr()]
+	known := q.seen[k.Dst.Addr()]
 	q.fmu.Unlock()
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				logx.Errorf("reverse dns: panic: %v", r)
 			}
-			q.release(k, d.addr, accept)
+			q.release(k)
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), rdns.Wait)
 		defer cancel()
 		if known {
 			cancel() // only what was found before; a new lookup goes on
 		}
-		q.decide(ctx, c, d, k.dst.Addr(), pols)
+		q.decide(ctx, c, d, k.Dst.Addr(), pols)
 	}()
 }
 
 // release lets a held connection go on.
-func (q *Queue) release(k flowKey, client netip.Addr, accept func(uint32)) {
+func (q *Queue) release(k Flow) {
 	now := time.Now()
 	q.fmu.Lock()
 	f := q.flows[k]
 	delete(q.flows, k)
+	client := k.Src.Addr()
 	if q.clients[client]--; q.clients[client] <= 0 {
 		delete(q.clients, client)
 	}
@@ -303,13 +369,13 @@ func (q *Queue) release(k flowKey, client netip.Addr, accept func(uint32)) {
 			clear(q.done)
 		}
 	}
-	if k.udp { // of a TCP connection only the first packet comes here
+	if k.UDP { // of a TCP connection only the first packet comes here
 		q.done[k] = now.Add(doneLife)
 	}
 	held := f.held
 	q.fmu.Unlock()
-	for _, id := range held {
-		accept(id)
+	for _, h := range held {
+		h.verdict(h.id, true)
 	}
 }
 
@@ -334,7 +400,13 @@ func (q *Queue) Start(queue uint16) error {
 		return fmt.Errorf("reverse dns nfqueue %d: %w", queue, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	accept := func(id uint32) { _ = nf.SetVerdict(id, nfqueue.NfAccept) }
+	verdict := func(id uint32, accept bool) {
+		v := nfqueue.NfDrop
+		if accept {
+			v = nfqueue.NfAccept
+		}
+		_ = nf.SetVerdict(id, v)
+	}
 	fn := func(a nfqueue.Attribute) int {
 		if a.PacketID == nil {
 			return 0
@@ -347,7 +419,7 @@ func (q *Queue) Start(queue uint16) error {
 		if a.HwAddr != nil && len(*a.HwAddr) == 6 {
 			mac = net.HardwareAddr(*a.HwAddr).String()
 		}
-		q.packet(*a.PacketID, raw, mac, accept)
+		q.packet(*a.PacketID, raw, mac, verdict)
 		return 0
 	}
 	errFn := func(e error) int {
