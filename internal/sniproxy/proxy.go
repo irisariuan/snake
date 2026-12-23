@@ -215,6 +215,8 @@ var (
 	v4LookupTimeout = 4 * time.Second
 	// learnTTL skips re-adding a destination learned recently.
 	learnTTL = 5 * time.Minute
+	// learnKeep is how many of them are kept without looking for old ones.
+	learnKeep = 8192
 	// maxConns bounds concurrent proxied connections.
 	maxConns int64 = 4096
 )
@@ -263,8 +265,9 @@ type Proxy struct {
 	// refuseQUIC: Config.RefuseQUIC.
 	refuseQUIC atomic.Pointer[func(netip.AddrPort, netip.Addr) (bool, error)]
 
-	learnMu sync.Mutex
-	learned map[string]time.Time
+	learnMu    sync.Mutex
+	learned    map[string]time.Time
+	learnSweep int // size of learned at which old entries are dropped
 
 	echAnswers echAnswers // ech.go
 
@@ -1167,21 +1170,11 @@ func (p *Proxy) learn(addr netip.Addr, set4, set6 string) {
 	key := set + " " + addr.String()
 	now := time.Now()
 	p.learnMu.Lock()
-	if p.learned == nil {
-		p.learned = map[string]time.Time{}
-	}
 	if t, ok := p.learned[key]; ok && now.Sub(t) < learnTTL {
 		p.learnMu.Unlock()
 		return
 	}
-	p.learned[key] = now
-	if len(p.learned) > 8192 {
-		for k, t := range p.learned {
-			if now.Sub(t) >= learnTTL {
-				delete(p.learned, k)
-			}
-		}
-	}
+	p.noteLearnedLocked(key, now)
 	p.learnMu.Unlock()
 	if err := p.Sets.AddMany(set, []string{addr.String()}); err != nil {
 		logx.Debugf("sni proxy: add %s to %s: %v", addr, set, err)
@@ -1210,12 +1203,28 @@ func (p *Proxy) learnNow(addr netip.Addr, set4, set6 string) bool {
 		return false
 	}
 	p.learnMu.Lock()
+	p.noteLearnedLocked(set+" "+addr.String(), time.Now())
+	p.learnMu.Unlock()
+	return true
+}
+
+// noteLearnedLocked records an address added to a set. The old ones are
+// dropped each time their number has doubled, not at every address of a busy
+// network. p.learnMu is held.
+func (p *Proxy) noteLearnedLocked(key string, now time.Time) {
 	if p.learned == nil {
 		p.learned = map[string]time.Time{}
 	}
-	p.learned[set+" "+addr.String()] = time.Now()
-	p.learnMu.Unlock()
-	return true
+	p.learned[key] = now
+	if len(p.learned) <= max(p.learnSweep, learnKeep) {
+		return
+	}
+	for k, t := range p.learned {
+		if now.Sub(t) >= learnTTL {
+			delete(p.learned, k)
+		}
+	}
+	p.learnSweep = 2 * len(p.learned)
 }
 
 // PolicyIDs lists the configured policy ids (for status).

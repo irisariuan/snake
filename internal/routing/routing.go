@@ -126,10 +126,6 @@ type rule struct {
 	table int
 }
 
-func (r rule) key() string {
-	return fmt.Sprintf("%d %s lookup %d", r.pref, strings.Join(r.spec, " "), r.table)
-}
-
 // existingRule is a rule in snake's priority range as printed by `ip rule show`.
 type existingRule struct {
 	pref int
