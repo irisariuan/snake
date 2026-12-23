@@ -1229,3 +1229,22 @@ func TestReverseDNSQueue(t *testing.T) {
 		t.Error("connections queued without a policy that has such rules")
 	}
 }
+
+// Connections to where browsers are sent on never leave, also while nothing
+// listens for them.
+func TestSendsBrowsersOn(t *testing.T) {
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"redirect[mode=browser]:a.example;to:b.example"}}}
+	for _, on := range []bool{true, false} {
+		st := []PolicyState{{Policy: c.Policies[0], ActiveTunnel: "wgc1", SendsOn: on}}
+		for _, port := range []int{0, 5342} {
+			p := Build(c.Settings, st, Options{SenderPort: port})
+			if got := strings.Contains(p.Restore["4/nat"], "-d 198.19.0.1 -p tcp --dport 443 -j REDIRECT --to-ports 5342"); got != (on && port > 0) {
+				t.Errorf("rules %v, port %d: handed over %v", on, port, got)
+			}
+			if got := strings.Count(p.Restore["4/filter"], "-d 198.19.0.1"); (got == 2) != on || got > 2 {
+				t.Errorf("rules %v, port %d: refused by %d rules", on, port, got)
+			}
+		}
+	}
+}

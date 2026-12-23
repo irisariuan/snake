@@ -1329,6 +1329,9 @@ func (c *Config) Validate() error {
 	case p > s.DNSForwardPort && p <= s.DNSForwardPort+s.MaxPolicyID():
 		add("sni_proxy_port %d is inside the DoT/DoH forwarder range %d-%d", p, s.DNSForwardPort+1, s.DNSForwardPort+s.MaxPolicyID())
 	}
+	if p := s.SenderPort(); c.SendsBrowsersOn() && (p > 65535 || p >= s.APIPort && p <= s.APIPort+3 || p > s.DNSForwardPort && p <= s.DNSForwardPort+s.MaxPolicyID()) {
+		add("sni_proxy_port %d: redirect[mode=browser]: rules use the port two after it, which is not free", s.SNIProxyPort)
+	}
 	if s.AutoSwitchMargin > 90 {
 		add("auto_switch_margin %d must be 1-90 (percent)", s.AutoSwitchMargin)
 	}
@@ -1643,6 +1646,13 @@ func (p Policy) DomainRules() *match.Set {
 		}
 	}
 	return s
+}
+
+// SendsBrowsersOn reports whether a policy has redirect[mode=browser]: rules.
+func (c *Config) SendsBrowsersOn() bool {
+	return slices.ContainsFunc(c.Policies, func(p Policy) bool {
+		return slices.ContainsFunc(match.MustCompile(p.Domains).Redirects, func(r match.Pattern) bool { return r.Browser })
+	})
 }
 
 // HasDestinations reports whether the policy matches on destination.

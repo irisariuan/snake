@@ -760,3 +760,4 @@ the policy's encrypted DNS is not running
 a drop: rule for this site comes before its redirect: rule
 redirect[mode=browser]: rule: the browsers of the policy's devices are sent on to {0}, and nobody is asked for this name
 only http:// pages of this site can be sent on: for https:// ones HTTPS interception must be on for the device and have this site in its list
+sni_proxy_port {0}: redirect[mode=browser]: rules use the port two after it, which is not free

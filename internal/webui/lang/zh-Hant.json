@@ -1813,6 +1813,7 @@
   "sni_proxy_port must differ from api_port": "sni_proxy_port 必須與 api_port 不同",
   "sni_proxy_port {0} is inside the DoT/DoH forwarder range {1}-{2}": "sni_proxy_port {0} 位於 DoT/DoH 轉送程式的範圍 {1}-{2} 內",
   "sni_proxy_port {0} is one of the web interface's ports ({1}-{2})": "sni_proxy_port {0} 是網頁介面的連接埠之一（{1}-{2}）",
+  "sni_proxy_port {0}: redirect[mode=browser]: rules use the port two after it, which is not free": "sni_proxy_port {0}：redirect[mode=browser]: 規則要使用它之後的第二個連接埠，但該連接埠已被佔用",
   "so is QUIC (HTTP/3), from its Initial packets": "QUIC（HTTP/3）也是如此，依據其 Initial 封包",
   "socket mark 0x{0}, bound to {1} so it cannot leave by another interface": "通訊端標記 0x{0}，繫結到 {1}，因此無法從其他介面離開",
   "speed test HTTP {0}": "測速返回 HTTP {0}",

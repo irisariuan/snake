@@ -1308,7 +1308,7 @@ func (e *Engine) configureSink(cfg *config.Config, states []netfilter.PolicyStat
 }
 
 // configureSender starts or stops what answers for the sites that policies
-// send browsers away from, and returns its port (0: no policy does). It is
+// send browsers away from, and returns its port (0: no policy does, or it cannot listen). It is
 // the same without a daemon: a connection to a port that nobody listens on is
 // refused, which is right for these.
 func (e *Engine) configureSender(cfg *config.Config, states []netfilter.PolicyState, errs *[]string) int {
@@ -1326,7 +1326,7 @@ func (e *Engine) configureSender(cfg *config.Config, states []netfilter.PolicySt
 	e.mu.Lock()
 	e.senderErr = why
 	e.mu.Unlock()
-	if !want {
+	if !want || why != "" {
 		return 0
 	}
 	return port

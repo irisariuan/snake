@@ -161,8 +161,8 @@ type Options struct {
 	SinkPort int
 	// SenderPort is the port of what answers for the sites that policies
 	// send browsers away from: their lookups lead to sendon.Addr, whose
-	// connections to web ports go there. Nothing else to it is let out, and
-	// with the daemon gone they are refused.
+	// connections to web ports go there (0: nothing listens). Nothing else
+	// to it is let out, and with the daemon gone they are refused.
 	SenderPort int
 	// Snakey is the running inbound snakey server (nil: none).
 	Snakey *SnakeyServer
@@ -378,10 +378,15 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		reject = "icmp6-port-unreachable"
 	}
 
-	if !v6 && opt.SenderPort > 0 && slices.ContainsFunc(states, func(st PolicyState) bool { return st.Policy.Enabled && st.SendsOn }) {
+	if !v6 && slices.ContainsFunc(states, func(st PolicyState) bool { return st.Policy.Enabled && st.SendsOn }) {
 		at := sendon.Addr.String()
 		for _, lan := range lans {
-			nat.add(ChainDNS, "-i", lan, "-d", at, "-p tcp -m multiport --dports 80,443 -j REDIRECT --to-ports", fmt.Sprint(opt.SenderPort))
+			if opt.SenderPort == 0 {
+				break
+			}
+			for _, port := range []string{"80", "443"} {
+				nat.add(ChainDNS, "-i", lan, "-d", at, "-p tcp --dport", port, "-j REDIRECT --to-ports", fmt.Sprint(opt.SenderPort))
+			}
 			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SenderPort), "-m conntrack --ctstate DNAT -j ACCEPT")
 		}
 		filter.add(ChainFwd, "-d", at, "-p tcp -j REJECT --reject-with tcp-reset")

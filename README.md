@@ -980,7 +980,9 @@ One rule per line:
     nothing of it leaves the router. `http://` pages work as they are.
     `https://` ones need [HTTPS interception](#experiment-mitm-tls-interception-with-encrypted-client-hello-upstream) on for the device,
     with the old site in its list; without it the browser shows an error. The
-    port after the drop sink's (5342) is used for this.
+    port after the drop sink's (5342) is used for this. The browser then looks
+    the new site up itself, and that goes the way your other rules say: add a
+    rule for the new site too if it is to take the tunnel.
   * Not on the router yet: rules that start from an address.
     Not in rule lists, which may come from elsewhere.
   * It works on lookups that snake can read: block DoT and DoH in the policy's
