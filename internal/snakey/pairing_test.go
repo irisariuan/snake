@@ -94,11 +94,17 @@ func TestPairRouterToRouter(t *testing.T) {
 func TestPairWrongIcons(t *testing.T) {
 	w, addr, got := pairServer(t)
 	join := func() *Joining {
-		j, err := JoinServer(context.Background(), []string{addr}, "r2", nil)
-		if err != nil {
-			t.Fatal(err)
+		// The server takes two connections of an address at a time. It may
+		// not have seen yet that the last ones ended.
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			j, err := JoinServer(context.Background(), []string{addr}, "r2", nil)
+			if err == nil {
+				return j
+			}
+			if time.Now().After(end) {
+				t.Fatal(err)
+			}
 		}
-		return j
 	}
 	wrong := numbers(w.Status().Enter)
 	wrong[6] = (wrong[6] + 1) % 64
