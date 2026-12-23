@@ -40,6 +40,15 @@ func TestIntegrationClientTagV6(t *testing.T) {
 			t.Skip("cannot create network namespaces")
 		}
 	}
+	// No duplicate address detection. While an interface's link-local
+	// address is still being checked (up to two seconds), the kernel does
+	// not ask for the neighbours of forwarded packets, so the first
+	// connection through the router could time out.
+	noDAD := "sysctl -qw net.ipv6.conf.all.accept_dad=0 net.ipv6.conf.default.accept_dad=0"
+	sh(t, noDAD)
+	for _, ns := range []string{"snakea", "snakesrv", "snakevpn"} {
+		sh(t, "ip netns exec "+ns+" "+noDAD)
+	}
 	sh(t, "ip link set lo up; sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1")
 	sh(t, "ip link add br0 type bridge; ip link set br0 up; ip addr add 192.168.77.1/24 dev br0; ip -6 addr add 2001:db8:77::1/64 dev br0 nodad")
 	sh(t, "ip link add lanva type veth peer name lanc; ip link set lanc netns snakea; ip link set lanva master br0; ip link set lanva up")
