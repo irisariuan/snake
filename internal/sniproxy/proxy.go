@@ -597,9 +597,10 @@ type decision struct {
 // decide applies the policies applicable to client to a connection's
 // ClientHello, counts the outcome and runs what must happen before the
 // connection is routed: conditions of if: atoms, conditional rules and
-// learning the destinations of drop: rules. who prefixes log lines. wait:
-// it may take the time to ask the site whether its ECH is made up.
-func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who string, wait bool) decision {
+// learning the destinations of drop: rules. who prefixes log lines. ask:
+// the site may be asked whether its ECH is made up, which takes time and a
+// connection to it.
+func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who string, ask bool) decision {
 	var d decision
 	ok := false
 	v6 := dst.Addr().Is6()
@@ -611,29 +612,39 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 		if outcome == echReset || outcome == echPassed || outcome == echRouteAll {
 			// A made-up extension must not decide: then the connection is
 			// matched by its name, like any other.
-			var plain *Policy
 			pol, res, matched := matchIn(hello.ServerName, pols, v6)
+			var plain *Policy
 			if matched {
 				plain = &pol
 			}
+			answer := echHides
 			switch {
 			case outcome == echPassed && !matched: // via WAN either way
-			case outcome == echReset && matched && res.Drop:
-				d.pol, d.res, ok, outcome = pol, res, true, echMadeUp // refused either way
-			default:
+			case outcome == echReset && matched && res.Drop: // refused either way
+			case ask:
 				via := askVia(d.pol, plain, outcome)
-				hides, known := p.hidesName(hello.ServerName, dst, func(ctx context.Context) (net.Conn, error) {
+				answer = p.askECH(client, hello.ServerName, dst, via.pol.Mark, func(ctx context.Context) (net.Conn, error) {
 					return p.dialSite(ctx, via, hello.ServerName, dst)
-				}, wait)
-				switch {
-				case !hides:
-					d.pol, d.res, ok, outcome = pol, res, matched, echMadeUp
-				case !known && outcome == echPassed:
-					// Not past the rules on a guess. The client tries
-					// again, over TCP, where there is time to ask.
-					d.reset = true
-					return d
-				}
+				})
+			default:
+				answer = p.echKnown(hello.ServerName, dst)
+			}
+			switch {
+			case answer == echOpen:
+				d.pol, d.res, ok, outcome = pol, res, matched, echMadeUp
+			case answer == echUnknown && matched && (res.Drop || !ask && outcome == echPassed):
+				// Not known whether the name is the site's own, and a rule
+				// refuses it: so be it, but without learning the address,
+				// which many sites may share. Without asking, also what
+				// would pass by the rules: the client tries again over
+				// TCP, where the site is asked.
+				logx.Debugf("%s: %s -> %s (%s) refused: not known whether its Encrypted Client Hello is real (policy %s)", who, client, dst, hello.ServerName, pol.Name)
+				d.pol, d.reset, d.hold = pol, true, res.Drop && match.Pretends(res.DropType, pol.DropHold)
+				return d
+			case answer == echUnknown && outcome == echPassed:
+				// Not past the rule for its name (a tunnel that is down
+				// must hold it): as the rule says, for this connection only.
+				d.pol, d.res, d.echAll, ok, outcome = pol, res, true, true, echMadeUp
 			}
 		}
 		switch outcome {
@@ -888,7 +899,11 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		return p.dialer()(ctx, mark, upAddr)
 	}
-	if want, _ := p.wantsMITM(client, dst, hello, redial, true); want {
+	want := p.wantsMITM(client, dst, hello)
+	if want && hello.ECH {
+		want = p.askECH(client, hello.ServerName, dst, mark, redial) == echOpen
+	}
+	if want {
 		// The mitm experiment may take the connection over. If it does
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
@@ -917,18 +932,12 @@ func (p *Proxy) handle(c *net.TCPConn) {
 
 // wantsMITM reports whether a connection is a candidate for the mitm
 // experiment: TLS to port 443 with a server name the experiment covers for
-// this client, and that does not stand for a hidden one (ECH). dial opens
-// a connection to the site, to ask it that. Without wait, sure is false
-// while it is being asked.
-func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello Hello, dial func(context.Context) (net.Conn, error), wait bool) (want, sure bool) {
-	if p.MITM == nil || hello.ServerName == "" || dst.Port() != 443 || !p.MITM.Wants(client, p.policyIDs(client), hello.ServerName) {
-		return false, true
+// this client. With the ECH extension, it is one only if that is made up.
+func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello Hello) bool {
+	if p.MITM == nil || hello.ServerName == "" || dst.Port() != 443 {
+		return false
 	}
-	if !hello.ECH {
-		return true, true
-	}
-	hides, known := p.hidesName(hello.ServerName, dst, dial, wait)
-	return !hides, known
+	return p.MITM.Wants(client, p.policyIDs(client), hello.ServerName)
 }
 
 func (p *Proxy) policyIDs(client netip.Addr) []int {

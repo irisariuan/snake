@@ -22,7 +22,8 @@ import (
 
 // Tunables (variables so tests can shorten them).
 var (
-	// echAskTimeout bounds asking one site. The device waits for it.
+	// echAskTimeout bounds asking one site, waiting for its turn
+	// included. The device waits for it.
 	echAskTimeout = 5 * time.Second
 	// echAnswerTTL is how long a site's answer is kept, echFailTTL how
 	// long it is not asked again after it gave none.
@@ -31,8 +32,19 @@ var (
 )
 
 const (
-	echMaxAnswers = 4096
-	echMaxAsking  = 64 // sites asked at once
+	echMaxAnswers   = 4096
+	echMaxAsking    = 64 // sites asked at once
+	echMaxPerClient = 16 // of those, for one device; its others wait
+)
+
+// echAnswer is what is known about the name in a ClientHello with the ECH
+// extension.
+type echAnswer int
+
+const (
+	echUnknown echAnswer = iota // not asked yet, or no valid answer
+	echOpen                     // the extension is made up: the name is the site's own
+	echHides                    // the name may stand for a hidden one
 )
 
 // echSite is a server name at an address.
@@ -41,109 +53,206 @@ type echSite struct {
 	dst  netip.AddrPort
 }
 
-type echAnswer struct {
-	done  chan struct{} // closed when the fields below are set
-	hides bool          // the name may stand for a hidden one
-	exp   time.Time
+// echAsker is who asks a site, and by which way. Only valid answers are
+// shared: no device gets the failures of another, or of another tunnel.
+type echAsker struct {
+	echSite
+	client netip.Addr
+	mark   uint32
 }
 
-func (a *echAnswer) ready() bool {
+type echKept struct {
+	answer echAnswer
+	exp    time.Time
+}
+
+// echQuestion is a site being asked, or one that gave no answer.
+type echQuestion struct {
+	done   chan struct{} // closed when the fields below are set
+	answer echAnswer
+	exp    time.Time
+}
+
+func (q *echQuestion) ready() bool {
 	select {
-	case <-a.done:
+	case <-q.done:
 		return true
 	default:
 		return false
 	}
 }
 
-// echAnswers are the sites' answers.
+// echAnswers are the sites' answers and the open questions.
 type echAnswers struct {
-	mu     sync.Mutex
-	m      map[echSite]*echAnswer
-	asking int
+	mu        sync.Mutex
+	kept      map[echSite]echKept
+	questions map[echAsker]*echQuestion
+	asking    int
+	perClient map[netip.Addr]int
+	freed     chan struct{} // closed when a question has ended
 }
 
-// get returns the entry for a site, and whether the caller has to ask the
-// site and then call set. nil: too many are being asked.
-func (e *echAnswers) get(s echSite, now time.Time) (a *echAnswer, ask bool) {
+func (e *echAnswers) get(s echSite, now time.Time) echAnswer {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if a := e.m[s]; a != nil && (!a.ready() || now.Before(a.exp)) {
-		return a, false
+	return e.getLocked(s, now)
+}
+
+func (e *echAnswers) getLocked(s echSite, now time.Time) echAnswer {
+	if k, ok := e.kept[s]; ok && now.Before(k.exp) {
+		return k.answer
 	}
-	if e.asking >= echMaxAsking {
-		return nil, false
+	return echUnknown
+}
+
+// question returns the asker's question about a site, and whether the
+// caller has to ask it and then call end. nil: the answer is known.
+func (e *echAnswers) question(s echAsker, now time.Time) (a echAnswer, q *echQuestion, ask bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if a := e.getLocked(s.echSite, now); a != echUnknown {
+		return a, nil, false
 	}
-	if len(e.m) >= echMaxAnswers {
-		for k, a := range e.m {
-			if a.ready() && !now.Before(a.exp) {
-				delete(e.m, k)
+	if q := e.questions[s]; q != nil && (!q.ready() || now.Before(q.exp)) {
+		return echUnknown, q, false
+	}
+	if len(e.questions) >= echMaxAnswers {
+		for k, q := range e.questions {
+			if q.ready() {
+				delete(e.questions, k)
 			}
 		}
-		if len(e.m) >= echMaxAnswers {
-			e.m = nil // those being asked are still held by who waits for them
+	}
+	if e.questions == nil {
+		e.questions = map[echAsker]*echQuestion{}
+	}
+	q = &echQuestion{done: make(chan struct{})}
+	e.questions[s] = q
+	return echUnknown, q, true
+}
+
+// end keeps what a question brought. retry: it was not really asked, so
+// the next connection may try at once.
+func (e *echAnswers) end(s echAsker, q *echQuestion, a echAnswer, retry bool) {
+	now := time.Now()
+	q.answer = a
+	e.mu.Lock()
+	switch {
+	case a != echUnknown:
+		delete(e.questions, s)
+		if len(e.kept) >= echMaxAnswers {
+			for k, v := range e.kept {
+				if !now.Before(v.exp) {
+					delete(e.kept, k)
+				}
+			}
+			if len(e.kept) >= echMaxAnswers {
+				e.kept = nil
+			}
+		}
+		if e.kept == nil {
+			e.kept = map[echSite]echKept{}
+		}
+		e.kept[s.echSite] = echKept{a, now.Add(echAnswerTTL)}
+	case retry:
+		delete(e.questions, s)
+	default:
+		q.exp = now.Add(echFailTTL)
+	}
+	e.mu.Unlock()
+	close(q.done)
+}
+
+// start waits until the client may ask another site; false: not in time.
+func (e *echAnswers) start(ctx context.Context, client netip.Addr) bool {
+	for {
+		e.mu.Lock()
+		if e.asking < echMaxAsking && e.perClient[client] < echMaxPerClient {
+			if e.perClient == nil {
+				e.perClient = map[netip.Addr]int{}
+			}
+			e.asking++
+			e.perClient[client]++
+			e.mu.Unlock()
+			return true
+		}
+		if e.freed == nil {
+			e.freed = make(chan struct{})
+		}
+		freed := e.freed
+		e.mu.Unlock()
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return false
 		}
 	}
-	if e.m == nil {
-		e.m = map[echSite]*echAnswer{}
-	}
-	a = &echAnswer{done: make(chan struct{})}
-	e.m[s] = a
-	e.asking++
-	return a, true
 }
 
-func (e *echAnswers) set(a *echAnswer, hides bool, ttl time.Duration) {
+func (e *echAnswers) stop(client netip.Addr) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.asking--
-	e.mu.Unlock()
-	a.hides, a.exp = hides, time.Now().Add(ttl)
-	close(a.done)
+	if e.perClient[client]--; e.perClient[client] <= 0 {
+		delete(e.perClient, client)
+	}
+	if e.freed != nil {
+		close(e.freed)
+		e.freed = nil
+	}
 }
 
-// hidesName reports whether the name of a ClientHello with the ECH extension
-// may stand for a hidden one. When the site cannot be asked, it may. dial
-// opens a connection to the site, the way its answer may be asked for.
-//
-// Without wait it does not block: known is false while the site is still
-// being asked, and hides is then true.
-func (p *Proxy) hidesName(name string, dst netip.AddrPort, dial func(context.Context) (net.Conn, error), wait bool) (hides, known bool) {
+// echKnown returns what is known about a name without asking.
+func (p *Proxy) echKnown(name string, dst netip.AddrPort) echAnswer {
 	if name == "" {
-		return true, true
+		return echHides
 	}
-	a, ask := p.echAnswers.get(echSite{name, dst}, time.Now())
-	if a == nil {
-		return true, true
+	return p.echAnswers.get(echSite{name, dst}, time.Now())
+}
+
+// askECH returns what the site says about its name, asking it if that is
+// not known. dial opens a connection to the site the way the client's
+// connection may go; mark is that way's.
+func (p *Proxy) askECH(client netip.Addr, name string, dst netip.AddrPort, mark uint32, dial func(context.Context) (net.Conn, error)) echAnswer {
+	if name == "" {
+		return echHides
+	}
+	s := echAsker{echSite{name, dst}, client, mark}
+	a, q, ask := p.echAnswers.question(s, time.Now())
+	if q == nil {
+		return a
 	}
 	if ask {
-		go func() {
-			hides, ttl := true, echFailTTL
-			defer func() {
-				if r := recover(); r != nil {
-					logx.Errorf("sni proxy: ech panic: %v", r)
-					hides, ttl = true, echFailTTL
-				}
-				p.echAnswers.set(a, hides, ttl)
-			}()
-			ctx, cancel := context.WithTimeout(context.Background(), echAskTimeout)
-			defer cancel()
-			askSite := p.askSite
-			if askSite == nil {
-				askSite = mitm.HidesName
-			}
-			h, err := askSite(ctx, dial, name, p.Roots)
-			if err != nil {
-				logx.Debugf("sni proxy: %s (%s): asking about Encrypted Client Hello: %v", dst, name, err)
-				return
-			}
-			hides, ttl = h, echAnswerTTL
-		}()
+		p.ask(s, q, dial)
 	}
-	if !wait && !a.ready() {
-		return true, false
+	<-q.done
+	return q.answer
+}
+
+// ask asks a site and ends the question.
+func (p *Proxy) ask(s echAsker, q *echQuestion, dial func(context.Context) (net.Conn, error)) {
+	answer, retry := echUnknown, false
+	defer func() { p.echAnswers.end(s, q, answer, retry) }() // also on a panic
+	ctx, cancel := context.WithTimeout(context.Background(), echAskTimeout)
+	defer cancel()
+	if !p.echAnswers.start(ctx, s.client) {
+		retry = true
+		return
 	}
-	<-a.done
-	return a.hides, true
+	defer p.echAnswers.stop(s.client)
+	askSite := p.askSite
+	if askSite == nil {
+		askSite = mitm.HidesName
+	}
+	hides, err := askSite(ctx, dial, s.name, p.Roots)
+	switch {
+	case err != nil:
+		logx.Debugf("sni proxy: %s (%s): asking about Encrypted Client Hello: %v", s.dst, s.name, err)
+	case hides:
+		answer = echHides
+	default:
+		answer = echOpen
+	}
 }
 
 // askVia is how a site is asked for the connection that the policy taker

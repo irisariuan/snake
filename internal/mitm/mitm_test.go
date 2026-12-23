@@ -752,7 +752,7 @@ func TestHidesName(t *testing.T) {
 		"TLS 1.2 only":           {s: old, name: secretName},
 		"handshake fails once":   {s: picky, name: secretName, hides: true, fails: true},
 		"no certificate for it":  {s: none, name: "elsewhere.example", hides: true, fails: true},
-		"not a name ECH can use": {s: none, name: "under_score.example", hides: true, fails: true},
+		"not a name ECH can use": {s: none, name: "under_score.example"},
 	} {
 		if hides, err := ask(c.s, c.name, c.s.roots); hides != c.hides || (err != nil) != c.fails {
 			t.Errorf("%s: %v, %v", what, hides, err)

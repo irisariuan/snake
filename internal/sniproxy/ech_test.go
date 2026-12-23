@@ -118,62 +118,215 @@ func TestMITMTakesMadeUpECH(t *testing.T) {
 	}
 }
 
+type askFunc = func(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error)
+
+// answers makes an askSite that calls f with the name.
+func answers(f func(name string) (bool, error)) askFunc {
+	return func(_ context.Context, _ func(context.Context) (net.Conn, error), name string, _ *x509.CertPool) (bool, error) {
+		return f(name)
+	}
+}
+
 // A site is asked once, however many connections wait for its answer, and
-// one that cannot be asked is asked again after a while.
+// a failure is kept for a while, but only for who had it.
 func TestAskSiteOnce(t *testing.T) {
 	var asked atomic.Int32
 	var fail atomic.Bool
-	p := &Proxy{askSite: func(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error) {
+	p := &Proxy{askSite: answers(func(string) (bool, error) {
 		asked.Add(1)
 		time.Sleep(50 * time.Millisecond)
 		if fail.Load() {
 			return false, errors.New("unreachable")
 		}
 		return false, nil
-	}}
+	})}
 	dst := netip.MustParseAddrPort("203.0.113.9:443")
-	if hides, known := p.hidesName("a.example", dst, nil, false); !hides || known {
-		t.Fatalf("without waiting: %v %v", hides, known)
+	one, two := netip.MustParseAddr("192.168.50.20"), netip.MustParseAddr("192.168.50.21")
+	if a := p.echKnown("a.example", dst); a != echUnknown {
+		t.Fatalf("before asking: %v", a)
 	}
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
-			if hides, known := p.hidesName("a.example", dst, nil, true); hides || !known {
-				t.Errorf("%v %v", hides, known)
+			if a := p.askECH(one, "a.example", dst, 1, nil); a != echOpen {
+				t.Errorf("%v", a)
 			}
 		})
 	}
 	wg.Wait()
-	if hides, known := p.hidesName("a.example", dst, nil, false); hides || !known || asked.Load() != 1 {
-		t.Fatalf("%v %v, asked %d times", hides, known, asked.Load())
+	if a, b := p.echKnown("a.example", dst), p.askECH(two, "a.example", dst, 2, nil); a != echOpen || b != echOpen || asked.Load() != 1 {
+		t.Fatalf("%v %v, asked %d times", a, b, asked.Load())
 	}
 
-	defer func(d time.Duration) { echFailTTL = d }(echFailTTL)
-	echFailTTL = 0
 	fail.Store(true)
-	if hides, _ := p.hidesName("b.example", dst, nil, true); !hides {
-		t.Fatal("a site that gave no answer: the name was taken for the real one")
+	for range 2 {
+		if a := p.askECH(one, "b.example", dst, 1, nil); a != echUnknown {
+			t.Fatalf("no answer: %v", a)
+		}
+	}
+	if asked.Load() != 2 {
+		t.Fatalf("a failure is not kept: asked %d times", asked.Load())
 	}
 	fail.Store(false)
-	if hides, _ := p.hidesName("b.example", dst, nil, true); hides {
-		t.Fatal("not asked again")
+	// Through another tunnel, or from another device, it is asked.
+	if a := p.askECH(one, "b.example", dst, 2, nil); a != echOpen {
+		t.Fatalf("another tunnel got the failure: %v", a)
 	}
+	if a := p.askECH(one, "b.example", dst, 1, nil); a != echOpen {
+		t.Fatalf("a valid answer is not shared: %v", a)
+	}
+}
 
-	// The table stays bounded, and a panic counts as no answer.
-	quick := &Proxy{askSite: func(_ context.Context, _ func(context.Context) (net.Conn, error), name string, _ *x509.CertPool) (bool, error) {
-		if name == "panic.example" {
-			panic("test")
+// One device cannot keep the others from asking: its own questions wait,
+// and one that did not get its turn is asked the next time.
+func TestAskSiteLimits(t *testing.T) {
+	defer func(d time.Duration) { echAskTimeout = d }(echAskTimeout)
+	echAskTimeout = 300 * time.Millisecond
+	release := make(chan struct{})
+	var running, most atomic.Int32
+	p := &Proxy{askSite: answers(func(name string) (bool, error) {
+		if name == "quick.example" {
+			return false, nil
+		}
+		if n := running.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+		defer running.Add(-1)
+		<-release
+		return false, nil
+	})}
+	dst := netip.MustParseAddrPort("203.0.113.9:443")
+	busy, other := netip.MustParseAddr("192.168.50.20"), netip.MustParseAddr("192.168.50.21")
+	var wg sync.WaitGroup
+	for i := range 3 * echMaxPerClient {
+		wg.Go(func() { p.askECH(busy, fmt.Sprint(i, ".example"), dst, 1, nil) })
+	}
+	for i := 0; running.Load() < echMaxPerClient && i < 200; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	if a := p.askECH(other, "quick.example", dst, 1, nil); a != echOpen {
+		t.Fatalf("another device: %v", a)
+	}
+	if a := p.askECH(busy, "late.example", dst, 1, nil); a != echUnknown {
+		t.Fatalf("past the limit: %v", a)
+	}
+	close(release)
+	wg.Wait()
+	if a := p.askECH(busy, "late.example", dst, 1, nil); a != echOpen {
+		t.Fatalf("not asked again although it never was: %v", a)
+	}
+	e := &p.echAnswers
+	if most.Load() != echMaxPerClient || e.asking != 0 || len(e.perClient) != 0 {
+		t.Fatalf("%d at once, %d left over, %v", most.Load(), e.asking, e.perClient)
+	}
+	// What is kept stays bounded.
+	p.askSite = answers(func(name string) (bool, error) {
+		if name[0]%2 == 0 {
+			return false, errors.New("unreachable")
 		}
 		return false, nil
-	}}
-	if hides, _ := quick.hidesName("panic.example", dst, nil, true); !hides {
-		t.Fatal("panic")
+	})
+	for i := range 3 * echMaxAnswers {
+		p.askECH(busy, fmt.Sprint(i%10, i, ".example"), dst, 1, nil)
 	}
-	for i := range echMaxAnswers + 10 {
-		quick.hidesName(fmt.Sprint(i, ".example"), dst, nil, true)
+	if len(e.kept) > echMaxAnswers || len(e.questions) > echMaxAnswers {
+		t.Fatalf("%d answers and %d questions kept", len(e.kept), len(e.questions))
 	}
-	if n := len(quick.echAnswers.m); n > echMaxAnswers || quick.echAnswers.asking != 0 {
-		t.Fatalf("%d answers kept, %d being asked", n, quick.echAnswers.asking)
+}
+
+// No valid answer (a tunnel that is down, a bad certificate): the
+// connection must not get past a rule for its name, and no address, which
+// may be shared by many sites, is learned.
+func TestNoAnswerAboutECH(t *testing.T) {
+	first := func(mode string) Policy {
+		return Policy{ID: 1, Name: "first", ECH: mode, Mark: 0x10000, Set4: "SNK_1_d4", DropSet4: "SNK_1_x4", Set: match.MustCompile([]string{"drop:own-ads.example"})}
+	}
+	second := Policy{ID: 2, Name: "second", Mark: 0x20000, Set4: "SNK_2_d4", DropSet4: "SNK_2_x4", Set: match.MustCompile([]string{"two.example", "drop:ads.example"})}
+	const refused = 0xffffffff
+	for _, c := range []struct {
+		mode, name string
+		want       uint32
+	}{
+		{ECHPassthrough, "two.example", 0x20000}, // by its tunnel or kill switch, not by WAN
+		{ECHPassthrough, "ads.example", refused},
+		{ECHPassthrough, "own-ads.example", refused},
+		{ECHPassthrough, "other.example", 0},
+		{ECHRoute, "two.example", 0x10000},
+		{ECHRoute, "ads.example", refused},
+		{ECHRoute, "other.example", 0x10000},
+		{ECHDrop, "two.example", refused},
+		{ECHDrop, "own-ads.example", refused},
+		{ECHDrop, "other.example", refused},
+	} {
+		what := c.mode + ", " + c.name
+		h := newHarness(t, []Policy{first(c.mode), second})
+		h.p.askSite = answers(func(string) (bool, error) { return true, errors.New("tunnel down") })
+		hello := buildHello(sniExt(c.name), echExt)
+		got, _ := h.send(t, hello)
+		if c.want == refused {
+			if len(got) != 0 {
+				t.Errorf("%s: relayed", what)
+			}
+		} else if m := h.mark(t); m != c.want || !bytes.Equal(got, hello) {
+			t.Errorf("%s: mark %#x, want %#x", what, m, c.want)
+		}
+		for _, set := range []string{"SNK_1_d4", "SNK_1_x4", "SNK_2_d4", "SNK_2_x4"} {
+			if a := h.sets.get(set); len(a) != 0 {
+				t.Errorf("%s: learned into %s: %v", what, set, a)
+			}
+		}
+	}
+
+	// The same for QUIC, which is not asked about at all.
+	for _, c := range []struct{ mode, name, want string }{
+		{ECHPassthrough, "two.example", "drop"},
+		{ECHPassthrough, "ads.example", "drop"},
+		{ECHPassthrough, "other.example", "accept"},
+		{ECHRoute, "ads.example", "drop"},
+		{ECHRoute, "two.example", "mark"},
+		{ECHDrop, "two.example", "drop"},
+	} {
+		p, q, sets := quicProxy(first(c.mode), second)
+		noDial(t, p)
+		r := &recVerdicts{}
+		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt(c.name), echExt))))
+		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, "203.0.113.80", d))
+		if v := r.wait(t, 1)[0]; v.kind != c.want || v.kind == "mark" && v.mark != 0x10000 {
+			t.Errorf("QUIC, %s, %s: %+v, want %s", c.mode, c.name, v, c.want)
+		}
+		if a := append(sets.get("SNK_1_x4"), sets.get("SNK_2_x4")...); len(a) != 0 {
+			t.Errorf("QUIC, %s, %s: learned %v", c.mode, c.name, a)
+		}
+	}
+}
+
+// noDial fails the test when p asks or connects to a site.
+func noDial(t *testing.T, p *Proxy) {
+	p.askSite = answers(func(name string) (bool, error) {
+		t.Errorf("%s was asked", name)
+		return true, nil
+	})
+	p.dial = func(_ context.Context, mark uint32, addr string) (net.Conn, error) {
+		t.Errorf("connected to %s, mark %#x", addr, mark)
+		return nil, errors.New("not here")
+	}
+}
+
+// A QUIC packet never makes the router connect to a site: the device may
+// belong to a policy that does not sniff (its whole traffic in a tunnel),
+// and the address may be a private one.
+func TestQUICNeverAsks(t *testing.T) {
+	for _, dst := range []string{"203.0.113.80", "192.168.1.10"} {
+		p, q, _ := quicProxy()
+		noDial(t, p)
+		p.MITM = &fakeMITM{want: map[string]bool{"www.example.tv": true}, plain: true}
+		r := &recVerdicts{}
+		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt("www.example.tv"), echExt))))
+		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, dst, d))
+		if v := r.wait(t, 1)[0]; v.kind != "drop" {
+			t.Errorf("%s: %+v", dst, v)
+		}
+		time.Sleep(20 * time.Millisecond) // nothing in the background either
 	}
 }
 
@@ -237,7 +390,7 @@ func TestMadeUpECHFollowsRules(t *testing.T) {
 	}
 }
 
-// QUIC packets do not wait for the site's answer.
+// QUIC connections follow what a site answered over TCP.
 func TestQUICMadeUpECH(t *testing.T) {
 	const name = "www.example.tv"
 	port := uint16(50010)
@@ -256,11 +409,7 @@ func TestQUICMadeUpECH(t *testing.T) {
 				pol := quicPolicy()
 				pol.ECH = mode
 				p, q, _ := quicProxy(pol)
-				answer := make(chan struct{})
-				p.askSite = func(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error) {
-					<-answer
-					return real, nil
-				}
+				noDial(t, p)
 				if mitm {
 					p.MITM = &fakeMITM{want: map[string]bool{name: true}, plain: true}
 				}
@@ -271,10 +420,8 @@ func TestQUICMadeUpECH(t *testing.T) {
 				if v := one(p, q); v.kind != want {
 					t.Errorf("%s: before the answer: %+v, want %s", what, v, want)
 				}
-				close(answer)
-				if mitm || mode != ECHRelay {
-					p.hidesName(name, netip.MustParseAddrPort("203.0.113.80:443"), nil, true)
-				}
+				p.askSite = answers(func(string) (bool, error) { return real, nil })
+				p.askECH(netip.MustParseAddr("192.168.50.99"), name, netip.MustParseAddrPort("203.0.113.80:443"), 0, nil)
 				want = "accept"
 				if mode == ECHDrop && real || mitm && !real {
 					want = "drop"

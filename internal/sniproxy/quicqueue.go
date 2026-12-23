@@ -27,7 +27,6 @@ package sniproxy
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/netip"
 	"sync"
 	"time"
@@ -326,7 +325,10 @@ func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) 
 		}
 	}()
 	client, dst := f.key.src.Addr(), f.key.dst
-	d := p.decide(client, dst, hello, "sni proxy (quic)", false) // packets are not held for asking
+	// The site is not asked about ECH here: that would hold the packets,
+	// and unlike a TCP connection that reaches the proxy, these may belong
+	// to a policy or a network the proxy knows nothing of.
+	d := p.decide(client, dst, hello, "sni proxy (quic)", false)
 	switch {
 	case !d.reset && p.quicMITM(client, dst, hello, d):
 		// The mitm experiment intercepts this name over TCP: without
@@ -389,15 +391,11 @@ func (q *quicState) sweepLocked(now time.Time) {
 // quicMITM reports whether a QUIC connection must be dropped because the
 // mitm experiment would intercept the same connection over TCP: the name
 // is covered for the client and the site publishes an ECH configuration
-// (or sites without one are intercepted too). While it is not known yet
-// whether the connection hides its name, it is dropped too: over TCP there
-// is time to find out.
+// (or sites without one are intercepted too). While it is not known
+// whether the connection hides its name, it is dropped too: that is found
+// out over TCP.
 func (p *Proxy) quicMITM(client netip.Addr, dst netip.AddrPort, hello Hello, d decision) bool {
-	d.echAll = true // asking the site learns nothing
-	want, sure := p.wantsMITM(client, dst, hello, func(ctx context.Context) (net.Conn, error) {
-		return p.dialSite(ctx, d, hello.ServerName, dst)
-	}, false)
-	if !want && sure {
+	if !p.wantsMITM(client, dst, hello) || hello.ECH && p.echKnown(hello.ServerName, dst) == echHides {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

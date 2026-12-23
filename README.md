@@ -1166,12 +1166,15 @@ What it costs and where it stops:
   only if one of them has this very name as its public name may the
   connection hide another. The site is asked only when the answer matters
   (Drop, Route, Passthrough, or the interception experiment), through a
-  policy that takes the connection, and the answer is kept for an hour per name
-  and address. The first connection to a site waits for it (one more TLS
-  handshake, 5 seconds at most); QUIC is not held up and falls back to TCP
-  where a guess would be wrong. A site that gives no valid answer counts as
-  hiding the name, and is asked again after a minute. The counter in the
-  Status tab includes the made-up ones.
+  policy that takes the connection, and its answer is kept for an hour per
+  name and address. The first connection to a site waits for it: one more TLS
+  handshake, 5 seconds at most. QUIC does not ask: where the answer matters
+  and is not known, it is dropped, so the device goes on over TCP (*Route*
+  keeps it in the tunnel). A site that gives no valid answer is asked again
+  after a minute. Until then Drop refuses the connection and Route sends it
+  through the tunnel, while Passthrough follows the rules for the name, if
+  there are any; a `drop:` rule for it always applies. The counter in the
+  Status tab includes made-up ECH.
 
   Older configs convert by themselves: `refuse_ech: true` becomes Drop,
   anything else Relay (`refuse_ech` is kept in step for older versions).

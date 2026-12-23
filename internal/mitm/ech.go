@@ -264,6 +264,9 @@ func echFromAnswer(msg []byte) (cfg []byte, ttl time.Duration, alias string, err
 // counts; otherwise an error is returned. dial opens a connection to the
 // site and is called at most twice. roots: see Proxy.Roots.
 func HidesName(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, roots *x509.CertPool) (bool, error) {
+	if strings.Contains(name, "_") {
+		return false, nil // not a host name: clients ignore configurations with such a public_name
+	}
 	list, err := madeUpECH(name)
 	if err != nil {
 		return true, err
