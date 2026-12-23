@@ -164,6 +164,21 @@ func passMessage(nonce, pass string) []byte {
 	return []byte(passPrefix + nonce + "\n" + pass)
 }
 
+// pathPrefix separates path signatures from the others.
+const pathPrefix = "snake-client-path-v1\n"
+
+// SignedPath is the answer to /api/client/path: Path is the JSON text of an
+// engine.ClientPath, and Sig signs pathPrefix + nonce + "\n" + Path.
+type SignedPath struct {
+	Path string `json:"path"`
+	Key  string `json:"key"`
+	Sig  string `json:"sig"`
+}
+
+func pathMessage(nonce, path string) []byte {
+	return []byte(pathPrefix + nonce + "\n" + path)
+}
+
 func helloMessage(nonce string, seen int, info string) []byte {
 	return []byte(helloPrefix + nonce + "\n" + strconv.Itoa(seen) + "\n" + info)
 }
@@ -305,6 +320,7 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			Name     string `json:"name"`
 			Pin      string `json:"pin"`
 			MambaKey string `json:"mamba_key"`
+			Hops     int    `json:"hops"`
 			Nonce    string `json:"nonce"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
@@ -325,7 +341,7 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		from, _ := netip.ParseAddrPort(r.RemoteAddr)
-		ans, err := s.E.ClientPass(ctx, req.Policy, snakey.PassRequest{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey, From: from.Addr().Unmap()})
+		ans, err := s.E.ClientPass(ctx, req.Policy, snakey.PassRequest{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey, Hops: req.Hops, From: from.Addr().Unmap()})
 		if err != nil {
 			writeErr(w, 409, err)
 			return
@@ -335,6 +351,42 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			Pass: string(body),
 			Key:  base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
 			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(key, passMessage(req.Nonce, string(body)))),
+		})
+	})
+	// The way behind a policy (engine.ClientPath), for the app to show. The
+	// same rules as for passes: whoever may use the policy may ask.
+	mux.HandleFunc("POST /api/client/path", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Snake-Client") == "" {
+			writeErr(w, 403, errors.New("X-Snake-Client header missing"))
+			return
+		}
+		var req struct {
+			Policy int    `json:"policy"`
+			Nonce  string `json:"nonce"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if b, err := hex.DecodeString(req.Nonce); err != nil || len(b) < 16 || len(b) > 64 {
+			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
+			return
+		}
+		key := s.clientKey()
+		if key == nil {
+			writeErr(w, 503, errors.New("no client key"))
+			return
+		}
+		ans, err := s.E.ClientPath(r.Context(), req.Policy)
+		if err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+		body, _ := json.Marshal(ans)
+		writeJSON(w, SignedPath{
+			Path: string(body),
+			Key:  base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(key, pathMessage(req.Nonce, string(body)))),
 		})
 	})
 	mux.HandleFunc("POST /api/client/heartbeat", func(w http.ResponseWriter, r *http.Request) {

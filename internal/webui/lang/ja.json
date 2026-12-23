@@ -1855,6 +1855,7 @@
   "the site is not it": "そのサイトではない",
   "the sites, with commas between them": "サイト（カンマで区切る）",
   "the snakey server answered a malformed pass id \"{0}\"": "snakey サーバーから形式の正しくないパス ID「{0}」が届きました",
+  "the snakey server answered a token that is not for this pass": "snakey サーバーから届いたトークンは、このパスのものではありません",
   "the snakey server did not give a pass (it must allow this router to hand out passes: snakey device passes NAME on): {0}": "snakey サーバーがパスを発行しませんでした（このルーターにパスの発行を許可する必要があります：snakey device passes NAME on）：{0}",
   "the snakey server gave no pass: {0}": "snakey サーバーがパスを発行しませんでした：{0}",
   "the snakey server is off: enable and save it first": "snakey サーバーがオフです。先に有効にして保存してください",

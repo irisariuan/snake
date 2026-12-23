@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"sort"
 	"strconv"
 	"sync"
@@ -377,6 +378,9 @@ type Server struct {
 	// router at (as in the invite). The server tells connected devices
 	// its current invite, so they follow changes of it.
 	Host func() string
+	// Next, if set, is the way on for all that a device sends through this
+	// router, for passes to servers further on (pass.Service.Next).
+	Next func(device netip.Addr) (*pass.Onward, error)
 
 	// book holds the running server's passes.
 	book *pass.Book
@@ -706,7 +710,18 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 			closers[i]()
 		}
 	}
-	ps, err := pass.Listen([]netip.Addr{c.Address.Addr()}, pass.DefaultPort, pass.Handler(book, caller, ended))
+	name, _ := os.Hostname()
+	svc := &pass.Service{Book: book, Who: caller, Ended: ended, Name: name, Kind: "router", MaxOnward: maxOnward}
+	if s.Next != nil {
+		svc.Next = func(d auth.Device) (*pass.Onward, error) {
+			e, ok := s.live.Load().byName[d.Name]
+			if !ok {
+				return nil, pass.WhyLast
+			}
+			return s.Next(e.dev.Address)
+		}
+	}
+	ps, err := pass.Listen([]netip.Addr{c.Address.Addr()}, pass.DefaultPort, svc.Handler())
 	if err != nil {
 		close(stopBook)
 		dev.Close()

@@ -1855,6 +1855,7 @@
   "the site is not it": "그 사이트가 아님",
   "the sites, with commas between them": "사이트(쉼표로 구분)",
   "the snakey server answered a malformed pass id \"{0}\"": "snakey 서버가 형식이 잘못된 패스 ID “{0}”(으)로 응답함",
+  "the snakey server answered a token that is not for this pass": "snakey 서버가 응답한 토큰이 이 패스의 것이 아님",
   "the snakey server did not give a pass (it must allow this router to hand out passes: snakey device passes NAME on): {0}": "snakey 서버가 패스를 주지 않음(이 라우터가 패스를 발급하도록 허용해야 함: snakey device passes NAME on): {0}",
   "the snakey server gave no pass: {0}": "snakey 서버가 패스를 주지 않음: {0}",
   "the snakey server is off: enable and save it first": "snakey 서버가 꺼져 있음: 먼저 활성화하고 저장하십시오",

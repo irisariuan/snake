@@ -42,6 +42,10 @@ type PassRequest struct {
 	Name     string `json:"name"`
 	Pin      string `json:"pin"`
 	MambaKey string `json:"mamba_key,omitempty"`
+	// Hops is how many servers further on than the tunnel's own the pass
+	// may be for (pass.Request.Hops). An app that does not know tokens for
+	// those leaves it out.
+	Hops int `json:"hops,omitempty"`
 	// Policy is the router policy the pass is for and From the address
 	// that asked; set by the router, not sent by the app.
 	Policy int        `json:"-"`
@@ -58,6 +62,8 @@ type PassAnswer struct {
 	// send heartbeats and how long the router waits for one.
 	HeartbeatSeconds int `json:"heartbeat_seconds"`
 	TimeoutSeconds   int `json:"timeout_seconds"`
+	// End is why the token is for no server further on, if Hops was set.
+	End pass.Why `json:"end,omitempty"`
 }
 
 // heldPass is a pass the router renews.
@@ -200,7 +206,7 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 			continue
 		}
 		cl := m.passClient(tunnelName, gw)
-		is, err := cl.Issue(ctx, pass.Request{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey})
+		is, err := cl.Issue(ctx, pass.Request{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey, Hops: min(max(req.Hops, 0), pass.MaxHops)})
 		if err != nil {
 			lastErr = err
 			if isRefusal(err) {
@@ -211,13 +217,21 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 		if len(is.ID) < 16 {
 			return PassAnswer{}, fmt.Errorf("the snakey server answered a malformed pass id %q", is.ID)
 		}
+		token := is.Token // made by the server before the one it is for
+		if token == "" {
+			token = tokenFor(conf, is).String()
+		} else if t, err := pass.ParseToken(token); err != nil || t.ID != is.ID {
+			m.cancelAtServer(&heldPass{id: is.ID, tunnel: tunnelName, gw: gw})
+			return PassAnswer{}, errors.New("the snakey server answered a token that is not for this pass")
+		}
 		now := time.Now()
 		d.mu.Lock()
 		d.passes[is.ID] = &heldPass{id: is.ID, tunnel: tunnelName, gw: gw, policy: req.Policy, from: req.From, beat: now, renewed: now}
 		d.mu.Unlock()
 		m.startRenewing(d)
 		return PassAnswer{
-			Token:            tokenFor(conf, is).String(),
+			Token:            token,
+			End:              is.End,
 			ID:               is.ID,
 			Tunnel:           tunnelName,
 			HeartbeatSeconds: int(HeartbeatEvery / time.Second),

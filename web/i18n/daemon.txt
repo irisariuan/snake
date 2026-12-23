@@ -572,6 +572,7 @@ the server went away before it confirmed
 the server's address in the tunnel, {0}, is also one of this router's own addresses, so the router cannot reach it: the tunnel's server and this router (its own Snakey server, most likely) use the same network; change the network of one of them
 the server's key: {0}
 the snakey server answered a malformed pass id "{0}"
+the snakey server answered a token that is not for this pass
 the snakey server did not give a pass (it must allow this router to hand out passes: snakey device passes NAME on): {0}
 the snakey server gave no pass: {0}
 the snakey server is off: enable and save it first

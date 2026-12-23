@@ -64,6 +64,7 @@ type Manager struct {
 	mu     sync.Mutex
 	run    map[string]*client
 	passes *passDesk
+	paths  map[string]*pathSeen // by tunnel
 }
 
 type client struct {

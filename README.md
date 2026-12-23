@@ -517,6 +517,36 @@ usable, the device follows the policy's own tunnel. These connections are always
 tag, and they need a router kernel that can register connections. Without one
 the list is not offered to the app.
 
+**Several servers in a row.** The server of a snakey tunnel can pass traffic on
+to another server, and that one to a third (`snakey next` there):
+
+```
+app ──▶ this router ──▶ server B ──▶ server C ──▶ internet
+ └──────────── fast hop: straight to C ────┘
+```
+
+An app that knows this gets a pass for the furthest server that agrees, and
+skips the router and the servers between. Each step needs the pass right at the
+next one: B must let this router hand out passes, and C must let B. The app can
+show the way and what stops it (`POST /api/client/path`).
+
+This router can also be a step in the middle. A device of its own snakey server
+that may hand out passes can go straight to the server behind an outbound snakey
+tunnel, while **one policy sends everything of that device there**. It does not
+while a policy that covers the device picks only some sites, or blocks some, or
+while DNS over TLS or HTTPS is blocked for everybody, because the device's
+connections would go past those rules. The home network stays with this router.
+
+* What a policy's leak protection does (DNS to the router, DoT, DoH and QUIC
+  blocked) does not reach a device that goes straight on, so there it can use
+  DoH, for example. Its connections to the internet still all leave at the
+  tunnel's server or one after it, never at this router's WAN. To keep a device
+  on this router, do not let it hand out passes.
+* A new rule, or taking the pass right away, ends such a pass within about two
+  minutes, not at once.
+* Whoever may use a policy that lists no devices can also see the names of the
+  servers behind it.
+
 **One tunnel for the router and all devices.** With **Keep the router and all
 devices on one snakey tunnel** (`client_sync`), the policy switches to one of
 its snakey tunnels when a device's app connects straight to that tunnel's
