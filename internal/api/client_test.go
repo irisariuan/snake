@@ -186,18 +186,57 @@ func TestClientEndpoints(t *testing.T) {
 	if rr := do("GET", "/api/copy-window", "", "Authorization", bearer); !strings.Contains(rr.Body.String(), `"until":"`) {
 		t.Fatalf("copy window: %s", rr.Body)
 	}
+	icons := func() string {
+		t.Helper()
+		var win CopyWindow
+		if err := json.Unmarshal(do("GET", "/api/copy-window", "", "Authorization", bearer).Body.Bytes(), &win); err != nil || len(win.Icons) != 4 {
+			t.Fatalf("the page's icons: %+v %v", win, err)
+		}
+		var ns []int
+		for _, ic := range win.Icons {
+			if ic.SVG == "" || ic.Name == "" {
+				t.Errorf("icon without a picture: %+v", ic)
+			}
+			ns = append(ns, ic.N)
+		}
+		b, _ := json.Marshal(ns)
+		return string(b)
+	}
+	enter := func(icons string, headers ...string) *httptest.ResponseRecorder {
+		return do("POST", "/api/client/policies", `{"nonce":"`+nonce+`","icons":`+icons+`}`, append([]string{"X-Snake-Client", "1"}, headers...)...)
+	}
+	// Open, but without icons: told to enter four, never the policies.
+	if rr := do("GET", "/api/client/policies?nonce="+nonce, ""); rr.Code != 403 || !strings.Contains(rr.Body.String(), `"icons":4`) || !strings.Contains(rr.Body.String(), "update it") {
+		t.Fatalf("policies without icons: %d %s", rr.Code, rr.Body)
+	}
+	right := icons()
 	for _, host := range []string{"rebind.example.com", "rebind.example.com:8444", "router.asus.com"} {
-		if rr := do("GET", "/api/client/policies?nonce="+nonce, "", "Host", host); rr.Code != 403 {
+		if rr := enter(right, "Host", host); rr.Code != 403 {
 			t.Errorf("policies with Host %s: %d, want 403", host, rr.Code)
 		}
 	}
+	if rr := do("POST", "/api/client/policies", `{"nonce":"`+nonce+`","icons":`+right+`}`); rr.Code != 403 {
+		t.Errorf("policies without the header: %d, want 403", rr.Code)
+	}
+	if rr := do("POST", "/api/client/policies", `{"nonce":"ab","icons":`+right+`}`, "X-Snake-Client", "1"); rr.Code != 400 {
+		t.Errorf("short nonce: %d", rr.Code)
+	}
 	for _, host := range []string{"192.168.50.1", "[fe80::1%25br0]:8444", "[2001:db8::1]:8444"} {
-		if rr := do("GET", "/api/client/policies?nonce="+nonce, "", "Host", host); rr.Code != 200 {
+		if rr := enter(right, "Host", host); rr.Code != 200 {
 			t.Errorf("policies with Host %s: %d %s, want 200", host, rr.Code, rr.Body)
 		}
+		// The icons are good for one device.
+		if rr := enter(right, "Host", host); rr.Code != 403 || !strings.Contains(rr.Body.String(), "copying is closed") {
+			t.Errorf("the same icons again: %d %s", rr.Code, rr.Body)
+		}
+		if rr := do("GET", "/api/copy-window", "", "Authorization", bearer); !strings.Contains(rr.Body.String(), `"ended":"copied"`) {
+			t.Errorf("the page is not told: %s", rr.Body)
+		}
+		do("POST", "/api/copy-window", `{"minutes":10}`, "Authorization", bearer)
+		right = icons()
 	}
 	// Signed, rules and options only.
-	rr = do("GET", "/api/client/policies?nonce="+nonce, "")
+	rr = enter(right)
 	if rr.Code != 200 {
 		t.Fatalf("policies: %d %s", rr.Code, rr.Body)
 	}
@@ -220,13 +259,12 @@ func TestClientEndpoints(t *testing.T) {
 	if len(copies) != 1 || copies[0].Name != "Plain" || copies[0].CIDRs[0] != "203.0.113.0/24" || copies[0].Tunnels[0] != "wgc2" {
 		t.Fatalf("copies: %+v", copies)
 	}
-	if rr := do("GET", "/api/client/policies?nonce=ab", ""); rr.Code != 400 {
-		t.Errorf("short nonce: %d", rr.Code)
-	}
+	do("POST", "/api/copy-window", `{"minutes":10}`, "Authorization", bearer)
+	right = icons()
 	if rr := do("POST", "/api/copy-window", `{"minutes":0}`, "Authorization", bearer); rr.Code != 200 || strings.Contains(rr.Body.String(), `"open":true`) {
 		t.Fatalf("close copying: %d %s", rr.Code, rr.Body)
 	}
-	if rr := do("GET", "/api/client/policies?nonce="+nonce, ""); rr.Code != 403 {
+	if rr := enter(right); rr.Code != 403 {
 		t.Errorf("policies after closing: %d, want 403", rr.Code)
 	}
 

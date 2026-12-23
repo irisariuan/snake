@@ -257,17 +257,37 @@ test('A policy can keep the router and all devices on one snakey tunnel', async 
   await expect.poll(() => sent && sent.policies[0].client_sync).toBe(true);
 });
 
-// Devices may copy the policies only while the owner has opened copying
-// here for a few minutes; it can be closed again.
-test('Policies can be opened for a device to copy, then closed', async ({ page }) => {
+// A device may copy the policies only with the four icons shown here for a
+// few minutes; they are other ones each time and can be taken away.
+test('Four icons let a device copy the policies', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');
   const box = page.locator('#snake #copy-window');
-  await expect(box).toContainText('Opens for 10 minutes');
+  await expect(box).toContainText('Shows four icons for 10 minutes');
   await box.getByRole('button', { name: 'Let a device copy' }).click();
-  await expect(box).toContainText(/can copy these policies until/);
+  const icons = box.getByLabel(/^Icons: /);
+  await expect(icons.locator('svg')).toHaveCount(4);
+  await expect(box).toContainText('Enter these icons in the snake app, in this order');
   await box.getByRole('button', { name: 'Stop copying' }).click();
   await expect(box.getByRole('button', { name: 'Let a device copy' })).toBeVisible();
+  await expect(icons).toHaveCount(0);
+
+  // What an app on a device does with the icons.
+  const enter = (icons) => page.request.post('/api/client/policies', { headers: { 'X-Snake-Client': '1' }, data: { nonce: 'ab'.repeat(16), icons } });
+  const press = async () => {
+    const opened = page.waitForResponse((r) => r.url().endsWith('/api/copy-window') && r.request().method() === 'POST');
+    await box.getByRole('button', { name: 'Let a device copy' }).click();
+    const right = (await (await opened).json()).icons.map((i) => i.n);
+    return { right, wrong: [(right[0] + 1) % 64, ...right.slice(1)] };
+  };
+  let n = await press();
+  expect((await enter(n.wrong)).status()).toBe(403);
+  expect((await enter(n.right)).status()).toBe(200);
+  await expect(box).toContainText(/A device \(.+\) copied the policies/);
+  n = await press();
+  for (let i = 0; i < 3; i++) expect((await enter(n.wrong)).status()).toBe(403);
+  await expect(box).toContainText('Copying was closed after three wrong tries');
+  expect((await enter(n.right)).status()).toBe(403);
 });
 
 // A device that asks to follow the policies is allowed here, may change them
