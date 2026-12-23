@@ -33,18 +33,21 @@ func (e *Engine) keepFlowsNow(now time.Time) {
 			ids = append(ids, p.ID)
 		}
 	}
-	e.renewFlows("", ids...)
+	e.renewFlows("", 1, ids...)
 }
 
 // rememberFlows gives the live ones of a policy more time: the kernel is
 // about to forget them.
 func (e *Engine) rememberFlows(id int) {
-	e.renewFlows(fmt.Sprintf(" timeout %d", netfilter.ClientFlowMoved), id)
+	// Twice: a read of the kernel's table can miss an entry while others
+	// come and go, and one forgotten here would leave its policy.
+	e.renewFlows(fmt.Sprintf(" timeout %d", netfilter.ClientFlowMoved), 2, id)
 }
 
 // renewFlows starts the time of the live registered connections of the
-// policies again, with an ipset option or for the set's own timeout.
-func (e *Engine) renewFlows(option string, ids ...int) {
+// policies again, with an ipset option or for the set's own timeout. reads
+// is how often the connection table is read.
+func (e *Engine) renewFlows(option string, reads int, ids ...int) {
 	ips := e.ipset()
 	counts := ips.Counts()
 	known := map[string]map[string]bool{} // set: its connections
@@ -64,16 +67,20 @@ func (e *Engine) renewFlows(option string, ids ...int) {
 	if len(known) == 0 {
 		return
 	}
-	f, ok := e.conntrackTable()
-	if !ok {
-		return
-	}
-	defer f.Close()
-	for n, flows := range liveFlows(f, e.runtime().Settings, known) {
-		for i := range flows {
-			flows[i] += option
+	for range reads {
+		f, ok := e.conntrackTable()
+		if !ok {
+			return
 		}
-		_ = ips.AddMany(n, flows)
+		live := liveFlows(f, e.runtime().Settings, known)
+		f.Close()
+		for n, flows := range live {
+			for i, flow := range flows {
+				delete(known[n], flow) // the next read looks for the others
+				flows[i] = flow + option
+			}
+			_ = ips.AddMany(n, flows)
+		}
 	}
 }
 
