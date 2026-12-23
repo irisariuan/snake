@@ -200,6 +200,8 @@ type Engine struct {
 	lastApply    time.Time
 	lastError    string
 	retry        applyRetry // after an apply that had errors
+	dnsmasqOwed  bool       // a restart that failed, for the next apply (applyMu)
+	rtcErr       string     // why a WebRTC queue did not open (applyMu)
 	asnErrors    map[int]string
 	netHashes    map[string]string
 	rtcKey       string
@@ -762,6 +764,7 @@ func (e *Engine) Apply(reason string) error {
 	if cfg == nil {
 		return fmt.Errorf("no configuration loaded")
 	}
+	again := e.retryDue(time.Now())
 	s := cfg.Settings
 	ips := e.ipset()
 	nf := netfilter.Applier{R: e.R}
@@ -1001,11 +1004,13 @@ func (e *Engine) Apply(reason string) error {
 		changed, err := system.WriteIfChanged(e.P.DNSMasq, []byte(frag), 0o644)
 		if err != nil {
 			errs = append(errs, err.Error())
-		} else if changed {
+		} else if changed || e.dnsmasqOwed {
 			logx.Infof("dnsmasq fragment changed, restarting dnsmasq")
-			if _, err := e.R.Run("service", "restart_dnsmasq"); err != nil {
+			_, err := e.R.Run("service", "restart_dnsmasq")
+			if err != nil {
 				errs = append(errs, err.Error())
 			}
+			e.dnsmasqOwed = err != nil
 		}
 	}
 
@@ -1022,12 +1027,17 @@ func (e *Engine) Apply(reason string) error {
 	rtcChanged := key != e.rtcKey
 	e.rtcKey = key
 	e.mu.Unlock()
-	if rtcChanged && !e.DryRun && e.isDaemon() {
-		if err := e.rtc.Configure(tracks, caps.NFQueue); err != nil {
-			errs = append(errs, err.Error())
-			e.mu.Lock()
-			e.rtcKey = "" // the next apply tries again
-			e.mu.Unlock()
+	if !e.DryRun && e.isDaemon() {
+		// Queues that did not open are tried again with the retries only:
+		// it restarts the ones that work too.
+		if rtcChanged || e.rtcErr != "" && again {
+			e.rtcErr = ""
+			if err := e.rtc.Configure(tracks, caps.NFQueue); err != nil {
+				e.rtcErr = err.Error()
+			}
+		}
+		if e.rtcErr != "" {
+			errs = append(errs, e.rtcErr)
 		}
 	}
 

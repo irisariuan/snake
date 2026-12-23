@@ -203,16 +203,71 @@ func (a Applier) ensureLast(b string, h Hook) error {
 	return nil
 }
 
-// HooksPresent reports whether every hook is installed (used to detect a
-// firewall restart that wiped our jumps).
-func (a Applier) HooksPresent(hooks []Hook) bool {
+// CheckHooks reports whether every hook is installed (used to detect a
+// firewall restart that wiped our jumps), and whether the raw ones stand last
+// in their chains (KeepLast). It runs every 30 s, so it reads each family's
+// rules with one command and asks for a hook by itself only when it does not
+// find it there.
+func (a Applier) CheckHooks(hooks []Hook) (present, last bool) {
+	rules := map[bool]map[string][]string{} // family: "table/chain": rules
+	last = true
 	for _, h := range hooks {
+		if rules[h.V6] == nil {
+			out, err := a.R.Run(bin(h.V6, "tables-save"))
+			if err != nil {
+				out = ""
+			}
+			rules[h.V6] = parseSave(out)
+		}
+		chain := rules[h.V6][h.Table+"/"+h.Chain]
+		mine := strings.Join(h.Args, " ")
+		n := 0
+		for _, r := range chain {
+			if r == mine {
+				n++
+			}
+		}
+		if h.Table == "raw" && (n != 1 || chain[len(chain)-1] != mine) {
+			last = false
+		}
+		if n > 0 {
+			continue
+		}
 		args := append([]string{"-t", h.Table, "-C", h.Chain}, h.Args...)
 		if _, err := a.R.Run(bin(h.V6, "tables"), args...); err != nil {
-			return false
+			return false, false
 		}
 	}
-	return true
+	return true, last
+}
+
+// parseSave returns the rules of the built-in chains in the output of
+// iptables-save, by "table/chain", without the match the tool adds to a
+// protocol ("-p udp -m udp --sport 53").
+func parseSave(out string) map[string][]string {
+	rules := map[string][]string{}
+	builtIn := map[string]bool{}
+	table := ""
+	sc := bufio.NewScanner(strings.NewReader(out))
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		l := sc.Text()
+		switch {
+		case strings.HasPrefix(l, "*"):
+			table = l[1:]
+		case strings.HasPrefix(l, ":"): // ":PREROUTING ACCEPT [0:0]"; a chain of its own has the policy "-"
+			if f := strings.Fields(l[1:]); len(f) > 1 && f[1] != "-" {
+				builtIn[table+"/"+f[0]] = true
+			}
+		case strings.HasPrefix(l, "-A "):
+			chain, rule, _ := strings.Cut(l[3:], " ")
+			if key := table + "/" + chain; builtIn[key] {
+				rule = strings.Replace(rule, "-p udp -m udp ", "-p udp ", 1)
+				rules[key] = append(rules[key], strings.Replace(rule, "-p tcp -m tcp ", "-p tcp ", 1))
+			}
+		}
+	}
+	return rules
 }
 
 // Teardown removes every hook and chain snake owns. lan is the configured

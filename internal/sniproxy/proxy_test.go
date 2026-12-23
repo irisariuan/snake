@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -901,5 +902,17 @@ func TestProxyCountsOpenConnections(t *testing.T) {
 	}
 	if n := len(h.p.Stats().OpenByPolicy); n != 0 {
 		t.Fatalf("WAN connection counted: %v", h.p.Stats().OpenByPolicy)
+	}
+}
+
+func TestLearnedStaysSmall(t *testing.T) {
+	p := &Proxy{}
+	now := time.Now()
+	for i := range 5 * learnKeep {
+		p.noteLearnedLocked(strconv.Itoa(i), now)
+		now = now.Add(learnTTL / time.Duration(learnKeep))
+	}
+	if n := len(p.learned); n > 3*learnKeep {
+		t.Errorf("%d addresses kept, of %d that count", n, learnKeep)
 	}
 }

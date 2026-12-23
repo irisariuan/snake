@@ -96,21 +96,7 @@ func (e *Engine) Run(ctx context.Context) error {
 			case <-e.kick:
 				e.checkHealth(true)
 			case <-hookT.C:
-				e.mu.Lock()
-				hooks := e.plan.Hooks
-				e.mu.Unlock()
-				e.keepFlowsNow(time.Now())
-				if nf := (netfilter.Applier{R: e.R}); len(hooks) > 0 && !nf.HooksPresent(hooks) {
-					logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
-					_ = e.Apply("firewall restart detected")
-				} else if e.retryDue(time.Now()) {
-					_ = e.Apply("trying again after an error")
-				} else if e.applyMu.TryLock() { // an apply sees to it itself
-					if err := nf.KeepLast(hooks); err != nil {
-						logx.Debugf("raw hook: %v", err)
-					}
-					e.applyMu.Unlock()
-				}
+				e.checkRules(time.Now())
 			case <-asnT.C:
 				go e.refreshASNs(false)
 			case <-saveT.C:
@@ -142,6 +128,27 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.sk.StopAll()
 	logx.Infof("daemon stopped")
 	return nil
+}
+
+// checkRules applies again when the firewall was restarted, or when the last
+// apply had errors and it is time for another try.
+func (e *Engine) checkRules(now time.Time) {
+	e.keepFlowsNow(now)
+	e.mu.Lock()
+	hooks := e.plan.Hooks
+	e.mu.Unlock()
+	nf := netfilter.Applier{R: e.R}
+	if present, last := nf.CheckHooks(hooks); !present {
+		logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
+		_ = e.Apply("firewall restart detected")
+	} else if e.retryDue(now) {
+		_ = e.Apply("trying again after an error")
+	} else if !last && e.applyMu.TryLock() { // an apply sees to it itself
+		if err := nf.KeepLast(hooks); err != nil {
+			logx.Debugf("raw hook: %v", err)
+		}
+		e.applyMu.Unlock()
+	}
 }
 
 // intervals returns how often tunnels are health-checked and how often the

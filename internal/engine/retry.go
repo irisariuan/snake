@@ -20,12 +20,15 @@ type applyRetry struct {
 	at   time.Time
 }
 
-// note records how an apply ended. The same error again doubles the wait,
-// whoever asked for the apply.
+// note records how an apply ended. The same error at a retry doubles the
+// wait; at an apply before it is time (a firewall restart brings several
+// within seconds) the retry stays when it is.
 func (r *applyRetry) note(err string, now time.Time) {
 	switch {
 	case err == "":
 		*r = applyRetry{}
+		return
+	case err == r.err && now.Before(r.at):
 		return
 	case err == r.err:
 		r.wait = min(2*r.wait, retryMax)
