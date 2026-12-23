@@ -1373,7 +1373,7 @@ function ruleEditor(opt) {
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (opt.onSave) opt.onSave(); }
     if (e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();
-      var a = ta.selectionStart; ta.setRangeText('  ', a, ta.selectionEnd, 'end'); paint(); schedule();
+      var a = ta.selectionStart; ta.setRangeText('  ', a, ta.selectionEnd, 'end'); paint(); schedule(); if (opt.onChange) opt.onChange(ta.value);
     }
   });
   testIn.addEventListener('input', schedule);
@@ -1386,9 +1386,12 @@ function ruleEditor(opt) {
     set: function (v) { noSuggest(); ta.value = v; paint(); check(); if (opt.onChange) opt.onChange(v); },
     check: check,
     last: function () { return last; },
-    tidy: function () {
+    // clean: what else to take out of the tidied text.
+    tidy: function (clean) {
+      var sent = ta.value, self = this;
       return check().then(function (r) {
-        if (r && r.formatted != null) { noSuggest(); ta.value = r.formatted; paint(); check(); if (opt.onChange) opt.onChange(ta.value); }
+        if (ta.value !== sent || !root.isConnected) return; // typed on meanwhile, or redrawn: that text stays
+        if (r && r.formatted != null) self.set(clean ? clean(r.formatted) : r.formatted);
         else toast(tx`Fix the errors first`);
       });
     }
@@ -1513,20 +1516,19 @@ function viewLists(b) {
 }
 function viewListEditor(b) {
   var le = state.listEdit;
-  var saving = false;
   var ed = ruleEditor({ value: le.text, height: 420, list: true, onChange: function (v) { le.text = v; le.changed = true; }, onSave: save });
   function save() {
-    if (saving) return;
-    saving = true;
+    if (le.saving) return; // kept in le: the page may redraw meanwhile
+    le.saving = true;
     var name = encodeURIComponent(le.orig || 'new');
-    api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: ed.get() }).then(function (r) {
+    var sent = le.text = ed.get();
+    api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: sent }).then(function (r) {
       adoptConfig(r.config);
-      var parsed = ed.last() && ed.last().file;
-      le.orig = (parsed && parsed.name) || le.orig;
-      le.changed = false;
+      le.orig = r.list;
+      le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
-      saving = false;
-    }).catch(function (e) { saving = false; toast(e.message); });
+      le.saving = false;
+    }).catch(function (e) { le.saving = false; toast(e.message); });
   }
   b.appendChild(el('h3', null, le.orig ? tx`Edit rule list ${le.orig}` : tx`New rule list`));
   b.appendChild(syntaxHelp());
@@ -1761,7 +1763,7 @@ function viewEditor(b) {
       el('span', { class: 'row' },
         btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { rulesEd.set(stripMeta(r.text)); }); }); }),
         btn(tx`Append file…`, function () { pickFile(function (text) { importText(text).then(function (r) { rulesEd.set(rulesEd.get().replace(/\n*$/, '\n\n') + stripMeta(r.text)); }); }); }),
-        btn(tx`Tidy`, function () { rulesEd.tidy().then(function () { rulesEd.set(stripMeta(rulesEd.get())); }); }),
+        btn(tx`Tidy`, function () { rulesEd.tidy(stripMeta); }),
         btn(tx`Export`, function () { download(fileName(p.name || 'policy'), '# snake rules v1\n' + (p.name ? '@name ' + p.name + '\n' : '') + '\n' + rulesEd.get().replace(/\n*$/, '\n')); }))),
     syntaxHelp(), rulesEd.el,
     el('label', { class: 'chk' }, checkbox({ checked: !p.ignore_cname, onchange: function (e) { p.ignore_cname = !e.target.checked; } }),
