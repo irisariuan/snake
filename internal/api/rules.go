@@ -299,6 +299,10 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	if err := wrongDrop(rulefile.Parse(text, true).Errors); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
 	var res rulefile.Result
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
 		res = rulefile.Parse(text, true)
@@ -317,4 +321,16 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings})
+}
+
+// wrongDrop is an error for a list with a wrong drop: rule of several names.
+// Without the rule its names would be routed, or what follows a missing )
+// would be gone.
+func wrongDrop(errs []rulefile.Issue) error {
+	for _, e := range errs {
+		if first, _, _ := strings.Cut(e.Text, "\n"); match.IsDropExpr(first) || match.OpensDrop(first) {
+			return fmt.Errorf("the list was not changed: its line %d has a mistake: %s", e.Line, e.Message)
+		}
+	}
+	return nil
 }

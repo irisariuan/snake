@@ -595,7 +595,7 @@ func (e *Engine) TestDomain(name string) DomainTest {
 			res.Notes = append(res.Notes, "this match needs the DNS inspector, which is not running (kernel without NFQUEUE?)")
 		}
 		if mr.Route {
-			steps := e.domainSet(p).StepsFor(mr.Name, name)
+			steps := e.domainSet(p).StepsOf(mr.Names, mr.Name, name)
 			if len(steps) > 1 {
 				res.Notes = append(res.Notes, fmt.Sprintf("%d route/drop rules match: a device's lookup applies them top to bottom, so for an address the last one wins", len(steps)))
 			}

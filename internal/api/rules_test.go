@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/irisariuan/snake-core/shared/rulefile"
 	"strings"
 	"testing"
 
@@ -69,5 +70,28 @@ func TestLegacyRouteRules(t *testing.T) {
 	c.Policies[0].Domains = []string{"if:y.example;", "then:route:x.example;", "else:drop:x.example"}
 	if err := legacyRoutes(c); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWrongDrop(t *testing.T) {
+	for text, want := range map[string]string{
+		"x.example\ndrop:or:(\na.example,\nb.example\ndrop:c.example\ny.example": "line 2",
+		"drop:or(\na.example,\nb.example\n)":                                     "line 1",
+		"!drop:or(\na.example,\nb.example\n)":                                    "line 1",
+		"drop:~or:(\na.example,\nb.example\n)":                                   "line 1",
+		"session:drop:or:(\na.example,\nb.example\n)":                            "line 1",
+		"dropbox.com (files)":                                                    "",
+		"drop:a.com (old)":                                                       "",
+		"drop:a.com (old":                                                        "",
+		"drop:/(?=x)a/":                                                          "",
+		"drop:bad name # (x)":                                                    "",
+		"drop:re:(ads|trk":                                                       "",
+		"drop:re:(?:a|\\()x":                                                     "",
+		"x.example\ndrop:or:(\na.example,\nb.example\n)\nnot a rule":             "",
+	} {
+		err := wrongDrop(rulefile.Parse(text, true).Errors)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: %v, want %q", text, err, want)
+		}
 	}
 }

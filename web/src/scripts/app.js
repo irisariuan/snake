@@ -1154,6 +1154,7 @@ var SYNTAX = [
   ['/regex/  or  re:regex', tx`RE2 regular expression, case-insensitive`],
   ['!rule', tx`exclusion: vetoes matches of the rules (drop: rules too)`],
   ['drop:rule', tx`block: connections to what any domain rule after drop: matches are rejected; beats include rules`],
+  ['drop:or:(X, Y) / drop:and:(X, not:Y)', tx`block what an expression matches: or: = any of the names, and: = everything in it holds, not: = except this. A drop: rule like any other: for every device`],
   ['drop:asn:1234 / drop:cidr:1.2.3.0/24', tx`block an autonomous system or address range`],
   ['drop[type=pretend]:rule / drop[type=reject]:rule', tx`what the device sees of the blocked connection, for this rule: pretend = it opens and is never answered, reject = refused at once. Without type= the policy's "Blocked connections" setting applies. Also for drop:asn:/drop:cidr:, and with the other drop options (drop[ttl=10m;type=pretend]:rule).`],
   ['drop[blockdns=1]:rule', tx`also refuse the lookup of the name: the policy's devices are told that there is no such name, and no DNS server is asked. Without it a blocked name is still looked up. For names only, also in then:/else:/finally: actions; not with ttl, onlookup, share or set. A device that has the address from before can still connect`],
@@ -1164,7 +1165,7 @@ var SYNTAX = [
   ['session[share=global,share=kids,share=10.6.0.2]:rule', tx`share the session with other devices (repeatable): global = every device of the policy, a device group, or a device (IP, subnet, MAC); a connection from any of them keeps it alive`],
   ['if:COND;then:ACTION;else:ACTION;finally:ACTION', tx`conditional rule (else: and finally: optional): if: names are routed for everyone. While a device has a live connection to an address of the if: names, its lookups of then: names get then:'s action, otherwise else: names get else:'s; finally: names get finally:'s action either way (the branch wins for a name in both)`],
   ['route[ttl=…]:EXPR / drop[ttl=…]:EXPR', tx`actions of then:/else:/finally:: route sessions through the tunnel, or drop sessions blocking the addresses, for that device (options as for session: ttl, onlookup, share). A plain route:EXPR always starts sessions`],
-  ['not:X  and:(X, Y)  or:(X, Y)  (X, Y)', tx`expressions in if: and actions (nestable; (X, Y) means and:); a rule may span lines: after a line ending in ;, before one starting with ; then: else: finally:, and inside open ( )`],
+  ['not:X  and:(X, Y)  or:(X, Y)  (X, Y)', tx`expressions in if:, in actions and after route: and drop: (nestable; (X, Y) means and:); a rule may span lines: after a line ending in ;, before one starting with ; then: else: finally:, and inside open ( )`],
   ['asn:2906', tx`autonomous system (all its announced prefixes)`],
   ['cidr:23.246.0.0/18', tx`address range or single IP (ip: also works)`],
   ['@name / @description / @source', tx`list metadata (rule lists)`],
@@ -1190,7 +1191,7 @@ function hlLine(line) {
   }
   var out = esc(lead);
   if (t[0] === '!') { out += span('neg', '!'); t = t.slice(1); }
-  if (/(^|[\s(,;])(route(\[[^\]]*\])?:|if:|then:|else:|finally:|and:|or:|not:)/i.test(t) || /^[();,]/.test(t)) {
+  if (/(^|[\s(,;:\]])(route(\[[^\]]*\])?:|if:|then:|else:|finally:|and:|or:|not:)/i.test(t) || /^[();,]|^drop(\[[^\]]*\])?:\s*\(/i.test(t)) {
     // if:/route: rules and their continuation lines: keywords and punctuation.
     var rc = splitComment(t);
     return out + rc[0].split(/((?:route|drop)(?:\[[^\]]*\])?:|if:|then:|else:|finally:|and:|or:|not:|[(),;])/i).map(function (part) {

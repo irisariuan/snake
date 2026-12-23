@@ -183,8 +183,9 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 // so for an address the last one wins. An if: rule's branch is picked by
 // the device's condition (then: or else:, then finally:). It reports what
 // the device's sessions do with the addresses afterwards (match.ActRoute,
-// match.ActDrop or "").
-func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, name, matched string) (string, error) {
+// match.ActDrop or ""). all are the answer's names, for what a drop[...]:
+// rule excepts with not: (none: matched and name).
+func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, name, matched string, all ...string) (string, error) {
 	cfg := e.runtime()
 	if cfg == nil {
 		return "", nil
@@ -200,7 +201,10 @@ func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, na
 	}
 	var live map[string]bool
 	var errs []string
-	for _, st := range set.StepsFor(matched, name) {
+	if len(all) == 0 {
+		all = []string{matched, name}
+	}
+	for _, st := range set.StepsOf(all, matched, name) {
 		kind, opts := match.ActDrop, match.Opts{}
 		if st.Route != nil {
 			if st.Route.If != nil && live == nil {

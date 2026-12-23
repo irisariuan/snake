@@ -1619,8 +1619,8 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 		}
 		if st.Sessions || st.DropSessions {
 			id := p.ID
-			r.Route = func(client string, addrs []string, rule, name, matched string) (string, error) {
-				return e.RouteAction(id, client, addrs, rule, name, matched)
+			r.Route = func(client string, addrs []string, rule, name, matched string, all []string) (string, error) {
+				return e.RouteAction(id, client, addrs, rule, name, matched, all...)
 			}
 		}
 		out = append(out, r)
