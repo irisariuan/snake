@@ -352,6 +352,10 @@ func (q *Queue) release(k Flow) {
 	now := time.Now()
 	q.fmu.Lock()
 	f := q.flows[k]
+	if f == nil { // let go already: two readers overlap while the queue is opened again
+		q.fmu.Unlock()
+		return
+	}
 	delete(q.flows, k)
 	client := k.Src.Addr()
 	if q.clients[client]--; q.clients[client] <= 0 {
