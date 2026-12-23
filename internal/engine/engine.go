@@ -199,6 +199,7 @@ type Engine struct {
 	plan         netfilter.Plan
 	lastApply    time.Time
 	lastError    string
+	retry        applyRetry // after an apply that had errors
 	asnErrors    map[int]string
 	netHashes    map[string]string
 	rtcKey       string
@@ -1024,6 +1025,9 @@ func (e *Engine) Apply(reason string) error {
 	if rtcChanged && !e.DryRun && e.isDaemon() {
 		if err := e.rtc.Configure(tracks, caps.NFQueue); err != nil {
 			errs = append(errs, err.Error())
+			e.mu.Lock()
+			e.rtcKey = "" // the next apply tries again
+			e.mu.Unlock()
 		}
 	}
 
@@ -1036,11 +1040,8 @@ func (e *Engine) Apply(reason string) error {
 	e.plan = plan
 	e.lastApply = time.Now()
 	e.applyCount++
-	if len(errs) > 0 {
-		e.lastError = strings.Join(errs, " | ")
-	} else {
-		e.lastError = ""
-	}
+	e.lastError = strings.Join(errs, " | ")
+	e.retry.note(e.lastError, e.lastApply)
 	e.mu.Unlock()
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))

@@ -88,6 +88,7 @@ func (e *Engine) Disable(reason string) error {
 	e.rtcKey = ""
 	e.netHashes = map[string]string{}
 	e.lastError = ""
+	e.retry = applyRetry{}
 	e.mu.Unlock()
 	e.learnRoute.Store(map[string]int{})
 	e.event("", "disable", "snake DISABLED (%s): all rules removed, traffic uses WAN", reason)
