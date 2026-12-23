@@ -29,9 +29,12 @@ const (
 
 // Server is the server. Set the functions before Listen.
 type Server struct {
+	// Dst is where a connection was meant to go before the firewall handed it
+	// over.
+	Dst func(*net.TCPConn) (netip.AddrPort, error)
 	// To is the site that a device's browser is sent on to from the site
-	// name. ok: a rule does.
-	To func(device netip.Addr, name string) (to string, ok bool)
+	// name, asked for at the address dst. ok: a rule does.
+	To func(device netip.Addr, name string, dst netip.Addr) (to string, ok bool)
 	// Certificate is what the server shows the device as the site name.
 	Certificate func(device netip.Addr, name string) (*tls.Certificate, error)
 
@@ -133,12 +136,17 @@ func (s *Server) done(c net.Conn, device netip.Addr) {
 }
 
 func (s *Server) handle(c net.Conn, device netip.Addr) error {
+	at, err := s.Dst(c.(*net.TCPConn))
+	if err != nil {
+		return err // it was not handed over
+	}
+	dst := at.Addr().Unmap()
 	hello, secure, c := sni.TCPHello(c)
 	scheme, name, to := "http", "", ""
 	if secure {
 		scheme, name = "https", match.Normalize(hello.ServerName)
 		var ok bool
-		if to, ok = s.To(device, name); !ok {
+		if to, ok = s.To(device, name, dst); !ok {
 			return fmt.Errorf("no rule sends browsers on from %q", name)
 		}
 		cert, err := s.Certificate(device, name)
@@ -159,7 +167,7 @@ func (s *Server) handle(c net.Conn, device netip.Addr) error {
 	}
 	if !secure {
 		name = match.Normalize(req.Host)
-		if to, ok = s.To(device, name); !ok {
+		if to, ok = s.To(device, name, dst); !ok {
 			return fmt.Errorf("no rule sends browsers on from %q", name)
 		}
 	}

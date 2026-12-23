@@ -59,6 +59,8 @@ type PolicyState struct {
 	Redirects bool
 	// SendsOn: some of them send browsers on (see Options.SenderPort).
 	SendsOn bool
+	// Leads are the redirect: rules that start from an address, in order.
+	Leads []Lead
 	// ReverseDNS: the policy has rules for reverse DNS names
 	// (matchreversedns=1).
 	ReverseDNS bool
@@ -170,6 +172,37 @@ type Options struct {
 	// client interfaces (VPN servers) DNATs to it: dnsmasq may not listen
 	// on those interfaces' own addresses.
 	LANAddr string
+}
+
+// Lead is a redirect: rule that starts from an address.
+type Lead struct {
+	From netip.Prefix
+	To   netip.Addr // of the same family; invalid: not known (yet)
+	// Browser: only web requests, which Options.SenderPort answers.
+	Browser bool
+}
+
+// LeadRules are the rules of a policy's LeadChain: which of its connections
+// go elsewhere. Those that a lead takes and that find no rule here are refused
+// in the filter table.
+func LeadRules(leads []Lead, v6 bool, senderPort int) []string {
+	var out []string
+	for _, l := range leads {
+		if l.From.Addr().Is6() != v6 {
+			continue
+		}
+		at := "-d " + l.From.String()
+		switch {
+		case l.Browser && senderPort > 0:
+			for _, port := range []string{"80", "443"} {
+				out = append(out, at+" -p tcp --dport "+port+" -j REDIRECT --to-ports "+fmt.Sprint(senderPort))
+			}
+		case !l.Browser && l.To.IsValid():
+			out = append(out, at+" -j DNAT --to-destination "+l.To.String())
+		}
+		out = append(out, at+" -j RETURN") // the first rule for an address counts
+	}
+	return out
 }
 
 // Plan is a set of iptables-restore payloads keyed by "family/table".
@@ -560,7 +593,8 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
-	sinks := false // a policy redirects to the drop sink in this family
+	var leadJumps [][]string // to the lead chains, after all else in nat
+	sinks := false           // a policy redirects to the drop sink in this family
 	// Client tags: a connection whose first packet carries a policy's DSCP
 	// value, or that the device's app registered over the API, belongs to
 	// that policy. Checked before any policy's own matches: the app's
@@ -857,6 +891,40 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			filter.add(ChainFwd, "-m connmark --mark", hex(s.ConnMark(id))+"/"+cmask, "-j REJECT --reject-with icmp6-adm-prohibited")
 		}
 
+		// Redirect: rules that start from an address: by the policy's mark, so
+		// only what it takes, in the order of the policies and without the
+		// excluded devices. What cannot be led elsewhere (the other site's
+		// address is not known, IPv6 without NAT) is refused, never let
+		// through to the old address. A drop: rule about that comes first.
+		if len(st.Leads) > 0 {
+			mine := "-m connmark --mark " + hex(s.ConnMark(id)) + "/" + cmask
+			if !v6 || opt.IPv6NAT {
+				ac := LeadChain(id)
+				nat.chain(ac)
+				for _, r := range LeadRules(st.Leads, v6, opt.SenderPort) {
+					nat.add(ac, r)
+				}
+				var kinds []string
+				if st.Drops {
+					kinds = append(kinds, KindDrop, KindDropNet)
+				}
+				if st.Holds {
+					kinds = append(kinds, KindHold, KindHoldNet)
+				}
+				for _, k := range kinds {
+					leadJumps = append(leadJumps, []string{mine, "-m set --match-set", SetName(id, k, v6), "dst -j RETURN"})
+				}
+				leadJumps = append(leadJumps, []string{mine, "-j", ac})
+			}
+			for _, l := range st.Leads {
+				if l.From.Addr().Is6() == v6 {
+					no := mine + " -d " + l.From.String() + " -m conntrack ! --ctstate DNAT"
+					filter.add(ChainFwd, no, "-p tcp -j REJECT --reject-with tcp-reset")
+					filter.add(ChainFwd, no, "-j REJECT --reject-with", reject)
+				}
+			}
+		}
+
 		// A policy that only takes connections chosen by client apps has
 		// no devices or destinations of its own to protect: its leak
 		// settings must not spread to the whole network.
@@ -1122,6 +1190,10 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			raw.add(ChainRaw, "-i", ifc, "-p udp --dport 443 -m set ! --match-set", QUICFlowSet(v6),
 				"src,src,dst -j NFQUEUE --queue-num", fmt.Sprint(opt.QUICQueue), "--queue-bypass")
 		}
+	}
+
+	for _, r := range leadJumps {
+		nat.add(ChainDNS, r...)
 	}
 
 	// blockdns=1 and redirect: the devices' DNS queries, whichever server they ask.

@@ -136,7 +136,10 @@ type Engine struct {
 	learnRoute  atomic.Value // map[string]int: server -> policy (0 = WAN), as installed
 	dns         *dnsinspect.Inspector
 	dnsBlock    *dnsinspect.Blocker
-	leaders     map[int]*leader  // of the policies with redirect: rules (mu)
+	leaders     map[int]*leader        // of the policies with redirect: rules (mu)
+	leadTo      map[leadFor]netip.Addr // where those lead that start from an address (mu)
+	leadKick    chan struct{}
+	leadIn      leadsApplied     // applyMu
 	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
 	dnsOn       bool
 	fwd         dnsfwd.Manager           // DoT/DoH forwarders for resolve-via-tunnel
@@ -225,6 +228,7 @@ func New(p Paths, r system.Runner) *Engine {
 	mp := &mitm.Proxy{Dir: p.Base, Hub: inspect.NewHub()}
 	e := &Engine{
 		dnsBlock:    dnsinspect.NewBlocker(),
+		leadKick:    make(chan struct{}, 1),
 		P:           p,
 		mitm:        mp,
 		portal:      &portal.Server{Dir: p.Base, CA: mp.CA, MAC: sniproxy.MAC},
@@ -275,7 +279,7 @@ func New(p Paths, r system.Runner) *Engine {
 	e.rtc.OnPeer = func(policy int, client string, peers []string) error {
 		return e.AddSessions(policy, client, peers, SessionWebRTC, "", "", match.Opts{})
 	}
-	e.sender = &sender.Server{To: e.sendTo, Certificate: e.sendCert}
+	e.sender = &sender.Server{Dst: sniproxy.OriginalDst, To: e.sendTo, Certificate: e.sendCert}
 	return e
 }
 
@@ -694,7 +698,8 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		rs := e.domainSet(p)
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
 		st.BlockDNS = rs.BlocksDNS()
-		st.Redirects = rs.HasRedirects()
+		st.Redirects = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Kind != match.CIDR })
+		st.Leads = e.leads(p.ID, rs)
 		st.SendsOn = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Browser })
 		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
@@ -997,11 +1002,17 @@ func (e *Engine) Apply(reason string) error {
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
+		e.leadIn = leadsApplied{}
 		e.quicRefuse4.Store(false)
 		e.quicRefuse6.Store(false)
 	} else {
 		e.quicRefuse4.Store(refuses)
 		e.quicRefuse6.Store(refuses6)
+		e.leadIn = leadsIn(plan, states, senderPort)
+		select {
+		case e.leadKick <- struct{}{}:
+		default:
+		}
 		if len(sessIDs) > 0 {
 			// Sessions that started while the plan was being applied.
 			_ = e.writeSessionChains(sessIDs...)
@@ -1339,11 +1350,16 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 	var pols []dnsinspect.BlockPolicy
 	last := -1 // of the policies with redirect: rules; those before it count too
 	for i, st := range states {
-		if st.Redirects && !st.Policy.TagOnly() {
+		if (st.Redirects || st.SendsOn) && !st.Policy.TagOnly() {
 			last = i
 		}
 	}
 	leaders := map[int]*leader{}
+	for _, st := range states {
+		if st.Redirects || len(st.Leads) > 0 {
+			leaders[st.Policy.ID] = e.newLeader(cfg, st)
+		}
+	}
 	for i, st := range states {
 		p := st.Policy
 		if !st.BlockDNS && i > last || p.TagOnly() {
@@ -1359,7 +1375,6 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		}}
 		bp.All = len(st.Clients) > 0 && !p.HasDestinations()
 		if st.Redirects {
-			leaders[id] = e.newLeader(cfg, st)
 			bp.Lead = leaders[id].lead
 			bp.SendsOn = e.sender.Addr() != ""
 		}
@@ -1395,13 +1410,15 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		}
 		return 0
 	}
+	if daemon {
+		e.dnsBlock.SetPolicies(pols) // also asked by the sender
+	}
 	if !caps.NFQueue || !caps.Raw {
 		note("this router's kernel cannot queue packets before connection tracking (NFQUEUE, raw table)")
 		return 0
 	}
 	queue := cfg.Settings.DNSBlockQueue()
 	if daemon {
-		e.dnsBlock.SetPolicies(pols)
 		if err := e.dnsBlock.Start(uint16(queue)); err != nil {
 			*errs = append(*errs, err.Error())
 			note(err.Error())

@@ -204,9 +204,8 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 }
 
 // sendTo is sender.Server.To.
-func (e *Engine) sendTo(device netip.Addr, name string) (string, bool) {
-	_, r, ok := e.dnsBlock.Redirect(device, sniproxy.MAC(device), name)
-	return r.To, ok && r.Browser
+func (e *Engine) sendTo(device netip.Addr, name string, dst netip.Addr) (string, bool) {
+	return e.dnsBlock.SendTo(device, sniproxy.MAC(device), name, dst)
 }
 
 // sendCert is sender.Server.Certificate: only for a site and a device that

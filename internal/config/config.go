@@ -702,6 +702,14 @@ func (c *Config) List(name string) (RuleList, bool) {
 	return RuleList{}, false
 }
 
+// redirectNets are the policy's redirect: rules that start from an address.
+func (p Policy) redirectNets() []match.Pattern {
+	if !slices.ContainsFunc(p.Domains, match.IsRedirect) {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(match.MustCompile(p.Domains).Redirects), func(r match.Pattern) bool { return r.Kind != match.CIDR })
+}
+
 // Expand returns the policy with the content of its rule lists merged in.
 // Exclusions from any list apply to the whole policy.
 func (c *Config) Expand(p Policy) Policy {
@@ -717,6 +725,9 @@ func (c *Config) Expand(p Policy) Policy {
 		q.Domains = append(q.Domains, l.Domains...)
 		q.ASNs = append(q.ASNs, l.ASNs...)
 		q.CIDRs = append(q.CIDRs, l.CIDRs...)
+	}
+	for _, r := range p.redirectNets() {
+		q.CIDRs = append(q.CIDRs, r.Value)
 	}
 	q.Domains = dedupKeepComments(q.Domains)
 	sort.Ints(q.ASNs)
@@ -1447,8 +1458,18 @@ func (c *Config) Validate() error {
 			add(pre+"rule %q: %s", le.Rule, le.Error)
 		}
 		for _, r := range match.MustCompile(p.Domains).Redirects {
-			if r.Kind == match.CIDR {
-				add(pre+"rule %q: on the router a redirect starts from a site, not from an address", r.Raw)
+			if r.Kind != match.CIDR {
+				continue
+			}
+			from, _ := netip.ParsePrefix(r.Value)
+			to, err := netip.ParseAddr(r.To)
+			switch {
+			case private(from) || err == nil && private(netip.PrefixFrom(to, to.BitLen())):
+				add(pre+"rule %q: on the router a redirect from an address works between internet addresses only, not with those of private networks", r.Raw)
+			case err == nil && to.Is4() != from.Addr().Is4():
+				add(pre+"rule %q: a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round", r.Raw)
+			case r.Browser && !from.Addr().Is4():
+				add(pre+"rule %q: the router can send browsers on from IPv4 addresses only", r.Raw)
 			}
 		}
 		// share= options name groups that must exist.
@@ -1647,6 +1668,17 @@ func (p Policy) DomainRules() *match.Set {
 	}
 	return s
 }
+
+// PrivateNets are the destinations that no policy routes.
+var PrivateNets = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("ff00::/8"),
+}
+
+// private reports whether some of n is private.
+func private(n netip.Prefix) bool { return slices.ContainsFunc(PrivateNets, n.Overlaps) }
 
 // SendsBrowsersOn reports whether a policy has redirect[mode=browser]: rules.
 func (c *Config) SendsBrowsersOn() bool {

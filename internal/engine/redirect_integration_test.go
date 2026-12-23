@@ -105,7 +105,9 @@ func TestIntegrationRedirect(t *testing.T) {
 	c := config.Default()
 	c.Policies = []config.Policy{{Name: "moved", Enabled: true, Tunnels: []string{"wgc1"}, Devices: []string{macs["snakea"]}, KillSwitch: true,
 		Domains: []string{"redirect:old.example.org;to:new.example.org", "redirect:gone.example.org;to:203.0.113.90", "redirect:led.example.org;to:bad.example.org", "drop:bad.example.org",
-			"redirect[mode=browser]:sent.example.org;to:new.example.org"},
+			"redirect[mode=browser]:sent.example.org;to:new.example.org",
+			"redirect:198.51.100.7;to:203.0.113.91", "redirect:198.51.100.8/31;to:new.example.org", "redirect[mode=browser]:198.51.100.10;to:new.example.org",
+			"redirect:198.51.100.11;to:nowhere.example.org"},
 		Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
 	c.Settings.LANInterfaces = "br0"
@@ -193,6 +195,43 @@ print(s.recv(4096).decode())`
 	}
 	if dt := e.TestDomain("sent.example.org"); dt.Matched == "" || dt.Error != "" || len(dt.Notes) == 0 {
 		t.Errorf("TestDomain of one that browsers are sent away from = %+v", dt)
+	}
+	// Rules that start from an address: the connection goes to the other one,
+	// by the policy's tunnel.
+	e.refreshLeads()
+	sh(t, "iptables -t mangle -N LEADTEST; iptables -t mangle -A POSTROUTING -j LEADTEST")
+	defer exec.Command("sh", "-c", "iptables -t mangle -D POSTROUTING -j LEADTEST; iptables -t mangle -F LEADTEST; iptables -t mangle -X LEADTEST").Run()
+	const connPy = `import socket, sys
+try: socket.create_connection((sys.argv[1], 81), timeout=1)
+except OSError as x: print(type(x).__name__)`
+	for _, c := range []struct{ ns, to, out, dev, says string }{
+		{"snakea", "198.51.100.7", "203.0.113.91", "wgc1", "TimeoutError"},
+		{"snakea", "198.51.100.9", "203.0.113.80", "wgc1", "TimeoutError"},
+		{"snakea", "198.51.100.10", "", "", "ConnectionRefusedError"},
+		{"snakea", "198.51.100.11", "", "", "ConnectionRefusedError"}, // it has no address
+		{"snakeb", "198.51.100.7", "198.51.100.7", "wan0", ""},
+	} {
+		sh(t, "iptables -t mangle -F LEADTEST; iptables -t mangle -A LEADTEST -p tcp --dport 81 -j RETURN; iptables -t mangle -Z LEADTEST")
+		if c.out != "" {
+			sh(t, "iptables -t mangle -I LEADTEST -p tcp --dport 81 -d "+c.out+" -o "+c.dev+" -j RETURN")
+		}
+		out, _ := exec.Command("ip", "netns", "exec", c.ns, "python3", "-c", connPy, c.to).CombinedOutput()
+		s := sh(t, "iptables -t mangle -S LEADTEST -v")
+		lines := strings.Split(strings.TrimSpace(s), "\n")
+		for i, l := range lines[1:] {
+			if hit, want := !strings.Contains(l, "-c 0 0"), c.out != "" && i == 0; hit != want {
+				t.Errorf("%s to %s: %s", c.ns, c.to, s)
+			}
+		}
+		if c.says != "" && !strings.Contains(string(out), c.says) {
+			t.Errorf("%s to %s: %s", c.ns, c.to, out)
+		}
+	}
+	if s, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", strings.ReplaceAll(getPy, "198.19.0.1", "198.51.100.10"), "80").CombinedOutput(); !strings.Contains(string(s), "Location: http://new.example.org/a%2Fb?q\r\n") {
+		t.Errorf("the page by address: %s", s)
+	}
+	if dt := e.TestTarget("198.51.100.8", 0); len(dt.Addrs) != 1 || dt.Addrs[0].IP != "203.0.113.80" {
+		t.Errorf("TestTarget = %+v", dt)
 	}
 	if dt := e.TestDomain("led.example.org"); !dt.Blocked || dt.Matched == "" {
 		t.Errorf("TestDomain of one that leads to a blocked site = %+v", dt)
