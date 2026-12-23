@@ -477,10 +477,11 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// With content rules for this device and site, or the live viewer
 	// open, the connection is relayed as HTTP; otherwise as bytes.
 	var fromDev int64
+	var left bool // the device ended it: the site may also end one nobody used
 	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, r.Content, m.Hub) {
-		fromDev = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, r.Content, m.Hub)
+		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, r.Content, m.Hub)
 	} else {
-		fromDev = shared.Relay(dev, site, nil)
+		fromDev, left = shared.Relay(dev, site, nil)
 	}
 	switch {
 	case fromDev > 0:
@@ -490,7 +491,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if m.OnTrust != nil {
 			m.OnTrust(r.ClientAddr)
 		}
-	case m.clock().Sub(start) < silentWithin:
+	case left && m.clock().Sub(start) < silentWithin:
 		m.mu.Lock()
 		if m.strikes == nil {
 			m.strikes = map[string]int{}

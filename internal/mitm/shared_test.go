@@ -123,6 +123,57 @@ func TestCutOffAnswer(t *testing.T) {
 	}
 }
 
+// A site that ends connections nobody used is not a device that refuses the
+// certificate, whether they are relayed as bytes or, with the viewer open, as
+// HTTP.
+func TestSiteEndsUnusedConnections(t *testing.T) {
+	s := newSite(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = tls.Server(raw, s.cfg).Handshake(); raw.Close() }()
+		}
+	}()
+	for _, viewer := range []bool{false, true} {
+		m := newProxy(t, s)
+		if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true}); err != nil {
+			t.Fatal(err)
+		}
+		m.Hub = &inspect.Hub{}
+		if viewer {
+			_, _, cancel := m.Hub.Subscribe()
+			defer cancel()
+		}
+		m.ech.Put(secretName, nil, time.Hour, time.Now())
+		f := newFront(t, m, &site{ln: ln, roots: s.roots}, secretName)
+		for range silentStrikes + 1 {
+			c, err := tls.Dial("tcp", f.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: deviceRoots(m), NextProtos: []string{"h2"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if viewer { // what a browser says first; as bytes it would count as use
+				_, _ = c.Write([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00"))
+			}
+			_, _ = io.Copy(io.Discard, c) // until the site has ended it
+			c.Close()
+		}
+		for end := time.Now().Add(5 * time.Second); m.Stats().Active != 0 && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if st := m.Stats(); len(st.Bypass) != 0 || st.Intercepted != silentStrikes+1 {
+			t.Errorf("viewer %v: taken to refuse: %+v", viewer, st)
+		}
+	}
+}
+
 // The page translates these texts by their exact words.
 func TestAuthorityTexts(t *testing.T) {
 	list, err := os.ReadFile("../../web/i18n/daemon.txt")

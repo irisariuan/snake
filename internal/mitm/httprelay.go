@@ -21,9 +21,10 @@ func useHTTP(proto string, set *inspect.Set, hub *inspect.Hub) bool {
 }
 
 // relayHTTP serves the device's connection as HTTP until it ends and returns
-// how many requests the device sent. The TLS of site runs on a
+// how many requests the device sent, and whether it was the device that ended
+// it. The TLS of site runs on a
 // shared.Watched.
-func relayHTTP(dev, site *tls.Conn, proto, host string, client, dst netip.Addr, set *inspect.Set, hub *inspect.Hub) int64 {
+func relayHTTP(dev, site *tls.Conn, proto, host string, client, dst netip.Addr, set *inspect.Set, hub *inspect.Hub) (sent int64, left bool) {
 	return (&shared.HTTP{App: dev, Site: site, Proto: proto, Host: host, Blocked: blockedText,
 		Exchange: func() shared.Exchange { return inspect.Begin(set, hub, client, dst, host, proto) }}).Relay()
 }
