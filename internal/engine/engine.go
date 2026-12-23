@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -112,9 +113,10 @@ type Event struct {
 
 // Engine owns the running state.
 type Engine struct {
-	P      Paths
-	R      system.Runner
-	DryRun bool
+	followed followed // follow.go
+	P        Paths
+	R        system.Runner
+	DryRun   bool
 
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates
@@ -346,6 +348,13 @@ func cloneConfig(c *config.Config) *config.Config {
 	return &cp
 }
 
+// ApplyError is a failure to apply a configuration that was saved and is
+// the current one.
+type ApplyError struct{ Err error }
+
+func (a *ApplyError) Error() string { return a.Err.Error() }
+func (a *ApplyError) Unwrap() error { return a.Err }
+
 // SetConfig validates, persists and applies a new configuration. Writers
 // take turns: two at once could leave one configuration on disk and the
 // other one running.
@@ -398,6 +407,9 @@ func (e *Engine) setConfig(c *config.Config) error {
 	e.event("", "config", "configuration saved")
 	e.pruneOverrides(c, added)
 	err := e.Apply("config change")
+	if err != nil {
+		err = &ApplyError{err}
+	}
 	for _, id := range dropped {
 		e.flushConntrack(id)
 	}
@@ -2032,6 +2044,10 @@ func (e *Engine) UpdateConfig(fn func(c *config.Config) error) (*config.Config, 
 		return nil, err
 	}
 	if err := e.setConfig(c); err != nil {
+		var apply *ApplyError
+		if errors.As(err, &apply) {
+			return e.Config(), err
+		}
 		return nil, err
 	}
 	return e.Config(), nil

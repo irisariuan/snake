@@ -128,7 +128,7 @@ function api(method, path, body) {
     return r.json().catch(function () { return {}; }).then(function (j) {
       sayReply(path, j);
       if (r.status === 401 && CTX.mode === 'standalone') { askToken(); }
-      if (!r.ok) throw Object.assign(new Error(j.error || ('HTTP ' + r.status)), { status: r.status });
+      if (!r.ok) throw Object.assign(new Error(j.error || ('HTTP ' + r.status)), { status: r.status, body: j });
       return j;
     });
   }, function (e) {
@@ -143,7 +143,8 @@ var NOT_SAID = /^\/api\/(config|logs|learnings|snakey\/pair\/icons|update\/relea
 // The names the daemon itself gives (fwnet.go, vpnclients.go).
 var NAMED = /^(Main network|Network on [\w.]+|OpenVPN server \d clients)$/;
 function sayReply(path, j) {
-  if (lang === 'en' || NOT_SAID.test(path)) return;
+  if (lang === 'en') return;
+  if (NOT_SAID.test(path)) { if (j && typeof j.error === 'string') j.error = said(j.error); return; }
   (function walk(o) {
     if (!o || typeof o !== 'object') return;
     for (var k in o) {
@@ -207,13 +208,19 @@ function save() {
   // An open policy editor holds changes that are not in the configuration
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast(state.edit.idx < 0 ? tx`Finish the policy you are editing first ("Add policy" or "Cancel")` : tx`Finish the policy you are editing first ("Update policy" or "Cancel")`); return Promise.resolve(); }
+  if (state.saving) return Promise.resolve();
+  state.saving = true;
   return pairBeforeSave().then(function () {
     return api('PUT', '/api/config', state.cfg);
   }).then(function (c) {
     state.cfg = fixCfg(c); state.dirty = false; state.edit = null; state.exp = null;
     // The redraw in load() empties the page, a toast shown before it included.
     return load().then(function () { toast(tx`Saved and applied`); });
-  }).catch(function (e) { state.error = e.message; render(); });
+  }).catch(function (e) {
+    // Saved, but the router could not apply it.
+    if (e.body && e.body.config) { state.cfg = fixCfg(e.body.config); state.dirty = false; state.exp = null; }
+    state.error = e.message; render();
+  }).then(function () { state.saving = false; });
 }
 // Redraw only on the first change: a text field's change event fires on
 // blur, during the click on "Save & apply", and replacing the button then
@@ -451,7 +458,11 @@ function takeoverCard(b) {
         out.textContent = tx`Taking over...`;
         api('POST', '/api/takeover?ids=' + encodeURIComponent(ids.join(','))).then(function (res) {
           toast(tx`Taken over`); state.dirty = false; state.takeover = res; load();
-        }).catch(function (e) { out.textContent = e.message; });
+        }).catch(function (e) {
+          out.textContent = e.message;
+          // It may be saved, but not applied.
+          api('GET', '/api/config').then(function (c) { if (!state.dirty) state.cfg = fixCfg(c); }).catch(function () {});
+        });
       }, { ok: tx`Take over` });
     }, 'pri')));
   }
@@ -1449,16 +1460,25 @@ function listUsers(name) {
   return (state.cfg.policies || []).filter(function (p) { return (p.lists || []).indexOf(name) >= 0; }).map(function (p) { return p.name; });
 }
 function ruleCount(l) { return (l.domains || []).filter(function (d) { return d[0] !== '#'; }).length; }
-function adoptConfig(c) {
+function adoptConfig(r) {
+  var c = r.config;
   // Take the server's rule lists (and list references) without dropping
   // unsaved edits elsewhere.
   var lists = fixCfg(c).rule_lists;
   if (state.dirty) {
+    // Only the list is new: what this page has may still be saved.
+    if (r.before === state.cfg.revision) state.cfg.revision = c.revision;
     state.cfg.rule_lists = lists;
     var byId = {};
     c.policies.forEach(function (p) { byId[p.id] = p; });
     state.cfg.policies.forEach(function (p) { if (byId[p.id]) p.lists = byId[p.id].lists; });
   } else state.cfg = c;
+}
+// A failed change of a list may be saved all the same (it could not be
+// applied): the answer then has the new configuration.
+function listFailed(e) {
+  if (e.body && e.body.config) { adoptConfig(e.body); render(); }
+  toast(e.message);
 }
 function viewLists(b) {
   var lists = state.cfg.rule_lists;
@@ -1500,16 +1520,16 @@ function viewLists(b) {
           btn(tx`Export`, function () { download(fileName(l.name), formatFile(l)); }),
           l.source ? btn(tx`Refresh`, function () {
             api('POST', '/api/lists/' + encodeURIComponent(l.name) + '/refresh').then(function (r) {
-              adoptConfig(r.config);
+              adoptConfig(r);
               var msg = [tx`Refreshed ${l.name}`], n = (r.warnings || []).length;
               if (r.skipped) msg.push(tx`skipped ${r.skipped} invalid line(s)`);
               if (n) msg.push(tx`${n} line(s) with a warning`);
               toast(msg.join(', ')); render();
-            }).catch(function (e) { toast(e.message); });
+            }).catch(listFailed);
           }) : null,
           btn(tx`Delete`, function () {
             ask(tx`Delete rule list ${l.name}?`, function () {
-              api('DELETE', '/api/lists/' + encodeURIComponent(l.name)).then(function (r) { adoptConfig(r.config); render(); }).catch(function (e) { toast(e.message); });
+              api('DELETE', '/api/lists/' + encodeURIComponent(l.name)).then(function (r) { adoptConfig(r); render(); }).catch(listFailed);
             }, { ok: tx`Delete`, danger: true });
           }, 'danger')));
     }))));
@@ -1523,12 +1543,16 @@ function viewListEditor(b) {
     var name = encodeURIComponent(le.orig || 'new');
     var sent = le.text = ed.get();
     api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: sent }).then(function (r) {
-      adoptConfig(r.config);
+      adoptConfig(r);
       le.orig = r.list;
       le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
       le.saving = false;
-    }).catch(function (e) { le.saving = false; toast(e.message); });
+    }).catch(function (e) {
+      le.saving = false;
+      if (e.body && e.body.config) { le.orig = e.body.list; le.changed = le.text !== sent; }
+      listFailed(e);
+    });
   }
   b.appendChild(el('h3', null, le.orig ? tx`Edit rule list ${le.orig}` : tx`New rule list`));
   b.appendChild(syntaxHelp());
@@ -1582,12 +1606,58 @@ function copyWindowCtl() {
   api('GET', '/api/copy-window').then(show).catch(function () { show(null); });
   return box;
 }
+// The devices whose snake app follows these policies, and those that ask
+// to. The box looks again every few seconds while it is on the page, so a
+// device that asks shows up by itself.
+function followersBox() {
+  var box = el('div', { id: 'followers' }), last = '';
+  function send(device, what) {
+    api('POST', '/api/followers', { device: device, do: what }).then(show).catch(function (e) { toast(e.message); last = ''; look(); });
+  }
+  function show(v) {
+    var now = JSON.stringify(v);
+    if (now === last) return;
+    last = now;
+    box.textContent = '';
+    v.waiting.forEach(function (d) {
+      box.appendChild(el('div', { class: 'card tw:mb-2.5', 'data-asks': d.device },
+        el('b', null, tx`“${d.name || d.ip}” asks to follow these policies.`),
+        el('div', { class: 'small muted' }, tx`Its snake app then uses the policies that apply to it as a profile, also away from home. It learns their sites and options and the names of their tunnels, never the tunnels' keys. Allow it only if it shows the same code: ${d.code}`),
+        el('div', { class: 'row tw:mt-2.5' },
+          btn(tx`Allow`, function () { send(d.device, 'allow'); }, 'pri'),
+          btn(tx`Refuse`, function () { send(d.device, 'refuse'); }),
+          el('span', { class: 'small muted' }, tx`Address: ${d.ip}`))));
+    });
+    if (!v.followers.length) return;
+    box.appendChild(el('div', { class: 'card tw:mb-2.5' }, el('b', null, tx`Devices that follow these policies`),
+      v.followers.map(function (d) {
+        var name = d.name || d.code;
+        return el('div', { class: 'row tw:mt-2.5', 'data-follows': d.device },
+          el('span', { title: tx`Code: ${d.code}` }, name),
+          d.seen ? el('span', { class: 'small muted' }, tx`last seen ${new Date(d.seen).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`) : null,
+          el('label', { class: 'chk' }, checkbox({ checked: d.may_edit, 'aria-label': tx`${name} may change these policies`, onchange: function (e) {
+            var c = e.target;
+            if (!c.checked) { send(d.device, 'read'); return; }
+            c.checked = false;
+            ask(tx`Let “${name}” (code: ${d.code}) change these policies? Whoever uses it can then change where the traffic of every device at home goes.`, function () { c.checked = true; send(d.device, 'edit'); }, { ok: tx`Allow changes`, danger: true });
+          } }), el('span', null, tx`May change these policies`)),
+          btn(tx`Remove`, function () { ask(tx`Remove “${name}”? It keeps the policies it has, but gets no more changes.`, function () { send(d.device, 'remove'); }, { ok: tx`Remove`, danger: true }); }, 'btn-sm danger'));
+      })));
+  }
+  function look() {
+    return document.hidden ? Promise.resolve() : api('GET', '/api/followers').then(show).catch(function () {});
+  }
+  look();
+  var timer = setInterval(function () { if (box.isConnected) look(); else clearInterval(timer); }, 4000);
+  return box;
+}
 function viewPolicies(b) {
   if (state.edit) return viewEditor(b);
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
     btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: defaultPolicy() }; render(); }, 'pri'),
     copyWindowCtl()));
+  b.appendChild(followersBox());
   if (!pols.length) { b.appendChild(el('p', { class: 'muted' }, tx`No policies yet.`)); return; }
   b.appendChild(el('p', { class: 'muted small' }, tx`Policies are evaluated top to bottom; the first match wins.`));
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,

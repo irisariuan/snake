@@ -1,0 +1,205 @@
+package engine
+
+import (
+	"errors"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/follow"
+
+	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/system"
+)
+
+const (
+	followMAC   = "aa:bb:cc:00:00:01"
+	followOther = "aa:bb:cc:00:00:02"
+)
+
+var followIP = netip.MustParseAddr("192.168.50.23")
+
+func followConfig() *config.Config {
+	c := config.Default()
+	c.Groups = []config.Group{{Name: "kids", MACs: []string{followMAC}}}
+	c.RuleLists = []config.RuleList{{Name: "Video", Domains: []string{"video.example"}}, {Name: "Unused", Domains: []string{"unused.example"}}}
+	leak := config.Leak{IPv6: config.IPv6Tunnel, WebRTC: config.WebRTCTrack, BlockDoT: true}
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "All", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"site.example"}, Lists: []string{"Video"}, KillSwitch: true, Leak: leak},
+		{ID: 2, Name: "Others", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"secret.example"}, Devices: []string{followOther}, Leak: leak},
+		{ID: 3, Name: "Mine", Enabled: true, Tunnels: []string{"wgc2"}, Devices: []string{followMAC}, Leak: leak},
+		{ID: 4, Name: "Not me", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"hidden.example"}, ExcludeDevices: []string{"192.168.50.0/24"}, Leak: leak},
+	}
+	return c
+}
+
+func names(p follow.Policies) (out []string) {
+	for _, x := range p.Policies {
+		out = append(out, x.Name)
+	}
+	return out
+}
+
+// A device learns only of the policies for it, and of the lists they use.
+func TestFollowPolicies(t *testing.T) {
+	c := followConfig()
+	got := followPolicies(c, followMAC, followIP)
+	if n := names(got); !slices.Equal(n, []string{"All", "Mine"}) || got.Others != 2 {
+		t.Fatalf("policies %q, %d others", n, got.Others)
+	}
+	if len(got.Lists) != 1 || got.Lists[0].Name != "Video" {
+		t.Errorf("lists %+v", got.Lists)
+	}
+	all, mine := got.Policies[0], got.Policies[1]
+	if all.Whole || !all.KillSwitch || !all.Leak.BlockDoT || !all.Leak.WebRTC || all.Leak.BlockIPv6 || len(all.Tunnels) != 1 || all.Tunnels[0].ID != "wgc1" {
+		t.Errorf("All: %+v", all)
+	}
+	if !mine.Whole || mine.Offered {
+		t.Errorf("Mine: %+v", mine)
+	}
+	// By address where the MAC address is not known, never by a MAC that
+	// is not known either.
+	if n := names(followPolicies(c, "", netip.MustParseAddr("10.0.0.9"))); !slices.Equal(n, []string{"All", "Not me"}) {
+		t.Errorf("unknown device: %q", n)
+	}
+	c.Policies[1].Devices = []string{"10.0.0.9"}
+	if n := names(followPolicies(c, "", netip.MustParseAddr("::ffff:10.0.0.9"))); !slices.Equal(n, []string{"All", "Others", "Not me"}) {
+		t.Errorf("by address: %q", n)
+	}
+	// The group a policy names is the device's.
+	c.Policies[1].Devices = []string{"group:kids"}
+	if n := names(followPolicies(c, followMAC, followIP)); !slices.Contains(n, "Others") {
+		t.Errorf("by group: %q", n)
+	}
+}
+
+func followEngine(t *testing.T) *Engine {
+	t.Helper()
+	e := overrideEngine(t)
+	c := followConfig()
+	c.Settings = e.Config().Settings
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// A change of a device touches only what it changed, and never which
+// traffic of whom the policy takes.
+func TestEditFollowed(t *testing.T) {
+	e := followEngine(t)
+	get := func(id int) follow.Policy {
+		for _, p := range e.FollowPolicies(followMAC, followIP).Policies {
+			if p.ID == id {
+				return p
+			}
+		}
+		t.Fatalf("no policy %d", id)
+		return follow.Policy{}
+	}
+	ok := func(config.Policy) error { return nil }
+	edit := func(base follow.Policy, change func(*follow.Policy)) error {
+		n := base
+		change(&n)
+		return e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", ok)
+	}
+	refused := func(what string, err error, says string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v, want %q", what, err, says)
+		}
+	}
+	base := get(1)
+	before := e.Config().Policies[0]
+	if err := edit(base, func(p *follow.Policy) {
+		p.Domains = []string{"site.example", "new.example"}
+		p.Leak.DNSServer = "1.1.1.1"
+		p.Leak.DNSProtocol = "doh"
+		p.Enabled = false // the device's own choice
+		p.Tunnels = nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := e.Config().Policies[0]
+	if !slices.Equal(now.Domains, []string{"site.example", "new.example"}) || !now.Leak.DNSViaTunnel || now.Leak.DNSServer != "1.1.1.1" || now.Leak.DNSTLSName == "" || now.Leak.DNSDoHPath != "/dns-query" {
+		t.Errorf("not changed: %+v", now)
+	}
+	if !now.Enabled || !slices.Equal(now.Tunnels, before.Tunnels) || now.KillSwitch != before.KillSwitch || now.Leak.HijackDNS != before.Leak.HijackDNS {
+		t.Errorf("changed more: %+v", now)
+	}
+	refused("made from an old version", edit(base, func(p *follow.Policy) { p.KillSwitch = false }), "meanwhile")
+	base = get(1)
+	refused("another device", edit(follow.Policy{ID: 2, Name: "Others"}, func(p *follow.Policy) { p.Name = "x" }), "does not have this policy")
+	refused("unknown list", edit(base, func(p *follow.Policy) { p.Lists = []string{"None"} }), "unknown rule list \"None\"")
+	refused("a list it does not see", edit(base, func(p *follow.Policy) { p.Lists = []string{"Unused"} }), "unknown rule list \"Unused\"")
+	refused("a rule for a whole device's policy", edit(get(3), func(p *follow.Policy) { p.Domains = []string{"a.example"} }), "all traffic of its devices")
+	if err := edit(get(3), func(p *follow.Policy) { p.Domains = []string{"drop:a.example"} }); err != nil {
+		t.Errorf("drop rule: %v", err)
+	}
+	c := e.Config()
+	c.Policies[0].Devices = []string{followMAC}
+	c.Settings.BlockDoT = config.BlockAlways
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	refused("the last rules", edit(get(1), func(p *follow.Policy) { p.Domains, p.Lists = nil, nil }), "at least one site")
+	refused("a setting for all", edit(get(1), func(p *follow.Policy) { p.Leak.BlockDoT = false }), "encrypted DNS for all")
+	refused("the check", e.EditFollowed(follow.Edit{Base: get(1), New: get(1)}, followMAC, followIP, "Phone", func(config.Policy) error { return errors.New("wrong rule") }), "wrong rule")
+	if got := get(1); len(got.Domains) != 2 {
+		t.Errorf("a refused change was made: %+v", got)
+	}
+}
+
+// A change that was saved is told as such, without the router's own words,
+// and the owner sees who made it.
+func TestEditFollowedNotApplied(t *testing.T) {
+	e := followEngine(t)
+	e.R.(*system.Recorder).Fail = map[string]bool{"ip": true} // iptables, ipset, ip
+	base := e.FollowPolicies(followMAC, followIP).Policies[0]
+	n := base
+	n.KillSwitch = false
+	err := e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "is saved") {
+		t.Fatalf("got %v", err)
+	}
+	if e.Config().Policies[0].KillSwitch || e.FollowPolicies(followMAC, followIP).Policies[0].KillSwitch {
+		t.Error("not saved")
+	}
+	if ev := e.Status().Events; !slices.ContainsFunc(ev, func(x Event) bool { return strings.Contains(x.Msg, "changed the policy") }) {
+		t.Errorf("events: %+v", ev)
+	}
+}
+
+// A page that was open while a device changed a policy may not save over it.
+func TestSetConfigFrom(t *testing.T) {
+	e := followEngine(t)
+	page := e.Config()
+	rev := PoliciesRevision(page)
+	if _, err := e.SetConfigFrom(page, rev); err != nil {
+		t.Fatalf("nothing changed: %v", err)
+	}
+	c := e.Config()
+	c.Policies[0].Name = "Renamed"
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SetConfigFrom(page, rev); !errors.Is(err, ErrPoliciesChanged) {
+		t.Errorf("an old page: %v", err)
+	}
+	if e.Config().Policies[0].Name != "Renamed" {
+		t.Error("the change was undone")
+	}
+	// The same save once more: its answer was lost.
+	again := e.Config()
+	again.Policies[0].Name = "Twice"
+	old := PoliciesRevision(e.Config())
+	for range 2 {
+		if _, err := e.SetConfigFrom(cloneConfig(again), old); err != nil {
+			t.Errorf("the same save: %v", err)
+		}
+	}
+	if _, err := e.SetConfigFrom(page, ""); err != nil {
+		t.Errorf("a page that does not say: %v", err)
+	}
+}

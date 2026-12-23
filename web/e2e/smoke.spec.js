@@ -270,6 +270,29 @@ test('Policies can be opened for a device to copy, then closed', async ({ page }
   await expect(box.getByRole('button', { name: 'Let a device copy' })).toBeVisible();
 });
 
+// A device that asks to follow the policies is allowed here, may change them
+// only after a second question, and can be removed.
+test('A device that asks may follow the policies, then change them', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const box = page.locator('#snake #followers');
+  const asks = box.locator('[data-asks]');
+  await expect(asks).toContainText('“Pixel 8” asks to follow these policies.');
+  await expect(asks).toContainText(/same code: ([0-9A-F]{4} ){4}[0-9A-F]{4}/);
+  await asks.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(asks).toHaveCount(0);
+  const row = box.locator('[data-follows]', { hasText: 'Pixel 8' });
+  const may = row.getByRole('checkbox', { name: 'Pixel 8 may change these policies' });
+  await expect(may).not.toBeChecked();
+  await may.click({ force: true });
+  await page.getByRole('button', { name: 'Allow changes' }).click();
+  await expect(may).toBeChecked();
+  await row.getByRole('button', { name: 'Remove' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(row).toHaveCount(0);
+  await expect(box.locator('[data-follows]', { hasText: 'Work laptop' })).toBeVisible();
+});
+
 // With unsaved changes pending, "Save & apply" while a policy is open in
 // the editor must not close the editor and lose what was typed there.
 test('Save & apply keeps an open policy editor and its rule text', async ({ page }) => {
