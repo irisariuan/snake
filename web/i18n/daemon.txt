@@ -698,3 +698,5 @@ several names need or:, as in drop:or:(a.com, b.com)
 expected , or )
 unterminated /regex/
 the list was not changed: its line {0} has a mistake: {1}
+the list was not changed: the download has no rules
+the address answered with a web page, not a rule list

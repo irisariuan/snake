@@ -161,7 +161,18 @@ func FetchRules(raw string) (string, error) {
 	if len(b) > maxRuleFile {
 		return "", errors.New("file larger than 4 MB")
 	}
+	// A sign-in or error page. Lines of its style sheet and scripts read as
+	// rules: the "*/" that ends a comment is one for every name.
+	if t := strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff")); strings.HasPrefix(t, "<") {
+		return "", errors.New("the address answered with a web page, not a rule list")
+	}
 	return string(b), nil
+}
+
+// HasRules reports whether a rule file has any rule: comments are among its
+// domains.
+func HasRules(f rulefile.File) bool {
+	return len(f.ASNs)+len(f.CIDRs) > 0 || slices.ContainsFunc(f.Domains, func(l string) bool { return match.StripComment(l) != "" })
 }
 
 // ExportList renders a rule list.
@@ -339,28 +350,31 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := wrongDrop(rulefile.Parse(text, true).Errors); err != nil {
+	res := rulefile.Parse(text, true)
+	if err := wrongDrop(res.Errors); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	var res rulefile.Result
+	if !HasRules(res.File) { // its policies would lose their rules
+		writeErr(w, 400, errors.New("the list was not changed: the download has no rules"))
+		return
+	}
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
-		res = rulefile.Parse(text, true)
 		// Keep our name and source even if the remote file says otherwise.
 		f := res.File
 		f.Name, f.Source = name, l.Source
 		if f.Description == "" {
 			f.Description = l.Description
 		}
-		var err error
-		res, err = SaveList(c, name, rulefile.Format(f), false)
+		_, err := SaveList(c, name, rulefile.Format(f), false)
 		return err
 	})
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings})
+	// Of the downloaded text: a line with an error was left out of the list.
+	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings, "skipped": len(res.Errors)})
 }
 
 // wrongDrop is an error for a list with a wrong drop: rule of several names.
