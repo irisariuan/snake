@@ -83,6 +83,7 @@ func TestClientEndpoints(t *testing.T) {
 	for _, c := range [][2]string{
 		{"GET", "/api/client/hello?nonce=" + strings.Repeat("ab", 16)},
 		{"POST", "/api/client/pass"},
+		{"POST", "/api/client/path"},
 	} {
 		req := httptest.NewRequest(c[0], c[1], strings.NewReader(`{"policy":1,"pin":"x","nonce":"`+strings.Repeat("ab", 16)+`"}`))
 		req.RemoteAddr = "192.168.50.23:51000"
@@ -101,6 +102,23 @@ func TestClientEndpoints(t *testing.T) {
 	}
 	if rr := do("POST", "/api/client/pass", `{"policy":1,"pin":"x","nonce":"`+strings.Repeat("ab", 16)+`"}`, "X-Snake-Client", "1"); rr.Code != 409 {
 		t.Errorf("pass for a WireGuard policy: %d %s", rr.Code, rr.Body)
+	}
+	// The way behind a policy, signed like the rest.
+	if rr := do("POST", "/api/client/path", `{"policy":1}`, "X-Snake-Client", "1"); rr.Code != 400 {
+		t.Errorf("path without a nonce: %d %s", rr.Code, rr.Body)
+	}
+	if rr := do("POST", "/api/client/path", `{"policy":1,"nonce":"`+strings.Repeat("ab", 16)+`"}`); rr.Code != 403 {
+		t.Errorf("path without the header: %d", rr.Code)
+	}
+	var way SignedPath
+	rr0 := do("POST", "/api/client/path", `{"policy":1,"nonce":"`+strings.Repeat("ab", 16)+`"}`, "X-Snake-Client", "1")
+	if err := json.Unmarshal(rr0.Body.Bytes(), &way); rr0.Code != 200 || err != nil {
+		t.Fatalf("path: %d %s", rr0.Code, rr0.Body)
+	}
+	wayKey, _ := base64.StdEncoding.DecodeString(way.Key)
+	waySig, _ := base64.StdEncoding.DecodeString(way.Sig)
+	if !ed25519.Verify(wayKey, pathMessage(strings.Repeat("ab", 16), way.Path), waySig) || !strings.Contains(way.Path, `"why":`) {
+		t.Errorf("path: %+v", way)
 	}
 	if rr := do("GET", "/api/status", ""); rr.Code != 401 {
 		t.Fatalf("status without a token: %d, want 401", rr.Code)

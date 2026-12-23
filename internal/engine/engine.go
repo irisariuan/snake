@@ -240,6 +240,7 @@ func New(p Paths, r system.Runner) *Engine {
 		kick:        make(chan struct{}, 1),
 	}
 	e.sks.Host = e.snakeyHost
+	e.sks.Next = e.snakeyOnward
 	e.sk.OnInvite = e.saveSnakeyInvite
 	if p.Disabled != "" {
 		if _, err := os.Stat(p.Disabled); err == nil {

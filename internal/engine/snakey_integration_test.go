@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snakey-protocol/snakey/pass"
+
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/snakey"
@@ -100,6 +102,19 @@ func snakeyFarEnd(path string) int {
 				continue
 			}
 			fmt.Println("OK", ips[0])
+		case len(f) == 2 && f[0] == "onward":
+			// As a device of the router's server, ask it (its address is
+			// given) for the way and for a pass further on.
+			c := &pass.Client{Gateway: netip.MustParseAddr(f[1])}
+			_, _, pin, _ := snakey.NewIdentity("phone")
+			path, err := c.Path(context.Background(), pass.MaxHops)
+			var kinds []string
+			for _, h := range path {
+				kinds = append(kinds, fmt.Sprintf("%s/%v/%s", h.Kind, h.Passes, string(h.End)))
+			}
+			is, err2 := c.Issue(context.Background(), pass.Request{Name: "phone", Pin: pin, Hops: pass.MaxHops, NotHere: true})
+			tok, _ := pass.ParseToken(is.Token)
+			fmt.Println("OK", strings.Join(kinds, " "), tok.MambaAddr+tok.QUICAddr, len(tok.Through), err, strings.ReplaceAll(fmt.Sprint(err2), "\n", " "))
 		case len(f) == 1 && f[0] == "passes":
 			var names []string
 			for _, g := range srv.Passes() {
@@ -224,7 +239,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin, MambaKey: phone.MambaPublic()}}
+	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin, MambaKey: phone.MambaPublic(), Passes: true}}
 	c.Normalize()
 	if got := c.SnakeyServer.Devices[0].Address; got != "10.99.0.2" {
 		t.Fatalf("device address %q", got)
@@ -377,6 +392,36 @@ func TestIntegrationSnakey(t *testing.T) {
 	if got := ask("passes"); got != "OK " && got != "OK" {
 		t.Fatalf("far end's passes after cancel: %q", got)
 	}
+
+	// 1b'. The app is told what lies behind the policy.
+	way, err := e.ClientPath(context.Background(), 2)
+	if err != nil || way.Tunnel != "skx1" || way.Why != "" || len(way.Servers) != 1 || way.Servers[0].Asker != "router" || !way.Servers[0].Passes {
+		t.Errorf("the way behind policy 2: %+v, %v", way, err)
+	}
+	// This router is a hop in the middle for a device of its own server:
+	// nothing sends that device's traffic on yet, then a policy does.
+	if l := ask("wait"); !strings.HasPrefix(l, "OK") {
+		t.Fatalf("the device did not connect: %s", l)
+	}
+	if l := ask("sh ip route replace 10.99.0.1 dev skf1"); !strings.HasPrefix(l, "OK") {
+		t.Fatal(l)
+	}
+	if got := ask("onward 10.99.0.1"); !strings.HasPrefix(got, "OK router/true/last  0 <nil> pass: server refused") {
+		t.Errorf("no way on: %s", got)
+	}
+	changeRuntime(e, func(rt *config.Config) {
+		rt.Policies = append(rt.Policies, config.Policy{ID: 9, Name: "phone", Enabled: true, Tunnels: []string{"skx1"}, Devices: []string{"10.99.0.2"}})
+	})
+	e.mu.Lock()
+	e.active[9] = "skx1"
+	e.mu.Unlock()
+	if got := ask("onward 10.99.0.1"); !strings.HasPrefix(got, "OK router/true/ router/true/last ") || !strings.HasSuffix(got, " 1 <nil> <nil>") || !strings.Contains(got, "198.18.0.2:") {
+		t.Errorf("the way on: %s", got)
+	}
+	if got := ask("passes"); got != "OK phone@10.98.0.3" {
+		t.Errorf("passes at the last server: %s", got)
+	}
+	changeRuntime(e, func(rt *config.Config) { rt.Policies = rt.Policies[:len(rt.Policies)-1] })
 
 	// 1c. A policy that keeps the router and its devices together: on
 	// another tunnel until an app gets a pass, then on skx1 until the last

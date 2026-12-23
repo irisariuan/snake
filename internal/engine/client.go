@@ -65,6 +65,9 @@ type ClientInfo struct {
 	Flows bool `json:"flows"`
 	// FlowSeconds is how long a registered connection may take to start.
 	FlowSeconds int `json:"flow_seconds"`
+	// Path: the router tells the way behind a policy (ClientPath) and
+	// takes "hops" with a request for a pass.
+	Path bool `json:"path,omitempty"`
 }
 
 // ClientInfo lists the policies offered to client apps.
@@ -73,7 +76,7 @@ func (e *Engine) ClientInfo() ClientInfo {
 	e.mu.Lock()
 	flows := e.clientFlows
 	e.mu.Unlock()
-	info := ClientInfo{Version: Version, Policies: []ClientPolicy{}, Flows: flows, FlowSeconds: netfilter.ClientFlowTimeout}
+	info := ClientInfo{Version: Version, Policies: []ClientPolicy{}, Flows: flows, FlowSeconds: netfilter.ClientFlowTimeout, Path: true}
 	if e.disabled.Load() {
 		info.Flows = false
 		return info
