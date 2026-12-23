@@ -435,8 +435,7 @@ func (e *Engine) Status() Status {
 				fs := fs
 				ps.DNSUpstream = &fs
 			}
-			if p.HasDomains() {
-				rules := e.domainSet(p)
+			if rules := e.domainSet(p); p.HasDomains() || len(rules.Drop) > 0 {
 				switch {
 				case dnsOn && rules.NeedsInspector():
 					ps.DomainMode = "inspector"
@@ -903,11 +902,10 @@ func (e *Engine) LeakChecks() []LeakCheck {
 				warn("WebRTC tracking off: peer-to-peer media of this service uses WAN")
 			}
 		}
-		if p.HasDomains() {
-			rules := e.domainSet(p)
+		if rules := e.domainSet(p); p.HasDomains() || len(rules.Drop) > 0 {
 			if rules.NeedsInspector() && !st.Caps.NFQueue {
 				warn("wildcard/regex/keyword rules and exclusions need NFQUEUE, which this kernel lacks: only plain domain rules are active")
-			} else if st.Caps.NFQueue {
+			} else if st.Caps.NFQueue && p.HasDomains() {
 				ok("domain rules matched by DNS inspection (wildcards, regexes, CNAME chains)")
 			}
 		}
