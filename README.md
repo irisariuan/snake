@@ -548,9 +548,10 @@ up on the **Policies** tab with a code; allow it if the app shows the same one.
 
 - It gets the policies that apply to it: their sites, lists and options, and
   the names of their tunnels. Tunnel settings and keys never leave the router,
-  and policies for other devices are only counted.
-- **May change these policies** lets the device change their rules and
-  protection. It is off until you tick it, for each device. Which tunnels and
+  and policies for other devices are only counted. Rules are sent as written,
+  so a `share=` option shows the devices or group it names.
+- **May change these policies** lets the device change their names,
+  rules, protection and how a tunnel is chosen. It is off until you tick it, for each device. Which tunnels and
   devices a policy has, and whether it is on, is changed here only.
 - A device that is removed keeps what it has and gets no more changes.
 

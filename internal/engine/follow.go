@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
+	"sync"
 
 	"github.com/irisariuan/snake-core/shared/follow"
 
@@ -20,9 +22,36 @@ import (
 // address ("" when it is not known) and address, in order. Of a tunnel only
 // its name is told, and of the device lists nothing: a policy for other
 // devices is left out and counted.
-func (e *Engine) FollowPolicies(mac string, ip netip.Addr) follow.Policies {
-	return followPolicies(e.Config(), mac, ip)
+//
+// The devices ask often: the answer is kept, and shared, until the
+// configuration changes. It must not be changed.
+func (e *Engine) FollowPolicies(mac string, ip netip.Addr) *follow.Policies {
+	f := &e.followed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e.mu.Lock()
+	now := e.cfg
+	e.mu.Unlock()
+	if f.of != now || len(f.made) >= followedMax {
+		f.of, f.cfg, f.made = now, cloneConfig(now), map[string]*follow.Policies{}
+	}
+	k := mac + " " + ip.String()
+	if f.made[k] == nil {
+		p := followPolicies(f.cfg, mac, ip)
+		f.made[k] = &p
+	}
+	return f.made[k]
 }
+
+// followed keeps what FollowPolicies made of a configuration.
+type followed struct {
+	mu   sync.Mutex
+	of   *config.Config // the engine's own
+	cfg  *config.Config // a copy of it
+	made map[string]*follow.Policies
+}
+
+const followedMax = 64
 
 func followPolicies(cfg *config.Config, mac string, ip netip.Addr) follow.Policies {
 	out := follow.Policies{Policies: []follow.Policy{}}
@@ -100,6 +129,7 @@ func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 // check is asked about the new rules.
 func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name string, check func(config.Policy) error) error {
 	policy := ""
+	seen := e.FollowPolicies(mac, ip).Lists
 	_, err := e.UpdateConfig(func(c *config.Config) error {
 		i := slices.IndexFunc(c.Policies, func(p config.Policy) bool { return p.ID == ed.Base.ID })
 		if i < 0 || !appliesTo(c, c.Policies[i], mac, ip) {
@@ -110,6 +140,12 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 			return errors.New("the policy was changed on the router meanwhile: look at it again and redo the change")
 		}
 		policy = p.Name
+		// It must not learn of lists that only other devices' policies use.
+		for _, n := range ed.New.Lists {
+			if !slices.ContainsFunc(seen, func(l follow.List) bool { return l.Name == n }) {
+				return fmt.Errorf("unknown rule list %q", n)
+			}
+		}
 		editPolicy(p, ed)
 		if err := check(*p); err != nil {
 			return err
@@ -119,8 +155,8 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 		// devices, which the app does not see: with its last destination a
 		// policy for some devices would begin to take all their traffic, or
 		// stop with its first.
-		if now.Whole && !ed.Base.Whole {
-			return errors.New("the policy needs at least one site or address: without any it takes all traffic of its devices")
+		if now.Whole && !ed.Base.Whole || c.Expand(*p).TagOnly() {
+			return errors.New("the policy needs at least one site or address: without any it takes all traffic of its devices, or none")
 		}
 		if ed.Base.Whole && !now.Whole {
 			return errors.New("this policy takes all traffic of its devices, so it can only have drop: rules")
@@ -130,8 +166,12 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 		}
 		return nil
 	})
-	if err == nil {
+	var apply *ApplyError
+	if err == nil || errors.As(err, &apply) {
 		e.event(policy, "client", "device %q changed the policy", name)
+	}
+	if apply != nil { // its text tells of tunnels and other policies
+		return errors.New("the change is saved, but the router could not apply everything: look at its page")
 	}
 	return err
 }
@@ -208,12 +248,19 @@ func PoliciesRevision(c *config.Config) string {
 var ErrPoliciesChanged = errors.New("the policies changed meanwhile, on a device or another page: reload this page and make your change again")
 
 // SetConfigFrom is SetConfig for a configuration made from the given
-// PoliciesRevision ("": it does not say).
+// PoliciesRevision ("": it does not say). One with the policies of now is
+// taken in any case: a save whose answer was lost, or that could not be
+// applied, is made again.
 func (e *Engine) SetConfigFrom(c *config.Config, revision string) error {
 	e.cfgMu.Lock()
 	defer e.cfgMu.Unlock()
-	if revision != "" && revision != PoliciesRevision(e.Config()) {
-		return ErrPoliciesChanged
+	if cur := e.Config(); revision != "" && revision != PoliciesRevision(cur) {
+		same := cloneConfig(c)
+		same.ApplyDefaults()
+		same.NormalizeAfter(cur)
+		if PoliciesRevision(same) != PoliciesRevision(cur) {
+			return ErrPoliciesChanged
+		}
 	}
 	return e.setConfig(c)
 }

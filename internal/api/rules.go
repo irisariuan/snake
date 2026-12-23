@@ -304,7 +304,7 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		writeErr(w, 400, err)
+		s.listErr(w, before, err)
 		return
 	}
 	name := res.File.Name
@@ -341,10 +341,23 @@ func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeErr(w, 400, err)
+		s.listErr(w, before, err)
 		return
 	}
 	writeJSON(w, map[string]any{"config": withRevision(c), "before": before})
+}
+
+// listErr answers a change of a rule list that failed. One that was saved
+// and could not be applied has the new configuration too.
+func (s *Server) listErr(w http.ResponseWriter, before string, err error) {
+	var apply *engine.ApplyError
+	if !errors.As(err, &apply) {
+		writeErr(w, 400, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "config": withRevision(s.E.Config()), "before": before})
 }
 
 // refreshList re-downloads a list from its @source.
@@ -382,7 +395,7 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		writeErr(w, 400, err)
+		s.listErr(w, before, err)
 		return
 	}
 	// Of the downloaded text: a line with an error was left out of the list.

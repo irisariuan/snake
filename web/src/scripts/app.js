@@ -128,7 +128,7 @@ function api(method, path, body) {
     return r.json().catch(function () { return {}; }).then(function (j) {
       sayReply(path, j);
       if (r.status === 401 && CTX.mode === 'standalone') { askToken(); }
-      if (!r.ok) throw Object.assign(new Error(j.error || ('HTTP ' + r.status)), { status: r.status });
+      if (!r.ok) throw Object.assign(new Error(j.error || ('HTTP ' + r.status)), { status: r.status, body: j });
       return j;
     });
   }, function (e) {
@@ -143,7 +143,8 @@ var NOT_SAID = /^\/api\/(config|logs|learnings|snakey\/pair\/icons|update\/relea
 // The names the daemon itself gives (fwnet.go, vpnclients.go).
 var NAMED = /^(Main network|Network on [\w.]+|OpenVPN server \d clients)$/;
 function sayReply(path, j) {
-  if (lang === 'en' || NOT_SAID.test(path)) return;
+  if (lang === 'en') return;
+  if (NOT_SAID.test(path)) { if (j && typeof j.error === 'string') j.error = said(j.error); return; }
   (function walk(o) {
     if (!o || typeof o !== 'object') return;
     for (var k in o) {
@@ -451,7 +452,11 @@ function takeoverCard(b) {
         out.textContent = tx`Taking over...`;
         api('POST', '/api/takeover?ids=' + encodeURIComponent(ids.join(','))).then(function (res) {
           toast(tx`Taken over`); state.dirty = false; state.takeover = res; load();
-        }).catch(function (e) { out.textContent = e.message; });
+        }).catch(function (e) {
+          out.textContent = e.message;
+          // It may be saved, but not applied.
+          api('GET', '/api/config').then(function (c) { if (!state.dirty) state.cfg = fixCfg(c); }).catch(function () {});
+        });
       }, { ok: tx`Take over` });
     }, 'pri')));
   }
@@ -1463,6 +1468,12 @@ function adoptConfig(r) {
     state.cfg.policies.forEach(function (p) { if (byId[p.id]) p.lists = byId[p.id].lists; });
   } else state.cfg = c;
 }
+// A failed change of a list may be saved all the same (it could not be
+// applied): the answer then has the new configuration.
+function listFailed(e) {
+  if (e.body && e.body.config) { adoptConfig(e.body); render(); }
+  toast(e.message);
+}
 function viewLists(b) {
   var lists = state.cfg.rule_lists;
   if (state.listEdit) return viewListEditor(b);
@@ -1508,11 +1519,11 @@ function viewLists(b) {
               if (r.skipped) msg.push(tx`skipped ${r.skipped} invalid line(s)`);
               if (n) msg.push(tx`${n} line(s) with a warning`);
               toast(msg.join(', ')); render();
-            }).catch(function (e) { toast(e.message); });
+            }).catch(listFailed);
           }) : null,
           btn(tx`Delete`, function () {
             ask(tx`Delete rule list ${l.name}?`, function () {
-              api('DELETE', '/api/lists/' + encodeURIComponent(l.name)).then(function (r) { adoptConfig(r); render(); }).catch(function (e) { toast(e.message); });
+              api('DELETE', '/api/lists/' + encodeURIComponent(l.name)).then(function (r) { adoptConfig(r); render(); }).catch(listFailed);
             }, { ok: tx`Delete`, danger: true });
           }, 'danger')));
     }))));
@@ -1531,7 +1542,7 @@ function viewListEditor(b) {
       le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
       le.saving = false;
-    }).catch(function (e) { le.saving = false; toast(e.message); });
+    }).catch(function (e) { le.saving = false; listFailed(e); });
   }
   b.appendChild(el('h3', null, le.orig ? tx`Edit rule list ${le.orig}` : tx`New rule list`));
   b.appendChild(syntaxHelp());
@@ -1618,7 +1629,7 @@ function followersBox() {
             var c = e.target;
             if (!c.checked) { send(d.device, 'read'); return; }
             c.checked = false;
-            ask(tx`Let “${name}” change these policies? Whoever uses it can then change where the traffic of every device at home goes.`, function () { c.checked = true; send(d.device, 'edit'); }, { ok: tx`Allow changes`, danger: true });
+            ask(tx`Let “${name}” (code: ${d.code}) change these policies? Whoever uses it can then change where the traffic of every device at home goes.`, function () { c.checked = true; send(d.device, 'edit'); }, { ok: tx`Allow changes`, danger: true });
           } }), el('span', null, tx`May change these policies`)),
           btn(tx`Remove`, function () { ask(tx`Remove “${name}”? It keeps the policies it has, but gets no more changes.`, function () { send(d.device, 'remove'); }, { ok: tx`Remove`, danger: true }); }, 'btn-sm danger'));
       })));

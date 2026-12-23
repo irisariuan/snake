@@ -457,7 +457,7 @@
   "Let a device copy": "允许设备拷贝",
   "Let this device hand out passes: short-lived access to this server for another device, such as another router letting its snake apps connect straight here.": "允许此设备发放通行证：让其他设备短期访问此服务器，例如另一台路由器让它的 snake App 直接连接到这里。",
   "Let {0} hand out passes": "允许{0}发放通行证",
-  "Let “{0}” change these policies? Whoever uses it can then change where the traffic of every device at home goes.": "允许“{0}”更改这些策略？之后，使用它的任何人都可以改变家中每台设备的流量去向。",
+  "Let “{0}” (code: {1}) change these policies? Whoever uses it can then change where the traffic of every device at home goes.": "允许“{0}”（代码：{1}）更改这些策略？之后，使用它的任何人都可以改变家中每台设备的流量去向。",
   "Lets the snake app on a device send connections it picks (by app, for instance) through this policy. The app never receives the tunnel's keys.": "允许设备上的 snake App 将其选择的连接（例如按 App）通过此策略发送。App 永远不会收到隧道的密钥。",
   "Lets your devices connect to this router from outside, like the firmware's VPN servers. Connected devices reach the home network, and policies can select them by their address (they are listed in the device picker). The router needs an address that is reachable from the Internet.": "让您的设备从外部连接到此路由器，与固件的 VPN 服务器类似。已连接的设备可以访问家庭网络，策略可以按地址选择它们（它们会列在设备选择器中）。路由器需要有可从互联网访问的地址。",
   "Link router to helper": "路由器到辅助设备的链路",

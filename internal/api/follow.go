@@ -38,10 +38,13 @@ type follower struct {
 	Added   time.Time `json:"added,omitzero"`
 	// MAC and IP are the device's on the LAN when it was last seen there:
 	// what policies for certain devices go by, also while it asks from
-	// outside.
-	MAC string `json:"mac,omitempty"`
-	IP  string `json:"ip,omitempty"`
-	seq int64  // of its last request in this session
+	// outside. A change of them is written with the next one that has to
+	// be, or after followWrite: flash wears.
+	MAC       string    `json:"mac,omitempty"`
+	IP        string    `json:"ip,omitempty"`
+	seq       int64     // of its last request in this session
+	wrote     time.Time // its address
+	unwritten bool
 }
 
 // asker is a device that waits for the owner.
@@ -54,6 +57,19 @@ type asker struct {
 	seen   time.Time
 }
 
+// host is the device on the network by its MAC address, else by its address
+// (an IPv6 one's network: a device has as many of those as it likes).
+func (a asker) host() string {
+	if a.mac != "" {
+		return a.mac
+	}
+	if ip, _ := netip.ParseAddr(a.IP); ip.Is6() {
+		n, _ := ip.Prefix(64)
+		return n.String()
+	}
+	return a.IP
+}
+
 const (
 	askersMax    = 8                // devices that wait at once
 	askerKeep    = 2 * time.Minute  // how long one is shown after it last asked
@@ -61,6 +77,8 @@ const (
 	followersMax = 64               // devices that are allowed
 	followSmall  = 64 << 10         // a request without a large change
 	followRetry  = 30 * time.Second // before an unreadable file is tried again
+	followWrite  = 10 * time.Minute // between two writes of a device's address
+	followRead   = 15 * time.Second // for a request to come in
 )
 
 type followers struct {
@@ -76,8 +94,37 @@ type followers struct {
 	session string
 	turns   map[string]follow.Turn // by device: the change it may make next
 	seen    map[string]time.Time
-	large   sync.Mutex // held while a large request is read
+	revs    map[string]followRev // by device
+	large   sync.Mutex           // held while a large request is read
 }
+
+// followRev is the Rev of what a device got, kept while that is the same.
+type followRev struct {
+	of   *follow.Policies
+	edit bool
+	rev  string
+}
+
+// policies makes the device's answer from what the engine has for it.
+func (f *followers) policies(device string, of *follow.Policies, edit bool, key ed25519.PrivateKey) (follow.Policies, string) {
+	p := *of
+	p.MayEdit = edit
+	f.mu.Lock()
+	r := f.revs[device]
+	f.mu.Unlock()
+	if r.of != of || r.edit != edit {
+		r = followRev{of, edit, p.Rev(key)}
+		f.mu.Lock()
+		if f.revs == nil {
+			f.revs = map[string]followRev{}
+		}
+		f.revs[device] = r
+		f.mu.Unlock()
+	}
+	return p, r.rev
+}
+
+var errManyAsk = errors.New("too many devices ask the router at once: try again in a few minutes")
 
 var readFollowers = os.ReadFile // tests replace it
 
@@ -152,35 +199,48 @@ func (f *followers) state(path string, r follow.Request, ip netip.Addr, now time
 		return follow.Again, follower{}, follow.Memory{Session: f.session, Seq: last}, nil
 	}
 	if i >= 0 {
+		// It keeps the name it was allowed by: another one could be that of
+		// a device the owner trusts more.
 		f.list[i].seq = r.Seq
 		d := f.list[i]
-		was := d
 		if mac != "" || d.MAC == "" {
-			d.MAC, d.IP = mac, ip.String()
+			d.MAC = mac
+			if ip.Is4() || d.IP == "" { // not to and fro between two addresses
+				d.IP = ip.String()
+			}
 		}
-		if r.Name != "" {
-			d.Name = r.Name
-		}
-		if d != was {
+		moved := d.unwritten || d.MAC != f.list[i].MAC || d.IP != f.list[i].IP
+		d.unwritten = moved
+		if moved && now.Sub(d.wrote) >= followWrite {
+			d.wrote, d.unwritten = now, false
 			list := slices.Clone(f.list)
 			list[i] = d
 			if err := f.save(path, list); err != nil {
 				return "", follower{}, none, err
 			}
 		}
+		f.list[i] = d
 		if f.seen == nil {
 			f.seen = map[string]time.Time{}
 		}
 		f.seen[d.Device] = now
 		return follow.OK, d, none, nil
 	}
-	// One for each address: nobody fills the list with made-up devices.
+	// One for each device on the network: nobody fills the list with made-up
+	// ones, or takes the place of one that asks.
 	a := asker{Device: r.Device, Name: r.Name, IP: ip.String(), mac: mac, seq: r.Seq, seen: now}
 	f.askers = slices.DeleteFunc(f.askers, func(x asker) bool {
-		return x.Device == a.Device || x.IP == a.IP || now.Sub(x.seen) > askerKeep
+		if x.Device == a.Device {
+			return true
+		}
+		if x.host() != a.host() && now.Sub(x.seen) <= askerKeep {
+			return false
+		}
+		f.session = "" // the number of its last request is forgotten
+		return true
 	})
 	if len(f.askers) >= askersMax {
-		f.askers = f.askers[1:]
+		return "", follower{}, none, errManyAsk
 	}
 	f.askers = append(f.askers, a)
 	return follow.Waiting, follower{}, none, nil
@@ -223,11 +283,17 @@ func (s *Server) readFollow(w http.ResponseWriter, r *http.Request) (q follow.Re
 		s.followers.mu.Lock()
 		some := slices.ContainsFunc(s.followers.list, func(f follower) bool { return f.MayEdit })
 		s.followers.mu.Unlock()
-		if !some || !s.followers.large.TryLock() {
+		if !some {
 			return q, errors.New("the request is too large")
+		}
+		if !s.followers.large.TryLock() {
+			return q, errors.New("the router is reading another device's change: try again")
 		}
 		defer s.followers.large.Unlock()
 	}
+	c := http.NewResponseController(w)
+	_ = c.SetReadDeadline(time.Now().Add(followRead))
+	defer func() { _ = c.SetReadDeadline(time.Time{}) }()
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, follow.MaxRequest))
 	if err == nil {
 		err = json.Unmarshal(b, &q)
@@ -281,15 +347,14 @@ func (s *Server) followRoutes(mux *http.ServeMux) {
 				a.Problem = err.Error()
 			}
 		}
-		pols := s.E.FollowPolicies(d.MAC, ip)
 		turn, err := f.nextTurn(d.Device)
 		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
 		a.Turn = turn.Public()
-		pols.MayEdit = a.Turn != ""
-		if a.Rev = pols.Rev(key); a.Rev != q.Rev {
+		var pols follow.Policies
+		if pols, a.Rev = f.policies(d.Device, s.E.FollowPolicies(d.MAC, ip), a.Turn != "", key); a.Rev != q.Rev {
 			a.Policies = &pols
 		}
 		rep, err := a.Reply(q, key)
@@ -438,6 +503,7 @@ func (f *followers) decide(path, device, do string, now time.Time) error {
 		}
 		delete(f.turns, device)
 		delete(f.seen, device)
+		delete(f.revs, device)
 		refuse()
 		return nil
 	case "edit", "read":

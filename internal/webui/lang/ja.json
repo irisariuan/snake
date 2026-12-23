@@ -457,7 +457,7 @@
   "Let a device copy": "デバイスにコピーを許可",
   "Let this device hand out passes: short-lived access to this server for another device, such as another router letting its snake apps connect straight here.": "このデバイスにパスの発行を許可します。パスは、ほかのデバイスがこのサーバーに短期間アクセスするためのものです。たとえば、別のルーターが自分の snake アプリをここに直接接続させる場合に使います。",
   "Let {0} hand out passes": "{0} にパスの発行を許可",
-  "Let “{0}” change these policies? Whoever uses it can then change where the traffic of every device at home goes.": "「{0}」にこれらのポリシーの変更を許可しますか？許可すると、そのデバイスを使う人は誰でも、家のすべてのデバイスの通信の行き先を変更できます。",
+  "Let “{0}” (code: {1}) change these policies? Whoever uses it can then change where the traffic of every device at home goes.": "「{0}」（コード：{1}）にこれらのポリシーの変更を許可しますか？許可すると、そのデバイスを使う人は誰でも、家のすべてのデバイスの通信の行き先を変更できます。",
   "Lets the snake app on a device send connections it picks (by app, for instance) through this policy. The app never receives the tunnel's keys.": "デバイスの snake アプリが選んだ接続（アプリ別など）を、このポリシー経由で送れるようにします。アプリにトンネルの鍵が渡ることはありません。",
   "Lets your devices connect to this router from outside, like the firmware's VPN servers. Connected devices reach the home network, and policies can select them by their address (they are listed in the device picker). The router needs an address that is reachable from the Internet.": "ファームウェアの VPN サーバーと同じように、外部からこのルーターに接続できるようにします。接続したデバイスはホームネットワークにアクセスでき、ポリシーではアドレスで選べます（デバイスの選択画面に表示されます）。ルーターには、インターネットから届くアドレスが必要です。",
   "Link router to helper": "ルーターとヘルパー間のリンク",

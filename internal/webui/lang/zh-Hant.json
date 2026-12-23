@@ -457,7 +457,7 @@
   "Let a device copy": "允許裝置拷貝",
   "Let this device hand out passes: short-lived access to this server for another device, such as another router letting its snake apps connect straight here.": "允許此裝置發放通行證：讓其他裝置短期存取此伺服器，例如另一台路由器讓它的 snake App 直接連線到這裡。",
   "Let {0} hand out passes": "允許{0}發放通行證",
-  "Let “{0}” change these policies? Whoever uses it can then change where the traffic of every device at home goes.": "允許「{0}」更改這些策略？之後，使用它的任何人都可以改變家中每部裝置的流量去向。",
+  "Let “{0}” (code: {1}) change these policies? Whoever uses it can then change where the traffic of every device at home goes.": "允許「{0}」（代碼：{1}）更改這些策略？之後，使用它的任何人都可以改變家中每部裝置的流量去向。",
   "Lets the snake app on a device send connections it picks (by app, for instance) through this policy. The app never receives the tunnel's keys.": "允許裝置上的 snake App 將其選擇的連線（例如按 App）透過此策略傳送。App 永遠不會收到通道的金鑰。",
   "Lets your devices connect to this router from outside, like the firmware's VPN servers. Connected devices reach the home network, and policies can select them by their address (they are listed in the device picker). The router needs an address that is reachable from the Internet.": "讓您的裝置從外部連線到此路由器，與韌體的 VPN 伺服器類似。已連線的裝置可以存取家庭網路，策略可以按位址選擇它們（它們會列在裝置選擇器中）。路由器需要有可從網際網路存取的位址。",
   "Link router to helper": "路由器到輔助裝置的鏈路",

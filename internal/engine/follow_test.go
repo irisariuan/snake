@@ -10,6 +10,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/follow"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 const (
@@ -130,7 +131,8 @@ func TestEditFollowed(t *testing.T) {
 	refused("made from an old version", edit(base, func(p *follow.Policy) { p.KillSwitch = false }), "meanwhile")
 	base = get(1)
 	refused("another device", edit(follow.Policy{ID: 2, Name: "Others"}, func(p *follow.Policy) { p.Name = "x" }), "does not have this policy")
-	refused("unknown list", edit(base, func(p *follow.Policy) { p.Lists = []string{"None"} }), "")
+	refused("unknown list", edit(base, func(p *follow.Policy) { p.Lists = []string{"None"} }), "unknown rule list \"None\"")
+	refused("a list it does not see", edit(base, func(p *follow.Policy) { p.Lists = []string{"Unused"} }), "unknown rule list \"Unused\"")
 	refused("a rule for a whole device's policy", edit(get(3), func(p *follow.Policy) { p.Domains = []string{"a.example"} }), "all traffic of its devices")
 	if err := edit(get(3), func(p *follow.Policy) { p.Domains = []string{"drop:a.example"} }); err != nil {
 		t.Errorf("drop rule: %v", err)
@@ -146,6 +148,26 @@ func TestEditFollowed(t *testing.T) {
 	refused("the check", e.EditFollowed(follow.Edit{Base: get(1), New: get(1)}, followMAC, followIP, "Phone", func(config.Policy) error { return errors.New("wrong rule") }), "wrong rule")
 	if got := get(1); len(got.Domains) != 2 {
 		t.Errorf("a refused change was made: %+v", got)
+	}
+}
+
+// A change that was saved is told as such, without the router's own words,
+// and the owner sees who made it.
+func TestEditFollowedNotApplied(t *testing.T) {
+	e := followEngine(t)
+	e.R.(*system.Recorder).Fail = map[string]bool{"ip": true} // iptables, ipset, ip
+	base := e.FollowPolicies(followMAC, followIP).Policies[0]
+	n := base
+	n.KillSwitch = false
+	err := e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "is saved") {
+		t.Fatalf("got %v", err)
+	}
+	if e.Config().Policies[0].KillSwitch || e.FollowPolicies(followMAC, followIP).Policies[0].KillSwitch {
+		t.Error("not saved")
+	}
+	if ev := e.Status().Events; !slices.ContainsFunc(ev, func(x Event) bool { return strings.Contains(x.Msg, "changed the policy") }) {
+		t.Errorf("events: %+v", ev)
 	}
 }
 
@@ -167,6 +189,15 @@ func TestSetConfigFrom(t *testing.T) {
 	}
 	if e.Config().Policies[0].Name != "Renamed" {
 		t.Error("the change was undone")
+	}
+	// The same save once more: its answer was lost.
+	again := e.Config()
+	again.Policies[0].Name = "Twice"
+	old := PoliciesRevision(e.Config())
+	for range 2 {
+		if err := e.SetConfigFrom(cloneConfig(again), old); err != nil {
+			t.Errorf("the same save: %v", err)
+		}
 	}
 	if err := e.SetConfigFrom(page, ""); err != nil {
 		t.Errorf("a page that does not say: %v", err)

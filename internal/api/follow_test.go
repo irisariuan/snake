@@ -197,6 +197,16 @@ func TestFollowFlow(t *testing.T) {
 	if _, b := p.ask(a.Rev, "", nil); b.Policies != nil || b.Rev != a.Rev {
 		t.Errorf("nothing new: %+v", b)
 	}
+	// It keeps the name it was allowed by, and its address is not written
+	// each time it changes.
+	file, _ := os.ReadFile(r.s.FollowersPath)
+	p.name = "Work laptop"
+	p.ask(a.Rev, "", nil)
+	p.from = "10.6.0.9"
+	p.ask(a.Rev, "", nil)
+	if now, _ := os.ReadFile(r.s.FollowersPath); string(now) != string(file) || r.view().Followers[0].Name != "My phone" {
+		t.Errorf("file: %s", now)
+	}
 	// From outside, where its MAC address is not seen, it is the same device.
 	p.from = "10.6.0.2"
 	if _, b := p.ask(a.Rev, "", nil); b.Rev != a.Rev {
@@ -264,17 +274,34 @@ func TestFollowEdit(t *testing.T) {
 // Nobody fills the owner's page or the router's memory.
 func TestFollowLimits(t *testing.T) {
 	r := newFollowRouter(t)
+	stay := r.phone("First", "192.168.50.90")
+	stay.ask("", "", nil)
 	for i := range 3 {
 		r.phone("Phone "+string(rune('A'+i)), "192.168.50.23").ask("", "", nil)
 	}
-	if v := r.view(); len(v.Waiting) != 1 || v.Waiting[0].Name != "Phone C" {
+	if v := r.view(); len(v.Waiting) != 2 || v.Waiting[1].Name != "Phone C" {
 		t.Errorf("one address: %+v", v.Waiting)
 	}
+	// Many addresses of one network card are one device.
 	for i := range 2 * askersMax {
+		r.phone("Phone", fmt.Sprintf("[2001:db8::%x]", i+1)).ask("", "", nil)
+	}
+	if v := r.view(); len(v.Waiting) != 3 {
+		t.Errorf("one network: %d wait", len(v.Waiting))
+	}
+	for i := range askersMax - 3 {
 		r.phone("Phone", fmt.Sprint("192.168.50.", 100+i)).ask("", "", nil)
 	}
-	if v := r.view(); len(v.Waiting) != askersMax {
-		t.Errorf("%d wait", len(v.Waiting))
+	// Full: a new one does not take another's place.
+	late := r.phone("Late", "192.168.50.200")
+	late.mem.Session = r.s.followers.session
+	q, _, _ := follow.Ask(late.key, r.pub, "Late", late.mem, "", "", nil)
+	b, _ := json.Marshal(q)
+	if rr := r.send(r.open, "POST", follow.Path, string(b), late.from); rr.Code != 503 || !strings.Contains(rr.Body.String(), "too many devices ask") {
+		t.Errorf("full: %d %s", rr.Code, rr.Body)
+	}
+	if v := r.view(); len(v.Waiting) != askersMax || v.Waiting[0].Name != "First" {
+		t.Errorf("full: %+v", v.Waiting)
 	}
 	if v, _ := r.s.followers.view(r.s.FollowersPath, time.Now().Add(askerKeep+time.Minute)); len(v.Waiting) != 0 {
 		t.Errorf("gone devices are shown: %+v", v.Waiting)
