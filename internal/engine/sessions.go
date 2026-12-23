@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
 )
 
@@ -897,12 +898,7 @@ func (e *Engine) savePermanent() {
 	}
 	s.saved = string(b)
 	s.mu.Unlock()
-	tmp := e.P.Sessions + ".tmp"
-	err = os.WriteFile(tmp, b, 0o600)
-	if err == nil {
-		err = os.Rename(tmp, e.P.Sessions)
-	}
-	if err != nil {
+	if err = system.WriteFile(e.P.Sessions, b, 0o600); err != nil {
 		logx.Warnf("sessions: save: %v", err)
 		// Not saved: the next call must try again.
 		s.mu.Lock()

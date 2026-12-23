@@ -11,6 +11,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // Manual choice of a policy's tunnel, and choosing again on request.
@@ -169,12 +170,7 @@ func (e *Engine) writeOverrides(m map[int]Override) error {
 	if err != nil {
 		return err
 	}
-	tmp := e.P.Overrides + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, e.P.Overrides)
+	return system.WriteFile(e.P.Overrides, append(b, '\n'), 0o600)
 }
 
 // loadOverrides reads the saved choices, once: later the ones in memory

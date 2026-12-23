@@ -8,6 +8,8 @@ import (
 	"time"
 
 	shared "github.com/irisariuan/snake-core/shared/mitm"
+
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // File names of the authority inside the proxy's directory.
@@ -86,22 +88,11 @@ func CreateCA(dir string, now time.Time) (*CA, error) {
 		return nil, err
 	}
 	_ = os.Remove(filepath.Join(dir, caCertFile))
-	if err := writeFile(filepath.Join(dir, caKeyFile), keyPEM, 0o600); err != nil {
+	if err := system.WriteFile(filepath.Join(dir, caKeyFile), keyPEM, 0o600); err != nil {
 		return nil, err
 	}
-	if err := writeFile(filepath.Join(dir, caCertFile), certPEM, 0o644); err != nil {
+	if err := system.WriteFile(filepath.Join(dir, caCertFile), certPEM, 0o644); err != nil {
 		return nil, err
 	}
 	return ca, nil
-}
-
-func writeFile(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

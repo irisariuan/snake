@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // DefaultRepo is where releases are published.
@@ -537,7 +539,8 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 	}
 
 	tmp := u.Bin + ".new"
-	if err := os.WriteFile(tmp, bin, 0o755); err != nil {
+	RemoveLeftovers(u.Bin)
+	if err := system.WriteFile(tmp, bin, 0o755); err != nil {
 		return "", err
 	}
 	v, err := BinaryVersion(tmp)
@@ -551,6 +554,14 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 		return "", err
 	}
 	return v, nil
+}
+
+// RemoveLeftovers removes what an update or install that was cut short left
+// beside the binary: the flash may not hold another copy.
+func RemoveLeftovers(bin string) {
+	for _, s := range []string{".new", ".new.tmp", ".tmp"} {
+		_ = os.Remove(bin + s)
+	}
 }
 
 // swapIn makes path the installed binary and keeps the old one as .prev.

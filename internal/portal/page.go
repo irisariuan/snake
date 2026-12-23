@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// system guesses the device's operating system from its User-Agent, to
+// systemOf guesses the device's operating system from its User-Agent, to
 // put its steps first. Every system's steps stay on the page.
-func system(ua string) string {
+func systemOf(ua string) string {
 	u := strings.ToLower(ua)
 	switch {
 	case strings.Contains(u, "iphone"), strings.Contains(u, "ipad"), strings.Contains(u, "ipod"):
@@ -119,7 +119,7 @@ type pageData struct {
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request, port int) {
-	d := pageData{System: system(r.UserAgent()), Own: s.origin(r, port), Required: s.strict(clientAddr(r)),
+	d := pageData{System: systemOf(r.UserAgent()), Own: s.origin(r, port), Required: s.strict(clientAddr(r)),
 		Check: net.JoinHostPort(localHost(r), strconv.Itoa(port+1))}
 	if ca := s.ca(); ca != nil {
 		d.CA = true

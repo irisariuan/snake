@@ -287,7 +287,7 @@ func TestSystem(t *testing.T) {
 		"Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0":      "linux",
 		"curl/8": "",
 	} {
-		if got := system(ua); got != want {
+		if got := systemOf(ua); got != want {
 			t.Errorf("%q: %q, want %q", ua, got, want)
 		}
 	}

@@ -1499,7 +1499,13 @@ function viewLists(b) {
           btn(tx`Edit`, function () { state.listEdit = { orig: l.name, text: formatFile(l) }; render(); }),
           btn(tx`Export`, function () { download(fileName(l.name), formatFile(l)); }),
           l.source ? btn(tx`Refresh`, function () {
-            api('POST', '/api/lists/' + encodeURIComponent(l.name) + '/refresh').then(function (r) { adoptConfig(r.config); toast(tx`Refreshed ${l.name}`); render(); }).catch(function (e) { toast(e.message); });
+            api('POST', '/api/lists/' + encodeURIComponent(l.name) + '/refresh').then(function (r) {
+              adoptConfig(r.config);
+              var msg = [tx`Refreshed ${l.name}`], n = (r.warnings || []).length;
+              if (r.skipped) msg.push(tx`skipped ${r.skipped} invalid line(s)`);
+              if (n) msg.push(tx`${n} line(s) with a warning`);
+              toast(msg.join(', ')); render();
+            }).catch(function (e) { toast(e.message); });
           }) : null,
           btn(tx`Delete`, function () {
             ask(tx`Delete rule list ${l.name}?`, function () {
