@@ -130,9 +130,10 @@ func TestRefreshList(t *testing.T) {
 		t.Errorf("refresh: %d %s", code, body)
 	}
 	// A page instead of a list does not empty it.
-	text = "<html>\n<body>please sign in</body>\n"
-	if code, body := refresh(); code != 400 || !strings.Contains(body, "no rules") {
-		t.Errorf("refresh with a web page: %d %s", code, body)
+	for _, text = range []string{"<html>\n<body>please sign in</body>\n", "<style>\n#login { color: red }\n</style>\n", "# Not found\n", ""} {
+		if code, body := refresh(); code != 400 || !strings.Contains(body, "no rules") {
+			t.Errorf("refresh with %q: %d %s", text, code, body)
+		}
 	}
 	if l, _ := e.Config().List("L"); len(l.Domains) != 1 || l.Domains[0] != "new.example" {
 		t.Errorf("the list has %q", l.Domains)

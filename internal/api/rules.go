@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -304,7 +305,8 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if len(res.File.Domains)+len(res.File.ASNs)+len(res.File.CIDRs) == 0 {
+	rule := func(l string) bool { return match.StripComment(l) != "" } // Domains has the comments too
+	if f := res.File; len(f.ASNs)+len(f.CIDRs) == 0 && !slices.ContainsFunc(f.Domains, rule) {
 		// A sign-in or error page: its policies would lose their rules.
 		writeErr(w, 400, errors.New("the list was not changed: the download has no rules"))
 		return
