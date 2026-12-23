@@ -707,7 +707,12 @@ func TestRedirectRules(t *testing.T) {
 		}
 	}
 	// The address in front is the policy's too.
-	p := c.Expand(Policy{Domains: []string{"redirect:192.0.2.0/24;to:203.0.113.1", "x.example"}, CIDRs: []string{"198.51.100.0/24"}})
+	rc := Default()
+	rc.Policies = []Policy{{Domains: []string{"redirect:192.0.2.0/24;to:203.0.113.1", "x.example"}, CIDRs: []string{"198.51.100.0/24"}}}
+	if p := rc.Expand(rc.Policies[0]); len(p.CIDRs) != 1 {
+		t.Errorf("a copy has the ranges %q", p.CIDRs)
+	}
+	p := rc.Runtime().Policies[0]
 	if !slices.Equal(p.CIDRs, []string{"198.51.100.0/24", "192.0.2.0/24"}) {
 		t.Errorf("ranges %q", p.CIDRs)
 	}

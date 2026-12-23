@@ -1741,6 +1741,7 @@
   "redirect: must be followed by a site or an address": "redirect: 后面必须是网站或地址",
   "redirect: rule: connections to this address are made to {0} instead": "redirect: 规则：到此地址的连接会改为连接到 {0}",
   "redirect: rule: the address of {0} is not known (yet), so connections to this address are refused": "redirect: 规则：{0} 的地址（尚）未知，因此到此地址的连接会被拒绝",
+  "redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly": "redirect: 规则：此策略目前不承载 IPv6，因此到此地址的连接不会被重定向，而是直接发出",
   "redirect: rule: the policy's devices connect to {0} instead, and nobody is asked for this name": "redirect: 规则：该策略的设备会改为连接到 {0}，且不会向任何 DNS 服务器查询此域名",
   "redirect: takes one site or address; write a line for each": "redirect: 只能写一个网站或地址；请每个写一行",
   "redirect: takes the option mode= only, not \"{0}\"": "redirect: 只能带选项 mode=，不能带“{0}”",

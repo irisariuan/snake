@@ -138,6 +138,7 @@ type Engine struct {
 	dnsBlock    *dnsinspect.Blocker
 	leaders     map[int]*leader        // of the policies with redirect: rules (mu)
 	leadTo      map[leadFor]netip.Addr // where those lead that start from an address (mu)
+	leadAsked   map[leadFor]time.Time  // when they were last looked up (mu)
 	leadKick    chan struct{}
 	leadIn      leadsApplied     // applyMu
 	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
@@ -424,6 +425,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	for _, id := range dropped {
 		e.flushConntrack(id)
 	}
+	e.flushLeads(was, e.runtime())
 	if e.isDaemon() {
 		e.Kick()
 	}
@@ -699,7 +701,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
 		st.BlockDNS = rs.BlocksDNS()
 		st.Redirects = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Kind != match.CIDR })
-		st.Leads = e.leads(p.ID, rs)
+		st.Leads = e.leadsOf(cfg, p)
 		st.SendsOn = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Browser })
 		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
@@ -1009,10 +1011,6 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse4.Store(refuses)
 		e.quicRefuse6.Store(refuses6)
 		e.leadIn = leadsIn(plan, states, senderPort)
-		select {
-		case e.leadKick <- struct{}{}:
-		default:
-		}
 		if len(sessIDs) > 0 {
 			// Sessions that started while the plan was being applied.
 			_ = e.writeSessionChains(sessIDs...)
@@ -1105,6 +1103,7 @@ func (e *Engine) Apply(reason string) error {
 	e.lastError = strings.Join(errs, " | ")
 	e.retry.note(e.lastError, e.lastApply)
 	e.mu.Unlock()
+	e.kickLeads() // the policies' DNS is ready
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))
 		return fmt.Errorf("%s", strings.Join(errs, " | "))
@@ -1356,7 +1355,7 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 	}
 	leaders := map[int]*leader{}
 	for _, st := range states {
-		if st.Redirects || len(st.Leads) > 0 {
+		if st.Policy.ChoiceOf == 0 && (st.Redirects || len(st.Leads) > 0) {
 			leaders[st.Policy.ID] = e.newLeader(cfg, st)
 		}
 	}

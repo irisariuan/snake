@@ -987,13 +987,18 @@ One rule per line:
     (`203.0.113.0/24`) and leads to an address or a site. The policy takes the
     connections to it as if they were in its IP ranges, and the firewall then
     changes where they go (DNAT), so they still take the tunnel or stop at its
-    kill switch. A site behind `to:` is looked up again every minute; while its
+    kill switch. A site behind `to:` is looked up again about every minute (not
+    while the policy's tunnel is disconnected because nothing uses it); while its
     address is not known, the connections are refused. With `[mode=browser]`
     web requests get the new address of the page and everything else is refused
     (the new site must then be at another address). Both must be internet
     addresses, of the same kind (IPv4 or IPv6), and IPv6 needs a policy that
-    carries it. The firewall sees no names: `!` rules and other redirects for a
-    site do not help it at such an address, `drop:` rules do.
+    carries it: while IPv6 is *off* there, or no tunnel is up and the kill switch
+    is off, IPv6 connections go to the old address directly. The firewall sees no
+    names, so `!` rules and other redirects for a site do not help it at such an
+    address. The policy's own `drop:` rules for names and addresses do;
+    drop sessions (`drop[...]:`) do not. A changed rule restarts the policy's open
+    connections.
   * Not in rule lists, which may come from elsewhere.
   * It works on lookups that snake can read: block DoT and DoH in the policy's
     leak protection. A lookup over TCP is reset. While the daemon is not running,

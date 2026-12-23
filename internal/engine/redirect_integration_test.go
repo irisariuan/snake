@@ -107,7 +107,7 @@ func TestIntegrationRedirect(t *testing.T) {
 		Domains: []string{"redirect:old.example.org;to:new.example.org", "redirect:gone.example.org;to:203.0.113.90", "redirect:led.example.org;to:bad.example.org", "drop:bad.example.org",
 			"redirect[mode=browser]:sent.example.org;to:new.example.org",
 			"redirect:198.51.100.7;to:203.0.113.91", "redirect:198.51.100.8/31;to:new.example.org", "redirect[mode=browser]:198.51.100.10;to:new.example.org",
-			"redirect:198.51.100.11;to:nowhere.example.org"},
+			"redirect:198.51.100.11;to:nowhere.example.org", "redirect:198.18.7.0/24;to:198.18.7.90"},
 		Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
 	c.Settings.LANInterfaces = "br0"
@@ -209,6 +209,8 @@ except OSError as x: print(type(x).__name__)`
 		{"snakea", "198.51.100.9", "203.0.113.80", "wgc1", "TimeoutError"},
 		{"snakea", "198.51.100.10", "", "", "ConnectionRefusedError"},
 		{"snakea", "198.51.100.11", "", "", "ConnectionRefusedError"}, // it has no address
+		{"snakea", "198.18.7.5", "198.18.7.90", "wgc1", "TimeoutError"},
+		{"snakea", "198.18.7.90", "198.18.7.90", "wgc1", "TimeoutError"}, // it goes there anyway
 		{"snakeb", "198.51.100.7", "198.51.100.7", "wan0", ""},
 	} {
 		sh(t, "iptables -t mangle -F LEADTEST; iptables -t mangle -A LEADTEST -p tcp --dport 81 -j RETURN; iptables -t mangle -Z LEADTEST")

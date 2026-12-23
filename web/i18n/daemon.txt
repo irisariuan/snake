@@ -774,3 +774,4 @@ policy {0}: rule "{1}": the router can send browsers on from IPv4 addresses only
 redirect[mode=browser]: rule: web requests to this address are answered with the page's address at {0}, and everything else to it is refused
 redirect: rule: the address of {0} is not known (yet), so connections to this address are refused
 redirect: rule: connections to this address are made to {0} instead
+redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly

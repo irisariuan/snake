@@ -1741,6 +1741,7 @@
   "redirect: must be followed by a site or an address": "redirect: の後にはサイトまたはアドレスが必要です",
   "redirect: rule: connections to this address are made to {0} instead": "redirect: ルール：このアドレスへの接続は代わりに {0} に向けられます",
   "redirect: rule: the address of {0} is not known (yet), so connections to this address are refused": "redirect: ルール：{0} のアドレスが（まだ）分からないため、このアドレスへの接続は拒否されます",
+  "redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly": "redirect: ルール：このポリシーは現在 IPv6 を運ばないため、このアドレスへの接続はリダイレクトされず、直接出ていきます",
   "redirect: rule: the policy's devices connect to {0} instead, and nobody is asked for this name": "redirect: ルール：このポリシーのデバイスは代わりに {0} に接続し、この名前はどの DNS サーバーにも問い合わせません",
   "redirect: takes one site or address; write a line for each": "redirect: に書けるサイトまたはアドレスは 1 つです。1 つにつき 1 行で書いてください",
   "redirect: takes the option mode= only, not \"{0}\"": "redirect: に付けられるオプションは mode= だけです。「{0}」は使えません",

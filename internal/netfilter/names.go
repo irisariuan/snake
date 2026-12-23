@@ -223,7 +223,7 @@ const ClientFlowMax = 65536
 // then the connection is marked for the policy.
 func TagChain(id int) string { return fmt.Sprintf("SNAKE_T%d", id) }
 
-// LeadChain (nat) is where a policy's redirect: rules that start from an
+// LeadChain (nat, filter) is where a policy's redirect: rules that start from an
 // address send its connections elsewhere.
 func LeadChain(id int) string { return fmt.Sprintf("SNAKE_A%d", id) }
 

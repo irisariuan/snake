@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -20,8 +21,20 @@ import (
 // switch before that. Where a rule leads to a name, the daemon keeps looking
 // it up, as the policy asks for its names.
 
-// leadEvery is how often the names are looked up again.
-const leadEvery = time.Minute
+const (
+	// leadEvery is how often the names are looked up again: when the last
+	// answer is no longer kept (leadLife).
+	leadEvery = leadLife + 5*time.Second
+	// leadRetry is the first wait after a failed lookup of a name that has
+	// no address yet.
+	leadRetry = 5 * time.Second
+	// leadIdle is how often such a name is asked for through a tunnel that is
+	// disconnected because nothing uses it. The others wait until it is used.
+	leadIdle = 15 * time.Minute
+	// leadRewrite is how often the chains are written unasked, in case
+	// another process did.
+	leadRewrite = 5 * time.Minute
+)
 
 // leadFor is what a rule of a policy leads to.
 type leadFor struct {
@@ -30,23 +43,57 @@ type leadFor struct {
 	v6     bool
 }
 
-// leadsApplied is what the lead chains in the kernel were made with.
+// leadsApplied is what the lead chains in the kernel hold.
 type leadsApplied struct {
-	port   int
-	chains [2]map[int]bool // the policies that have one, for each family
+	port  int
+	rules map[leadChain]string
+	at    time.Time
+}
+
+type leadChain struct {
+	table  string // as in netfilter.Tables
+	policy int
+}
+
+var leadTables = []string{"4/nat", "4/filter", "6/nat", "6/filter"}
+
+func leadText(table string, id int, leads []netfilter.Lead, port int) string {
+	var b strings.Builder
+	name, v6 := netfilter.LeadChain(id), table[0] == '6'
+	rules := netfilter.LeadRejects(leads, v6)
+	if strings.HasSuffix(table, "nat") {
+		rules = netfilter.LeadRules(leads, v6, port)
+	}
+	fmt.Fprintf(&b, ":%s - [0:0]\n", name)
+	for _, r := range rules {
+		fmt.Fprintf(&b, "-A %s %s\n", name, r)
+	}
+	return b.String()
 }
 
 func leadsIn(plan netfilter.Plan, states []netfilter.PolicyState, port int) leadsApplied {
-	l := leadsApplied{port: port}
-	for f, nat := range []string{plan.Restore["4/nat"], plan.Restore["6/nat"]} {
-		l.chains[f] = map[int]bool{}
+	l := leadsApplied{port: port, rules: map[leadChain]string{}, at: time.Now()}
+	for _, t := range leadTables {
 		for _, st := range states {
-			if len(st.Leads) > 0 && strings.Contains(nat, ":"+netfilter.LeadChain(st.Policy.ID)+" ") {
-				l.chains[f][st.Policy.ID] = true
+			if id := st.Policy.ID; len(st.Leads) > 0 && strings.Contains(plan.Restore[t], ":"+netfilter.LeadChain(id)+" ") {
+				l.rules[leadChain{t, id}] = leadText(t, id, st.Leads, port)
 			}
 		}
 	}
 	return l
+}
+
+// leadsOf are the leads of a runtime policy. The connections that devices send
+// to one of a policy's tunnels follow the policy's.
+func (e *Engine) leadsOf(cfg *config.Config, p config.Policy) []netfilter.Lead {
+	if p.ChoiceOf != 0 {
+		i := slices.IndexFunc(cfg.Policies, func(q config.Policy) bool { return q.ID == p.ChoiceOf })
+		if i < 0 {
+			return nil
+		}
+		p = cfg.Policies[i]
+	}
+	return e.leads(p.ID, e.domainSet(p))
 }
 
 // leads are the rules of a policy's set that start from an address, with what
@@ -71,29 +118,46 @@ func (e *Engine) leads(policy int, set *match.Set) []netfilter.Lead {
 	return out
 }
 
+// kickLeads has the names looked up now.
+func (e *Engine) kickLeads() {
+	select {
+	case e.leadKick <- struct{}{}:
+	default:
+	}
+}
+
 // leadLoop keeps the addresses of the names that such rules lead to.
 func (e *Engine) leadLoop(ctx context.Context) {
-	t := time.NewTicker(leadEvery)
+	t := time.NewTimer(leadEvery)
 	defer t.Stop()
+	retry := leadRetry
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-		case <-e.leadKick: // the rules were applied
+		case <-e.leadKick: // the rules were applied, or a tunnel woke
+			retry = leadRetry
 		}
-		e.refreshLeads()
+		next := leadEvery
+		if e.refreshLeads() {
+			next = min(retry, leadEvery)
+			retry *= 2
+		} else {
+			retry = leadRetry
+		}
+		t.Reset(next)
 	}
 }
 
 // refreshLeads looks the names up and rewrites the chains of the policies for
-// which one has moved.
-func (e *Engine) refreshLeads() {
+// which one has moved. It reports whether to try again soon.
+func (e *Engine) refreshLeads() (again bool) {
 	if e.DryRun || e.Disabled() {
-		return
+		return false
 	}
 	known := map[leadFor]netip.Addr{}
-	moved := map[int]bool{}
+	asked := map[leadFor]time.Time{}
 	for _, p := range e.runtime().Policies {
 		if !p.Enabled {
 			continue
@@ -116,12 +180,18 @@ func (e *Engine) refreshLeads() {
 				continue
 			}
 			e.mu.Lock()
-			was := e.leadTo[k]
+			was, last := e.leadTo[k], e.leadAsked[k]
 			e.mu.Unlock()
-			known[k] = was
+			known[k], asked[k] = was, last
+			// A lookup would connect a tunnel that nothing uses.
+			if t := l.st.ActiveTunnel; p.Leak.DNSViaTunnel && t != "" && e.tunnelIdle(t) && (was.IsValid() || time.Since(last) < leadIdle) {
+				continue
+			}
+			asked[k] = time.Now()
 			ans, _, err := l.find(k.to, k.v6)
 			if err != nil {
 				logx.Debugf("redirect: %q: %s: %v", r.Raw, k.to, err)
+				again = again || !was.IsValid()
 				continue // the old one is still the best guess
 			}
 			var addrs []netip.Addr
@@ -138,52 +208,106 @@ func (e *Engine) refreshLeads() {
 			if len(addrs) > 0 {
 				known[k] = addrs[0]
 			}
-			moved[p.ID] = moved[p.ID] || known[k] != was
 		}
 	}
 	e.mu.Lock()
-	e.leadTo = known
+	e.leadTo, e.leadAsked = known, asked
 	e.mu.Unlock()
-	if len(moved) == 0 {
-		return
+	if len(known) == 0 {
+		return false
 	}
 	// Not beside an apply, which may have read the old addresses.
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
 	if e.Disabled() {
-		return
+		return false
 	}
-	if err := e.writeLeads(moved); err != nil {
+	if err := e.writeLeads(time.Since(e.leadIn.at) >= leadRewrite); err != nil {
 		logx.Warnf("redirect: %v", err)
+		return true
 	}
+	return again
 }
 
-// writeLeads rewrites the lead chains of policies (under applyMu).
-func (e *Engine) writeLeads(ids map[int]bool) error {
+// writeLeads brings the lead chains up to date (under applyMu), all of them
+// or those that have other rules now.
+func (e *Engine) writeLeads(all bool) error {
 	cfg := e.runtime()
-	for _, v6 := range []bool{false, true} {
+	leads := map[int][]netfilter.Lead{}
+	for _, p := range cfg.Policies {
+		if p.Enabled {
+			leads[p.ID] = e.leadsOf(cfg, p)
+		}
+	}
+	for i, bin := range []string{"iptables-restore", "ip6tables-restore"} {
 		var in strings.Builder
-		for _, p := range cfg.Policies {
-			if !ids[p.ID] || !p.Enabled || !e.leadIn.chains[b2i(v6)][p.ID] {
-				continue
+		now := map[leadChain]string{}
+		for _, t := range leadTables[2*i : 2*i+2] {
+			var b strings.Builder
+			for _, p := range cfg.Policies {
+				k := leadChain{t, p.ID}
+				was, ok := e.leadIn.rules[k]
+				if !ok || !p.Enabled {
+					continue
+				}
+				if s := leadText(t, p.ID, leads[p.ID], e.leadIn.port); all || s != was {
+					b.WriteString(s)
+					now[k] = s
+				}
 			}
-			fmt.Fprintf(&in, ":%s - [0:0]\n", netfilter.LeadChain(p.ID))
-			for _, r := range netfilter.LeadRules(e.leads(p.ID, e.domainSet(p)), v6, e.leadIn.port) {
-				fmt.Fprintf(&in, "-A %s %s\n", netfilter.LeadChain(p.ID), r)
+			if b.Len() > 0 {
+				in.WriteString("*" + t[2:] + "\n" + b.String() + "COMMIT\n")
 			}
 		}
 		if in.Len() == 0 {
 			continue
 		}
-		bin := "iptables-restore"
-		if v6 {
-			bin = "ip6tables-restore"
+		if _, err := e.R.RunInput(in.String(), bin, "--noflush"); err != nil {
+			return err // what the kernel has now still differs: tried again
 		}
-		if _, err := e.R.RunInput("*nat\n"+in.String()+"COMMIT\n", bin, "--noflush"); err != nil {
-			return err
-		}
+		maps.Copy(e.leadIn.rules, now)
+	}
+	if all {
+		e.leadIn.at = time.Now()
 	}
 	return nil
+}
+
+// flushLeads makes the open connections of the policies whose rules from an
+// address changed start again: the kernel translates a connection's address
+// only when it begins, and one without a translation would be refused for as
+// long as its program goes on.
+func (e *Engine) flushLeads(was, now *config.Config) {
+	if was == nil || !now.Settings.FlushConntrack || !e.Caps().Conntrack || e.DryRun {
+		return
+	}
+	type lead struct {
+		from, to string
+		browser  bool
+	}
+	of := func(p config.Policy) []lead {
+		var out []lead
+		for _, r := range p.RedirectNets() {
+			out = append(out, lead{r.Value, r.To, r.Browser})
+		}
+		return out
+	}
+	old := map[int][]lead{}
+	for _, p := range was.Policies {
+		old[p.ID] = of(p)
+	}
+	for _, p := range now.Policies {
+		rules := of(p)
+		if p.ChoiceOf != 0 || slices.Equal(rules, old[p.ID]) {
+			continue
+		}
+		e.flushConntrack(p.ID)
+		for _, q := range now.Policies {
+			if q.ChoiceOf == p.ID {
+				e.flushConntrack(q.ID)
+			}
+		}
+	}
 }
 
 // leadNote says where a policy that takes connections to a sends them ("":
@@ -193,6 +317,15 @@ func (e *Engine) leadNote(p config.Policy, a netip.Addr) (string, netip.Addr) {
 	r, ok := set.Redirect("", a)
 	if !ok {
 		return "", a
+	}
+	e.mu.Lock()
+	ld := e.leaders[p.ID]
+	e.mu.Unlock()
+	if a.Is6() && ld != nil && !ld.carries(true) {
+		if ld.st.IPv6Mode == netfilter.V6Off {
+			return "redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly", a
+		}
+		return "", a // refused, like all its IPv6
 	}
 	for _, l := range e.leads(p.ID, set) {
 		switch {

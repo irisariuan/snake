@@ -702,8 +702,8 @@ func (c *Config) List(name string) (RuleList, bool) {
 	return RuleList{}, false
 }
 
-// redirectNets are the policy's redirect: rules that start from an address.
-func (p Policy) redirectNets() []match.Pattern {
+// RedirectNets are the policy's redirect: rules that start from an address.
+func (p Policy) RedirectNets() []match.Pattern {
 	if !slices.ContainsFunc(p.Domains, match.IsRedirect) {
 		return nil
 	}
@@ -726,9 +726,6 @@ func (c *Config) Expand(p Policy) Policy {
 		q.ASNs = append(q.ASNs, l.ASNs...)
 		q.CIDRs = append(q.CIDRs, l.CIDRs...)
 	}
-	for _, r := range p.redirectNets() {
-		q.CIDRs = append(q.CIDRs, r.Value)
-	}
 	q.Domains = dedupKeepComments(q.Domains)
 	sort.Ints(q.ASNs)
 	q.ASNs = dedupInt(q.ASNs)
@@ -744,7 +741,14 @@ func (c *Config) Runtime() *Config {
 	cp := *c
 	cp.Policies = make([]Policy, len(c.Policies))
 	for i, p := range c.Policies {
-		cp.Policies[i] = c.Expand(p)
+		q := c.Expand(p)
+		// The addresses that redirect: rules start from are the policy's, but
+		// not ranges that the person wrote.
+		for _, r := range p.RedirectNets() {
+			q.CIDRs = append(q.CIDRs, r.Value)
+		}
+		q.CIDRs = dedup(q.CIDRs)
+		cp.Policies[i] = q
 	}
 	for _, p := range c.Policies {
 		if !p.Enabled || p.ClientTag == 0 || p.ClientSync {

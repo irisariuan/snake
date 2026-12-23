@@ -1279,11 +1279,14 @@ func TestLeadRules(t *testing.T) {
 	if got := LeadRules(leads[1:2], false, 0); !slices.Equal(got, []string{"-d 203.0.113.0/24 -j RETURN"}) {
 		t.Errorf("nothing answers: %q", got)
 	}
+	if got := LeadRejects([]Lead{{From: netip.MustParsePrefix("203.0.113.0/24"), To: netip.MustParseAddr("203.0.113.90")}}, false); len(got) != 3 || got[0] != "-d 203.0.113.90/32 -j RETURN" && got[0] != "-d 203.0.113.90 -j RETURN" {
+		t.Errorf("to one of its own: %q", got)
+	}
 	// Every family refuses what does not go elsewhere, also without NAT.
 	c := config.Default()
 	st := []PolicyState{{Policy: config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, CIDRs: []string{"203.0.113.7/32"}}, ActiveTunnel: "wgc1", IPv6Mode: V6Route, Leads: leads}}
 	p := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: false})
-	if !strings.Contains(p.Restore["6/filter"], "-d 2001:db8::/32 -m conntrack ! --ctstate DNAT -j REJECT") || strings.Contains(p.Restore["6/nat"], "DNAT --to") {
+	if !strings.Contains(p.Restore["6/filter"], "-A SNAKE_A1 -d 2001:db8::/32 -m conntrack ! --ctstate DNAT -j REJECT") || strings.Contains(p.Restore["6/nat"], "DNAT --to") {
 		t.Error("IPv6 without NAT is let through")
 	}
 	if !strings.Contains(p.Restore["4/nat"], ":SNAKE_A1 ") {

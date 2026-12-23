@@ -205,6 +205,28 @@ func LeadRules(leads []Lead, v6 bool, senderPort int) []string {
 	return out
 }
 
+// LeadRejects are the rules of a policy's LeadChain in the filter table: what
+// a lead takes and no rule of LeadRules sent elsewhere is refused. The kernel
+// does not count a connection to where its lead goes anyway as translated.
+func LeadRejects(leads []Lead, v6 bool) []string {
+	reject := "icmp-port-unreachable"
+	if v6 {
+		reject = "icmp6-port-unreachable"
+	}
+	var out []string
+	for _, l := range leads {
+		if l.From.Addr().Is6() != v6 {
+			continue
+		}
+		if !l.Browser && l.To.IsValid() && l.From.Contains(l.To) {
+			out = append(out, "-d "+l.To.String()+" -j RETURN")
+		}
+		no := "-d " + l.From.String() + " -m conntrack ! --ctstate DNAT"
+		out = append(out, no+" -p tcp -j REJECT --reject-with tcp-reset", no+" -j REJECT --reject-with "+reject)
+	}
+	return out
+}
+
 // Plan is a set of iptables-restore payloads keyed by "family/table".
 type Plan struct {
 	Restore map[string]string
@@ -895,34 +917,39 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// only what it takes, in the order of the policies and without the
 		// excluded devices. What cannot be led elsewhere (the other site's
 		// address is not known, IPv6 without NAT) is refused, never let
-		// through to the old address. A drop: rule about that comes first.
+		// through to the old address. The policy's own drop: rules about its
+		// addresses come first.
 		if len(st.Leads) > 0 {
 			mine := "-m connmark --mark " + hex(s.ConnMark(id)) + "/" + cmask
+			ac := LeadChain(id)
 			if !v6 || opt.IPv6NAT {
-				ac := LeadChain(id)
 				nat.chain(ac)
 				for _, r := range LeadRules(st.Leads, v6, opt.SenderPort) {
 					nat.add(ac, r)
 				}
 				var kinds []string
-				if st.Drops {
+				from := st
+				if p.ChoiceOf != 0 { // it has the leads of that policy
+					if i := slices.IndexFunc(states, func(o PolicyState) bool { return o.Policy.ID == p.ChoiceOf }); i >= 0 {
+						from = states[i]
+					}
+				}
+				if from.Drops {
 					kinds = append(kinds, KindDrop, KindDropNet)
 				}
-				if st.Holds {
+				if from.Holds {
 					kinds = append(kinds, KindHold, KindHoldNet)
 				}
 				for _, k := range kinds {
-					leadJumps = append(leadJumps, []string{mine, "-m set --match-set", SetName(id, k, v6), "dst -j RETURN"})
+					leadJumps = append(leadJumps, []string{mine, "-m set --match-set", SetName(from.Policy.ID, k, v6), "dst -j RETURN"})
 				}
 				leadJumps = append(leadJumps, []string{mine, "-j", ac})
 			}
-			for _, l := range st.Leads {
-				if l.From.Addr().Is6() == v6 {
-					no := mine + " -d " + l.From.String() + " -m conntrack ! --ctstate DNAT"
-					filter.add(ChainFwd, no, "-p tcp -j REJECT --reject-with tcp-reset")
-					filter.add(ChainFwd, no, "-j REJECT --reject-with", reject)
-				}
+			filter.chain(ac)
+			for _, r := range LeadRejects(st.Leads, v6) {
+				filter.add(ac, r)
 			}
+			filter.add(ChainFwd, mine, "-j", ac)
 		}
 
 		// A policy that only takes connections chosen by client apps has

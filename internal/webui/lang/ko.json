@@ -1741,6 +1741,7 @@
   "redirect: must be followed by a site or an address": "redirect: 뒤에는 사이트나 주소가 와야 합니다",
   "redirect: rule: connections to this address are made to {0} instead": "redirect: 규칙: 이 주소로의 연결은 대신 {0}(으)로 이루어집니다",
   "redirect: rule: the address of {0} is not known (yet), so connections to this address are refused": "redirect: 규칙: {0}의 주소를 (아직) 알 수 없어 이 주소로의 연결은 거부됩니다",
+  "redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly": "redirect: 규칙: 이 정책은 현재 IPv6를 전달하지 않으므로 이 주소로의 연결은 리디렉션되지 않고 직접 나갑니다",
   "redirect: rule: the policy's devices connect to {0} instead, and nobody is asked for this name": "redirect: 규칙: 이 정책의 기기는 대신 {0}에 연결하며, 이 이름은 어떤 DNS 서버에도 묻지 않습니다",
   "redirect: takes one site or address; write a line for each": "redirect:에는 사이트나 주소를 하나만 쓸 수 있습니다. 하나마다 한 줄씩 쓰십시오",
   "redirect: takes the option mode= only, not \"{0}\"": "redirect:에는 mode= 옵션만 쓸 수 있습니다. “{0}”은(는) 쓸 수 없습니다",
