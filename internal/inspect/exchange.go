@@ -136,7 +136,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	if !blocked {
-		content.Ask(x.set.pick(host, x.path, config.ContentDownload, config.ContentBody), req.Header)
+		content.Ask(x.set.pick(host, x.path, config.ContentDownload, config.ContentBody), req)
 	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.set.pick(host, x.path, config.ContentUpload, config.ContentBody)

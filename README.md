@@ -321,8 +321,9 @@ a replace rule applies to, or a compressed one a block rule applies to,
 is sent on decompressed, without `Content-Length`. Limits: a block in a
 download never passes on the match, but bytes before it may have arrived
 already; a body in an encoding not listed above passes unread, and one
-that is not in the encoding it names is refused by a block rule; a text
-that a device fetches in two separate parts is not seen across them; a
+that is not, or not only, in the encoding it names is refused by a block
+rule; a text that a device fetches in two separate parts is not seen
+across them, and a replace rule changes each part by itself; a
 rule with a regular expression that blocks or replaces delays the newest
 4 KB of a live stream; replace breaks whatever verifies its content
 (scripts with integrity hashes, signed downloads, app updates, request
