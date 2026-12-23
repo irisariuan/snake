@@ -1375,6 +1375,7 @@
   "a device group": "裝置群組",
   "a device has no name": "有裝置沒有名稱",
   "a device sent wrong icons, by mistake or as a guess: start again for new ones": "有裝置傳送了錯誤的圖示，可能是誤輸或猜測：請重新開始以取得新圖示",
+  "a drop: rule for this site comes before its redirect: rule": "此網站的 drop: 規則優先於它的 redirect: 規則",
   "a group holds at most {0} servers": "一個群組最多包含 {0} 台伺服器",
   "a lookup answers that there is no such name": "查詢時回應「沒有這個名稱」",
   "a message that is not what it should be": "收到的訊息格式不正確",

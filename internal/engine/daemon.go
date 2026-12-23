@@ -625,7 +625,14 @@ func (e *Engine) TestDomain(name string) DomainTest {
 			}
 		}
 		if _, ok := e.domainSet(p).Redirect(name, netip.Addr{}); ok {
-			res.Notes = append(res.Notes, "redirect: does not work on this router, so devices still connect to this site itself")
+			e.mu.Lock()
+			works := e.leaders[p.ID] != nil && e.dnsBlockNote == ""
+			e.mu.Unlock()
+			if works {
+				res.Notes = append(res.Notes, "a drop: rule for this site comes before its redirect: rule")
+			} else {
+				res.Notes = append(res.Notes, "redirect: does not work on this router, so devices still connect to this site itself")
+			}
 		}
 		if len(mr.Cond) > 0 {
 			res.Notes = append(res.Notes, "matches the if: part of a conditional rule: routed for every device, and connections to these addresses make that rule's condition hold for the device")

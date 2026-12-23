@@ -48,11 +48,15 @@ func Leads(set *match.Set, name string, holds func(*match.Route) bool) (match.Pa
 	}
 	blocked := false
 	for _, st := range set.StepsFor(name) {
+		kind, opts := match.ActDrop, match.Opts{}
 		if st.Route == nil {
-			blocked = true
+			opts = st.Drop.Opts
 		} else if a := st.Route.Pick(st.Route.If == nil || holds(st.Route), name); a != nil {
-			blocked = a.Kind == match.ActDrop
+			kind, opts = a.Kind, a.Opts
+		} else {
+			continue
 		}
+		blocked = kind == match.ActDrop && opts.SetMode() != match.SetOff // that only ends a block
 	}
 	return q, !blocked
 }

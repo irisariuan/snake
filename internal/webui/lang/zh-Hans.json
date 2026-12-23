@@ -1375,6 +1375,7 @@
   "a device group": "设备分组",
   "a device has no name": "有设备没有名称",
   "a device sent wrong icons, by mistake or as a guess: start again for new ones": "有设备发送了错误的图标，可能是误输或猜测：请重新开始以获取新图标",
+  "a drop: rule for this site comes before its redirect: rule": "此网站的 drop: 规则优先于它的 redirect: 规则",
   "a group holds at most {0} servers": "一个分组最多包含 {0} 台服务器",
   "a lookup answers that there is no such name": "查询时应答“没有这个名称”",
   "a message that is not what it should be": "收到的消息格式不正确",

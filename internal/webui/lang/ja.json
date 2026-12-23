@@ -1375,6 +1375,7 @@
   "a device group": "デバイスグループ",
   "a device has no name": "名前のないデバイスがあります",
   "a device sent wrong icons, by mistake or as a guess: start again for new ones": "デバイスから間違ったアイコンが届きました（入力ミスか推測）。最初からやり直して新しいアイコンを使ってください",
+  "a drop: rule for this site comes before its redirect: rule": "このサイトの drop: ルールは redirect: ルールより優先されます",
   "a group holds at most {0} servers": "1 グループのサーバーは {0} 台までです",
   "a lookup answers that there is no such name": "検索に「その名前は存在しない」と応答",
   "a message that is not what it should be": "正しくない形式のメッセージを受け取りました",

@@ -1375,6 +1375,7 @@
   "a device group": "기기 그룹",
   "a device has no name": "이름이 없는 기기가 있음",
   "a device sent wrong icons, by mistake or as a guess: start again for new ones": "기기가 실수로 또는 추측으로 잘못된 아이콘을 보냄: 다시 시작하여 새로운 아이콘을 사용하십시오",
+  "a drop: rule for this site comes before its redirect: rule": "이 사이트의 drop: 규칙이 redirect: 규칙보다 우선합니다",
   "a group holds at most {0} servers": "한 그룹에는 서버가 최대 {0}대까지 가능",
   "a lookup answers that there is no such name": "조회에 “해당 이름 없음”으로 응답",
   "a message that is not what it should be": "형식이 올바르지 않은 메시지를 받음",

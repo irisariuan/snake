@@ -758,3 +758,4 @@ redirect: works for lookups sent over IPv4 only on this router: over IPv6 the na
 redirect: does not work on this router, so devices still connect to this site itself
 the policy's encrypted DNS is not running
 "{0}" is not an address or address range
+a drop: rule for this site comes before its redirect: rule

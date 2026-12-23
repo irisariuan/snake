@@ -141,6 +141,13 @@ func TestLed(t *testing.T) {
 	if !slices.Equal(added, []string{"drop 192.0.2.1 new.example", "two 192.0.2.1 old.example"}) {
 		t.Errorf("added %q", added)
 	}
+	// An if: rule about the site in front goes by where it led.
+	var cond []string
+	i.SetRules([]Rules{{ID: 2, Set: match.MustCompile([]string{"redirect:old.example;to:new.example", "if:old.example;then:drop:x.example"}), Set4: "two",
+		Cond: func(addrs []string, _ []match.CondHit) { cond = append(cond, addrs...) }}})
+	if err := led(2, "192.0.2.1"); err != nil || !slices.Equal(cond, []string{"192.0.2.1"}) {
+		t.Errorf("condition: %q %v", cond, err)
+	}
 	// The device must not get an address that did not join the set.
 	if led(9, "192.0.2.1") == nil {
 		t.Error("a policy that is not in force")
@@ -157,17 +164,18 @@ func TestLed(t *testing.T) {
 func TestLeads(t *testing.T) {
 	no, yes := func(*match.Route) bool { return false }, func(*match.Route) bool { return true }
 	for rule, want := range map[string][2]bool{ // led without and with the condition
-		"other.example":                          {true, true},
-		"!old.example":                           {false, false},
-		"drop:old.example":                       {false, false},
-		"drop[type=pretend]:old.example":         {false, false},
-		"drop[ttl=10m]:old.example":              {false, false},
-		"drop[ttl=-1]:old.example":               {false, false},
-		"route[ttl=10m]:old.example":             {true, true},
-		"if:x.example;then:drop:old.example":     {true, false},
-		"if:x.example;then:route:old.example":    {true, true},
-		"if:old.example;then:drop:x.example":     {true, true},
-		"drop[ttl=10m]:old.example\nold.example": {false, false},
+		"other.example":                       {true, true},
+		"!old.example":                        {false, false},
+		"drop:old.example":                    {false, false},
+		"drop[type=pretend]:old.example":      {false, false},
+		"drop[ttl=10m]:old.example":           {false, false},
+		"drop[ttl=-1]:old.example":            {false, false},
+		"route[ttl=10m]:old.example":          {true, true},
+		"if:x.example;then:drop:old.example":  {true, false},
+		"if:x.example;then:route:old.example": {true, true},
+		"if:x.example;then:drop[ttl=-1]:old.example;else:drop[ttl=-1;set=0]:old.example": {true, false},
+		"if:old.example;then:drop:x.example":                                             {true, true},
+		"drop[ttl=10m]:old.example\nold.example":                                         {false, false},
 	} {
 		s, errs := match.Compile(append(strings.Split(rule, "\n"), "redirect:old.example;to:new.example"))
 		if len(errs) > 0 {

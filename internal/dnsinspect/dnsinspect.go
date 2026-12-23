@@ -542,6 +542,7 @@ func (i *Inspector) Led(policy int, rule, name string, dst net.IP, ans Answer) e
 		return errors.New("the policy is not in force yet")
 	}
 	r := rules[at]
+	recordConds(rules, Answer{Question: name, IPs: ans.IPs}) // if: rules about the site in front
 	for _, ip := range ans.IPs {
 		if v6 := ip.To4() == nil; v6 && r.Set6 == "" || !v6 && r.Set4 == "" {
 			return fmt.Errorf("the policy has no set for %s", ip)

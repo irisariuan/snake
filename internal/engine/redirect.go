@@ -263,17 +263,30 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 		if st, ok := e.mon.Get(res.Tunnel); ok {
 			res.Country = st.Country
 		}
+		pretends := false
 		if about(func(o config.Policy, set *match.Set) bool {
+			ns := names
 			if o.IgnoreCNAME {
-				return set.MatchAny(r.To).Drop
+				ns = names[:1]
 			}
-			return set.MatchAny(names...).Drop
+			mr := set.MatchAny(ns...)
+			pretends = match.Pretends(mr.DropType, o.Pretends())
+			if mr.Route {
+				for _, s := range set.StepsOf(mr.Names, mr.Name, r.To) {
+					res.Notes = append(res.Notes, stepNotes(s, e.sessionTTL(), mr.Name, r.To)...)
+				}
+			}
+			return mr.Drop
 		}) {
 			res.Blocked = true
-			res.Notes = append(res.Notes, "blocked by a drop: rule: connections to these addresses are rejected for the policy's devices")
+			if pretends {
+				res.Notes = append(res.Notes, "blocked by a drop: rule that pretends: connections to these addresses open and are never answered for the policy's devices")
+			} else {
+				res.Notes = append(res.Notes, "blocked by a drop: rule: connections to these addresses are rejected for the policy's devices")
+			}
 		}
 		switch {
-		case res.Tunnel != "":
+		case res.Tunnel != "" || res.Error == errLeadDown.Error():
 		case p.KillSwitch:
 			res.Notes = append(res.Notes, "no healthy tunnel: kill switch is blocking this traffic")
 		default:
