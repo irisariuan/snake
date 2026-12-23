@@ -1251,14 +1251,17 @@ async function pairItself(page, address) {
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(page.getByRole('img', { name: 'QR code with this router\'s address' })).toBeVisible();
   const icons = card.locator('[aria-label^="Icons: "]');
-  await expect(icons.locator('svg')).toHaveCount(7);
+  await expect(icons.locator('svg')).toHaveCount(10); // each with its colour's mark
   const names = (await icons.getAttribute('aria-label')).slice('Icons: '.length).split(', ');
-  expect(names).toHaveLength(7);
+  expect(names).toHaveLength(5);
   await page.getByRole('button', { name: '+ Add snakey tunnel' }).click();
   await page.getByLabel('Server address for skx2').fill(address);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
-  await expect(page.getByText('Enter the 7 icons the server shows')).toBeVisible();
-  const pick = (name) => page.getByRole('group', { name: 'Icons to choose from' }).getByRole('button', { name, exact: true }).click();
+  await expect(page.getByText('Enter the 5 icons the server shows')).toBeVisible();
+  const pick = async (name) => {
+    await page.getByRole('group', { name: 'Color', exact: true }).getByRole('button', { name: name.split(' ')[0] }).click();
+    await page.getByRole('group', { name: 'Icons to choose from' }).getByRole('button', { name, exact: true }).click();
+  };
   return { card, names, pick };
 }
 
@@ -1266,13 +1269,13 @@ test('A device pairs with the snakey server by entering its icons', async ({ pag
   const { card, names, pick } = await pairItself(page, '127.0.0.1');
   const pair = page.getByRole('button', { name: 'Pair now' });
   // Undo takes a wrong one back.
-  await pick('Fork');
+  await pick('Red Fork');
   await page.getByRole('button', { name: 'Undo' }).click();
   for (const name of names) {
     await expect(pair).toBeDisabled();
     await pick(name);
   }
-  await expect(page.getByLabel('Entered 7 of 7: ' + names.join(', '))).toBeVisible();
+  await expect(page.getByText('Entered 5 of 5: ' + names.join(', '))).toBeVisible();
   await pair.click();
   // Nobody confirms on the server; the tunnel gets its configuration.
   await expect(page.locator('#snake .toast', { hasText: 'Save & apply to connect' })).toBeVisible();
@@ -1286,7 +1289,8 @@ test('A device pairs with the snakey server by entering its icons', async ({ pag
 
 test('Wrong icons stop the pairing on both sides', async ({ page }) => {
   const { card, names, pick } = await pairItself(page, 'snakey-pair:127.0.0.1:7445');
-  names[6] = names[6] === 'Fork' ? 'Gaze' : 'Fork';
+  // Only the colour is wrong.
+  names[4] = (names[4].startsWith('Red ') ? 'Blue ' : 'Red ') + names[4].slice(names[4].indexOf(' ') + 1);
   for (const name of names) await pick(name);
   await page.getByRole('button', { name: 'Pair now' }).click();
   await expect(page.locator('#snake')).toContainText('the icons differ from those of the server');
@@ -1296,7 +1300,7 @@ test('Wrong icons stop the pairing on both sides', async ({ page }) => {
 
 test('An older device compares icons only when chosen', async ({ page }) => {
   const icons = (ns) => ns.map((n) => ({ n, name: 'Icon ' + n, svg: '<svg viewBox="0 0 32 32"></svg>' }));
-  const st = { id: 'a', state: 'waiting', enter: icons([1, 2, 3, 4, 5, 6, 7]), older: { from: '192.168.50.9', icons: icons([8, 9, 10, 11, 12, 13, 14]) }, addresses: ['192.168.50.1:7445'], nearby: true, until: Date.now() + 600000 };
+  const st = { id: 'a', state: 'waiting', enter: icons([1, 2, 3, 4, 5]).map((ic, color) => ({ ...ic, color })), older: { from: '192.168.50.9', icons: icons([8, 9, 10, 11, 12, 13, 14]) }, addresses: ['192.168.50.1:7445'], nearby: true, until: Date.now() + 600000 };
   let answered;
   await page.route('**/api/snakey/pair/wait**', (route) => {
     if (route.request().url().endsWith('/answer')) answered = route.request().postDataJSON();
@@ -1306,7 +1310,7 @@ test('An older device compares icons only when chosen', async ({ page }) => {
   await go(page, 'Tunnels');
   const card = page.locator('#snake [data-snakey-server]');
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
-  await expect(card).toContainText('older version connected from 192.168.50.9');
+  await expect(card).toContainText('connected from 192.168.50.9');
   await expect(card.locator('[aria-label^="Icons: Icon 1,"]')).toBeVisible();
   await card.getByRole('button', { name: 'Compare icons instead' }).click();
   await expect(card.locator('[aria-label^="Icons: Icon 8,"]')).toBeVisible();
