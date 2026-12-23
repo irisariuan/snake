@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -188,6 +189,61 @@ type Inspector struct {
 	stats   Stats
 	queue   uint16
 	tcp     tcpTracker
+
+	// answered are the addresses devices were answered, until when they
+	// count (Remember); nil: not kept.
+	answered map[netip.Addr]time.Time
+}
+
+// An address counts as looked up for a day after the last answer that had
+// it: programs keep addresses longer than their TTL.
+const (
+	answeredLife = 24 * time.Hour
+	maxAnswered  = 65536
+)
+
+// Remember says whether to keep the addresses of all answers (Answered).
+func (i *Inspector) Remember(on bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !on {
+		i.answered = nil
+	} else if i.answered == nil {
+		i.answered = map[netip.Addr]time.Time{}
+	}
+}
+
+// Answered reports whether a device looked up a name of this address.
+func (i *Inspector) Answered(a netip.Addr) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return time.Now().Before(i.answered[a.Unmap()])
+}
+
+// rememberLocked keeps the addresses of an answer; i.mu must be held.
+func (i *Inspector) rememberLocked(ips []net.IP) {
+	if i.answered == nil {
+		return
+	}
+	now := time.Now()
+	if len(i.answered) >= maxAnswered {
+		for a, until := range i.answered {
+			if now.After(until) {
+				delete(i.answered, a)
+			}
+		}
+		for a := range i.answered { // any, if that was not enough
+			if len(i.answered) < maxAnswered*3/4 {
+				break
+			}
+			delete(i.answered, a)
+		}
+	}
+	for _, ip := range ips {
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			i.answered[a.Unmap()] = now.Add(answeredLife)
+		}
+	}
 }
 
 // Stats returns a copy of the counters.
@@ -452,6 +508,9 @@ func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	}
 	i.mu.Lock()
 	rules := i.rules
+	if !dst.IsLoopback() { // not the router's own lookups
+		i.rememberLocked(ans.IPs)
+	}
 	i.mu.Unlock()
 	// Addresses of route: rules' if: atoms count for their conditions,
 	// whatever routes the answer (negated atoms are not routed at all).

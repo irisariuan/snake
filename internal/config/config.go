@@ -1042,6 +1042,10 @@ func (s Settings) QUICQueue() int { return s.QueueBase + 255 }
 // for drop: rules with blockdns=1, below QUICQueue.
 func (s Settings) DNSBlockQueue() int { return s.QueueBase + 254 }
 
+// ReverseDNSQueue is the NFQUEUE number new connections are read on for
+// rules with matchreversedns=1, below DNSBlockQueue.
+func (s Settings) ReverseDNSQueue() int { return s.QueueBase + 253 }
+
 // MaxPolicyID is the largest policy id allowed.
 func (s Settings) MaxPolicyID() int {
 	max := int(s.MaxMarkValue()) - len(TunnelNames)

@@ -2,6 +2,7 @@ package netfilter
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -150,6 +151,9 @@ func (a Applier) RefusesQUIC(v6 bool) bool {
 
 func (a Applier) ensureHook(h Hook) error {
 	b := bin(h.V6, "tables")
+	if h.Table == "raw" {
+		return a.ensureLast(b, h)
+	}
 	args := append([]string{"-t", h.Table, "-C", h.Chain}, h.Args...)
 	if _, err := a.R.Run(b, args...); err == nil {
 		return nil
@@ -157,6 +161,46 @@ func (a Applier) ensureHook(h Hook) error {
 	args = append([]string{"-t", h.Table, "-I", h.Chain, "1"}, h.Args...)
 	_, err := a.R.Run(b, args...)
 	return err
+}
+
+// KeepLast moves the raw hooks behind rules that other programs added since.
+func (a Applier) KeepLast(hooks []Hook) error {
+	var errs []error
+	for _, h := range hooks {
+		if h.Table == "raw" {
+			errs = append(errs, a.ensureHook(h))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ensureLast puts a hook behind the chain's other rules. A packet that a
+// queue lets go on skips the rest of the chain, and a firewall add-on may
+// block addresses there.
+func (a Applier) ensureLast(b string, h Hook) error {
+	mine := "-A " + h.Chain + " " + strings.Join(h.Args, " ")
+	out, err := a.R.Run(b, "-t", h.Table, "-S", h.Chain)
+	if err != nil {
+		return err
+	}
+	rules := strings.Split(strings.TrimSpace(out), "\n")
+	extra := 0
+	for _, r := range rules {
+		if r == mine {
+			extra++
+		}
+	}
+	if rules[len(rules)-1] == mine {
+		extra--
+	} else if _, err := a.R.Run(b, append([]string{"-t", h.Table, "-A", h.Chain}, h.Args...)...); err != nil {
+		return err
+	}
+	for ; extra > 0; extra-- { // -D takes the first
+		if _, err := a.R.Run(b, append([]string{"-t", h.Table, "-D", h.Chain}, h.Args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // HooksPresent reports whether every hook is installed (used to detect a

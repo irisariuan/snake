@@ -104,6 +104,7 @@ func (e *Engine) testIP(a netip.Addr) DomainTest {
 	}
 	if set == "" {
 		res.Notes = append(res.Notes, sessionNote(e, cfg, a.String())...)
+		res.Notes = append(res.Notes, e.reverseNotes(cfg)...)
 		res.Notes = append(res.Notes, "no policy's addresses hold it: traffic goes via WAN (a domain rule adds an address only after a device looks the name up through the router)")
 		return res
 	}

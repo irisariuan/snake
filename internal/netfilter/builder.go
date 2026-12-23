@@ -53,6 +53,9 @@ type PolicyState struct {
 	HoldSessions bool
 	// BlockDNS: the policy has rules that refuse lookups (blockdns=1).
 	BlockDNS bool
+	// ReverseDNS: the policy has rules for reverse DNS names
+	// (matchreversedns=1).
+	ReverseDNS bool
 	// KeptFlows: the policy is no longer offered to client apps, and
 	// connections they registered for it are still open: they stay.
 	KeptFlows bool
@@ -131,6 +134,12 @@ type Options struct {
 	// DNSBlockQueue > 0 is the queue that refuses the lookups of drop:
 	// rules with blockdns=1 (PolicyState.BlockDNS). Needs the raw table.
 	DNSBlockQueue int
+	// ReverseDNSQueue > 0 is the queue that holds the first packets of
+	// connections of the policies with matchreversedns=1 rules
+	// (PolicyState.ReverseDNS) while the address's name is looked up. Needs
+	// the raw table. ReverseDNSUDP: UDP too, which needs the flow sets.
+	ReverseDNSQueue int
+	ReverseDNSUDP   bool
 	// SessionPairs returns the policy's current session rules in a family:
 	// [source match ("-s IP", "-m mac --mac-source MAC", "" = any device
 	// of the policy), address].
@@ -295,6 +304,10 @@ func (o Options) raw(v6 bool) bool {
 // quic reports whether QUIC is read in the family.
 func (o Options) quic(v6 bool) bool { return o.QUICQueue > 0 && o.raw(v6) }
 
+// reverse reports whether connections are read for matchreversedns=1 in the
+// family.
+func (o Options) reverse(v6 bool) bool { return o.ReverseDNSQueue > 0 && o.raw(v6) }
+
 // quicRefuseJump is the rule of ChainFwd that leads to ChainQUIC.
 func quicRefuseJump(v6 bool) string {
 	return "-p udp --dport 443 -m set --match-set " + QUICRefuseSet(v6) + " src,src,dst -j " + ChainQUIC
@@ -335,6 +348,12 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		qf := QUICFlowSet(v6)
 		mangle.add(ChainMain, "-p udp --dport 443 -m conntrack --ctstate ESTABLISHED -m set ! --match-set", qf,
 			"src,src,dst -j SET --add-set", qf, "src,src,dst")
+	}
+	// The same for the flows that matchreversedns=1 has read. In a chain of
+	// its own: most of a network's UDP flows do not come here.
+	if opt.reverse(v6) && opt.ReverseDNSUDP {
+		rf := ReverseFlowSet(v6)
+		mangle.add(ChainMain, "-p udp -m conntrack --ctstate ESTABLISHED -m set ! --match-set", rf, "src,src,dst -j", ChainReverse)
 	}
 	nat.chain(ChainDNS)
 	nat.chain(ChainNAT)
@@ -683,6 +702,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		if v6 && st.IPv6Mode == V6Off {
 			continue
+		}
+		if st.ReverseDNS && !p.TagOnly() {
+			addScope("reverse", st)
 		}
 		for _, t := range p.Tunnels {
 			tunnels[config.TunnelInterface(t)] = true
@@ -1083,6 +1105,35 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		emit(raw, ChainRaw, "dnsblock", "dnsb", rules(raw,
 			[]string{"-p udp --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass"},
 			[]string{"-p tcp --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass"}))
+	}
+
+	// matchreversedns=1: a connection's first packets, unless it goes to
+	// a private address (the daemon leaves out the networks here with public
+	// ones) or is a lookup. Before connection tracking, so that the packet sent
+	// again meanwhile makes no second entry. TCP connections are read once,
+	// UDP flows until they had a reply. Fail-open too.
+	if opt.reverse(v6) {
+		q := fmt.Sprint(opt.ReverseDNSQueue)
+		local := func(t *table) {
+			t.chain(ChainReverse)
+			t.add(ChainReverse, "-d", strings.Join(private, ","), "-j RETURN")
+			for _, addr := range opt.WANAddrs {
+				if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+					t.add(ChainReverse, "-d", ip.String(), "-j RETURN")
+				}
+			}
+		}
+		local(raw)
+		raw.add(ChainReverse, "-p tcp -j NFQUEUE --queue-num", q, "--queue-bypass")
+		jumps := [][]string{{"-p tcp --syn ! --dport 53 -j", ChainReverse}}
+		if opt.ReverseDNSUDP {
+			rf := ReverseFlowSet(v6)
+			raw.add(ChainReverse, "-p udp -m set ! --match-set", rf, "src,src,dst -j NFQUEUE --queue-num", q, "--queue-bypass")
+			jumps = append(jumps, []string{"-p udp ! --dport 53 -j", ChainReverse})
+			local(mangle)
+			mangle.add(ChainReverse, "-p udp ! --dport 53 -j SET --add-set", rf, "src,src,dst")
+		}
+		emit(raw, ChainRaw, "reverse", "rdns", rules(raw, jumps...))
 	}
 
 	ifaces := make([]string, 0, len(tunnels))

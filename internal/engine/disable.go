@@ -64,6 +64,7 @@ func (e *Engine) Disable(reason string) error {
 	if !e.DryRun && e.isDaemon() {
 		e.dns.Stop()
 		e.dnsBlock.Stop()
+		e.reverse.Stop()
 		e.rtc.Stop()
 		e.fwd.Stop()
 		e.sni.Stop() // its redirect went with the rules above

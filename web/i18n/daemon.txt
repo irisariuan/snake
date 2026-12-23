@@ -113,6 +113,13 @@ blockdns=1 does not go with ttl, onlookup, share or set: those start with the an
 blockdns=1 does not work on this router, so the name is still looked up; connections to it are blocked
 blockdns=1 works for lookups sent over IPv4 only on this router: over IPv6 the name is still looked up
 blockdns=1: while that rule blocks the name for a device, the device's lookups of it are refused too
+matchreversedns must be 0 or 1, not "{0}"
+matchreversedns=1 does not work on this router: addresses are not matched by their reverse DNS names
+this test does not look up the address's reverse DNS name; policies with matchreversedns=1 rules may still take it: {0}
+matchreversedns=1 does not go with onlookup=1, set=0 or set=toggle: those act when a device looks a name up
+drop[...]: matchreversedns= is for route: rules and route actions
+session[...]: matchreversedns= is for route: rules and route actions
+{0}: {1}[...]: matchreversedns= is for route actions
 blocked by a content rule
 blocked by a drop rule ({0}): devices of that policy cannot connect
 blocked by a drop: rule that pretends: connections to these addresses open and are never answered for the policy's devices
@@ -568,7 +575,7 @@ unknown [Interface] key {0}
 unknown [Peer] key {0}
 unknown directive @{0}
 unknown group "{0}"
-unknown option "{0}" (ttl, onlookup, share, set, type, blockdns)
+unknown option "{0}" (ttl, onlookup, share, set, type, blockdns, matchreversedns)
 unknown path {0}: router, wan or a tunnel in use
 unknown rule list "{0}"
 unknown section {0}
