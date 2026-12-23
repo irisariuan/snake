@@ -505,7 +505,7 @@ function tunnelSection(b, kind) {
           w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
         } }), el('span', null, tx`On`)), el('span', { class: 'small muted' }, tx`${PASSTHROUGH_HELP} Applies to what this router sends.`)) : null,
         el('span', null, tx`Device code`), el('span', { class: 'row' }, el('code', { class: 'small tw:break-all', 'data-snakey-code': w.id }, snakeyCode(sc)), copyBtn(snakeyCode(sc), tx`Copy the device code`)),
-        el('span', null, ''), el('span', { class: 'small muted' }, (snakeyKey(sc) ? tx`Give this one line to the server's owner. It holds this router's pin and its Mamba key, nothing secret. ` : tx`Give this one line to the server's owner. It holds this router's pin, nothing secret. `) + tx`With the snakey program: "snakey device add -name ${sc.name || 'router'}", paste it, restart the server. On another snake router: paste it into its snakey server's "+ Add device".${snakeyKey(sc) ? tx` If only the pin is added, Mamba and Cobra refuse this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.` : ''}`),
+        el('span', null, ''), el('span', { class: 'small muted' }, (snakeyKey(sc) ? tx`Give this one line to the server's owner. It holds this router's pin and its Mamba key, nothing secret. ` : tx`Give this one line to the server's owner. It holds this router's pin, nothing secret. `) + tx`With the snakey program: run "snakey device add" and paste it when it asks. On another snake router: paste it into its snakey server's "+ Add device".${snakeyKey(sc) ? tx` If only the pin is added, Mamba and Cobra refuse this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.` : ''}`),
         el('span', null, tx`This router's pin`), el('span', { class: 'row' }, el('code', { 'data-snakey-pin': w.id }, sc.pin), copyBtn(sc.pin)),
         snakeyKey(sc) ? el('span', null, tx`This router's Mamba key`) : null,
         snakeyKey(sc) ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, snakeyKey(sc)), copyBtn(snakeyKey(sc))) : null) : null,
@@ -2510,7 +2510,7 @@ function viewVersions(u, busy) {
   function opt(x) { return el('option', { value: x.version, selected: x.version === state.relPick, disabled: !x.installable || x.running }, label(x)); }
   var stable = r.list.filter(function (x) { return !x.experimental; }), exps = r.list.filter(function (x) { return x.experimental; });
   var sel = select({ id: 'rel-pick', 'aria-label': tx`Version to install`, onchange: function (e) { state.relPick = e.target.value; render(); } },
-    exps.length ? [el('optgroup', { label: tx`Releases` }, stable.map(opt)), el('optgroup', { label: tx`Experimental builds (installed by hand only)` }, exps.map(opt))] : stable.map(opt));
+    exps.length ? [el('optgroup', { label: tx`Releases` }, stable.map(opt)), el('optgroup', { label: u.channel === 'experimental' ? tx`Experimental builds` : tx`Experimental builds (installed by hand only)` }, exps.map(opt))] : stable.map(opt));
   var pick = r.list.filter(function (x) { return x.version === state.relPick; })[0];
   box.appendChild(el('div', { class: 'row tw:my-1.5' }, sel,
     el('button', { type: 'button', class: 'btn ' + (pick && pick.older ? 'danger' : 'pri'), disabled: busy || !pick, onclick: function () {
@@ -3099,7 +3099,7 @@ function viewLearnGroups(b) {
       });
     }, 'pri'),
     btn(tx`Refresh`, loadLearnings), filter,
-    L ? el('span', { class: 'small muted' }, tx`${L.groups.length} groups · default TTL ${fmtDur(L.default_ttl)} (Settings → stun_server_ttl)`) : null));
+    L ? el('span', { class: 'small muted' }, tx`${L.groups.length} groups · default TTL ${fmtDur(L.default_ttl)} (set under Settings)`) : null));
   var list = el('div');
   b.appendChild(list);
   function drawList() {
