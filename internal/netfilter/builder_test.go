@@ -2,6 +2,7 @@ package netfilter
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"reflect"
 	"regexp"
@@ -1246,5 +1247,46 @@ func TestSendsBrowsersOn(t *testing.T) {
 				t.Errorf("rules %v, port %d: refused by %d rules", on, port, got)
 			}
 		}
+	}
+}
+
+func TestPrivateNets(t *testing.T) {
+	var got []string
+	for _, n := range config.PrivateNets {
+		got = append(got, n.String())
+	}
+	if want := append(append([]string{}, PrivateV4...), PrivateV6...); !slices.Equal(got, want) {
+		t.Errorf("config has %q, the firewall %q", got, want)
+	}
+}
+
+func TestLeadRules(t *testing.T) {
+	leads := []Lead{
+		{From: netip.MustParsePrefix("203.0.113.7/32"), To: netip.MustParseAddr("192.0.2.1")},
+		{From: netip.MustParsePrefix("203.0.113.0/24"), Browser: true},
+		{From: netip.MustParsePrefix("198.51.100.0/24")}, // to a name without an address
+		{From: netip.MustParsePrefix("2001:db8::/32"), To: netip.MustParseAddr("2001:db8:1::1")},
+	}
+	if got, want := LeadRules(leads, false, 5342), []string{
+		"-d 203.0.113.7/32 -j DNAT --to-destination 192.0.2.1", "-d 203.0.113.7/32 -j RETURN",
+		"-d 203.0.113.0/24 -p tcp --dport 80 -j REDIRECT --to-ports 5342", "-d 203.0.113.0/24 -p tcp --dport 443 -j REDIRECT --to-ports 5342", "-d 203.0.113.0/24 -j RETURN",
+		"-d 198.51.100.0/24 -j RETURN"}; !slices.Equal(got, want) {
+		t.Errorf("IPv4: %q", got)
+	}
+	if got := LeadRules(leads, true, 0); !slices.Equal(got, []string{"-d 2001:db8::/32 -j DNAT --to-destination 2001:db8:1::1", "-d 2001:db8::/32 -j RETURN"}) {
+		t.Errorf("IPv6: %q", got)
+	}
+	if got := LeadRules(leads[1:2], false, 0); !slices.Equal(got, []string{"-d 203.0.113.0/24 -j RETURN"}) {
+		t.Errorf("nothing answers: %q", got)
+	}
+	// Every family refuses what does not go elsewhere, also without NAT.
+	c := config.Default()
+	st := []PolicyState{{Policy: config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, CIDRs: []string{"203.0.113.7/32"}}, ActiveTunnel: "wgc1", IPv6Mode: V6Route, Leads: leads}}
+	p := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: false})
+	if !strings.Contains(p.Restore["6/filter"], "-d 2001:db8::/32 -m conntrack ! --ctstate DNAT -j REJECT") || strings.Contains(p.Restore["6/nat"], "DNAT --to") {
+		t.Error("IPv6 without NAT is let through")
+	}
+	if !strings.Contains(p.Restore["4/nat"], ":SNAKE_A1 ") {
+		t.Error("no chain")
 	}
 }
