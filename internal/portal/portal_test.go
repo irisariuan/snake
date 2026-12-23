@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -69,8 +71,15 @@ func start(t *testing.T) (*Server, *fakeFW, *mitm.CA, int) {
 	fw := &fakeFW{}
 	s := &Server{Dir: dir, CA: func() *mitm.CA { return ca }, MAC: func(netip.Addr) string { return "AA:BB:CC:00:00:01" },
 		Pass: fw.pass, Reset: func() error { fw.mu.Lock(); fw.resets++; fw.passed = nil; fw.mu.Unlock(); return nil }}
+	// Another program (or another package's tests) can take a free port
+	// before Start listens on it: take others then.
 	port := freePort(t)
-	if err := s.Start(port); err != nil {
+	err = s.Start(port)
+	for i := 0; i < 10 && errors.Is(err, syscall.EADDRINUSE); i++ {
+		port = freePort(t)
+		err = s.Start(port)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Stop)
