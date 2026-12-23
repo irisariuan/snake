@@ -1309,11 +1309,12 @@ function ruleEditor(opt) {
       return null;
     },
     choose: function (it) {
-      ta.setSelectionRange(it.start, it.end);
+      var end = ta.selectionStart;
+      ta.setSelectionRange(it.start, end);
       // As typed, so that Undo takes it back; it fires the input event.
       picking = true;
       if (!document.execCommand('insertText', false, it.text)) {
-        ta.setRangeText(it.text, it.start, it.end, 'end');
+        ta.setRangeText(it.text, it.start, end, 'end');
         ta.dispatchEvent(new Event('input', { bubbles: true }));
       }
       picking = false;
@@ -1345,7 +1346,7 @@ function ruleEditor(opt) {
       }
       api('POST', '/api/rulefile/suggest', { text: text.slice(from, to), cursor: at - from, list: !!opt.list }).then(function (r) {
         if (my !== sgSeq || ta.value !== text || ta.selectionStart !== at || document.activeElement !== ta) return;
-        sg.show(r.items.map(function (it) { return Object.assign({ start: from + r.start, end: from + r.end }, it); }), from + r.start, asked || r.start < r.end || !newLineFits(text, at));
+        sg.show(r.items.map(function (it) { return Object.assign({ start: from + r.start }, it); }), from + r.start, asked || r.start < r.end || !newLineFits(text, at));
       }).catch(function () { if (my === sgSeq) sg.hide(); });
     }, wait);
   }
@@ -1353,7 +1354,8 @@ function ruleEditor(opt) {
     paint(); schedule(); if (opt.onChange) opt.onChange(ta.value);
     if (picking) return;
     // For letters typed, and for a correction while the list is open.
-    if (/^insert(Composition)?Text$/.test(e.inputType) && /\S$/.test(e.data || '') || /^delete/.test(e.inputType) && sg.open()) suggest(120);
+    var open = sg.narrow();
+    if (/^insert(Composition)?Text$/.test(e.inputType) && /\S$/.test(e.data || '') || /^delete/.test(e.inputType) && open) suggest(120);
     else noSuggest();
   });
   // The cursor went elsewhere.

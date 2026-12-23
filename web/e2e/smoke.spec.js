@@ -345,10 +345,26 @@ test('The rule editor suggests rule words, options and their values', async ({ p
   await rules.press('Tab');
   await expect(rules).toHaveValue('drop:or:(\na.com,\nnot:');
   // A line wider than the box.
-  await rules.fill('if:or:(' + 'a-rather-long-name.example.com, '.repeat(12) + 'b.com);then:');
+  await rules.fill('if:or:(' + 'a-rather-long-name.example.com, '.repeat(9) + 'b.com);then');
   await rules.press('Control+End');
-  await rules.pressSequentially('dr');
+  await rules.pressSequentially(':');
   await expect(list).toContainText('block these sites');
+  // Typed on faster than the daemon answers: Enter picks nothing that no
+  // longer fits, and Tab still picks what does.
+  for (const [first, rest, want] of [['d', 'isney.com', 'disney.com'], ['drop:or:(n', 'etflix.com,', 'drop:or:(netflix.com,'], ['drop:', 'or:(', 'drop:or:(']]) {
+    await rules.fill('');
+    await rules.pressSequentially(first);
+    await expect(list).toBeVisible();
+    await rules.pressSequentially(rest, { delay: 60 });
+    await rules.press('Enter');
+    await expect(rules).toHaveValue(want + '\n');
+  }
+  await rules.fill('');
+  await rules.pressSequentially('d');
+  await expect(list).toBeVisible();
+  await rules.pressSequentially('rop[b');
+  await rules.press('Tab');
+  await expect(rules).toHaveValue('drop[blockDNS=true]:');
   expect(problems).toEqual([]);
 });
 

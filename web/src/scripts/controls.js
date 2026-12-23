@@ -349,9 +349,11 @@ export function textArea(attrs, text) { return el('textarea', withClass(attrs, '
  * A list of suggestions at the cursor of a textarea, which keeps the
  * focus. { label, rect(start), choose(item) }: rect gives the place of a
  * character of the text, choose is told the item that was picked.
- * Returns { show(items, start, pick), hide(), open(), key(event) }: items
+ * Returns { show(items, start, pick), narrow(), hide(), key(event) }: items
  * are { text, detail }; without pick none is picked yet, so that Enter
- * stays a new line. key() goes first in the textarea's keydown handler and
+ * stays a new line. narrow() keeps what goes on from the word as it is now,
+ * until newer items come: Enter must not pick for an older text. It is
+ * false when nothing is left, and the list is gone. key() goes first in the textarea's keydown handler and
  * is true when the list used the key.
  */
 export function suggestions(ta, o) {
@@ -377,7 +379,7 @@ export function suggestions(ta, o) {
   function fit() {
     var r = o.rect(start), box = ta.getBoundingClientRect();
     // The word is scrolled out of the box.
-    if (!r || r.bottom <= box.top || r.top >= box.bottom || r.left < box.left - 1 || r.left > box.right + 1) { hide(); return; }
+    if (!r || r.bottom <= box.top || r.top >= box.bottom || r.left < box.left - 1 || r.left > box.right + 8) { hide(); return; }
     place(pop, { getBoundingClientRect: function () { return r; } });
   }
   function choose(i) { var it = items[i]; hide(); if (it) o.choose(it); }
@@ -402,6 +404,12 @@ export function suggestions(ta, o) {
     fit();
     if (pop && pick) setActive(0);
   }
+  function narrow() {
+    if (!pop) return false;
+    var word = ta.selectionStart < start ? null : ta.value.slice(start, ta.selectionStart).toLowerCase();
+    show(word == null ? [] : items.filter(function (it) { var t = it.text.toLowerCase(); return t !== word && t.indexOf(word) === 0; }), start, !!word);
+    return !!pop;
+  }
   function key(e) {
     if (!pop || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return false;
     var n = items.length;
@@ -414,7 +422,7 @@ export function suggestions(ta, o) {
     return true;
   }
   ta.addEventListener('blur', hide);
-  return { show: show, hide: hide, open: function () { return !!pop; }, key: key };
+  return { show: show, narrow: narrow, hide: hide, key: key };
 }
 
 // A field that checks what is typed: check(value) returns '' or what is
