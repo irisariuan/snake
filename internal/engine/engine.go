@@ -314,6 +314,21 @@ func (e *Engine) Config() *config.Config {
 	return cloneConfig(e.cfg)
 }
 
+// GroupNames are the names of the device groups, without the copy that
+// Config makes.
+func (e *Engine) GroupNames() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cfg == nil {
+		return nil
+	}
+	var out []string
+	for _, g := range e.cfg.Groups {
+		out = append(out, g.Name)
+	}
+	return out
+}
+
 func cloneConfig(c *config.Config) *config.Config {
 	if c == nil {
 		return config.Default()
