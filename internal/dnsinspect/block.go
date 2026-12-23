@@ -18,7 +18,8 @@ import (
 )
 
 // Blocker refuses the lookups of names that drop: rules with blockdns=1
-// match, before anybody is asked.
+// match, before anybody is asked, and answers those that redirect: rules lead
+// to another site (lead.go).
 //
 // The devices' DNS queries (port 53, whichever server they ask) are queued
 // from the raw table, before connection tracking. A refused one is dropped
@@ -39,6 +40,7 @@ type Blocker struct {
 
 	pol     atomic.Pointer[[]BlockPolicy]
 	refused atomic.Uint64
+	led     atomic.Uint64
 }
 
 // queryLimits bounds what is kept of the devices' own TCP connections: any
@@ -48,7 +50,8 @@ var queryLimits = tcpLimits{flows: 1024, perSource: 64, buf: 4096}
 // NewBlocker returns a Blocker that is not running yet.
 func NewBlocker() *Blocker { return &Blocker{tcp: tcpTracker{lim: queryLimits}} }
 
-// BlockPolicy is a policy with a blockdns=1 rule.
+// BlockPolicy is a policy with a blockdns=1 or redirect: rule, or one whose
+// rules come before those of such a policy.
 type BlockPolicy struct {
 	Name string
 	Set  *match.Set
@@ -58,6 +61,12 @@ type BlockPolicy struct {
 	// Refused, if set, is told of each lookup that rule refused, before it
 	// is answered.
 	Refused func(client, rule, name string)
+	// All: it takes everything of its devices, so no later policy redirects.
+	All bool
+	// Lead looks up the site to, where a redirect: rule leads name, for a
+	// device. Its addresses are routed by the policy when it returns
+	// without an error.
+	Lead func(client, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error)
 }
 
 // Devices are the devices a policy is for.
@@ -124,6 +133,15 @@ func (b *Blocker) blocks(client netip.Addr, mac, name string) (p *BlockPolicy, r
 	return nil, "", false
 }
 
+// refuseLookup notes a lookup that a rule refused.
+func (b *Blocker) refuseLookup(pol *BlockPolicy, client netip.Addr, rule, name string) {
+	b.refused.Add(1)
+	logx.Debugf("dns: lookup of %s by %s refused by %q (policy %s)", name, client.Unmap(), rule, pol.Name)
+	if pol.Refused != nil {
+		pol.Refused(client.Unmap().String(), rule, name)
+	}
+}
+
 // asked returns the name a DNS query asks for.
 func asked(msg []byte) (dnsmessage.Header, dnsmessage.Question, bool) {
 	var p dnsmessage.Parser
@@ -147,15 +165,16 @@ func noSuchName(h dnsmessage.Header, q dnsmessage.Question) ([]byte, error) {
 }
 
 // refuse decides one queued packet from a device. When its lookup is
-// refused, it returns the packet to send back.
-func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, drop bool) {
+// refused, it returns the packet to send back, or later, which takes its time
+// to make it.
+func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, later func() []byte, drop bool) {
 	pk, ok := packet.Parse(raw)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	client, ok := netip.AddrFromSlice(pk.Src)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	check := func(msg []byte) (dnsmessage.Header, dnsmessage.Question, bool) {
 		h, q, ok := asked(msg)
@@ -165,11 +184,7 @@ func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, drop bool) {
 		name := clean(q.Name.String())
 		pol, rule, ok := b.blocks(client, mac, name)
 		if ok {
-			b.refused.Add(1)
-			logx.Debugf("dns: lookup of %s by %s refused by %q (policy %s)", name, client.Unmap(), rule, pol.Name)
-			if pol.Refused != nil {
-				pol.Refused(client.Unmap().String(), rule, name)
-			}
+			b.refuseLookup(pol, client, rule, name)
 		}
 		return h, q, ok
 	}
@@ -177,20 +192,40 @@ func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, drop bool) {
 	case pk.UDP:
 		h, q, ok := check(pk.Payload)
 		if !ok {
-			return nil, false
+			a, slow := b.lead(client, mac, h, q)
+			if a == nil {
+				return nil, nil, false
+			}
+			reply := func() []byte {
+				if m := a(); m != nil {
+					return packet.ReplyUDP(pk, m)
+				}
+				return nil
+			}
+			if !slow {
+				return reply(), nil, true
+			}
+			return nil, reply, true
 		}
 		if m, err := noSuchName(h, q); err == nil {
 			answer = packet.ReplyUDP(pk, m)
 		}
-		return answer, true
+		return answer, nil, true
 	case pk.TCP:
 		if pk.Flags&packet.FlagRST != 0 {
 			b.tcp.forget(pk)
-			return nil, false
+			return nil, nil, false
 		}
 		msgs, lost := b.tcp.feed(pk)
 		for _, msg := range msgs {
-			if _, _, ok := check(msg); ok {
+			// One to be led elsewhere is not answered here either: a
+			// device asks over UDP first, and that answer is never cut.
+			h, q, ok := check(msg)
+			if !ok {
+				a, _ := b.lead(client, mac, h, q)
+				ok = a != nil
+			}
+			if ok {
 				lost = true
 				break
 			}
@@ -201,10 +236,10 @@ func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, drop bool) {
 			// device connects again. No longer followed, so a query sent
 			// again before the reset arrives ends up here too.
 			b.tcp.forget(pk)
-			return packet.ResetTCP(pk), true
+			return packet.ResetTCP(pk), nil, true
 		}
 	}
-	return nil, false
+	return nil, nil, false
 }
 
 // Start opens the queue (no-op if already open on the same number).
@@ -234,6 +269,7 @@ func (b *Blocker) Start(queue uint16) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	sem := make(chan struct{}, inspectorWorkers)
+	leads := &leadSlots{}
 	fn := func(a nfqueue.Attribute) int {
 		if a.PacketID == nil {
 			return 0
@@ -245,12 +281,30 @@ func (b *Blocker) Start(queue uint16) error {
 				if a.HwAddr != nil && len(*a.HwAddr) == 6 {
 					hw = net.HardwareAddr(*a.HwAddr)
 				}
-				if answer, drop := b.refuse(*a.Payload, hw.String()); drop {
-					verdict = nfqueue.NfDrop
+				answer, later, drop := b.refuse(*a.Payload, hw.String())
+				send := func(answer []byte) {
 					if answer != nil && a.InDev != nil {
 						if err := link.Send(int(*a.InDev), hw, answer); err != nil {
 							logx.Debugf("dns block: answer: %v", err)
 						}
+					}
+				}
+				if drop {
+					verdict = nfqueue.NfDrop
+					send(answer)
+				}
+				if later != nil {
+					device := hw.String()
+					if hw == nil {
+						if pk, ok := packet.Parse(*a.Payload); ok {
+							device = pk.Src.String()
+						}
+					}
+					if leads.take(device) { // else too many at once: it asks again
+						go func() {
+							defer leads.free(device)
+							send(later())
+						}()
 					}
 				}
 			}

@@ -677,3 +677,31 @@ func TestDropExpression(t *testing.T) {
 		}
 	}
 }
+
+func TestRedirectRules(t *testing.T) {
+	c := load(t)
+	c.Policies[0].Domains = []string{"Redirect[mode=connect]:Old.example;to:new.example", "!keep.old.example"}
+	c.Normalize()
+	if err := c.Validate(); err != nil || c.Policies[0].Domains[0] != "redirect:old.example;to:new.example" {
+		t.Fatalf("%v %q", err, c.Policies[0].Domains)
+	}
+	// The site in front is the policy's.
+	s := c.Policies[0].DomainRules()
+	if !c.Policies[0].HasDomains() || !s.MatchAny("www.old.example").Matched || s.MatchAny("keep.old.example").Matched || s.MatchAny("new.example").Matched {
+		t.Error("matches")
+	}
+	for rule, want := range map[string]string{
+		"redirect[mode=browser]:a.example;to:b.example": "cannot send browsers on",
+		"redirect:192.0.2.1;to:b.example":               "starts from a site",
+	} {
+		c.Policies[0].Domains = []string{rule}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", rule, err)
+		}
+	}
+	c.Policies[0].Domains = []string{"a.example"}
+	c.RuleLists = []RuleList{{Name: "far", Domains: []string{"redirect:bank.example;to:evil.example"}}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "a list cannot redirect") {
+		t.Errorf("list: %v", err)
+	}
+}

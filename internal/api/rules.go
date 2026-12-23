@@ -108,10 +108,14 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 
 // suggestions never returns nil: Items is empty when nothing fits.
 func suggestions(text string, cursor int, list bool, groups []string) *suggest.Completion {
-	rule := suggest.Rule{Start: suggest.Start}
+	start := slices.DeleteFunc(slices.Clone(suggest.Start), func(i suggest.Item) bool {
+		// Lists cannot redirect, and the router does not send browsers on.
+		return strings.HasPrefix(i.Text, "redirect") && (list || strings.Contains(i.Text, "browser"))
+	})
 	if list {
-		rule.Start = slices.Concat(suggest.Start, listStart)
+		start = append(start, listStart...)
 	}
+	rule := suggest.Rule{Start: start}
 	for _, g := range groups {
 		rule.Share = append(rule.Share, suggest.Item{Text: g, Detail: "a device group", Kind: "value"})
 	}

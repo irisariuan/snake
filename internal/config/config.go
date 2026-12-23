@@ -1374,6 +1374,9 @@ func (c *Config) Validate() error {
 		for _, le := range compileErrs(l.Domains) {
 			add("rule list %s: rule %q: %s", l.Name, le.Rule, le.Error)
 		}
+		for _, r := range match.MustCompile(l.Domains).Redirects {
+			add("rule list %s: rule %q: a list cannot redirect sites: write the rule in the policy itself", l.Name, r.Raw)
+		}
 		for _, cidr := range l.CIDRs {
 			if _, _, err := net.ParseCIDR(cidr); err != nil && net.ParseIP(cidr) == nil {
 				add("rule list %s: invalid CIDR %q", l.Name, cidr)
@@ -1435,6 +1438,14 @@ func (c *Config) Validate() error {
 		}
 		for _, le := range compileErrs(p.Domains) {
 			add(pre+"rule %q: %s", le.Rule, le.Error)
+		}
+		for _, r := range match.MustCompile(p.Domains).Redirects {
+			switch {
+			case r.Browser:
+				add(pre+"rule %q: the router cannot send browsers on yet: leave out [mode=browser]", r.Raw)
+			case r.Kind == match.CIDR:
+				add(pre+"rule %q: on the router a redirect starts from a site, not from an address", r.Raw)
+			}
 		}
 		// share= options name groups that must exist.
 		set := match.MustCompile(c.Expand(p).Domains)
@@ -1619,7 +1630,19 @@ func isDrop(rule string) bool {
 }
 
 // DomainRules compiles the policy's domain rules.
-func (p Policy) DomainRules() *match.Set { return match.MustCompile(p.Domains) }
+//
+// The site in front of a redirect: rule counts as a plain rule too: what the
+// device still knows of it, or finds while the lookups are not read, goes the
+// policy's way.
+func (p Policy) DomainRules() *match.Set {
+	s := match.MustCompile(p.Domains)
+	for _, r := range s.Redirects {
+		if r.Kind != match.CIDR {
+			s.Include = append(s.Include, r)
+		}
+	}
+	return s
+}
 
 // HasDestinations reports whether the policy matches on destination.
 func (p Policy) HasDestinations() bool {
