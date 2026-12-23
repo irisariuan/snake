@@ -1322,7 +1322,13 @@ function ruleEditor(opt) {
     }
   });
   function noSuggest() { clearTimeout(sgTimer); sgSeq++; sg.hide(); }
-  function suggest(wait) {
+  // Where a rule can go on in the next line, Enter must stay a new line
+  // until a word is started: after ( , ; but not among options in [ ].
+  function newLineFits(text, at) {
+    var line = text.slice(text.lastIndexOf('\n', at - 1) + 1, at);
+    return line.lastIndexOf('[') <= line.lastIndexOf(']') && /(^|[(,;\s])$/.test(line);
+  }
+  function suggest(wait, asked) {
     clearTimeout(sgTimer);
     var my = ++sgSeq;
     sgTimer = setTimeout(function () {
@@ -1339,7 +1345,7 @@ function ruleEditor(opt) {
       }
       api('POST', '/api/rulefile/suggest', { text: text.slice(from, to), cursor: at - from, list: !!opt.list }).then(function (r) {
         if (my !== sgSeq || ta.value !== text || ta.selectionStart !== at || document.activeElement !== ta) return;
-        sg.show(r.items.map(function (it) { return Object.assign({ start: from + r.start, end: from + r.end }, it); }), from + r.start);
+        sg.show(r.items.map(function (it) { return Object.assign({ start: from + r.start, end: from + r.end }, it); }), from + r.start, asked || r.start < r.end || !newLineFits(text, at));
       }).catch(function () { if (my === sgSeq) sg.hide(); });
     }, wait);
   }
@@ -1357,7 +1363,7 @@ function ruleEditor(opt) {
   ta.addEventListener('keydown', function (e) {
     if (sg.key(e)) return;
     if (/^(Arrow|Home$|End$|Page|Enter$|Escape$)/.test(e.key)) noSuggest();
-    if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Space') { e.preventDefault(); suggest(0); return; }
+    if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Space') { e.preventDefault(); suggest(0, true); return; }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (opt.onSave) opt.onSave(); }
     if (e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();
@@ -1371,12 +1377,12 @@ function ruleEditor(opt) {
   return {
     el: root,
     get: function () { return ta.value; },
-    set: function (v) { ta.value = v; paint(); check(); if (opt.onChange) opt.onChange(v); },
+    set: function (v) { noSuggest(); ta.value = v; paint(); check(); if (opt.onChange) opt.onChange(v); },
     check: check,
     last: function () { return last; },
     tidy: function () {
       return check().then(function (r) {
-        if (r && r.formatted != null) { ta.value = r.formatted; paint(); check(); if (opt.onChange) opt.onChange(ta.value); }
+        if (r && r.formatted != null) { noSuggest(); ta.value = r.formatted; paint(); check(); if (opt.onChange) opt.onChange(ta.value); }
         else toast(tx`Fix the errors first`);
       });
     }

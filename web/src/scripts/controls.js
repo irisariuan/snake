@@ -349,9 +349,10 @@ export function textArea(attrs, text) { return el('textarea', withClass(attrs, '
  * A list of suggestions at the cursor of a textarea, which keeps the
  * focus. { label, rect(start), choose(item) }: rect gives the place of a
  * character of the text, choose is told the item that was picked.
- * Returns { show(items, start), hide(), open(), key(event) }: items are
- * { text, detail }, key() goes first in the textarea's keydown handler
- * and is true when the list used the key.
+ * Returns { show(items, start, pick), hide(), open(), key(event) }: items
+ * are { text, detail }; without pick none is picked yet, so that Enter
+ * stays a new line. key() goes first in the textarea's keydown handler and
+ * is true when the list used the key.
  */
 export function suggestions(ta, o) {
   var pop = null, nodes = [], items = [], active = -1, start = 0;
@@ -376,11 +377,11 @@ export function suggestions(ta, o) {
   function fit() {
     var r = o.rect(start), box = ta.getBoundingClientRect();
     // The word is scrolled out of the box.
-    if (!r || r.bottom <= box.top || r.top >= box.bottom || r.left < box.left - 1 || r.left > box.right) { hide(); return; }
+    if (!r || r.bottom <= box.top || r.top >= box.bottom || r.left < box.left - 1 || r.left > box.right + 1) { hide(); return; }
     place(pop, { getBoundingClientRect: function () { return r; } });
   }
   function choose(i) { var it = items[i]; hide(); if (it) o.choose(it); }
-  function show(list, at) {
+  function show(list, at, pick) {
     hide();
     if (!list.length || !ta.isConnected) return;
     items = list; start = at;
@@ -399,14 +400,14 @@ export function suggestions(ta, o) {
     window.addEventListener('scroll', moved, true);
     window.addEventListener('resize', hide);
     fit();
-    if (pop) setActive(0);
+    if (pop && pick) setActive(0);
   }
   function key(e) {
     if (!pop || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return false;
     var n = items.length;
     if (e.key === 'ArrowDown') setActive((active + 1) % n);
-    else if (e.key === 'ArrowUp') setActive((active - 1 + n) % n);
-    else if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) choose(active);
+    else if (e.key === 'ArrowUp') setActive(active > 0 ? active - 1 : n - 1);
+    else if (!e.shiftKey && (e.key === 'Tab' || (e.key === 'Enter' && active >= 0))) choose(Math.max(active, 0));
     else if (e.key === 'Escape') { e.stopPropagation(); hide(); }
     else return false;
     e.preventDefault();

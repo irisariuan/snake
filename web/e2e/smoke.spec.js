@@ -330,6 +330,25 @@ test('The rule editor suggests rule words, options and their values', async ({ p
   // Enter is a new line again.
   await rules.press('Enter');
   await expect(rules).toHaveValue('session[share=\n');
+  // Where a rule can go on in the next line, Enter is a new line while the
+  // list shows; Tab still picks.
+  await rules.fill('');
+  await rules.pressSequentially('drop:or:(');
+  await expect(list).toContainText('any of the sites');
+  await rules.press('Enter');
+  await rules.pressSequentially('a.com,');
+  await expect(list).toBeVisible();
+  await rules.press('Enter');
+  await expect(rules).toHaveValue('drop:or:(\na.com,\n');
+  await rules.pressSequentially('n');
+  await expect(list).toContainText('not:');
+  await rules.press('Tab');
+  await expect(rules).toHaveValue('drop:or:(\na.com,\nnot:');
+  // A line wider than the box.
+  await rules.fill('if:or:(' + 'a-rather-long-name.example.com, '.repeat(12) + 'b.com);then:');
+  await rules.press('Control+End');
+  await rules.pressSequentially('dr');
+  await expect(list).toContainText('block these sites');
   expect(problems).toEqual([]);
 });
 

@@ -102,11 +102,7 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	var groups []string
-	for _, g := range s.E.Config().Groups {
-		groups = append(groups, g.Name)
-	}
-	writeJSON(w, suggestions(req.Text, max(req.Cursor, 0), req.List, groups))
+	writeJSON(w, suggestions(req.Text, max(req.Cursor, 0), req.List, s.E.GroupNames()))
 }
 
 // suggestions never returns nil: Items is empty when nothing fits.
