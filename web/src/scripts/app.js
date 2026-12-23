@@ -1591,16 +1591,17 @@ function defaultPolicy() {
 // the page shows four icons for a few minutes, and the device where they are
 // entered gets the policies. The box looks again while they show, so it says
 // when a device has copied.
+var copyWindow = null; // the last answer, so that a redraw keeps the icons
 function copyWindowCtl() {
-  var box = el('div', { id: 'copy-window' }), timer = 0, last = '', asked = 0;
+  var box = el('div', { id: 'copy-window' }), last = '', busy = 0;
+  function open() { return !!copyWindow && copyWindow.open; }
   function show(w) {
+    copyWindow = w;
     var now = JSON.stringify(w);
-    clearInterval(timer);
-    if (w && w.open) timer = setInterval(function () { if (!box.isConnected) clearInterval(timer); else if (!document.hidden) look(); }, 3000);
     if (now === last) return;
     last = now;
     box.textContent = '';
-    if (w && w.open) {
+    if (open()) {
       box.appendChild(el('div', { class: 'card tw:mb-2.5' },
         el('b', null, tx`Enter these icons in the snake app, in this order`),
         pairIcons(w.icons),
@@ -1615,15 +1616,21 @@ function copyWindowCtl() {
           : w && w.ended === 'wrong' ? tx`Copying was closed after three wrong tries. Press again for new icons.`
             : tx`Shows four icons for 10 minutes. Enter them in the snake app on a device to copy these policies.`)));
   }
-  // An answer to an older question is not shown over a newer one.
-  function call(m, body) {
-    var mine = ++asked;
-    return api(m, '/api/copy-window', body).then(function (w) { if (mine === asked) show(w); });
+  // An answer from before a press here is not shown over the press's own.
+  var presses = 0;
+  function set(m) {
+    presses++; busy++;
+    api('POST', '/api/copy-window', { minutes: m }).then(show).catch(function (e) { toast(e.message); }).then(function () { busy--; });
   }
-  function set(m) { call('POST', { minutes: m }).catch(function (e) { toast(e.message); }); }
-  function look() { return call('GET').catch(function () {}); }
-  show(null);
+  function look() {
+    if (busy || document.hidden) return;
+    var mine = presses;
+    busy++;
+    api('GET', '/api/copy-window').then(function (w) { if (mine === presses) show(w); }).catch(function () {}).then(function () { busy--; });
+  }
+  show(copyWindow);
   look();
+  var timer = setInterval(function () { if (!box.isConnected) clearInterval(timer); else if (open()) look(); }, 3000);
   return box;
 }
 // The devices whose snake app follows these policies, and those that ask

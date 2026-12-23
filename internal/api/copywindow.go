@@ -30,6 +30,11 @@ import (
 const (
 	copyIcons = 4
 	copyTries = 3
+	// copyAgain is how long the device that just copied may ask again
+	// with its icons, in case the answer got lost on the way.
+	copyAgain = 30 * time.Second
+	// copyTold is how long the page says how the last window ended.
+	copyTold = 10 * time.Minute
 )
 
 // copyClosed is what a device is told while copying is closed; the app
@@ -74,6 +79,7 @@ type copyWindow struct {
 	wrong int
 	ended string
 	from  string
+	at    time.Time // when it ended
 }
 
 func (c *copyWindow) openLocked(now time.Time) bool { return now.Before(c.until) }
@@ -114,14 +120,17 @@ func (c *copyWindow) enter(now time.Time, icons []int, from string) *CopyRefusal
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.openLocked(now) {
+		if c.ended == "copied" && from == c.from && now.Sub(c.at) < copyAgain && slices.Equal(icons, c.icons) {
+			return nil
+		}
 		return &CopyRefusal{Error: copyClosed}
 	}
 	if slices.Equal(icons, c.icons) {
-		c.until, c.icons, c.ended, c.from = time.Time{}, nil, "copied", from
+		c.until, c.ended, c.from, c.at = time.Time{}, "copied", from, now
 		return nil
 	}
 	if c.wrong++; c.wrong >= copyTries {
-		c.until, c.icons, c.ended, c.from = time.Time{}, nil, "wrong", ""
+		c.until, c.icons, c.ended, c.from, c.at = time.Time{}, nil, "wrong", "", now
 		return &CopyRefusal{Error: copyWrongEnd}
 	}
 	return &CopyRefusal{Error: copyWrong, Icons: copyIcons}
@@ -131,6 +140,9 @@ func (c *copyWindow) view(now time.Time) CopyWindow {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.openLocked(now) {
+		if now.Sub(c.at) >= copyTold {
+			return CopyWindow{}
+		}
 		return CopyWindow{Ended: c.ended, From: c.from}
 	}
 	w := CopyWindow{Open: true, Until: c.until.UTC().Format(time.RFC3339)}

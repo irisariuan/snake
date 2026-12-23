@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,23 @@ func TestCopyWindowTries(t *testing.T) {
 	if no := c.enter(now, slices.Clone(c.icons), "a"); no != nil {
 		t.Fatalf("right after one wrong: %+v", no)
 	}
+	// Good for one device, which may ask again if the answer got lost.
+	used := slices.Clone(c.icons)
+	if no := c.enter(now.Add(time.Second), used, "b"); no == nil || no.Error != copyClosed {
+		t.Fatalf("another device with the same icons: %+v", no)
+	}
+	if no := c.enter(now.Add(copyAgain-time.Second), used, "a"); no != nil {
+		t.Fatalf("the same device again: %+v", no)
+	}
+	if no := c.enter(now.Add(copyAgain), used, "a"); no == nil || no.Error != copyClosed {
+		t.Fatalf("the same device too late: %+v", no)
+	}
+	if v := c.view(now); v.Ended != "copied" || v.From != "a" || v.Icons != nil {
+		t.Fatalf("view after a copy: %+v", v)
+	}
+	if v := c.view(now.Add(copyTold)); v.Ended != "" {
+		t.Fatalf("view long after a copy: %+v", v)
+	}
 	// Time ends it.
 	c.open(now, 10*time.Minute)
 	if no := c.enter(now.Add(10*time.Minute), slices.Clone(c.icons), "a"); no == nil || no.Error != copyClosed {
@@ -57,9 +75,9 @@ func TestCopyWindowAtOnce(t *testing.T) {
 	right := slices.Clone(c.icons)
 	var got, wrong atomic.Int32
 	var wg sync.WaitGroup
-	for range 50 {
+	for i := range 50 {
 		wg.Go(func() {
-			if c.enter(now, right, "a") == nil {
+			if c.enter(now, right, strconv.Itoa(i)) == nil {
 				got.Add(1)
 			}
 		})

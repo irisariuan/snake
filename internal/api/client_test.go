@@ -225,10 +225,6 @@ func TestClientEndpoints(t *testing.T) {
 		if rr := enter(right, "Host", host); rr.Code != 200 {
 			t.Errorf("policies with Host %s: %d %s, want 200", host, rr.Code, rr.Body)
 		}
-		// The icons are good for one device.
-		if rr := enter(right, "Host", host); rr.Code != 403 || !strings.Contains(rr.Body.String(), "copying is closed") {
-			t.Errorf("the same icons again: %d %s", rr.Code, rr.Body)
-		}
 		if rr := do("GET", "/api/copy-window", "", "Authorization", bearer); !strings.Contains(rr.Body.String(), `"ended":"copied"`) {
 			t.Errorf("the page is not told: %s", rr.Body)
 		}
