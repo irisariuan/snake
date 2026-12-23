@@ -359,6 +359,15 @@ test('The rule editor suggests rule words, options and their values', async ({ p
     await rules.press('Enter');
     await expect(rules).toHaveValue(want + '\n');
   }
+  // A correction brings the list back; a selection is what Enter replaces.
+  await rules.fill('');
+  await rules.pressSequentially('drop:');
+  await expect(list).toContainText('or:(');
+  await rules.press('Backspace');
+  await expect(list).toContainText('drop[blockDNS=true]:');
+  await rules.press('Control+a');
+  await rules.press('Enter');
+  await expect(rules).toHaveValue('\n');
   await rules.fill('');
   await rules.pressSequentially('d');
   await expect(list).toBeVisible();

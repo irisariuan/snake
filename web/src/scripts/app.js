@@ -1288,7 +1288,7 @@ function ruleEditor(opt) {
   // parser of the rules. SG_LINES lines above the cursor are enough for a
   // rule over several lines, so a long list is not sent at every key.
   var SG_LINES = 100, SG_MAX = 10000;
-  var sgTimer = null, sgSeq = 0, picking = false;
+  var sgTimer = null, sgSeq = 0, asking = false, picking = false;
   var sg = suggestions(ta, {
     label: tx`Suggestions`,
     // Where a character of the text is: the coloured copy shows it.
@@ -1322,7 +1322,7 @@ function ruleEditor(opt) {
       if (it.kind === 'value' || /[:=([;]$/.test(it.text)) suggest(0); else noSuggest();
     }
   });
-  function noSuggest() { clearTimeout(sgTimer); sgSeq++; sg.hide(); }
+  function noSuggest() { clearTimeout(sgTimer); sgSeq++; asking = false; sg.hide(); }
   // Where a rule can go on in the next line, Enter must stay a new line
   // until a word is started: after ( , ; but not among options in [ ].
   function newLineFits(text, at) {
@@ -1332,6 +1332,7 @@ function ruleEditor(opt) {
   function suggest(wait, asked) {
     clearTimeout(sgTimer);
     var my = ++sgSeq;
+    asking = true;
     sgTimer = setTimeout(function () {
       var text = ta.value, at = ta.selectionStart;
       if (at !== ta.selectionEnd || document.activeElement !== ta) { sg.hide(); return; }
@@ -1346,6 +1347,7 @@ function ruleEditor(opt) {
       }
       api('POST', '/api/rulefile/suggest', { text: text.slice(from, to), cursor: at - from, list: !!opt.list }).then(function (r) {
         if (my !== sgSeq || ta.value !== text || ta.selectionStart !== at || document.activeElement !== ta) return;
+        asking = false;
         sg.show(r.items.map(function (it) { return Object.assign({ start: from + r.start }, it); }), from + r.start, asked || r.start < r.end || !newLineFits(text, at));
       }).catch(function () { if (my === sgSeq) sg.hide(); });
     }, wait);
@@ -1353,8 +1355,10 @@ function ruleEditor(opt) {
   ta.addEventListener('input', function (e) {
     paint(); schedule(); if (opt.onChange) opt.onChange(ta.value);
     if (picking) return;
-    // For letters typed, and for a correction while the list is open.
-    var open = sg.narrow();
+    // For letters typed, and for a correction while the list is open or on
+    // its way.
+    var open = sg.open() || asking;
+    sg.narrow();
     if (/^insert(Composition)?Text$/.test(e.inputType) && /\S$/.test(e.data || '') || /^delete/.test(e.inputType) && open) suggest(120);
     else noSuggest();
   });
