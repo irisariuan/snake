@@ -332,7 +332,7 @@
 #snake .pi-c4 { background: #9250cf; color: #fff; }
 #snake .pi-row { display: flex; gap: clamp(6px, 2%, 14px); margin: 10px 0; } /* one row, so that the order is clear */
 #snake .pi-show { flex: 0 1 76px; min-width: 0; text-align: center; }
-#snake .pi-show .small { display: block; margin-top: 4px; }
+#snake .pi-show .small { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 #snake .pi-colors { display: flex; gap: 10px; margin: 8px 0; }
 #snake .pi-color { position: relative; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
 #snake .pi-color .pi-mark { inset: 30%; width: auto; }
