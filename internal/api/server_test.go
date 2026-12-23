@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -73,5 +75,31 @@ func TestIdleConnectionsClosed(t *testing.T) {
 	_ = c2.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if got := get(c2, bufio.NewReader(c2), "/slow"); got != "late" {
 		t.Fatalf("slow answer %q", got)
+	}
+}
+
+func TestPublishToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "custom_settings.txt")
+	if err := os.WriteFile(path, []byte("other_addon 1\nsnake_token old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishToken(path, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "other_addon 1\nsnake_token new\n" {
+		t.Errorf("%q", b)
+	}
+	// Nothing changed: the flash is left alone.
+	before, _ := os.Stat(path)
+	if err := PublishToken(path, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.Stat(path); !os.SameFile(before, after) {
+		t.Error("the file was written again")
+	}
+	// What cannot be read is not replaced.
+	dir := t.TempDir()
+	if err := PublishToken(dir, "new"); err == nil {
+		t.Error("no error for settings that cannot be read")
 	}
 }

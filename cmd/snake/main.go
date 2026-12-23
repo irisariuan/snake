@@ -948,10 +948,8 @@ func install() error {
 		if err != nil {
 			return err
 		}
-		if err := system.WriteFile(binPath+".new", b, 0o755); err != nil {
-			return err
-		}
-		if err := os.Rename(binPath+".new", binPath); err != nil {
+		_ = os.Remove(binPath + ".new") // left by an update that was cut short: the flash may not hold another
+		if err := system.WriteFile(binPath, b, 0o755); err != nil {
 			return err
 		}
 		fmt.Println("installed binary to", binPath)
