@@ -31,7 +31,7 @@ func TestTakeOver(t *testing.T) {
 		"wgc1_enable=1", "wgc1_desc=Tokyo", "wgc1_priv=" + key, "wgc1_addr=10.2.0.2/32", "wgc1_ppub=" + key, "wgc1_aips=0.0.0.0/0", "wgc1_ep_addr=192.0.2.1", "wgc1_ep_port=51820",
 		"vpn_client1_addr=192.0.2.2", "vpn_client1_port=1194", "vpn_clientx_eas=1,2,", "vpn_client1_enable=1",
 	}, "\n")
-	rec := &system.Recorder{Responses: map[string]string{"nvram show": nv}}
+	rec := &system.Recorder{Responses: map[string]string{"sh -c exec nvram show": nv}}
 	old, poll := takeOverReadFile, takeOverPoll
 	defer func() { takeOverReadFile, takeOverPoll = old, poll }()
 	takeOverPoll = 0
