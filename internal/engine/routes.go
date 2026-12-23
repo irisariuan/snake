@@ -92,7 +92,9 @@ func (e *Engine) conntrackTable() (io.ReadCloser, bool) {
 	var b strings.Builder
 	ok := false
 	for _, fam := range []string{"ipv4", "ipv6"} {
-		if out, err := e.R.Run("conntrack", "-L", "-o", "extended", "-f", fam); err == nil {
+		// Without its last line, the number of entries: Run would get it from
+		// stderr in the middle of an entry, which then is lost.
+		if out, err := e.R.Run("sh", "-c", "conntrack -L -o extended -f "+fam+" 2>/dev/null"); err == nil {
 			b.WriteString(out + "\n")
 			ok = true
 		}
