@@ -538,9 +538,10 @@ while DNS over TLS or HTTPS is blocked for everybody, because the device's
 connections would go past those rules. The home network stays with this router.
 
 * What a policy's leak protection does (DNS to the router, DoT, DoH and QUIC
-  blocked) does not reach a device that goes straight on: its connections all
-  end at the tunnel's server or one after it, never at this router's WAN. To
-  keep a device on this router, do not let it hand out passes.
+  blocked) does not reach a device that goes straight on, so there it can use
+  DoH, for example. Its connections to the internet still all leave at the
+  tunnel's server or one after it, never at this router's WAN. To keep a device
+  on this router, do not let it hand out passes.
 * A new rule, or taking the pass right away, ends such a pass within about two
   minutes, not at once.
 * Whoever may use a policy that lists no devices can also see the names of the
