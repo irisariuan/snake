@@ -159,10 +159,13 @@ func TestSiteEndsUnusedConnections(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 			if viewer { // what a browser says first; as bytes it would count as use
 				_, _ = c.Write([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00"))
 			}
-			_, _ = io.Copy(io.Discard, c) // until the site has ended it
+			if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal("the device does not hear that the site ended the connection")
+			}
 			c.Close()
 		}
 		for end := time.Now().Add(5 * time.Second); m.Stats().Active != 0 && time.Now().Before(end); {
