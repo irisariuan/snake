@@ -141,6 +141,7 @@ type Engine struct {
 	leadAsked   map[leadFor]time.Time  // when they were last looked up (mu)
 	leadKick    chan struct{}
 	leadIn      leadsApplied     // applyMu
+	leadLeft    []leadLeft       // applyMu
 	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
 	dnsOn       bool
 	fwd         dnsfwd.Manager           // DoT/DoH forwarders for resolve-via-tunnel

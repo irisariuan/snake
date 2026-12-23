@@ -77,7 +77,11 @@ func TestRefreshLeads(t *testing.T) {
 	step("in case another process wrote", false, one+"198.51.100.9")
 
 	answer("198.51.100.8", nil)
-	step("on from its own range", false, one+"198.51.100.8", "conntrack -D -f ipv4 --mark")
+	rec.Fail = map[string]bool{"iptables-restore": true}
+	step("on from its own range, not written", true, one+"198.51.100.8")
+	rec.Fail = nil
+	step("on from its own range", false, one+"198.51.100.8", "--orig-dst 198.51.100.9 --reply-src 198.51.100.9")
+	step("only once", false)
 	e.caps.Conntrack = false
 
 	// Nothing is sent into a tunnel that sleeps, unless no address is known.

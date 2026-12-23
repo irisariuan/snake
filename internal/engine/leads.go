@@ -50,6 +50,13 @@ type leadsApplied struct {
 	at    time.Time
 }
 
+// leadLeft is an address in a policy's own range that a name has left: open
+// connections to it would be refused from now on.
+type leadLeft struct {
+	policy int
+	addr   netip.Addr
+}
+
 type leadChain struct {
 	table  string // as in netfilter.Tables
 	policy int
@@ -158,7 +165,7 @@ func (e *Engine) refreshLeads() (again bool) {
 	}
 	known := map[leadFor]netip.Addr{}
 	asked := map[leadFor]time.Time{}
-	stuck := map[int]bool{} // policies with connections that would be refused now
+	var left []leadLeft
 	cfg := e.runtime()
 	for _, p := range cfg.Policies {
 		if !p.Enabled {
@@ -212,7 +219,7 @@ func (e *Engine) refreshLeads() (again bool) {
 			}
 			// Connections that went to it by themselves are not translated.
 			if q, ok := e.domainSet(p).Redirect("", was); ok && was.IsValid() && q.To == k.to {
-				stuck[p.ID] = true
+				left = append(left, leadLeft{p.ID, was})
 			}
 		}
 	}
@@ -222,16 +229,19 @@ func (e *Engine) refreshLeads() (again bool) {
 	// Not beside an apply, which may have read the old addresses.
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
+	e.leadLeft = append(e.leadLeft, left...)
 	if e.Disabled() || len(e.leadIn.rules) == 0 {
+		e.leadLeft = nil
 		return false
 	}
 	if err := e.writeLeads(time.Since(e.leadIn.at) >= leadRewrite); err != nil {
 		logx.Warnf("redirect: %v", err)
 		return true
 	}
-	for id := range stuck {
-		e.flushWithPicks(cfg, id)
+	for _, l := range e.leadLeft {
+		e.flushLeft(cfg, l)
 	}
+	e.leadLeft = nil
 	return again
 }
 
@@ -308,6 +318,25 @@ func (e *Engine) flushLeads(was, now *config.Config) {
 			continue
 		}
 		e.flushWithPicks(now, p.ID)
+	}
+}
+
+// flushLeft ends the connections that went to l.addr by themselves. Those that
+// a rule led there have another address in front and go on.
+func (e *Engine) flushLeft(cfg *config.Config, l leadLeft) {
+	if !cfg.Settings.FlushConntrack || !e.Caps().Conntrack {
+		return
+	}
+	family := "ipv4"
+	if l.addr.Is6() {
+		family = "ipv6"
+	}
+	for _, p := range cfg.Policies {
+		if p.ID == l.policy || p.ChoiceOf == l.policy {
+			e.rememberFlows(p.ID)
+			m := fmt.Sprintf("0x%x/0x%x", cfg.Settings.ConnMark(p.ID), cfg.Settings.ConnMarkMask)
+			_, _ = e.R.Run("conntrack", "-D", "-f", family, "--mark", m, "--orig-dst", l.addr.String(), "--reply-src", l.addr.String())
+		}
 	}
 }
 
