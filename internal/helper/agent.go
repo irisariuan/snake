@@ -73,7 +73,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		return errors.New("helper: the router's address and the pairing token are needed")
 	}
 	a.key = KeyOf(a.Token)
-	a.hub = &inspect.Hub{}
+	a.hub = inspect.NewHub()
 	a.mitm = &mitm.Proxy{Hub: a.hub, Roots: a.testRoots}
 	a.mitm.OnTrust = func(ip netip.Addr) {
 		a.mu.Lock()
@@ -242,19 +242,20 @@ func (a *Agent) watch(on bool) {
 		a.unwatch = nil
 		return
 	}
-	_, ch, cancel := a.hub.Subscribe()
+	v := a.hub.Subscribe()
+	v.Events() // the router shows what comes from now on
 	done := make(chan struct{})
-	a.unwatch = func() { cancel(); close(done) }
+	a.unwatch = func() { v.Close(); close(done) }
 	go func() {
 		for {
 			select {
 			case <-done:
 				return
-			case ev := <-ch:
+			case <-v.Wake():
+				evs := v.Events()
 				a.mu.Lock()
-				if len(a.pending.Events) < 512 {
-					a.pending.Events = append(a.pending.Events, ev)
-				}
+				evs = evs[:min(len(evs), 512-len(a.pending.Events))]
+				a.pending.Events = append(a.pending.Events, evs...)
 				a.mu.Unlock()
 			}
 		}
@@ -296,7 +297,7 @@ func (a *Agent) health() Health {
 		h.Listen, h.Conns, h.Active, h.Refused, h.NoName, h.Errors = st.Listen, st.Conns, st.Active, st.Refused, st.NoSNI, st.Errors
 		h.MITM = a.mitm.Stats()
 		h.MITM.CA = nil // the router knows its own authority
-		h.Counters = a.hub.Stats()
+		h.Counters = inspect.Stats(a.hub)
 	}
 	a.mu.Lock()
 	h.Ready, h.Error, h.BenchMBps = a.ready, a.lastErr, a.bench

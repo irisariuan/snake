@@ -106,7 +106,7 @@ func TestCutOffAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Hub = &inspect.Hub{}
-	_, _, cancel := m.Hub.Subscribe() // relayed as HTTP
+	cancel := m.Hub.Subscribe().Close // relayed as HTTP
 	defer cancel()
 	m.ech.Put(secretName, nil, time.Hour, time.Now())
 	f := newFront(t, m, &site{ln: ln, roots: s.roots}, secretName)
@@ -149,7 +149,7 @@ func TestSiteEndsUnusedConnections(t *testing.T) {
 		}
 		m.Hub = &inspect.Hub{}
 		if viewer {
-			_, _, cancel := m.Hub.Subscribe()
+			cancel := m.Hub.Subscribe().Close
 			defer cancel()
 		}
 		m.ech.Put(secretName, nil, time.Hour, time.Now())

@@ -179,17 +179,12 @@ func TestHelperForwardAndFallback(t *testing.T) {
 		t.Error("the pairing key")
 	}
 	// A request the helper saw reaches the router's live viewer.
-	_, ch, stop := e.mitm.Hub.Subscribe()
+	viewer := e.mitm.Hub.Subscribe()
+	defer viewer.Close()
 	e.HelperReport(helper.Report{Events: []inspect.Event{{ID: 3, Host: "example.com", Path: "/x"}}})
-	select {
-	case ev := <-ch:
-		if ev.Host != "example.com" || ev.ID == 3 {
-			t.Errorf("event %+v (its id must not clash with the router's own)", ev)
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("the helper's request did not reach the viewer")
+	if evs := viewer.Events(); len(evs) != 1 || evs[0].Host != "example.com" || evs[0].ID == 3 {
+		t.Errorf("events %+v (the id must not clash with the router's own)", evs)
 	}
-	stop()
 
 	// A helper on the only network of the experiment serves nothing.
 	if a, _, i := e.configureHelper(cfg, 5340, []string{"br0"}, nil); a != "" || len(i) != 0 || e.helperInfo().Configured {

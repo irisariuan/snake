@@ -90,8 +90,8 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 			writeErr(w, 500, errors.New("streaming is not supported"))
 			return
 		}
-		past, ch, cancel := s.E.Hub().Subscribe()
-		defer cancel()
+		viewer := s.E.Hub().Subscribe()
+		defer viewer.Close()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Accel-Buffering", "no")
@@ -103,34 +103,25 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 			_, err = fmt.Fprintf(w, "data: %s\n\n", b)
 			return err == nil
 		}
-		for _, ev := range past {
-			if !send(ev) {
-				return
+		sendNew := func() bool {
+			for _, ev := range viewer.Events() {
+				if !send(ev) {
+					return false
+				}
 			}
+			fl.Flush()
+			return true
 		}
-		fl.Flush()
 		tick := time.NewTicker(20 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
 			case <-r.Context().Done():
 				return
-			case ev := <-ch:
-				if !send(ev) {
+			case <-viewer.Wake(): // at once for the kept ones
+				if !sendNew() {
 					return
 				}
-				// Whatever else is waiting goes out in the same write.
-				for more := true; more; {
-					select {
-					case ev := <-ch:
-						if !send(ev) {
-							return
-						}
-					default:
-						more = false
-					}
-				}
-				fl.Flush()
 			case <-tick.C:
 				if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil {
 					return
@@ -150,7 +141,7 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 			return
 		}
 		s.E.Hub().SetContent(in.On)
-		writeJSON(w, s.E.Hub().Stats())
+		writeJSON(w, inspect.Stats(s.E.Hub()))
 	})
 	mux.HandleFunc("POST /api/mitm/live/clear", func(w http.ResponseWriter, r *http.Request) {
 		s.E.Hub().Clear()

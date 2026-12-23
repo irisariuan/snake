@@ -218,7 +218,7 @@ type Engine struct {
 
 // New creates an engine.
 func New(p Paths, r system.Runner) *Engine {
-	mp := &mitm.Proxy{Dir: p.Base, Hub: &inspect.Hub{}}
+	mp := &mitm.Proxy{Dir: p.Base, Hub: inspect.NewHub()}
 	e := &Engine{
 		dnsBlock:    dnsinspect.NewBlocker(),
 		P:           p,

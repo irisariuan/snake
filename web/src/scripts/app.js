@@ -3122,7 +3122,7 @@ function liveDraw() {
       if (e.req_body) parts.push(tx`— Request body —\n${e.req_body}`);
       if ((e.resp_headers || []).length) parts.push(tx`— Response headers —\n${e.resp_headers.join('\n')}`);
       if (e.resp_body) parts.push(tx`— Response body (first 64 KB, text only) —\n${e.resp_body}`);
-      if (!e.req_headers && !e.resp_headers) parts.push(tx`Headers and bodies are not kept. Tick "Show content" to keep them for new requests.`);
+      if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
       live.body.appendChild(el('tr', null, el('td', { colspan: '7' }, el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto' }, parts.join('\n\n')))));
     }
   });
@@ -3149,7 +3149,7 @@ function viewLive(x) {
         var box = e.target, on = box.checked;
         function send() { api('POST', '/api/mitm/live/content', { on: on }).then(function () { live.content = on; }).catch(function (err) { toast(err.message); box.checked = !on; }); }
         if (!on) { send(); return; }
-        confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text bodies, last 200 requests) and are dropped when you untick this.`, { ok: tx`Show content` })
+        confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
           .then(function (ok) { if (ok) send(); else box.checked = false; });
       } }), tx` Show content`),
       btn(tx`Clear`, function () { api('POST', '/api/mitm/live/clear').catch(function () {}); live.events = []; live.byID = {}; live.open = {}; liveDraw(); }, 'btn-sm')),
