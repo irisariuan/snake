@@ -11,6 +11,7 @@ import (
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/internal/testport"
 )
 
 // The mitm experiment runs in experimental builds only: with the same
@@ -184,20 +185,8 @@ func TestStrictSync(t *testing.T) {
 		}
 		return ""
 	}
-	var port int
-	for i := 0; i < 50 && port == 0; i++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := l.Addr().(*net.TCPAddr).Port
-		_ = l.Close()
-		if e.portal.Start(p) == nil {
-			port = p
-		}
-	}
-	if port == 0 {
-		t.Fatal("no ports for the join page")
+	if err := e.portal.Start(testport.Free(t, 2)); err != nil {
+		t.Fatal(err)
 	}
 	defer e.portal.Stop()
 	e.portal.Trusted(netip.MustParseAddr("192.168.53.10"))

@@ -4,19 +4,17 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/irisariuan/snake/internal/mitm"
+	"github.com/irisariuan/snake/internal/testport"
 )
 
 type fakeFW struct {
@@ -42,25 +40,6 @@ func (f *fakeFW) has(ip string) (time.Duration, bool) {
 	return d, ok
 }
 
-func freePort(t *testing.T) int {
-	t.Helper()
-	for i := 0; i < 50; i++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := l.Addr().(*net.TCPAddr).Port
-		l2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p+1))
-		_ = l.Close()
-		if err == nil {
-			_ = l2.Close()
-			return p
-		}
-	}
-	t.Fatal("no two free ports")
-	return 0
-}
-
 func start(t *testing.T) (*Server, *fakeFW, *mitm.CA, int) {
 	t.Helper()
 	dir := t.TempDir()
@@ -71,15 +50,8 @@ func start(t *testing.T) (*Server, *fakeFW, *mitm.CA, int) {
 	fw := &fakeFW{}
 	s := &Server{Dir: dir, CA: func() *mitm.CA { return ca }, MAC: func(netip.Addr) string { return "AA:BB:CC:00:00:01" },
 		Pass: fw.pass, Reset: func() error { fw.mu.Lock(); fw.resets++; fw.passed = nil; fw.mu.Unlock(); return nil }}
-	// Another program (or another package's tests) can take a free port
-	// before Start listens on it: take others then.
-	port := freePort(t)
-	err = s.Start(port)
-	for i := 0; i < 10 && errors.Is(err, syscall.EADDRINUSE); i++ {
-		port = freePort(t)
-		err = s.Start(port)
-	}
-	if err != nil {
+	port := testport.Free(t, 2)
+	if err := s.Start(port); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Stop)

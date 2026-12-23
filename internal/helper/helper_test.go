@@ -19,6 +19,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/mitm"
+	"github.com/irisariuan/snake/internal/testport"
 )
 
 func TestSeal(t *testing.T) {
@@ -44,25 +45,6 @@ func TestSeal(t *testing.T) {
 	if string(sealAt(k, "/x", []byte("hello"), now)) == string(sealAt(k, "/x", []byte("hello"), now)) {
 		t.Error("two seals of one message are the same")
 	}
-}
-
-func freePorts(t *testing.T) int {
-	t.Helper()
-	for i := 0; i < 50; i++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := l.Addr().(*net.TCPAddr).Port
-		l2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p+1))
-		_ = l.Close()
-		if err == nil {
-			_ = l2.Close()
-			return p
-		}
-	}
-	t.Fatal("no two free ports")
-	return 0
 }
 
 // The whole path on one machine: a "router" that only hands out its
@@ -118,7 +100,7 @@ func TestHelperIntercepts(t *testing.T) {
 	router := httptest.NewServer(rmux)
 	defer router.Close()
 
-	port := freePorts(t)
+	port := testport.Free(t, 2)
 	a := &Agent{Router: strings.TrimPrefix(router.URL, "http://"), Token: token, Port: port, Version: "test", Every: 100 * time.Millisecond,
 		testResolve: func(string) (netip.Addr, error) { return netip.MustParseAddr("127.0.0.1"), nil },
 		testDial: func(ctx context.Context, _ uint32, _ string) (net.Conn, error) {
