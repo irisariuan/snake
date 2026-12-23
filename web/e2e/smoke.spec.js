@@ -208,12 +208,53 @@ test('A policy can be offered to the snake app on devices', async ({ page }) => 
   await row.locator('input').check();
   await expect(row).toContainText('Tag 3.');
   await expect(row.locator('#client-key')).toContainText(/fingerprint: [0-9a-f]{4}( [0-9a-f]{4}){3}\./);
+  // Which tunnels a device may pick itself: those of the policy.
+  const picks = page.locator('#snake #client-tunnels');
+  await expect(picks.locator('input')).toHaveCount(3);
+  await picks.locator('label', { hasText: 'ovx1' }).locator('input').check();
+  if (process.env.SNAKE_SHOTS) await page.screenshot({ path: process.env.SNAKE_SHOTS + '/client-tunnels.png', fullPage: true });
+  await row.locator('input').uncheck();
+  await expect(picks.locator('input')).toHaveCount(0);
+  await row.locator('input').check();
+  await expect(picks.locator('label', { hasText: 'ovx1' }).locator('input')).toBeChecked();
   await page.getByRole('button', { name: 'Update policy' }).click();
   const saved = page.waitForRequest((r) => r.url().endsWith('/api/config') && r.method() === 'PUT');
   await page.getByRole('button', { name: 'Save & apply' }).click();
   const sent = (await saved).postDataJSON();
   expect(sent.policies[0].client_tag).toBe(3);
+  expect(sent.policies[0].client_tunnels).toEqual([{ tunnel: 'ovx1' }]);
   await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
+});
+
+// With a snakey tunnel an offered policy can keep the router and all devices
+// on one tunnel; devices have nothing to pick then. The save is answered
+// here: other tests go by the harness's configuration.
+test('A policy can keep the router and all devices on one snakey tunnel', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const offer = page.locator('#snake #client-tag input'), sync = page.locator('#snake #client-sync input');
+  const picks = page.locator('#snake #client-tunnels');
+  if (!(await offer.isChecked())) await offer.check();
+  await expect(sync).toHaveCount(0);
+  await choose(page.getByLabel('Tunnel to add'), 'skx1');
+  await page.getByRole('button', { name: 'Add backup' }).click();
+  await expect(picks.locator('input')).toHaveCount(5); // the switch and four tunnels
+  await sync.check();
+  await expect(picks.locator('input')).toHaveCount(1);
+  if (process.env.SNAKE_SHOTS) await picks.screenshot({ path: process.env.SNAKE_SHOTS + '/client-sync.png' });
+  await sync.uncheck();
+  await expect(picks.locator('input')).toHaveCount(5);
+  await sync.check();
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  let sent = null;
+  await page.route('**/api/config', (r) => {
+    if (r.request().method() !== 'PUT') return r.fallback();
+    sent = r.request().postDataJSON();
+    return r.fulfill({ json: sent });
+  });
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await expect.poll(() => sent && sent.policies[0].client_sync).toBe(true);
 });
 
 // Devices may copy the policies only while the owner has opened copying

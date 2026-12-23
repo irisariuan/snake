@@ -126,6 +126,8 @@ chosen by hand
 client
 client_tag {0} invalid (one of {1})
 client_tag {0} is already used by policy {1}
+client_tunnels: "{0}" is not one of its tunnels
+client_tunnels: id {0} is used twice
 cobra has no address
 cobra key: {0}
 cobra lanes {0} is outside 1..{1}
@@ -290,6 +292,7 @@ no answer within {0}
 no certificate authority
 no certificate authority yet: turn the mitm experiment on first
 no configuration loaded
+no device is connected any more
 no device was paired within 10 minutes
 no experimental build is published; pick a release under "Install another version"
 no firmware VPN client can be taken over
@@ -386,6 +389,7 @@ rule list name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
 rule list {0}: invalid CIDR "{1}"
 rule list {0}: rule "{1}": {2}
 rule list {0}: {1}
+same tunnel as the connected devices
 saved, but applying had errors: {0}
 saving the firmware's settings
 seconds: 0 to 2592000 (30 days)
@@ -475,6 +479,7 @@ the pattern is longer than {0} characters
 the pattern is not a regular expression: {0}
 the pattern matches the empty text
 the policy has {0} active session(s) (Learnings → Policy addresses, kind session)
+the policy moved to tunnel {0} meanwhile; ask again
 the replacement is longer than 64 KB
 the resolver sees this address
 the route:...;if:... form was replaced; write it as: {0}
@@ -520,6 +525,7 @@ this router's key: {0}
 this version does not have TLS interception
 timed out
 too many learning groups ({0})
+too many policies and tunnels devices may pick (at most {0} together)
 took over firmware VPN client {0} as {1}
 transport "{0}" is listed but not configured
 ttl "{0}" must be between 10s and 7 days (or negative: never expires)

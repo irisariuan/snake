@@ -79,7 +79,7 @@ func (e *Engine) testIP(a netip.Addr) DomainTest {
 			continue
 		}
 		if !pol.HasDestinations() {
-			if len(pol.Devices) > 0 {
+			if len(pol.Devices) > 0 && !pol.TagOnly() {
 				whole = append(whole, pol.Name)
 			}
 			continue

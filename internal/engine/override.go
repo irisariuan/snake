@@ -55,7 +55,7 @@ func (e *Engine) SetOverride(policy int, tunnel string, d time.Duration, permane
 	i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == policy })
 	var err error
 	switch {
-	case i < 0:
+	case i < 0 || cfg.Policies[i].ChoiceOf != 0:
 		err = fmt.Errorf("policy %d does not exist", policy)
 	case !cfg.Policies[i].Enabled:
 		err = errors.New("this policy is off")
@@ -271,7 +271,7 @@ func (e *Engine) Reconsider(policy int) error {
 	}
 	ids := map[int]bool{}
 	for _, p := range e.runtime().Policies {
-		if p.Enabled && (policy == 0 || p.ID == policy) {
+		if p.Enabled && p.ChoiceOf == 0 && (policy == 0 || p.ID == policy) {
 			ids[p.ID] = true
 		}
 	}

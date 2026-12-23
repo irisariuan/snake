@@ -478,13 +478,47 @@ an app chose go through it.
   the tag, so it never leaves the router.
 * Where a network strips the tag, the app registers the connection instead
   (its own address and port, the destination) just before it connects:
-  `POST /api/client/flows`.
+  `POST /api/client/flows`. From its first packet on, the router remembers the
+  connection for as long as it lives, so it stays with the policy when the
+  policy changes tunnel, is no longer offered, or the kernel forgets an idle
+  one in between. (Silence ends that: 10 minutes once the kernel has
+  forgotten it, an hour after a tunnel change.)
 * The app finds the router with `GET /api/client/hello`. The answer is signed
   with a key of the router, so the app can tell its home network from another
   one. It lists the offered policies by name. It holds no tunnel settings or
   keys. It also says which DSCP value the request arrived with, so an app
   that sends the request tagged learns whether tags survive on this network
   (kernels from 4.2 on; older ones answer -1 and the app registers instead).
+
+**Tunnels devices may pick.** A policy with more than one tunnel shows this
+list under the switch (`client_tunnels` in the config). A device can send its
+own connections of the policy through a ticked tunnel while the policy uses
+another one. The policy and the other devices stay as they are, and the
+policy's device list, kill switch and expected country still count. The tunnel
+in use needs no tick: it is what a device that picks nothing gets. Any kind of
+tunnel can be picked; for a connected snakey tunnel the app can go straight to
+its server, unless the policy lists devices. While a picked tunnel is not
+usable, the device follows the policy's own tunnel. These connections are always registered, never tagged, so they take no
+tag, and they need a router kernel that can register connections. Without one
+the list is not offered to the app.
+
+**One tunnel for the router and all devices.** With **Keep the router and all
+devices on one snakey tunnel** (`client_sync`), the policy switches to one of
+its snakey tunnels when a device's app connects straight to that tunnel's
+server, and stays there while any device is connected. Five minutes after the
+last one left it chooses anew by its normal order. The switch happens only
+once the server has let the device in, so a server that refuses moves
+nothing.
+
+* A tunnel [chosen by hand](#choosing-again-and-choosing-by-hand) comes first:
+  while it is usable, the policy and all devices stay on it, through the
+  router when it is not a snakey tunnel.
+* If that snakey tunnel fails, the policy moves to its next snakey tunnel, and
+  to its other tunnels when none is left. From those it returns once a snakey
+  tunnel has been healthy for `failback_hold`.
+* Devices cannot pick a tunnel of their own in this mode.
+* Any device on the network can cause the switch. A policy that lists devices
+  lets no app connect to the server itself, so the option does nothing there.
 
 These two endpoints need no token, and "pairing" is nothing more than the
 app's first request. What a device gains is limited to its own traffic: any

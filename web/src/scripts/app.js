@@ -1032,6 +1032,7 @@ function tunnelChoice(p, s) {
         : [end ? tx`You chose ${tunLabel(o.tunnel)} until ${end}.` : tx`You chose ${tunLabel(o.tunnel)} until you take it back.`, ' ',
           back ? tx`It is healthy again. The policy returns to it once it has been healthy for ${state.cfg.settings.failback_hold} seconds.` : tx`But it is not usable now. The policy returns to it once it is healthy again.`]);
   }
+  if (p.synced) note = el('div', { class: 'small', 'data-synced': '' }, tx`Kept on this tunnel for the connected devices`);
   return el('div', null, note, el('div', { class: 'row tw:mt-1' },
     btn(tx`Choose tunnel…`, function () { chooseTunnel(p); }, 'btn-sm'),
     o ? btn(tx`Back to automatic`, function () {
@@ -1558,7 +1559,35 @@ function routerKeyPrint() {
   }
   return keyPrint;
 }
-function clientTagRow(p) {
+// The tunnels a device's app may pick for its own connections while the
+// policy uses another. redraw is called when the policy's tunnels change.
+function clientTunnels(p) {
+  var box = el('div', { id: 'client-tunnels' });
+  function redraw() {
+    box.textContent = '';
+    if (!p.client_tag || p.tunnels.length < 2) return;
+    if (p.client_sync || p.tunnels.some(function (t) { return t.indexOf('skx') === 0; })) {
+      add(box, el('label', { class: 'chk', id: 'client-sync' }, checkbox({ checked: !!p.client_sync, onchange: function (e) {
+        if (e.target.checked) p.client_sync = true; else delete p.client_sync;
+        redraw();
+      } }), el('span', null, tx`Keep the router and all devices on one snakey tunnel`, el('div', { class: 'small muted' },
+        tx`When a device's app connects straight to the server of one of this policy's snakey tunnels, the policy switches to that tunnel for everybody, and goes back to its normal order 5 minutes after the last device has left. A tunnel you choose by hand on the Status tab comes first. Any device on the network can cause the switch. Has no effect while the policy lists devices.`))));
+    }
+    if (p.client_sync) return;
+    add(box, [el('label', { class: 'f' }, tx`Tunnels devices may pick`),
+      el('div', { class: 'small muted' }, tx`In the app, a device can send its own connections through one of these instead of the tunnel in use. Nothing changes for the policy or for other devices. The tunnel in use is always allowed. While a picked tunnel is down, the device follows the policy.`)]);
+    p.tunnels.forEach(function (t) {
+      var on = (p.client_tunnels || []).some(function (c) { return c.tunnel === t; });
+      add(box, el('label', { class: 'chk' }, checkbox({ checked: on, onchange: function (e) {
+        p.client_tunnels = (p.client_tunnels || []).filter(function (c) { return c.tunnel !== t; });
+        if (e.target.checked) p.client_tunnels.push({ tunnel: t });
+      } }), el('span', null, tunLabel(t))));
+    });
+  }
+  redraw();
+  return { el: box, redraw: redraw };
+}
+function clientTagRow(p, changed) {
   var note = el('div', { class: 'small muted' });
   var print = el('div', { class: 'small muted', id: 'client-key' });
   function showPrint() {
@@ -1586,6 +1615,7 @@ function clientTagRow(p) {
     } else {
       delete p.client_tag;
     }
+    changed();
     text();
     showPrint();
   } });
@@ -1594,10 +1624,11 @@ function clientTagRow(p) {
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
   b.appendChild(el('h3', null, ed.idx < 0 ? tx`New policy` : tx`Edit policy ${p.name}`));
+  var picks = clientTunnels(p);
   var tunBox = el('div');
   mountState(tunBox, TunnelPicker, {
     initial: p.tunnels.slice(),
-    onChange: function (v) { p.tunnels = v; },
+    onChange: function (v) { p.tunnels = v; picks.redraw(); },
     props: { options: tunnelOptions(), status: (state.status && state.status.tunnels) || {} },
   });
   var devBox = el('div');
@@ -1650,7 +1681,7 @@ function viewEditor(b) {
       el('div', { class: 'small muted' }, tx`Need more than the router's ten VPN clients? Save WireGuard or OpenVPN configurations in the Tunnels tab; they run only while a policy uses them, unless "Always start saved tunnels" is on there.`),
       chk(p, 'kill_switch', tx`Kill switch`, tx`When no tunnel is healthy, block this traffic instead of sending it via WAN.`),
       chk(p, 'stop_idle', tx`Disconnect when idle`, tx`After ${state.cfg.settings.idle_stop_after || 300} seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware's clients stay connected.`),
-      clientTagRow(p),
+      clientTagRow(p, picks.redraw), picks.el,
       el('label', { class: 'f' }, tx`Expected exit country (ISO code, optional)`),
       textInput({ value: p.expected_country, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
       el('div', { class: 'small muted' }, tx`A tunnel whose exit country differs is treated as failed for this policy.`)], true),

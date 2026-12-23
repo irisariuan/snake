@@ -565,3 +565,93 @@ func TestDoHPresetsValid(t *testing.T) {
 		t.Error("presets share storage")
 	}
 }
+
+func pickConfig() *Config {
+	c := Default()
+	c.Policies = []Policy{
+		{ID: 1, Name: "TV", Enabled: true, KillSwitch: true, Tunnels: []string{"wgc1", "wgc2", "ovpnc1"}, Domains: []string{"example.com"},
+			ClientTag: 3, Devices: []string{"192.168.1.5"}, Leak: DefaultLeak(),
+			ClientTunnels: []ClientTunnel{{Tunnel: "WGC2 "}, {Tunnel: "wgc2"}, {Tunnel: "wgc5"}, {Tunnel: "ovpnc1", ID: 9}}},
+		{ID: 2, Name: "Other", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"example.org"}, Leak: DefaultLeak()},
+	}
+	return c
+}
+
+// Tunnels devices may pick: each gets an id of its own and keeps it; those
+// the policy does not have are dropped.
+func TestClientTunnelIDs(t *testing.T) {
+	c := pickConfig()
+	c.Normalize()
+	want := []ClientTunnel{{"wgc2", 3}, {"ovpnc1", 9}}
+	if got := c.Policies[0].ClientTunnels; !slices.Equal(got, want) {
+		t.Fatalf("client tunnels = %v, want %v", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// A new policy does not take a pick's id, and a policy that has one
+	// keeps it: the pick moves.
+	c.Policies = append(c.Policies, Policy{Name: "New", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a.example"}, Leak: DefaultLeak()},
+		Policy{ID: 9, Name: "Nine", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"b.example"}, Leak: DefaultLeak()})
+	c.Normalize()
+	if c.Policies[2].ID != 4 || c.Policies[0].ClientTunnels[0].ID != 3 || c.Policies[0].ClientTunnels[1].ID != 5 {
+		t.Fatalf("ids: new policy %d, picks %v", c.Policies[2].ID, c.Policies[0].ClientTunnels)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Policies[0].ClientTunnels[0].ID = 2
+	if c.Validate() == nil {
+		t.Error("an id used twice was accepted")
+	}
+	c.Policies[0].ClientTunnels[0] = ClientTunnel{"wgc4", 3}
+	if c.Validate() == nil {
+		t.Error("a tunnel the policy does not have was accepted")
+	}
+}
+
+// Runtime adds a policy for each pick, for the same devices and with the
+// same kill switch, that takes no traffic by itself.
+func TestClientTunnelRuntime(t *testing.T) {
+	c := pickConfig()
+	c.Normalize()
+	rt := c.Runtime()
+	if len(rt.Policies) != 4 || len(c.Policies) != 2 {
+		t.Fatalf("%d runtime and %d saved policies", len(rt.Policies), len(c.Policies))
+	}
+	v := rt.Policies[2]
+	if v.ID != 3 || v.ChoiceOf != 1 || v.Choice != "wgc2" || !v.KillSwitch || !v.Offered() || !v.TagOnly() || v.ClientTag != 0 ||
+		len(v.Devices) != 1 || v.HasDestinations() || v.HasDrops() || v.Sniffs() || v.Leak.HijackDNS || v.Leak.BlockDoH || v.Leak.DNSViaTunnel {
+		t.Fatalf("pick policy %+v", v)
+	}
+	c.Policies[0].ClientTag = 0
+	if n := len(c.Runtime().Policies); n != 2 {
+		t.Errorf("a policy that is not offered: %d runtime policies, want 2", n)
+	}
+}
+
+// Tunnels devices may pick keep their ids when the owner ticks others: an
+// id never comes to mean another tunnel from one save to the next.
+func TestClientTunnelIDsAfter(t *testing.T) {
+	running := pickConfig()
+	running.Normalize() // wgc2: 3, ovpnc1: 9
+	next := func(ts ...ClientTunnel) []ClientTunnel {
+		c := pickConfig()
+		c.Policies[0].ClientTunnels = ts
+		c.Policies = append(c.Policies, Policy{Name: "New", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a.example"}, Leak: DefaultLeak()})
+		c.NormalizeAfter(running)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if id := c.Policies[2].ID; id != 4 {
+			t.Errorf("the new policy has id %d, want 4 (3 is a running pick)", id)
+		}
+		return c.Policies[0].ClientTunnels
+	}
+	if got := next(ClientTunnel{Tunnel: "wgc1"}); !slices.Equal(got, []ClientTunnel{{"wgc1", 5}}) {
+		t.Errorf("another tunnel: %v", got)
+	}
+	if got := next(ClientTunnel{Tunnel: "wgc1", ID: 3}, ClientTunnel{Tunnel: "wgc2"}); !slices.Equal(got, []ClientTunnel{{"wgc1", 5}, {"wgc2", 3}}) {
+		t.Errorf("an id moved to another tunnel: %v", got)
+	}
+}
