@@ -90,9 +90,12 @@ func (h *Hub) SetContent(on bool) {
 // scrub removes kept content. h.mu is held.
 func (h *Hub) scrub() {
 	for i := range h.ring {
-		e := &h.ring[i]
-		e.ReqHeaders, e.RespHeaders, e.ReqBody, e.RespBody = nil, nil, "", ""
+		h.ring[i].scrub()
 	}
+}
+
+func (e *Event) scrub() {
+	e.ReqHeaders, e.RespHeaders, e.ReqBody, e.RespBody = nil, nil, "", ""
 }
 
 // Stats returns the counters.
@@ -107,6 +110,9 @@ func (h *Hub) Stats() Counters {
 func (h *Hub) publish(ev Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.content { // turned off since the exchange began
+		ev.scrub()
+	}
 	// A later state of an event replaces the earlier one.
 	replaced := false
 	for i := len(h.ring) - 1; i >= 0 && i >= len(h.ring)-64; i-- {
