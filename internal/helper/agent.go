@@ -107,7 +107,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}))
 	mux.HandleFunc("POST "+PathSpeed, a.speed)
 	mux.HandleFunc("POST "+PathWatch, a.beats)
-	ctl := &http.Server{Addr: ":" + strconv.Itoa(a.Port+1), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	ctl := &http.Server{Addr: ":" + strconv.Itoa(a.Port+1), Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 	ln, err := net.Listen("tcp", ctl.Addr)
 	if err != nil {
 		return fmt.Errorf("helper: control port: %w", err)
