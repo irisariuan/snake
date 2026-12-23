@@ -109,6 +109,14 @@ func (e *Engine) testIP(a netip.Addr) DomainTest {
 		return res
 	}
 	res.Policy, res.PolicyID, res.Matched = p.Name, p.ID, set
+	if note, to := e.leadNote(p, a); note != "" {
+		res.Notes = append(res.Notes, note)
+		res.Addrs = []AddrResult{} // what is tried is where it leads
+		if to.IsValid() {
+			res.Addrs = e.addrResults(cfg, []net.IP{to.AsSlice()}, &res, true)
+			res.Others = nil
+		}
+	}
 	if kind == netfilter.KindNet {
 		res.Notes = append(res.Notes, "in the policy's address list (its IP ranges, ASNs and rule lists)")
 	} else {

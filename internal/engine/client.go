@@ -421,9 +421,10 @@ type CopyLeak struct {
 // Policies only a client tag can reach (no rules of their own) are left
 // out: a copy would match nothing.
 func (e *Engine) CopyPolicies() []CopyPolicy {
-	cfg := e.runtime()
+	cfg := e.Config()
 	out := []CopyPolicy{}
 	for _, p := range cfg.Policies {
+		p = cfg.Expand(p)
 		if p.TagOnly() {
 			continue
 		}

@@ -691,13 +691,30 @@ func TestRedirectRules(t *testing.T) {
 		t.Error("matches")
 	}
 	for rule, want := range map[string]string{
-		"redirect[mode=browser]:a.example;to:b.example": "",
-		"redirect:192.0.2.1;to:b.example":               "starts from a site",
+		"redirect[mode=browser]:a.example;to:b.example":   "",
+		"redirect:192.0.2.1;to:b.example":                 "",
+		"redirect:192.0.2.0/24;to:203.0.113.1":            "",
+		"redirect[mode=browser]:192.0.2.1;to:b.example":   "",
+		"redirect:192.168.1.7;to:b.example":               "internet addresses only",
+		"redirect:192.0.2.1;to:10.0.0.1":                  "internet addresses only",
+		"redirect:0.0.0.0/0;to:203.0.113.1":               "internet addresses only",
+		"redirect:192.0.2.1;to:2001:db8::1":               "IPv4 address to an IPv6",
+		"redirect[mode=browser]:2001:db8::1;to:b.example": "from IPv4 addresses only",
 	} {
 		c.Policies[0].Domains = []string{rule}
 		if err := c.Validate(); (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", rule, err)
 		}
+	}
+	// The address in front is the policy's too.
+	rc := Default()
+	rc.Policies = []Policy{{Domains: []string{"redirect:192.0.2.0/24;to:203.0.113.1", "x.example"}, CIDRs: []string{"198.51.100.0/24"}}}
+	if p := rc.Expand(rc.Policies[0]); len(p.CIDRs) != 1 {
+		t.Errorf("a copy has the ranges %q", p.CIDRs)
+	}
+	p := rc.Runtime().Policies[0]
+	if !slices.Equal(p.CIDRs, []string{"198.51.100.0/24", "192.0.2.0/24"}) {
+		t.Errorf("ranges %q", p.CIDRs)
 	}
 	for port, ok := range map[int]bool{5340: true, 65534: false, c.Settings.APIPort - 2: false, c.Settings.DNSForwardPort - 1: false} {
 		c.Settings.SNIProxyPort = port

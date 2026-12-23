@@ -223,6 +223,10 @@ const ClientFlowMax = 65536
 // then the connection is marked for the policy.
 func TagChain(id int) string { return fmt.Sprintf("SNAKE_T%d", id) }
 
+// LeadChain (nat, filter) is where a policy's redirect: rules that start from an
+// address send its connections elsewhere.
+func LeadChain(id int) string { return fmt.Sprintf("SNAKE_A%d", id) }
+
 // MarkChain is the per-policy mark chain.
 func MarkChain(id int) string { return fmt.Sprintf("%s%d", chainMark, id) }
 
@@ -248,7 +252,7 @@ const (
 	PrefMax        = 5499
 )
 
-// PrivateV4 are destinations never routed by policy.
+// PrivateV4 are destinations never routed by policy (as config.PrivateNets).
 var PrivateV4 = []string{
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
 	"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32",

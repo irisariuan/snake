@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/sendon"
 	"github.com/irisariuan/snake/internal/mitm"
 )
 
@@ -21,8 +22,9 @@ func TestServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{
-		To: func(d netip.Addr, name string) (string, bool) {
-			return "new.example", d == netip.MustParseAddr("127.0.0.1") && (name == "old.example" || name == "bare.example")
+		Dst: func(*net.TCPConn) (netip.AddrPort, error) { return netip.MustParseAddrPort("198.19.0.1:80"), nil },
+		To: func(d netip.Addr, name string, dst netip.Addr) (string, bool) {
+			return "new.example", dst == sendon.Addr && d == netip.MustParseAddr("127.0.0.1") && (name == "old.example" || name == "bare.example")
 		},
 		Certificate: func(_ netip.Addr, name string) (*tls.Certificate, error) {
 			if name != "old.example" {
