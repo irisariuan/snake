@@ -917,10 +917,14 @@ func (e *Engine) Apply(reason string) error {
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
 	refuses := quicRefuse && sniPort > 0 && quicQueue > 0
-	if !refuses {
+	refuses6 := refuses && caps.IPv6 && caps.IPv6NAT && caps.Raw6
+	// QUIC is queued again before the rules that refuse it are back (raw
+	// is written before filter): until then, if they are gone, the
+	// policies' own rules apply to it.
+	if e.quicRefuse4.Load() && (!refuses || !nf.RefusesQUIC(false)) {
 		e.quicRefuse4.Store(false)
 	}
-	if !refuses || !caps.IPv6NAT || !caps.Raw6 {
+	if e.quicRefuse6.Load() && (!refuses6 || !nf.RefusesQUIC(true)) {
 		e.quicRefuse6.Store(false)
 	}
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
@@ -929,11 +933,11 @@ func (e *Engine) Apply(reason string) error {
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
+		e.quicRefuse4.Store(false)
+		e.quicRefuse6.Store(false)
 	} else {
-		if refuses { // the rules are in place
-			e.quicRefuse4.Store(true)
-			e.quicRefuse6.Store(caps.IPv6 && caps.IPv6NAT && caps.Raw6)
-		}
+		e.quicRefuse4.Store(refuses)
+		e.quicRefuse6.Store(refuses6)
 		if len(sessIDs) > 0 {
 			// Sessions that started while the plan was being applied.
 			_ = e.writeSessionChains(sessIDs...)
@@ -1488,6 +1492,8 @@ func (e *Engine) noteQUIC(msg string) {
 // stopSNI removes the redirect to the proxy before it stops, so HTTPS
 // keeps working while the daemon is down.
 func (e *Engine) stopSNI() {
+	e.quicRefuse4.Store(false)
+	e.quicRefuse6.Store(false)
 	if e.DryRun || !e.sni.Running() {
 		e.sni.Stop()
 		return

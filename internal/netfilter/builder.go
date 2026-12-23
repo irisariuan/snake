@@ -290,6 +290,11 @@ func (o Options) raw(v6 bool) bool {
 // quic reports whether QUIC is read in the family.
 func (o Options) quic(v6 bool) bool { return o.QUICQueue > 0 && o.raw(v6) }
 
+// quicRefuseJump is the rule of ChainFwd that leads to ChainQUIC.
+func quicRefuseJump(v6 bool) string {
+	return "-p udp --dport 443 -m set --match-set " + QUICRefuseSet(v6) + " src,src,dst -j " + ChainQUIC
+}
+
 func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) (raw, mangle, nat, filter *table) {
 	raw, mangle, nat, filter = &table{}, &table{}, &table{}, &table{}
 	raw.chain(ChainRaw)
@@ -946,7 +951,8 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		if helper {
 			nat.add(ChainSNI, "-s", opt.HelperAddr, "-j RETURN")
 		}
-		// exempt returns for the connections the proxy must not have.
+		// exempt returns for the connections the proxy must not have, on
+		// both protocols.
 		exempt := func(t *table, chain string) {
 			// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
 			t.add(chain, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
@@ -959,26 +965,26 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 					t.add(chain, "-d", ip.String(), "-j RETURN")
 				}
 			}
-			// DoH resolvers and drop sets keep their filter verdicts, which a
-			// redirected connection (now addressed to the router) would skip.
-			t.add(chain, "-m set --match-set", doh, "dst -j RETURN")
-			for _, st := range states {
-				if !st.Policy.Enabled {
-					continue
-				}
-				var kinds []string
-				if st.Drops {
-					kinds = append(kinds, KindDrop, KindDropNet)
-				}
-				if st.Holds {
-					kinds = append(kinds, KindHold, KindHoldNet)
-				}
-				for _, k := range kinds {
-					t.add(chain, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
-				}
-			}
 		}
 		exempt(nat, ChainSNI)
+		// DoH resolvers and drop sets keep their filter verdicts, which a
+		// redirected connection (now addressed to the router) would skip.
+		nat.add(ChainSNI, "-m set --match-set", doh, "dst -j RETURN")
+		for _, st := range states {
+			if !st.Policy.Enabled {
+				continue
+			}
+			var kinds []string
+			if st.Drops {
+				kinds = append(kinds, KindDrop, KindDropNet)
+			}
+			if st.Holds {
+				kinds = append(kinds, KindHold, KindHoldNet)
+			}
+			for _, k := range kinds {
+				nat.add(ChainSNI, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
+			}
+		}
 		// Only while the proxy is alive: the daemon keeps the heartbeat set
 		// filled, and it empties by itself when the daemon is gone. Without
 		// this, a daemon that died left every HTTPS connection of these
@@ -1003,11 +1009,15 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
 		if opt.quic(v6) && opt.QUICRefuse {
-			// QUIC the proxy wants over TCP, to intercept it: refused under
-			// the conditions its TCP twin is redirected on. The proxy cannot
-			// check them: it reads QUIC before connection tracking.
+			// QUIC the proxy wants over TCP, to intercept it: refused unless
+			// a policy claimed it or its TCP twin is no business of the
+			// proxy. The proxy cannot check that: it reads QUIC before
+			// connection tracking. The DoH and drop rules are above, so
+			// their sets are no exception here: a connection they let pass
+			// may be one a policy routes by name, which the proxy left
+			// unrouted because it is refused.
 			filter.chain(ChainQUIC)
-			filter.add(ChainFwd, "-p udp --dport 443 -m set --match-set", QUICRefuseSet(v6), "src,src,dst -j", ChainQUIC)
+			filter.add(ChainFwd, quicRefuseJump(v6))
 			if helper {
 				filter.add(ChainQUIC, "-s", opt.HelperAddr, "-j RETURN")
 			}

@@ -14,7 +14,22 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/system"
 )
+
+// onFilterRestore runs do before the IPv4 filter table is restored.
+type onFilterRestore struct {
+	system.Runner
+	do func()
+}
+
+func (r *onFilterRestore) RunInput(in, name string, args ...string) (string, error) {
+	if name == "iptables-restore" && strings.Contains(in, "*filter") {
+		r.do()
+	}
+	return r.Runner.RunInput(in, name, args...)
+}
 
 // TestIntegrationMITMQUIC: on a network the mitm experiment intercepts,
 // QUIC to a listed name is refused, so the device goes on over TCP, but
@@ -155,6 +170,53 @@ except socket.timeout: print("no answer")
 			t.Errorf("%s: got %q, want %q", x.what, got, x.want)
 		}
 	}
+
+	// A listed name that a policy routes for a. Until the kernel refuses
+	// QUIC, the policy's rule applies; nothing may leave by WAN.
+	if _, err := e.UpdateConfig(func(c *config.Config) error {
+		c.Policies = append(c.Policies, config.Policy{Name: "by name", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true,
+			Devices: []string{"192.168.77.2"}, Domains: []string{"www.example.com"}, Leak: config.Leak{IPv6: "off", WebRTC: "off", SniffSNI: true}},
+			config.Policy{Name: "others", Enabled: true, Tunnels: []string{"wgc1"}, Devices: []string{"192.168.77.9"}, Domains: []string{"drop:ads.example"}, Leak: leak})
+		c.Normalize()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.decide()
+	if err := e.Apply("a listed name with a policy"); err != nil {
+		t.Fatal(err)
+	}
+	site := func(what, want string) {
+		t.Helper()
+		if got := send("snakea", "203.0.113.80"); got != want {
+			t.Errorf("%s: got %q, want %q", what, got, want)
+		}
+	}
+	site("a policy routes the name", "refused")
+	sh(t, "ipset -exist add "+netfilter.DoHSet4+" 203.0.113.80")
+	site("its address is also a DoH resolver's", "refused")
+	sh(t, "ipset del "+netfilter.DoHSet4+" 203.0.113.80")
+	drop := netfilter.SetName(c.Policies[len(c.Policies)-1].ID+2, netfilter.KindDrop, false)
+	sh(t, "ipset -exist add "+drop+" 203.0.113.80")
+	site("its address is in another device's drop set", "refused")
+	sh(t, "ipset flush "+drop)
+
+	// The refusing rules vanish behind the daemon's back (a one-shot
+	// apply, a firewall restart), and the filter table is the last to come
+	// back: here, not at all.
+	jump := " SNAKE_FWD -p udp --dport 443 -m set --match-set SNK_QR4 src,src,dst -j SNAKE_QUIC"
+	sh(t, "iptables -D"+jump)
+	during := ""
+	e.R = &onFilterRestore{Runner: e.R, do: func() { during = send("snakea", "203.0.113.80") }}
+	if err := e.Apply("rules back"); err != nil {
+		t.Fatal(err)
+	}
+	if during != "vpn 203.0.113.80" {
+		t.Errorf("while the rules were gone: got %q, want the policy's tunnel", during)
+	}
+	sh(t, "ipset flush "+netfilter.SetName(c.Policies[len(c.Policies)-1].ID+1, netfilter.KindDomain, false)+"; conntrack -D -p udp >/dev/null 2>&1; true")
+	site("the rules are back", "refused")
+
 	if n := lookups.Load(); n != 0 {
 		t.Errorf("the router's resolver was asked %d times", n)
 	}

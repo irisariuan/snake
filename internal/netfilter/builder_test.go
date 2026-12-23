@@ -766,8 +766,9 @@ func TestSNIIfaces(t *testing.T) {
 	}
 }
 
-// QUIC the mitm experiment wants over TCP is refused exactly where the TCP
-// connection would be redirected: same exceptions, in the same order.
+// QUIC the mitm experiment wants over TCP is refused where the TCP
+// connection would be redirected: same exceptions, in the same order, but
+// for the DoH and drop sets, whose rules QUIC has already passed.
 func TestQUICRefuse(t *testing.T) {
 	c, st := states(t)
 	st[0].Drops, st[0].Holds = true, true
@@ -788,12 +789,17 @@ func TestQUICRefuse(t *testing.T) {
 			"-A SNAKE_FWD -p udp --dport 443 -m set --match-set SNK_QR"+fam+" src,src,dst -j SNAKE_QUIC",
 			"-A SNAKE_QUIC -m connmark ! --mark 0/0x3fc00000 -j RETURN",
 			"-A SNAKE_QUIC -d "+ip+" -j RETURN",
-			"-A SNAKE_QUIC -m set --match-set SNK_1_x"+fam+" dst -j RETURN",
-			"-A SNAKE_QUIC -m set --match-set SNK_1_h"+fam+" dst -j RETURN",
 		)
 		tcp, quic := returns(plan.Restore[fam+"/nat"], "SNAKE_SNI"), returns(filter, "SNAKE_QUIC")
+		tcp = slices.DeleteFunc(tcp, func(r string) bool { return strings.Contains(r, "--match-set") })
 		if !slices.Equal(tcp, quic) {
 			t.Errorf("IPv%s exceptions differ:\nTCP  %q\nQUIC %q", fam, tcp, quic)
+		}
+		jump := strings.Index(filter, "-j SNAKE_QUIC\n")
+		for _, set := range []string{"SNK_DOH", "SNK_1_x", "SNK_1_h"} {
+			if i := strings.LastIndex(filter, set+fam+" "); i < 0 || i > jump {
+				t.Errorf("IPv%s: the %s rules do not come first", fam, set)
+			}
 		}
 		if last := strings.LastIndex(filter, "-A SNAKE_QUIC "); !strings.HasPrefix(filter[last:], "-A SNAKE_QUIC -j REJECT") {
 			t.Errorf("IPv%s: the refusal is not last", fam)
