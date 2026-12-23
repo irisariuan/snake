@@ -122,7 +122,18 @@ func FetchRules(raw string) (string, error) {
 	if len(b) > maxRuleFile {
 		return "", errors.New("file larger than 4 MB")
 	}
+	// A sign-in or error page. Lines of its style sheet and scripts read as
+	// rules: the "*/" that ends a comment is one for every name.
+	if t := strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff")); strings.HasPrefix(t, "<") {
+		return "", errors.New("the address answered with a web page, not a rule list")
+	}
 	return string(b), nil
+}
+
+// HasRules reports whether a rule file has any rule: comments are among its
+// domains.
+func HasRules(f rulefile.File) bool {
+	return len(f.ASNs)+len(f.CIDRs) > 0 || slices.ContainsFunc(f.Domains, func(l string) bool { return match.StripComment(l) != "" })
 }
 
 // ExportList renders a rule list.
@@ -305,9 +316,7 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	rule := func(l string) bool { return match.StripComment(l) != "" } // Domains has the comments too
-	if f := res.File; len(f.ASNs)+len(f.CIDRs) == 0 && !slices.ContainsFunc(f.Domains, rule) {
-		// A sign-in or error page: its policies would lose their rules.
+	if !HasRules(res.File) { // its policies would lose their rules
 		writeErr(w, 400, errors.New("the list was not changed: the download has no rules"))
 		return
 	}

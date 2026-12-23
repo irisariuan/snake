@@ -1417,7 +1417,7 @@ function viewLists(b) {
               adoptConfig(r.config);
               var msg = [tx`Refreshed ${l.name}`], n = (r.warnings || []).length;
               if (r.skipped) msg.push(tx`skipped ${r.skipped} invalid line(s)`);
-              if (n) msg.push(tx`${n} line(s) with a warning (Edit shows them)`);
+              if (n) msg.push(tx`${n} line(s) with a warning`);
               toast(msg.join(', ')); render();
             }).catch(function (e) { toast(e.message); });
           }) : null,

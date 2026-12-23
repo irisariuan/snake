@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,6 +113,9 @@ func rulesImport(src, name string, convert bool) error {
 		fmt.Printf("line %d: warning: %s\n", w.Line, w.Message)
 	}
 	f := res.File
+	if !api.HasRules(f) {
+		return errors.New("nothing was saved: there are no rules in it")
+	}
 	if name != "" {
 		f.Name = name
 	}
