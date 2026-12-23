@@ -87,6 +87,9 @@ func TestWrongDrop(t *testing.T) {
 		"!drop:or(\na.example,\nb.example\n)":                                    "line 1",
 		"drop:~or:(\na.example,\nb.example\n)":                                   "line 1",
 		"session:drop:or:(\na.example,\nb.example\n)":                            "line 1",
+		"x.example\n Drop:**:443":                                                "line 2",
+		"drop[blockDNS=true]:https://**":                                         "line 1",
+		"drop:**\n**/":                                                           "",
 		"dropbox.com (files)":                                                    "",
 		"drop:a.com (old)":                                                       "",
 		"drop:a.com (old":                                                        "",
@@ -128,6 +131,14 @@ func TestRefreshList(t *testing.T) {
 	text = "new.example\nbad domain name\n"
 	if code, body := refresh(); code != 200 || !strings.Contains(body, `"skipped":1`) {
 		t.Errorf("refresh: %d %s", code, body)
+	}
+	// The end of a comment is no rule for every name.
+	text = "/*\n * Ads\n */\nnew.example\n**/\n"
+	if code, body := refresh(); code != 200 || !strings.Contains(body, `"skipped":4`) {
+		t.Errorf("refresh with a comment: %d %s", code, body)
+	}
+	if l, _ := e.Config().List("L"); len(l.Domains) != 1 || l.Domains[0] != "new.example" {
+		t.Errorf("the list with a comment has %q", l.Domains)
 	}
 	// A page instead of a list does not empty it.
 	for page, want := range map[string]string{

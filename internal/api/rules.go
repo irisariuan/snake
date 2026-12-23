@@ -384,10 +384,13 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 
 // wrongDrop is an error for a list with a wrong drop: rule of several names.
 // Without the rule its names would be routed, or what follows a missing )
-// would be gone.
+// would be gone. So is one for a drop: rule for every name that is refused,
+// such as drop:**:443: without it nothing would be blocked.
 func wrongDrop(errs []rulefile.Issue) error {
 	for _, e := range errs {
-		if first, _, _ := strings.Cut(e.Text, "\n"); match.IsDropExpr(first) || match.OpensDrop(first) {
+		first, _, _ := strings.Cut(e.Text, "\n")
+		stars := e.Message == match.ErrStars && strings.HasPrefix(strings.ToLower(strings.TrimSpace(first)), "drop")
+		if stars || match.IsDropExpr(first) || match.OpensDrop(first) {
 			return fmt.Errorf("the list was not changed: its line %d has a mistake: %s", e.Line, e.Message)
 		}
 	}

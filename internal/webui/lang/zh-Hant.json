@@ -1849,6 +1849,7 @@
   "this device already holds {0} passes; end one first": "此裝置已持有 {0} 個通行證；請先結束其中一個",
   "this invite is version {0}; snake understands version 1": "此邀請的版本為 {0}；snake 僅支援版本 1",
   "this is a server configuration; snake needs a client one": "這是伺服器設定；snake 需要用戶端設定",
+  "this is no rule: only wildcards are left of it (write ** for every name)": "這不是規則：只剩下萬用字元（要符合所有網域名稱，請寫 **）",
   "this match needs the DNS inspector, which is not running (kernel without NFQUEUE?)": "此比對需要 DNS 檢查器，但它未執行（核心沒有 NFQUEUE？）",
   "this pairing is over: start again": "此次配對已結束：請重新開始",
   "this policy has no healthy tunnel right now": "此策略目前沒有正常的通道",
