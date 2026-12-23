@@ -187,6 +187,10 @@ func TestUIHarness(t *testing.T) {
 	}
 	reset()
 	s := &Server{E: e, Token: "testtoken", U: u, ClientKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
+	// One device follows the policies and one asks to, for as long as the
+	// harness runs.
+	s.followers.list = []follower{{Device: "Zm9sbG93cw==", Name: "Work laptop"}}
+	s.followers.askers = []asker{{Device: "YXNrcw==", Name: "Pixel 8", IP: "192.168.50.23", seen: now.Add(24 * time.Hour)}}
 	// "Restart": a moment later the installed binary's version is the one
 	// that answers, as if the daemon had come back.
 	s.Restart = func() error {

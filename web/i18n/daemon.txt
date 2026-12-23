@@ -700,3 +700,9 @@ unterminated /regex/
 the list was not changed: its line {0} has a mistake: {1}
 the list was not changed: the download has no rules
 the address answered with a web page, not a rule list
+only for the snake app, which asks the router by its IP address
+the device does not ask any more: start again on the device
+too many devices follow this router: remove one first
+the device is not on the list any more
+the policies changed meanwhile, on a device or another page: reload this page and make your change again
+device {0} changed the policy

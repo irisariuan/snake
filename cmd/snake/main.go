@@ -41,6 +41,7 @@ const (
 	binPath        = baseDir + "/snake"
 	tokenPath      = baseDir + "/token"
 	clientKeyPath  = baseDir + "/client.key"
+	followersPath  = baseDir + "/followers.json"
 	aspPath        = baseDir + "/snake.asp"
 	customSettings = "/jffs/addons/custom_settings.txt"
 	lockPath       = "/var/lock/snake.lock"
@@ -296,7 +297,7 @@ func runDaemon() error {
 	}
 	lanIP := system.NVRAM{R: system.Exec{}}.Get("lan_ipaddr")
 	u := newUpdater(func() string { return e.Config().Settings.UpdateRepo })
-	srv := &api.Server{E: e, Token: tok, U: u, Restart: restartVerified, ClientKeyPath: clientKeyPath}
+	srv := &api.Server{E: e, Token: tok, U: u, Restart: restartVerified, ClientKeyPath: clientKeyPath, FollowersPath: followersPath}
 	if srv.ClientKey, err = api.LoadClientKey(clientKeyPath); err != nil {
 		logx.Warnf("client key: %v (tried again when an app asks)", err)
 	}

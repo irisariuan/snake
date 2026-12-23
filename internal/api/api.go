@@ -52,6 +52,10 @@ type Server struct {
 	// copyUntil is when the window for devices to copy the policies
 	// closes, in Unix nanoseconds; 0 or past: closed (see client.go).
 	copyUntil atomic.Int64
+	// FollowersPath is where the devices that may follow the policies are
+	// kept (follow.go; "": in memory only).
+	FollowersPath string
+	followers     followers
 }
 
 // LoadToken reads or creates the API token.
@@ -98,7 +102,7 @@ func (s *Server) routes(authed bool) http.Handler {
 	mux := http.NewServeMux()
 	s.clientRoutes(mux)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Status()) })
-	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Config()) })
+	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, withRevision(s.E.Config())) })
 	mux.HandleFunc("PUT /api/config", s.putConfig)
 	mux.HandleFunc("GET /api/presets/doh", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, config.DefaultDoHPresets()) })
 	mux.HandleFunc("POST /api/apply", func(w http.ResponseWriter, r *http.Request) {
@@ -405,8 +409,21 @@ func sameHost(origin, host string) bool {
 	return strings.EqualFold(u.Hostname(), h)
 }
 
+// savedConfig is the configuration as the page reads and sends it. Revision
+// names the policies it was made from ("" from older pages). The answers
+// that change a rule list also give the one before, so that a page with
+// unsaved changes knows whether anything but the list is new.
+type savedConfig struct {
+	*config.Config
+	Revision string `json:"revision,omitempty"`
+}
+
+func withRevision(c *config.Config) savedConfig {
+	return savedConfig{c, engine.PoliciesRevision(c)}
+}
+
 func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
-	var c config.Config
+	c := savedConfig{Config: &config.Config{}}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
 	if err := dec.Decode(&c); err != nil {
 		writeErr(w, 400, err)
@@ -414,15 +431,19 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// Saved configurations are converted on load; new rules must use the
 	// new form.
-	if err := legacyRoutes(&c); err != nil {
+	if err := legacyRoutes(c.Config); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := s.E.SetConfig(&c); err != nil {
-		writeErr(w, 400, err)
+	if err := s.E.SetConfigFrom(c.Config, c.Revision); err != nil {
+		code := 400
+		if errors.Is(err, engine.ErrPoliciesChanged) {
+			code = 409
+		}
+		writeErr(w, code, err)
 		return
 	}
-	writeJSON(w, s.E.Config())
+	writeJSON(w, withRevision(s.E.Config()))
 }
 
 func (s *Server) importDVR(w http.ResponseWriter, r *http.Request) {

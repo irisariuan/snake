@@ -1449,11 +1449,14 @@ function listUsers(name) {
   return (state.cfg.policies || []).filter(function (p) { return (p.lists || []).indexOf(name) >= 0; }).map(function (p) { return p.name; });
 }
 function ruleCount(l) { return (l.domains || []).filter(function (d) { return d[0] !== '#'; }).length; }
-function adoptConfig(c) {
+function adoptConfig(r) {
+  var c = r.config;
   // Take the server's rule lists (and list references) without dropping
   // unsaved edits elsewhere.
   var lists = fixCfg(c).rule_lists;
   if (state.dirty) {
+    // Only the list is new: what this page has may still be saved.
+    if (r.before === state.cfg.revision) state.cfg.revision = c.revision;
     state.cfg.rule_lists = lists;
     var byId = {};
     c.policies.forEach(function (p) { byId[p.id] = p; });
@@ -1500,7 +1503,7 @@ function viewLists(b) {
           btn(tx`Export`, function () { download(fileName(l.name), formatFile(l)); }),
           l.source ? btn(tx`Refresh`, function () {
             api('POST', '/api/lists/' + encodeURIComponent(l.name) + '/refresh').then(function (r) {
-              adoptConfig(r.config);
+              adoptConfig(r);
               var msg = [tx`Refreshed ${l.name}`], n = (r.warnings || []).length;
               if (r.skipped) msg.push(tx`skipped ${r.skipped} invalid line(s)`);
               if (n) msg.push(tx`${n} line(s) with a warning`);
@@ -1509,7 +1512,7 @@ function viewLists(b) {
           }) : null,
           btn(tx`Delete`, function () {
             ask(tx`Delete rule list ${l.name}?`, function () {
-              api('DELETE', '/api/lists/' + encodeURIComponent(l.name)).then(function (r) { adoptConfig(r.config); render(); }).catch(function (e) { toast(e.message); });
+              api('DELETE', '/api/lists/' + encodeURIComponent(l.name)).then(function (r) { adoptConfig(r); render(); }).catch(function (e) { toast(e.message); });
             }, { ok: tx`Delete`, danger: true });
           }, 'danger')));
     }))));
@@ -1523,7 +1526,7 @@ function viewListEditor(b) {
     var name = encodeURIComponent(le.orig || 'new');
     var sent = le.text = ed.get();
     api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: sent }).then(function (r) {
-      adoptConfig(r.config);
+      adoptConfig(r);
       le.orig = r.list;
       le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
@@ -1582,12 +1585,58 @@ function copyWindowCtl() {
   api('GET', '/api/copy-window').then(show).catch(function () { show(null); });
   return box;
 }
+// The devices whose snake app follows these policies, and those that ask
+// to. The box looks again every few seconds while it is on the page, so a
+// device that asks shows up by itself.
+function followersBox() {
+  var box = el('div', { id: 'followers' }), last = '';
+  function send(device, what) {
+    api('POST', '/api/followers', { device: device, do: what }).then(show).catch(function (e) { toast(e.message); last = ''; look(); });
+  }
+  function show(v) {
+    var now = JSON.stringify(v);
+    if (now === last) return;
+    last = now;
+    box.textContent = '';
+    v.waiting.forEach(function (d) {
+      box.appendChild(el('div', { class: 'card tw:mb-2.5', 'data-asks': d.device },
+        el('b', null, tx`“${d.name || d.ip}” asks to follow these policies.`),
+        el('div', { class: 'small muted' }, tx`Its snake app then uses the policies that apply to it as a profile, also away from home. It learns their sites and options and the names of their tunnels, never the tunnels' keys. Allow it only if it shows the same code: ${d.code}`),
+        el('div', { class: 'row tw:mt-2.5' },
+          btn(tx`Allow`, function () { send(d.device, 'allow'); }, 'pri'),
+          btn(tx`Refuse`, function () { send(d.device, 'refuse'); }),
+          el('span', { class: 'small muted' }, tx`Address: ${d.ip}`))));
+    });
+    if (!v.followers.length) return;
+    box.appendChild(el('div', { class: 'card tw:mb-2.5' }, el('b', null, tx`Devices that follow these policies`),
+      v.followers.map(function (d) {
+        var name = d.name || d.code;
+        return el('div', { class: 'row tw:mt-2.5', 'data-follows': d.device },
+          el('span', { title: tx`Code: ${d.code}` }, name),
+          d.seen ? el('span', { class: 'small muted' }, tx`last seen ${new Date(d.seen).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`) : null,
+          el('label', { class: 'chk' }, checkbox({ checked: d.may_edit, 'aria-label': tx`${name} may change these policies`, onchange: function (e) {
+            var c = e.target;
+            if (!c.checked) { send(d.device, 'read'); return; }
+            c.checked = false;
+            ask(tx`Let “${name}” change these policies? Whoever uses it can then change where the traffic of every device at home goes.`, function () { c.checked = true; send(d.device, 'edit'); }, { ok: tx`Allow changes`, danger: true });
+          } }), el('span', null, tx`May change these policies`)),
+          btn(tx`Remove`, function () { ask(tx`Remove “${name}”? It keeps the policies it has, but gets no more changes.`, function () { send(d.device, 'remove'); }, { ok: tx`Remove`, danger: true }); }, 'btn-sm danger'));
+      })));
+  }
+  function look() {
+    return document.hidden ? Promise.resolve() : api('GET', '/api/followers').then(show).catch(function () {});
+  }
+  look();
+  var timer = setInterval(function () { if (box.isConnected) look(); else clearInterval(timer); }, 4000);
+  return box;
+}
 function viewPolicies(b) {
   if (state.edit) return viewEditor(b);
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
     btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: defaultPolicy() }; render(); }, 'pri'),
     copyWindowCtl()));
+  b.appendChild(followersBox());
   if (!pols.length) { b.appendChild(el('p', { class: 'muted' }, tx`No policies yet.`)); return; }
   b.appendChild(el('p', { class: 'muted small' }, tx`Policies are evaluated top to bottom; the first match wins.`));
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
