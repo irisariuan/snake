@@ -308,7 +308,8 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = orig
 	}
-	writeJSON(w, map[string]any{"config": c, "name": name, "warnings": res.Warnings, "converted": res.Converted})
+	// "list", not "name": the page translates some values of "name".
+	writeJSON(w, map[string]any{"config": c, "list": name, "warnings": res.Warnings, "converted": res.Converted})
 }
 
 func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {

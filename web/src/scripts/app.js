@@ -1524,7 +1524,7 @@ function viewListEditor(b) {
     var sent = le.text = ed.get();
     api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: sent }).then(function (r) {
       adoptConfig(r.config);
-      le.orig = r.name;
+      le.orig = r.list;
       le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
       le.saving = false;
