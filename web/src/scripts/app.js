@@ -2211,6 +2211,7 @@ function dnsLookupCard(testRouting) {
           el('td', null, x.type + (x.section === 'answer' ? '' : ' (' + x.section + ')')), el('td', { class: 'mono' }, x.data));
       }))));
     else if (!r.error) box.appendChild(el('div', { class: 'small muted' }, tx`No records.`));
+    if (r.cut && !r.error) box.appendChild(el('div', { class: 'small muted' }, tx`The answer has more than this.`));
     if (r.route && r.route.length) {
       box.appendChild(el('div', { class: 'small muted tw:mt-1.5' }, tx`Route the query took`));
       box.appendChild(el('ol', { class: 'route' }, r.route.map(function (h) {

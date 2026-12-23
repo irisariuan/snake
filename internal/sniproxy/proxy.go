@@ -50,7 +50,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni"
-	"github.com/irisariuan/snake/internal/dnslookup"
+	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
@@ -981,7 +981,7 @@ func (p *Proxy) mitmDNS(pol Policy, routed bool) mitm.DNS {
 // policyDNS returns how to reach a policy's resolver: its local DoT/DoH
 // forwarder when one runs, otherwise its dns_server (default 1.1.1.1)
 // with the policy's mark.
-func (p *Proxy) policyDNS(pol Policy) (dnslookup.Dialer, string) {
+func (p *Proxy) policyDNS(pol Policy) (func(ctx context.Context, network, addr string) (net.Conn, error), string) {
 	if pol.DNSForwarder != nil {
 		if ep := pol.DNSForwarder(); ep != "" {
 			nd := &net.Dialer{Timeout: v4LookupTimeout}
@@ -989,10 +989,8 @@ func (p *Proxy) policyDNS(pol Policy) (dnslookup.Dialer, string) {
 		}
 	}
 	server := "1.1.1.1:53"
-	if s, err := dnslookup.Server(pol.DNSServer); err == nil {
-		if ap, perr := netip.ParseAddrPort(s); perr == nil && ap.Addr().Is4() {
-			server = s
-		}
+	if ap, err := dnslookup.Server(pol.DNSServer); err == nil && ap.Addr().Is4() {
+		server = ap.String()
 	}
 	return markedDialer(pol.Mark, v4LookupTimeout).DialContext, server
 }
@@ -1068,20 +1066,12 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 	}
 	p.v4Mu.Unlock()
 
-	baseDial, server := p.policyDNS(pol)
-	dialDNS := func(dctx context.Context, network, addr string) (net.Conn, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return baseDial(dctx, network, addr)
-	}
-	timeout := v4LookupTimeout
-	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl); rem < timeout {
-			timeout = rem
-		}
-	}
-	res := dnslookup.Lookup(dialDNS, server, name, "A", timeout)
+	dial, server := p.policyDNS(pol)
+	lctx, cancel := context.WithTimeout(ctx, v4LookupTimeout)
+	defer cancel()
+	res := dnslookup.Lookup(lctx, dnslookup.Over(func(ctx context.Context, network string) (net.Conn, error) {
+		return dial(ctx, network, server)
+	}), name, "A")
 	if res.Error != "" {
 		return nil, errors.New(res.Error)
 	}
