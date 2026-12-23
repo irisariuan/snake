@@ -541,6 +541,8 @@ test('Settings shows health options and the update from the fake releases', asyn
   // The section is part of the address and survives a reload.
   await section(page, 'updates');
   await expect(page).toHaveURL(/#settings\/updates$/);
+  // A reload before the answer would end that request, which counts as failed.
+  await expect(body).toContainText('v1.1.0 update available');
   await page.reload();
   await expect(page.locator('#snake .subnav .subtab[data-sub=updates]')).toHaveClass(/\bon\b/);
   await expect(body).not.toContainText('Health & failover');
