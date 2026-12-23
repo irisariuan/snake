@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
+
 	shared "github.com/irisariuan/snake-core/shared/mitm"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -202,6 +205,74 @@ func TestHTTPRelayRules(t *testing.T) {
 
 // Without rules and without a viewer the connection is relayed as bytes;
 // a viewer alone makes it HTTP and sees the exchange.
+// A rule that only blocks keeps what it matches from the device, in short
+// answers and at the end of long ones, in every encoding.
+func TestBlockedAnswers(t *testing.T) {
+	filler := strings.Repeat("nothing to see here. ", 5000)
+	pack := func(enc, text string) []byte {
+		var b bytes.Buffer
+		var w io.WriteCloser
+		switch enc {
+		case "gzip":
+			w = gzip.NewWriter(&b)
+		case "br":
+			w = brotli.NewWriter(&b)
+		case "zstd":
+			w, _ = zstd.NewWriter(&b)
+		default:
+			return []byte(text)
+		}
+		_, _ = w.Write([]byte(text))
+		_ = w.Close()
+		return b.Bytes()
+	}
+	site := http.NewServeMux()
+	for path, text := range map[string]string{"/short": "this is classified material", "/long": filler + "classified!", "/fine": filler, "/empty": ""} {
+		site.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			if enc := r.URL.RawQuery; enc != "" {
+				w.Header().Set("Content-Encoding", enc)
+			}
+			if text == "" { // without a length
+				w.(http.Flusher).Flush()
+				return
+			}
+			_, _ = w.Write(pack(r.URL.RawQuery, text))
+		})
+	}
+	rules := []config.ContentRule{{Direction: "download", Where: "body", Pattern: "classified", Action: "block"}}
+	for _, proto := range []string{"h2", "http/1.1"} {
+		hub := &inspect.Hub{}
+		c := relayFixture(t, proto, rules, hub, site)
+		ask := func(path string) (string, error) {
+			// (A GET is sent again when it is cut.)
+			res, err := c.Post("https://site.test"+path, "", nil)
+			if err != nil {
+				return "", err
+			}
+			defer res.Body.Close()
+			b, err := io.ReadAll(res.Body)
+			return string(b), err
+		}
+		for _, enc := range []string{"", "gzip", "br", "zstd"} {
+			for _, path := range []string{"/short", "/long"} {
+				if b, err := ask(path + "?" + enc); err == nil || strings.Contains(b, "class") {
+					t.Errorf("%s %s %q: %d bytes arrived, %v", proto, path, enc, len(b), err)
+				}
+			}
+			if b, err := ask("/fine?" + enc); err != nil || b != filler {
+				t.Fatalf("%s %q: %d bytes, %v", proto, enc, len(b), err)
+			}
+			if b, err := ask("/empty?" + enc); err != nil || b != "" {
+				t.Errorf("%s %q, empty: %q, %v", proto, enc, b, err)
+			}
+		}
+		if st := hub.Stats(); st.Blocked != 8 {
+			t.Errorf("%s: counters %+v", proto, st)
+		}
+	}
+}
+
 func TestHTTPRelayOnlyWhenNeeded(t *testing.T) {
 	hub := &inspect.Hub{}
 	if useHTTP("h2", nil, hub) || useHTTP("http/1.1", nil, nil) {

@@ -317,9 +317,14 @@ connection as HTTP/1.1 or HTTP/2 instead of copying bytes. Bodies are
 matched as a stream, so a match across two chunks is found; they are
 matched only when they are text (pages, JSON, XML, scripts, forms), after
 decompression (gzip, deflate, brotli, zstd), up to the first 1 MB. A body
-a replace rule applies to is sent on decompressed, without
-`Content-Length`. Limits: a block in a download cannot take back bytes
-that already arrived; replace breaks whatever verifies its content
+a replace rule applies to, or a compressed one a block rule applies to,
+is sent on decompressed, without `Content-Length`. Limits: a block in a
+download never passes on the match, but bytes before it may have arrived
+already; a body in an encoding not listed above passes unread, and one
+that is not in the encoding it names is refused by a block rule; a text
+that a device fetches in two separate parts is not seen across them; a
+rule with a regular expression that blocks or replaces delays the newest
+4 KB of a live stream; replace breaks whatever verifies its content
 (scripts with integrity hashes, signed downloads, app updates, request
 signatures); a match of a regular expression longer than 4 KB that lies
 across two chunks can be missed; WebSocket frames and other protocols
