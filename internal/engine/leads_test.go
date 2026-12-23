@@ -1,11 +1,14 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -68,9 +71,14 @@ func TestRefreshLeads(t *testing.T) {
 	answer("", errors.New("no answer"))
 	step("a failed lookup", false)
 	answer("198.51.100.9", nil)
+	e.caps.Conntrack = true
 	step("into its own range", false, one+"198.51.100.9", "*filter", "-A SNAKE_A1 -d 198.51.100.9 -j RETURN")
 	e.leadIn.at = time.Now().Add(-leadRewrite)
 	step("in case another process wrote", false, one+"198.51.100.9")
+
+	answer("198.51.100.8", nil)
+	step("on from its own range", false, one+"198.51.100.8", "conntrack -D -f ipv4 --mark")
+	e.caps.Conntrack = false
 
 	// Nothing is sent into a tunnel that sleeps, unless no address is known.
 	e.idle.idle = map[string]bool{"wgc1": true}
@@ -84,6 +92,37 @@ func TestRefreshLeads(t *testing.T) {
 	e.idle.idle = nil
 	answer("10.0.0.1", nil)
 	step("a private address", false, "*nat\n:SNAKE_A1 - [0:0]\n-A SNAKE_A1 -d 198.51.100.0/24 -j RETURN")
+}
+
+// A name that is never found is asked for about once a minute, for good.
+func TestLeadLoopWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := lookupEngine(t)
+		c := e.cfg
+		c.Policies[0].Domains = []string{"redirect:198.51.100.7;to:new.example"}
+		e.rt = c.Runtime()
+		st := netfilter.PolicyState{Policy: e.rt.Policies[0], ActiveTunnel: "wgc1", Leads: e.leadsOf(e.rt, e.rt.Policies[0])}
+		states := []netfilter.PolicyState{st}
+		e.leadIn = leadsIn(netfilter.Build(c.Settings, states, netfilter.Options{}), states, 0)
+		l := e.newLeader(c, st)
+		var n atomic.Int32
+		l.dial = func(context.Context, string) (net.Conn, error) { n.Add(1); return nil, errors.New("down") }
+		e.leaders = map[int]*leader{1: l}
+		ctx, cancel := context.WithCancel(t.Context())
+		go e.leadLoop(ctx)
+		e.kickLeads()
+		time.Sleep(2 * time.Minute)
+		if got := n.Load(); got < 4 || got > 8 {
+			t.Errorf("asked %d times at first", got)
+		}
+		n.Store(0)
+		time.Sleep(3 * time.Hour)
+		if got := n.Load(); got < 150 || got > 180 {
+			t.Errorf("asked %d times in 3 hours", got)
+		}
+		cancel()
+		synctest.Wait()
+	})
 }
 
 func TestLeadNote(t *testing.T) {

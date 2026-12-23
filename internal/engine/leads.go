@@ -141,8 +141,8 @@ func (e *Engine) leadLoop(ctx context.Context) {
 		}
 		next := leadEvery
 		if e.refreshLeads() {
-			next = min(retry, leadEvery)
-			retry *= 2
+			next = retry
+			retry = min(2*retry, leadEvery)
 		} else {
 			retry = leadRetry
 		}
@@ -158,7 +158,9 @@ func (e *Engine) refreshLeads() (again bool) {
 	}
 	known := map[leadFor]netip.Addr{}
 	asked := map[leadFor]time.Time{}
-	for _, p := range e.runtime().Policies {
+	stuck := map[int]bool{} // policies with connections that would be refused now
+	cfg := e.runtime()
+	for _, p := range cfg.Policies {
 		if !p.Enabled {
 			continue
 		}
@@ -208,23 +210,27 @@ func (e *Engine) refreshLeads() (again bool) {
 			if len(addrs) > 0 {
 				known[k] = addrs[0]
 			}
+			// Connections that went to it by themselves are not translated.
+			if q, ok := e.domainSet(p).Redirect("", was); ok && was.IsValid() && q.To == k.to {
+				stuck[p.ID] = true
+			}
 		}
 	}
 	e.mu.Lock()
 	e.leadTo, e.leadAsked = known, asked
 	e.mu.Unlock()
-	if len(known) == 0 {
-		return false
-	}
 	// Not beside an apply, which may have read the old addresses.
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
-	if e.Disabled() {
+	if e.Disabled() || len(e.leadIn.rules) == 0 {
 		return false
 	}
 	if err := e.writeLeads(time.Since(e.leadIn.at) >= leadRewrite); err != nil {
 		logx.Warnf("redirect: %v", err)
 		return true
+	}
+	for id := range stuck {
+		e.flushWithPicks(cfg, id)
 	}
 	return again
 }
@@ -301,11 +307,16 @@ func (e *Engine) flushLeads(was, now *config.Config) {
 		if p.ChoiceOf != 0 || slices.Equal(rules, old[p.ID]) {
 			continue
 		}
-		e.flushConntrack(p.ID)
-		for _, q := range now.Policies {
-			if q.ChoiceOf == p.ID {
-				e.flushConntrack(q.ID)
-			}
+		e.flushWithPicks(now, p.ID)
+	}
+}
+
+// flushWithPicks is flushConntrack for a policy and what devices send to one
+// of its tunnels.
+func (e *Engine) flushWithPicks(cfg *config.Config, id int) {
+	for _, p := range cfg.Policies {
+		if p.ID == id || p.ChoiceOf == id {
+			e.flushConntrack(p.ID)
 		}
 	}
 }

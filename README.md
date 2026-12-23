@@ -987,8 +987,9 @@ One rule per line:
     (`203.0.113.0/24`) and leads to an address or a site. The policy takes the
     connections to it as if they were in its IP ranges, and the firewall then
     changes where they go (DNAT), so they still take the tunnel or stop at its
-    kill switch. A site behind `to:` is looked up again about every minute (not
-    while the policy's tunnel is disconnected because nothing uses it); while its
+    kill switch. A site behind `to:` is looked up again about every minute (only
+    every 15 minutes, or not at all once its address is known, while the policy's
+    tunnel is disconnected because nothing uses it); while its
     address is not known, the connections are refused. With `[mode=browser]`
     web requests get the new address of the page and everything else is refused
     (the new site must then be at another address). Both must be internet
