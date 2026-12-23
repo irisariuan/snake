@@ -57,6 +57,21 @@ type asker struct {
 	seen   time.Time
 }
 
+// left keeps the number of the last request of a device that leaves a list.
+// Too many of them, and a new session begins instead. f.mu is held.
+func (f *followers) left(device string, seq int64) {
+	if len(f.gone) >= goneMax {
+		f.newSession()
+		return
+	}
+	if f.gone == nil {
+		f.gone = map[string]int64{}
+	}
+	f.gone[device] = seq
+}
+
+func (f *followers) newSession() { f.session, f.gone = rand.Text(), nil }
+
 // host is the device on the network by its MAC address, else by its address
 // (an IPv6 one's network: a device has as many of those as it likes).
 func (a asker) host() string {
@@ -74,6 +89,7 @@ const (
 	askersMax    = 8                // devices that wait at once
 	askerKeep    = 2 * time.Minute  // how long one is shown after it last asked
 	refusedMax   = 64               // refused devices remembered
+	goneMax      = 256              // devices that left, see followers.gone
 	followersMax = 64               // devices that are allowed
 	followSmall  = 64 << 10         // a request without a large change
 	followRetry  = 30 * time.Second // before an unreadable file is tried again
@@ -92,10 +108,13 @@ type followers struct {
 	// session is new with every start and every device that is allowed, so
 	// nothing somebody recorded before counts afterwards.
 	session string
-	turns   map[string]follow.Turn // by device: the change it may make next
-	seen    map[string]time.Time
-	revs    map[string]followRev // by device
-	large   sync.Mutex           // held while a large request is read
+	// gone has the number of the last request of devices that are on no
+	// list any more, in this session.
+	gone  map[string]int64
+	turns map[string]follow.Turn // by device: the change it may make next
+	seen  map[string]time.Time
+	revs  map[string]followRev // by device
+	large sync.Mutex           // held while a large request is read
 }
 
 // followRev is the Rev of what a device got, kept while that is the same.
@@ -189,9 +208,11 @@ func (f *followers) state(path string, r follow.Request, ip netip.Addr, now time
 		last = f.list[i].seq
 	} else if k := slices.IndexFunc(f.askers, func(a asker) bool { return a.Device == r.Device }); k >= 0 {
 		last = f.askers[k].seq
+	} else {
+		last = f.gone[r.Device]
 	}
 	if f.session == "" {
-		f.session = rand.Text()
+		f.newSession()
 	}
 	// Somebody may have recorded this request. Taken again, it would give
 	// the device the address of whoever sent it.
@@ -204,10 +225,11 @@ func (f *followers) state(path string, r follow.Request, ip netip.Addr, now time
 		f.list[i].seq = r.Seq
 		d := f.list[i]
 		if mac != "" || d.MAC == "" {
-			d.MAC = mac
-			if ip.Is4() || d.IP == "" { // not to and fro between two addresses
+			// Not to and fro between its IPv4 and IPv6 addresses.
+			if was, _ := netip.ParseAddr(d.IP); ip.Is4() || !was.Is4() || d.MAC != mac {
 				d.IP = ip.String()
 			}
+			d.MAC = mac
 		}
 		moved := d.unwritten || d.MAC != f.list[i].MAC || d.IP != f.list[i].IP
 		d.unwritten = moved
@@ -236,7 +258,7 @@ func (f *followers) state(path string, r follow.Request, ip netip.Addr, now time
 		if x.host() != a.host() && now.Sub(x.seen) <= askerKeep {
 			return false
 		}
-		f.session = "" // the number of its last request is forgotten
+		f.left(x.Device, x.seq)
 		return true
 	})
 	if len(f.askers) >= askersMax {
@@ -293,9 +315,11 @@ func (s *Server) readFollow(w http.ResponseWriter, r *http.Request) (q follow.Re
 	}
 	c := http.NewResponseController(w)
 	_ = c.SetReadDeadline(time.Now().Add(followRead))
-	defer func() { _ = c.SetReadDeadline(time.Time{}) }()
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, follow.MaxRequest))
 	if err == nil {
+		// Not after a timeout: the server reads what is left of the body
+		// before it answers.
+		_ = c.SetReadDeadline(time.Time{})
 		err = json.Unmarshal(b, &q)
 	}
 	return q, err
@@ -488,7 +512,7 @@ func (f *followers) decide(path, device, do string, now time.Time) error {
 		if err := f.save(path, append(list, follower{Device: a.Device, Name: a.Name, Added: now.UTC().Truncate(time.Second), MAC: a.mac, IP: a.IP})); err != nil {
 			return err
 		}
-		f.session = ""
+		f.newSession()
 		gone()
 		return nil
 	case "refuse":
@@ -498,12 +522,14 @@ func (f *followers) decide(path, device, do string, now time.Time) error {
 		if i < 0 {
 			return nil
 		}
+		seq := list[i].seq
 		if err := f.save(path, slices.Delete(list, i, i+1)); err != nil {
 			return err
 		}
 		delete(f.turns, device)
 		delete(f.seen, device)
 		delete(f.revs, device)
+		f.left(device, seq)
 		refuse()
 		return nil
 	case "edit", "read":

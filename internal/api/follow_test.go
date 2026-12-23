@@ -276,6 +276,7 @@ func TestFollowLimits(t *testing.T) {
 	r := newFollowRouter(t)
 	stay := r.phone("First", "192.168.50.90")
 	stay.ask("", "", nil)
+	first, session := stay.last, r.s.followers.session
 	for i := range 3 {
 		r.phone("Phone "+string(rune('A'+i)), "192.168.50.23").ask("", "", nil)
 	}
@@ -305,6 +306,13 @@ func TestFollowLimits(t *testing.T) {
 	}
 	if v, _ := r.s.followers.view(r.s.FollowersPath, time.Now().Add(askerKeep+time.Minute)); len(v.Waiting) != 0 {
 		t.Errorf("gone devices are shown: %+v", v.Waiting)
+	}
+	// Those that come and go do not disturb the others, and what a device
+	// sent before it left the list does not count again.
+	other := r.phone("Other", "192.168.50.90")
+	other.ask("", "", nil)
+	if rep := r.post(first, "192.168.50.91"); rep.State != follow.Again || r.s.followers.session != session {
+		t.Errorf("a device that left: %+v", rep)
 	}
 	if rr := r.send(r.open, "POST", follow.Path, `{"name":"`+strings.Repeat("x", followSmall)+`"}`, "192.168.50.23"); rr.Code != 400 || !strings.Contains(rr.Body.String(), "too large") {
 		t.Errorf("large: %d %s", rr.Code, rr.Body)
@@ -364,10 +372,29 @@ func TestPutConfigRevision(t *testing.T) {
 	if rr := r.send(r.page, "PUT", "/api/config", page, "192.168.50.2"); rr.Code != 409 {
 		t.Errorf("old page: %d %s", rr.Code, rr.Body)
 	}
+	// Saved but not applied: the page gets what is saved, and goes on.
+	rec := r.s.E.R.(*system.Recorder)
+	rec.Fail = map[string]bool{"ip": true}
+	rr := r.send(r.page, "PUT", "/api/config", strings.Replace(get(), "a.example", "b.example", 1), "192.168.50.2")
+	var failed struct {
+		Error  string
+		Config json.RawMessage
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &failed); err != nil || rr.Code != 400 || failed.Error == "" || !strings.Contains(string(failed.Config), "b.example") {
+		t.Fatalf("not applied: %d %s", rr.Code, rr.Body)
+	}
+	rr = r.send(r.page, "PUT", "/api/lists/new?new=1", `{"text":"@name Other\nother.example\n"}`, "192.168.50.2")
+	if b := rr.Body.String(); rr.Code != 400 || !strings.Contains(b, `"list":"Other"`) || !strings.Contains(b, `"before"`) {
+		t.Errorf("list not applied: %d %s", rr.Code, b)
+	}
+	rec.Fail = nil
+	if rr := r.send(r.page, "PUT", "/api/config", get(), "192.168.50.2"); rr.Code != 200 {
+		t.Errorf("after that: %d %s", rr.Code, rr.Body)
+	}
 	// A new rule list alone does not make the page old.
 	var before struct{ Revision string }
 	_ = json.Unmarshal([]byte(get()), &before)
-	rr := r.send(r.page, "PUT", "/api/lists/new?new=1", `{"text":"@name Video\nvideo.example\n"}`, "192.168.50.2")
+	rr = r.send(r.page, "PUT", "/api/lists/new?new=1", `{"text":"@name Video\nvideo.example\n"}`, "192.168.50.2")
 	var list struct {
 		Before string
 		Config struct{ Revision string }

@@ -208,13 +208,19 @@ function save() {
   // An open policy editor holds changes that are not in the configuration
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast(state.edit.idx < 0 ? tx`Finish the policy you are editing first ("Add policy" or "Cancel")` : tx`Finish the policy you are editing first ("Update policy" or "Cancel")`); return Promise.resolve(); }
+  if (state.saving) return Promise.resolve();
+  state.saving = true;
   return pairBeforeSave().then(function () {
     return api('PUT', '/api/config', state.cfg);
   }).then(function (c) {
     state.cfg = fixCfg(c); state.dirty = false; state.edit = null; state.exp = null;
     // The redraw in load() empties the page, a toast shown before it included.
     return load().then(function () { toast(tx`Saved and applied`); });
-  }).catch(function (e) { state.error = e.message; render(); });
+  }).catch(function (e) {
+    // Saved, but the router could not apply it.
+    if (e.body && e.body.config) { state.cfg = fixCfg(e.body.config); state.dirty = false; state.exp = null; }
+    state.error = e.message; render();
+  }).then(function () { state.saving = false; });
 }
 // Redraw only on the first change: a text field's change event fires on
 // blur, during the click on "Save & apply", and replacing the button then
@@ -1542,7 +1548,11 @@ function viewListEditor(b) {
       le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
       le.saving = false;
-    }).catch(function (e) { le.saving = false; listFailed(e); });
+    }).catch(function (e) {
+      le.saving = false;
+      if (e.body && e.body.config) { le.orig = e.body.list; le.changed = le.text !== sent; }
+      listFailed(e);
+    });
   }
   b.appendChild(el('h3', null, le.orig ? tx`Edit rule list ${le.orig}` : tx`New rule list`));
   b.appendChild(syntaxHelp());

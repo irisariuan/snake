@@ -251,7 +251,8 @@ var ErrPoliciesChanged = errors.New("the policies changed meanwhile, on a device
 // PoliciesRevision ("": it does not say). One with the policies of now is
 // taken in any case: a save whose answer was lost, or that could not be
 // applied, is made again.
-func (e *Engine) SetConfigFrom(c *config.Config, revision string) error {
+// The configuration it returns is the current one, also with an ApplyError.
+func (e *Engine) SetConfigFrom(c *config.Config, revision string) (*config.Config, error) {
 	e.cfgMu.Lock()
 	defer e.cfgMu.Unlock()
 	if cur := e.Config(); revision != "" && revision != PoliciesRevision(cur) {
@@ -259,8 +260,9 @@ func (e *Engine) SetConfigFrom(c *config.Config, revision string) error {
 		same.ApplyDefaults()
 		same.NormalizeAfter(cur)
 		if PoliciesRevision(same) != PoliciesRevision(cur) {
-			return ErrPoliciesChanged
+			return nil, ErrPoliciesChanged
 		}
 	}
-	return e.setConfig(c)
+	err := e.setConfig(c)
+	return e.Config(), err
 }

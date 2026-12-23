@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -2043,6 +2044,10 @@ func (e *Engine) UpdateConfig(fn func(c *config.Config) error) (*config.Config, 
 		return nil, err
 	}
 	if err := e.setConfig(c); err != nil {
+		var apply *ApplyError
+		if errors.As(err, &apply) {
+			return e.Config(), err
+		}
 		return nil, err
 	}
 	return e.Config(), nil

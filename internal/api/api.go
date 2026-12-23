@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -422,6 +423,22 @@ func withRevision(c *config.Config) savedConfig {
 	return savedConfig{c, engine.PoliciesRevision(c)}
 }
 
+// changeErr answers a change of the configuration that failed. One that was
+// saved and could not be applied has the current configuration too, and
+// more: the page goes on from there.
+func changeErr(w http.ResponseWriter, err error, now *config.Config, more map[string]any) {
+	var apply *engine.ApplyError
+	if !errors.As(err, &apply) {
+		writeErr(w, 400, err)
+		return
+	}
+	v := map[string]any{"error": err.Error(), "config": withRevision(now)}
+	maps.Copy(v, more)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
 func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	c := savedConfig{Config: &config.Config{}}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
@@ -435,15 +452,16 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := s.E.SetConfigFrom(c.Config, c.Revision); err != nil {
-		code := 400
-		if errors.Is(err, engine.ErrPoliciesChanged) {
-			code = 409
-		}
-		writeErr(w, code, err)
+	now, err := s.E.SetConfigFrom(c.Config, c.Revision)
+	if errors.Is(err, engine.ErrPoliciesChanged) {
+		writeErr(w, 409, err)
 		return
 	}
-	writeJSON(w, withRevision(s.E.Config()))
+	if err != nil {
+		changeErr(w, err, now, nil)
+		return
+	}
+	writeJSON(w, withRevision(now))
 }
 
 func (s *Server) importDVR(w http.ResponseWriter, r *http.Request) {

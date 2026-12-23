@@ -303,13 +303,13 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 		res, err = SaveList(c, orig, req.Text, req.Convert)
 		return err
 	})
-	if err != nil {
-		s.listErr(w, before, err)
-		return
-	}
 	name := res.File.Name
 	if name == "" {
 		name = orig
+	}
+	if err != nil {
+		changeErr(w, err, c, map[string]any{"before": before, "list": name})
+		return
 	}
 	// "list", not "name": the page translates some values of "name".
 	writeJSON(w, map[string]any{"config": withRevision(c), "before": before, "list": name, "warnings": res.Warnings, "converted": res.Converted})
@@ -341,23 +341,10 @@ func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		s.listErr(w, before, err)
+		changeErr(w, err, c, map[string]any{"before": before})
 		return
 	}
 	writeJSON(w, map[string]any{"config": withRevision(c), "before": before})
-}
-
-// listErr answers a change of a rule list that failed. One that was saved
-// and could not be applied has the new configuration too.
-func (s *Server) listErr(w http.ResponseWriter, before string, err error) {
-	var apply *engine.ApplyError
-	if !errors.As(err, &apply) {
-		writeErr(w, 400, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "config": withRevision(s.E.Config()), "before": before})
 }
 
 // refreshList re-downloads a list from its @source.
@@ -395,7 +382,7 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		s.listErr(w, before, err)
+		changeErr(w, err, c, map[string]any{"before": before})
 		return
 	}
 	// Of the downloaded text: a line with an error was left out of the list.

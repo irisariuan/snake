@@ -176,7 +176,7 @@ func TestSetConfigFrom(t *testing.T) {
 	e := followEngine(t)
 	page := e.Config()
 	rev := PoliciesRevision(page)
-	if err := e.SetConfigFrom(page, rev); err != nil {
+	if _, err := e.SetConfigFrom(page, rev); err != nil {
 		t.Fatalf("nothing changed: %v", err)
 	}
 	c := e.Config()
@@ -184,7 +184,7 @@ func TestSetConfigFrom(t *testing.T) {
 	if err := e.SetConfig(c); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.SetConfigFrom(page, rev); !errors.Is(err, ErrPoliciesChanged) {
+	if _, err := e.SetConfigFrom(page, rev); !errors.Is(err, ErrPoliciesChanged) {
 		t.Errorf("an old page: %v", err)
 	}
 	if e.Config().Policies[0].Name != "Renamed" {
@@ -195,11 +195,11 @@ func TestSetConfigFrom(t *testing.T) {
 	again.Policies[0].Name = "Twice"
 	old := PoliciesRevision(e.Config())
 	for range 2 {
-		if err := e.SetConfigFrom(cloneConfig(again), old); err != nil {
+		if _, err := e.SetConfigFrom(cloneConfig(again), old); err != nil {
 			t.Errorf("the same save: %v", err)
 		}
 	}
-	if err := e.SetConfigFrom(page, ""); err != nil {
+	if _, err := e.SetConfigFrom(page, ""); err != nil {
 		t.Errorf("a page that does not say: %v", err)
 	}
 }
