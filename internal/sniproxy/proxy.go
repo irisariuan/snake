@@ -48,9 +48,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni"
-	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"

@@ -1624,7 +1624,7 @@
   "no address": "沒有位址",
   "no answer from the server": "伺服器沒有回應",
   "no answer from the server (is this router's pin allowed there, and the server reachable?): {0}": "伺服器沒有回應（伺服器是否允許此路由器的指紋，且可以存取？）：{0}",
-  "no answer in time": "未及時收到回答",
+  "no answer in time": "未及時收到回應",
   "no answer within {0}": "{0} 內沒有回應",
   "no certificate authority": "沒有憑證授權單位",
   "no certificate authority yet: turn the mitm experiment on first": "還沒有憑證授權單位：請先開啟 mitm 實驗",
