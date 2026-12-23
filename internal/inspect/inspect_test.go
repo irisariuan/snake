@@ -72,7 +72,7 @@ func TestResponseBodies(t *testing.T) {
 		if err != nil || string(got) != strings.ReplaceAll(text, "World", "Moon") {
 			t.Fatalf("%q: err %v, %d bytes", enc, err, len(got))
 		}
-		if st := Stats(hub); st.Recorded != 1000 && st.Recorded != 500 || st.Replaced != 500 {
+		if st := Stats(hub); st.Recorded != 1000 || st.Replaced != 500 {
 			t.Errorf("%q: counters %+v", enc, st)
 		}
 		ev := hub.After(0).Events

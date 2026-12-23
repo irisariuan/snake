@@ -361,7 +361,9 @@ router. `mitm.keep_private_relay` leaves the relay alone.
 they happen (device, site, request, status, sizes, matching rules), with
 filters. "Show content" also keeps headers and the first 64 KB of text
 bodies. Everything is in the router's memory only (the last 200
-requests), and content is dropped when the option is turned off.
+requests, and at most 4 MB of content, the oldest going first). Content is
+dropped when the option is turned off, and 10 minutes after the last viewer
+closed.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
