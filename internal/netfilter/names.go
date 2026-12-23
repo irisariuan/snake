@@ -41,6 +41,17 @@ const (
 	QUICFlowTimeout = 120
 )
 
+// Refused QUIC sets (global, hash:ip,port,ip like the flow sets): UDP 443
+// flows whose TCP twin the mitm experiment would intercept. ChainQUIC
+// refuses those that no policy claimed.
+const (
+	QUICRefuseSet4 = "SNK_QR4"
+	QUICRefuseSet6 = "SNK_QR6"
+	// QUICRefuseTimeout is how long a flow is refused (seconds): longer
+	// than the proxy remembers its decision, after which it decides again.
+	QUICRefuseTimeout = 60
+)
+
 // SNI proxy heartbeat sets (global, hash:net): they hold every address
 // while the daemon's SNI proxy is accepting connections, and empty by
 // themselves soon after it stops refreshing them. HTTPS is redirected to
@@ -104,6 +115,14 @@ func QUICFlowSet(v6 bool) string {
 	return QUICFlowSet4
 }
 
+// QUICRefuseSet returns the refused QUIC set of a family.
+func QUICRefuseSet(v6 bool) string {
+	if v6 {
+		return QUICRefuseSet6
+	}
+	return QUICRefuseSet4
+}
+
 // SetName returns the ipset name for a policy set.
 func SetName(id int, kind string, v6 bool) string {
 	fam := "4"
@@ -124,6 +143,7 @@ const (
 	ChainSNI    = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
 	ChainPortal = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page
 	ChainStrict = "SNAKE_STRICT" // filter: networks that require the certificate: nothing for devices that have not passed
+	ChainQUIC   = "SNAKE_QUIC"   // filter: QUIC whose TCP twin would be intercepted: refused unless claimed
 	ChainNAT    = "SNAKE_NAT"
 	ChainFwd    = "SNAKE_FWD"
 	ChainIn     = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself

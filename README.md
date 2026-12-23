@@ -359,7 +359,13 @@ requests), and content is dropped when the option is turned off.
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
 the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an
-intercepted name is dropped so the device falls back to TCP.
+intercepted name is refused so the device falls back to TCP, but only where
+that TCP connection would reach the proxy: what a policy has claimed, private
+addresses, and port forwards on the router's own address keep their QUIC
+(chain `SNAKE_QUIC`, set `SNK_QR4/6`). QUIC never makes the router look a site
+up. If only sites that publish an ECH configuration are intercepted, QUIC to
+a listed site is refused until a TCP connection through the router's proxy has
+found that it publishes none.
 
 **The authority.** An ECDSA P-256 certificate authority is created on the
 router the first time the experiment is switched on:
@@ -1572,6 +1578,7 @@ LAN client ──► mangle PREROUTING -i br+/wgs+/tun2+ ─► SNAKE
             ─► nat POSTROUTING SNAKE_NAT: MASQUERADE marked traffic out of tunnels
 filter FORWARD SNAKE_FWD: DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
 nat PREROUTING SNAKE_DNS: port-53 REDIRECT; TCP 443 → SNAKE_SNI: unclaimed → REDIRECT to the SNI proxy
+filter FORWARD SNAKE_QUIC: QUIC to intercepted names (SNK_QR), unclaimed → REJECT, the device falls back to TCP
 raw PREROUTING SNAKE_RAW: new UDP 443 flows (not in SNK_QF) → NFQUEUE → QUIC server name → policy set
 dnsmasq: ipset=/netflix.com/.../SNK_1_d4,SNK_1_d6   server=/netflix.com/9.9.9.9
 mangle OUTPUT SNAKE_DNSO: dnsmasq's UDP and TCP answers → NFQUEUE → DNS inspector → SNK_<id>_d4/d6

@@ -147,6 +147,11 @@ type Config struct {
 	// keeps the connection open without answering and closes it later
 	// (the drop sink). nil: such connections are reset like the others.
 	Hold func(*net.TCPConn)
+	// RefuseQUIC has the kernel refuse a QUIC connection unless a policy
+	// has claimed it or its TCP twin would not reach the proxy either
+	// (netfilter.ChainQUIC). false: the proxy is not given TCP connections
+	// of that kind at all, so there is nothing to refuse. nil: always so.
+	RefuseQUIC func(client netip.AddrPort, dst netip.Addr) (bool, error)
 	// KeepRunning runs the proxy with no policies too: whole networks are
 	// redirected to it for the mitm experiment.
 	KeepRunning bool
@@ -160,7 +165,8 @@ type Config struct {
 // connection after the proxy has decided where it goes and dialed there.
 type Interceptor interface {
 	Wants(client netip.Addr, policies []int, name string) bool
-	ECH(ctx context.Context, d mitm.DNS, name string) []byte
+	// NoECH: the site is known to publish no ECH configuration (never asks).
+	NoECH(name string) bool
 	Intercept(r mitm.Request) (up net.Conn, done bool, err error)
 	NoteQUICDrop()
 	// Plain: sites without ECH are intercepted too.
@@ -253,6 +259,8 @@ type Proxy struct {
 	// hold: Config.Hold; held counts the connections handed to it.
 	hold atomic.Pointer[func(*net.TCPConn)]
 	held atomic.Uint64
+	// refuseQUIC: Config.RefuseQUIC.
+	refuseQUIC atomic.Pointer[func(netip.AddrPort, netip.Addr) (bool, error)]
 
 	learnMu sync.Mutex
 	learned map[string]time.Time
@@ -304,6 +312,8 @@ func (p *Proxy) Configure(c Config) error {
 	p.content.Store(&content)
 	hold := c.Hold
 	p.hold.Store(&hold)
+	refuse := c.RefuseQUIC
+	p.refuseQUIC.Store(&refuse)
 	queue := c.QUICQueue
 	if len(pols) == 0 && !c.KeepRunning {
 		queue = 0

@@ -123,6 +123,9 @@ type Options struct {
 	// it). Otherwise QUIC that no policy claimed is rejected for those
 	// clients, so browsers fall back to TCP, which the proxy reads.
 	QUICQueue int
+	// QUICRefuse: the mitm experiment is on, and the proxy adds the QUIC
+	// flows it would rather have over TCP to the refused QUIC sets.
+	QUICRefuse bool
 	// SessionPairs returns the policy's current session rules in a family:
 	// [source match ("-s IP", "-m mac --mac-source MAC", "" = any device
 	// of the policy), address].
@@ -943,35 +946,39 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		if helper {
 			nat.add(ChainSNI, "-s", opt.HelperAddr, "-j RETURN")
 		}
-		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
-		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
-		nat.add(ChainSNI, "-d", strings.Join(private, ","), "-j RETURN")
-		// The router's own WAN address: a port forward reached from the
-		// LAN (NAT loopback). The proxy would dial it from the router,
-		// where the forward does not apply.
-		for _, addr := range opt.WANAddrs {
-			if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
-				nat.add(ChainSNI, "-d", ip.String(), "-j RETURN")
+		// exempt returns for the connections the proxy must not have.
+		exempt := func(t *table, chain string) {
+			// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
+			t.add(chain, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
+			t.add(chain, "-d", strings.Join(private, ","), "-j RETURN")
+			// The router's own WAN address: a port forward reached from the
+			// LAN (NAT loopback). The proxy would dial it from the router,
+			// where the forward does not apply.
+			for _, addr := range opt.WANAddrs {
+				if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+					t.add(chain, "-d", ip.String(), "-j RETURN")
+				}
+			}
+			// DoH resolvers and drop sets keep their filter verdicts, which a
+			// redirected connection (now addressed to the router) would skip.
+			t.add(chain, "-m set --match-set", doh, "dst -j RETURN")
+			for _, st := range states {
+				if !st.Policy.Enabled {
+					continue
+				}
+				var kinds []string
+				if st.Drops {
+					kinds = append(kinds, KindDrop, KindDropNet)
+				}
+				if st.Holds {
+					kinds = append(kinds, KindHold, KindHoldNet)
+				}
+				for _, k := range kinds {
+					t.add(chain, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
+				}
 			}
 		}
-		// DoH resolvers and drop sets keep their filter verdicts, which a
-		// redirected connection (now addressed to the router) would skip.
-		nat.add(ChainSNI, "-m set --match-set", doh, "dst -j RETURN")
-		for _, st := range states {
-			if !st.Policy.Enabled {
-				continue
-			}
-			var kinds []string
-			if st.Drops {
-				kinds = append(kinds, KindDrop, KindDropNet)
-			}
-			if st.Holds {
-				kinds = append(kinds, KindHold, KindHoldNet)
-			}
-			for _, k := range kinds {
-				nat.add(ChainSNI, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
-			}
-		}
+		exempt(nat, ChainSNI)
 		// Only while the proxy is alive: the daemon keeps the heartbeat set
 		// filled, and it empties by itself when the daemon is gone. Without
 		// this, a daemon that died left every HTTPS connection of these
@@ -995,6 +1002,18 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
+		if opt.quic(v6) && opt.QUICRefuse {
+			// QUIC the proxy wants over TCP, to intercept it: refused under
+			// the conditions its TCP twin is redirected on. The proxy cannot
+			// check them: it reads QUIC before connection tracking.
+			filter.chain(ChainQUIC)
+			filter.add(ChainFwd, "-p udp --dport 443 -m set --match-set", QUICRefuseSet(v6), "src,src,dst -j", ChainQUIC)
+			if helper {
+				filter.add(ChainQUIC, "-s", opt.HelperAddr, "-j RETURN")
+			}
+			exempt(filter, ChainQUIC)
+			filter.add(ChainQUIC, "-j REJECT --reject-with", reject)
+		}
 		if !opt.quic(v6) {
 			// QUIC cannot be read here: unclaimed QUIC is rejected so
 			// browsers fall back to TCP, which is sniffed. QUIC to policy

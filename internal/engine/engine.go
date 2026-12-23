@@ -142,6 +142,9 @@ type Engine struct {
 	ovpn        *openvpn.Manager     // snake's own OpenVPN clients (ovx1...)
 	sk          *snakey.Manager      // snake's outbound snakey tunnels (skx1...)
 	sks         *snakey.Server       // the inbound snakey server (sks1)
+	// quicRefuse4/6: the family's rules refuse the QUIC flows in the
+	// refused QUIC set (see refuseQUIC).
+	quicRefuse4, quicRefuse6 atomic.Bool
 	// skHost is the name devices reach the inbound server at, as of
 	// the last syncSnakey (its invite names it).
 	skHost atomic.Value
@@ -780,8 +783,9 @@ func (e *Engine) Apply(reason string) error {
 	// QUIC flow sets, if QUIC can be read. A kernel without the
 	// hash:ip,port,ip set type cannot: QUIC is then rejected as before.
 	quicOK := e.quicPossible(cfg, states, caps)
+	_, quicRefuse := mitmScope(cfg)
 	if quicOK {
-		for _, sp := range quicSetSpecs(caps) {
+		for _, sp := range quicSetSpecs(caps, quicRefuse) {
 			if err := ips.Ensure(sp); err != nil {
 				e.noteQUIC(fmt.Sprintf("QUIC flow set: %v", err))
 				quicOK = false
@@ -912,15 +916,28 @@ func (e *Engine) Apply(reason string) error {
 	}
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
+	refuses := quicRefuse && sniPort > 0 && quicQueue > 0
+	if !refuses {
+		e.quicRefuse4.Store(false)
+	}
+	if !refuses || !caps.IPv6NAT || !caps.Raw6 {
+		e.quicRefuse6.Store(false)
+	}
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
-		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
+		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
-	} else if len(sessIDs) > 0 {
-		// Sessions that started while the plan was being applied.
-		_ = e.writeSessionChains(sessIDs...)
+	} else {
+		if refuses { // the rules are in place
+			e.quicRefuse4.Store(true)
+			e.quicRefuse6.Store(caps.IPv6 && caps.IPv6NAT && caps.Raw6)
+		}
+		if len(sessIDs) > 0 {
+			// Sessions that started while the plan was being applied.
+			_ = e.writeSessionChains(sessIDs...)
+		}
 	}
 
 	// 4. stale sets (now unreferenced)
@@ -1337,7 +1354,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
 		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0, Hold: e.sink.Hold,
-		Content: e.contentPolicies(cfg, states, caps)})
+		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC})
 	e.mu.Lock()
 	e.sniErr = ""
 	if err != nil {
@@ -1431,13 +1448,30 @@ func (e *Engine) quicPossible(cfg *config.Config, states []netfilter.PolicyState
 	return on && len(sc.Networks) > 0
 }
 
-// quicSetSpecs are the QUIC flow sets of the families QUIC is read in.
-func quicSetSpecs(caps Caps) []netfilter.SetSpec {
+// quicSetSpecs are the QUIC flow sets of the families QUIC is read in, and
+// the refused QUIC sets if the mitm experiment is on (refuse).
+func quicSetSpecs(caps Caps, refuse bool) []netfilter.SetSpec {
 	specs := []netfilter.SetSpec{{Name: netfilter.QUICFlowSet4, Type: "hash:ip,port,ip", Timeout: netfilter.QUICFlowTimeout, MaxElem: 65536}}
 	if caps.IPv6 && caps.Raw6 {
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.QUICFlowSet6, Type: "hash:ip,port,ip", V6: true, Timeout: netfilter.QUICFlowTimeout, MaxElem: 65536})
 	}
+	if refuse {
+		for _, sp := range specs {
+			sp.Name, sp.Timeout = netfilter.QUICRefuseSet(sp.V6), netfilter.QUICRefuseTimeout
+			specs = append(specs, sp)
+		}
+	}
 	return specs
+}
+
+// refuseQUIC is sniproxy.Config.RefuseQUIC.
+func (e *Engine) refuseQUIC(client netip.AddrPort, dst netip.Addr) (bool, error) {
+	v6 := dst.Unmap().Is6()
+	if !v6 && !e.quicRefuse4.Load() || v6 && !e.quicRefuse6.Load() {
+		return false, nil
+	}
+	err := e.ipset().AddFlow(netfilter.QUICRefuseSet(v6), client.Addr(), "udp", int(client.Port()), dst, netfilter.QUICRefuseTimeout)
+	return err == nil, err
 }
 
 // noteQUIC logs why QUIC is not read (once per reason).
@@ -1466,7 +1500,7 @@ func (e *Engine) stopSNI() {
 		}
 		_, _ = nf.R.Run(b, "-t", "nat", "-F", netfilter.ChainSNI)
 	}
-	for _, set := range []string{netfilter.SNIAliveSet4, netfilter.SNIAliveSet6, netfilter.HelperAliveSet} {
+	for _, set := range []string{netfilter.SNIAliveSet4, netfilter.SNIAliveSet6, netfilter.HelperAliveSet, netfilter.QUICRefuseSet4, netfilter.QUICRefuseSet6} {
 		_ = e.ipset().Flush(set)
 	}
 	e.sni.Stop()

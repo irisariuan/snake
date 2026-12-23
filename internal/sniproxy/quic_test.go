@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"math/rand"
 	"net"
 	"net/netip"
@@ -372,6 +373,10 @@ func quicProxy(pols ...Policy) (*Proxy, *quicState, *fakeSets) {
 	sets := &fakeSets{}
 	p := &Proxy{Sets: sets, askSite: realECHSite}
 	p.pol.Store(&pols)
+	// A kernel that cannot refuse for the proxy: connections interception
+	// wants over TCP are dropped, for the tests to see.
+	refuse := func(netip.AddrPort, netip.Addr) (bool, error) { return false, errors.New("no kernel") }
+	p.refuseQUIC.Store(&refuse)
 	return p, newQUICState(4455, 0x00ff0000), sets
 }
 

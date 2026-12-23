@@ -329,11 +329,17 @@ func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) 
 	// and unlike a TCP connection that reaches the proxy, these may belong
 	// to a policy or a network the proxy knows nothing of.
 	d := p.decide(client, dst, hello, "sni proxy (quic)", false)
+	if !d.reset {
+		if refused, drop := p.quicMITM(f.key.src, dst, hello); refused {
+			// Not learned and not marked: a policy that claims it already
+			// keeps it, and otherwise the kernel refuses it.
+			if drop {
+				done.verdict = verdictDrop
+			}
+			return
+		}
+	}
 	switch {
-	case !d.reset && p.quicMITM(client, dst, hello, d):
-		// The mitm experiment intercepts this name over TCP: without
-		// QUIC the device falls back to it.
-		done.verdict = verdictDrop
 	case d.reset && !d.res.Drop:
 		done.verdict = verdictDrop // ech: drop, or not known yet whether it applies
 	case d.reset:
@@ -388,21 +394,32 @@ func (q *quicState) sweepLocked(now time.Time) {
 	}
 }
 
-// quicMITM reports whether a QUIC connection must be dropped because the
-// mitm experiment would intercept the same connection over TCP: the name
-// is covered for the client and the site publishes an ECH configuration
-// (or sites without one are intercepted too). While it is not known
-// whether the connection hides its name, it is dropped too: that is found
-// out over TCP.
-func (p *Proxy) quicMITM(client netip.Addr, dst netip.AddrPort, hello Hello, d decision) bool {
-	if !p.wantsMITM(client, dst, hello) || hello.ECH && p.echKnown(hello.ServerName, dst) == echHides {
-		return false
+// quicMITM reports whether the mitm experiment would intercept the same
+// connection over TCP, and has the kernel refuse this one, so the device
+// falls back to TCP. Only the kernel can tell whether a policy has claimed
+// the connection (a device whose whole traffic belongs in a tunnel, say),
+// and packets are queued before it has looked: so the packets go on, and
+// the rules refuse them if they would have sent the TCP connection here.
+//
+// For the same reason nothing is looked up. While it is not known whether
+// the connection hides its name, or whether the site publishes an ECH
+// configuration (if only such sites are intercepted), it is refused too:
+// that is found out over TCP.
+//
+// drop: the kernel could not be told, the packets must not go on.
+func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello Hello) (refused, drop bool) {
+	refuse := p.refuseQUIC.Load()
+	if refuse == nil || *refuse == nil || !p.wantsMITM(client.Addr(), dst, hello) ||
+		hello.ECH && p.echKnown(hello.ServerName, dst) == echHides ||
+		!p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) {
+		return false, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if !p.MITM.Plain() && p.MITM.ECH(ctx, p.mitmDNS(d.pol, d.routed), hello.ServerName) == nil {
-		return false
+	ok, err := (*refuse)(client, dst.Addr())
+	if err != nil {
+		logx.Debugf("sni proxy: refuse QUIC %s -> %s: %v", client, dst, err)
+	} else if !ok {
+		return false, false
 	}
 	p.MITM.NoteQUICDrop()
-	return true
+	return true, err != nil
 }

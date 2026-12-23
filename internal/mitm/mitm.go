@@ -143,7 +143,7 @@ type Stats struct {
 	BlockRefused bool     `json:"block_refused,omitempty"`
 	ECHRetried   uint64   `json:"ech_retried"`  // handshakes repeated with the site's fresh ECH configuration
 	ClientErr    uint64   `json:"client_err"`   // devices that refused the router's certificate
-	QUICDropped  uint64   `json:"quic_dropped"` // QUIC connections dropped so the device falls back to TCP
+	QUICDropped  uint64   `json:"quic_dropped"` // QUIC connections refused so the device falls back to TCP
 	Bypass       []Bypass `json:"bypass,omitempty"`
 	LastError    string   `json:"last_error,omitempty"`
 	LastErrorAt  string   `json:"last_error_at,omitempty"`
@@ -304,13 +304,21 @@ func (m *Proxy) ECH(ctx context.Context, d DNS, name string) []byte {
 	return cfg
 }
 
+// NoECH reports whether the site is known to publish no ECH
+// configuration. It never asks.
+func (m *Proxy) NoECH(name string) bool {
+	e, ok := m.ech.get(name, m.clock())
+	return ok && e.cfg == nil
+}
+
 // Plain reports whether sites without ECH are intercepted too.
 func (m *Proxy) Plain() bool {
 	c := m.cfg.Load()
 	return c != nil && c.Enabled && c.Plain
 }
 
-// NoteQUICDrop counts a QUIC connection dropped for interception.
+// NoteQUICDrop counts a QUIC connection refused for interception (unless a
+// policy has claimed it, which only the kernel knows).
 func (m *Proxy) NoteQUICDrop() { m.quicDropped.Add(1) }
 
 // Request is one connection handed over by the SNI proxy.
