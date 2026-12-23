@@ -40,7 +40,7 @@ type ColorIcon struct {
 func colorIconsOf(in []snakeypair.ColorIcon) []ColorIcon {
 	out := make([]ColorIcon, len(in))
 	for i, c := range in {
-		out[i] = ColorIcon{Icon: icon(c.N), Color: c.Color}
+		out[i] = ColorIcon{Icon: IconOf(c.N), Color: c.Color}
 		out[i].Name = c.Name
 	}
 	return out
@@ -50,12 +50,13 @@ func colorIconsOf(in []snakeypair.ColorIcon) []ColorIcon {
 func IconsOf(in []snakeypair.Icon) []Icon {
 	out := make([]Icon, len(in))
 	for i, n := range in {
-		out[i] = icon(n.N)
+		out[i] = IconOf(n.N)
 	}
 	return out
 }
 
-func icon(n int) Icon {
+// IconOf is the icon with the number n, with its picture.
+func IconOf(n int) Icon {
 	svg, _ := pair.IconSVG(n)
 	svg = bytes.ReplaceAll(svg, []byte(`"#153f35"`), []byte(`"currentColor"`)) // fill and stroke
 	return Icon{N: n, Name: pair.IconName(n), Group: pair.GroupOf(n), SVG: string(svg)}
@@ -82,12 +83,13 @@ func QRSVG(text string) (string, error) {
 	return b.String(), nil
 }
 
-// AllIcons are the 64 icons to choose from, group by group.
+// AllIcons are the 64 icons to choose from, group by group: not in the order
+// of their numbers (see IconOf).
 var AllIcons = sync.OnceValue(func() []Icon {
 	var out []Icon
 	for _, g := range pair.IconGroups {
 		for _, n := range g.Icons {
-			out = append(out, icon(n))
+			out = append(out, IconOf(n))
 		}
 	}
 	return out
