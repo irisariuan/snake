@@ -2,6 +2,7 @@ package netfilter
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -161,6 +162,17 @@ func (a Applier) ensureHook(h Hook) error {
 	args = append([]string{"-t", h.Table, "-I", h.Chain, "1"}, h.Args...)
 	_, err := a.R.Run(b, args...)
 	return err
+}
+
+// KeepLast moves the raw hooks behind rules that other programs added since.
+func (a Applier) KeepLast(hooks []Hook) error {
+	var errs []error
+	for _, h := range hooks {
+		if h.Table == "raw" {
+			errs = append(errs, a.ensureHook(h))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ensureLast puts a hook behind the chain's other rules. A packet that a

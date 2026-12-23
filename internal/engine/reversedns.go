@@ -100,8 +100,8 @@ func (e *Engine) configureReverseDNS(cfg *config.Config, states []netfilter.Poli
 		// Flows of devices that were not read before keep their route.
 		var key strings.Builder
 		for _, st := range states {
-			if st.ReverseDNS {
-				fmt.Fprintf(&key, "%d %q %q\n", st.Policy.ID, st.Clients, st.Excluded)
+			if st.ReverseDNS && !st.Policy.TagOnly() {
+				fmt.Fprintf(&key, "%d %q %q %v\n", st.Policy.ID, st.Clients, st.Excluded, st.IPv6Mode == netfilter.V6Off)
 			}
 		}
 		if k := key.String(); !e.reverse.Running() || k != e.reverseKey {

@@ -100,9 +100,11 @@ func (e *Engine) Run(ctx context.Context) error {
 				hooks := e.plan.Hooks
 				e.mu.Unlock()
 				e.keepFlowsNow(time.Now())
-				if len(hooks) > 0 && !(netfilter.Applier{R: e.R}).HooksPresent(hooks) {
+				if nf := (netfilter.Applier{R: e.R}); len(hooks) > 0 && !nf.HooksPresent(hooks) {
 					logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
 					_ = e.Apply("firewall restart detected")
+				} else if err := nf.KeepLast(hooks); err != nil {
+					logx.Debugf("raw hook: %v", err)
 				}
 			case <-asnT.C:
 				go e.refreshASNs(false)

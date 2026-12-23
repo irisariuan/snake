@@ -183,6 +183,14 @@ func (e *Engine) putSessions(policy int, client string, addrs []string, source, 
 			ok = false
 		}
 		if ok {
+			if rule != "" && (!sameStrings(se.Share, opts.Share) || se.Type != opts.Type) || opts.Permanent() && !se.Permanent {
+				// Its rules may change. A copy, not loaded yet: a writer
+				// that has read the old one marks only that.
+				c := *se
+				c.loaded = false
+				se = &c
+				s.m[k] = se
+			}
 			se.Seen = now
 			if opts.Permanent() {
 				if !se.Permanent {
@@ -238,7 +246,9 @@ func (e *Engine) loadSession(policy int, client, addr string) (bool, error) {
 		return false, nil
 	}
 	err := e.writeSessionChainsUnless(func() bool { return e.sessionLoaded(policy, client, addr) }, policy)
-	return e.sessionLoaded(policy, client, addr), err
+	// Written, although another caller may have changed it since.
+	ok := err == nil && e.sessionState(policy, client, []string{addr}) != ""
+	return ok || e.sessionLoaded(policy, client, addr), err
 }
 
 func (e *Engine) sessionLoaded(policy int, client, addr string) bool {
@@ -536,6 +546,7 @@ func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 	}
 	s.mu.Unlock()
 	var errs []string
+	var failed [2]bool // per family
 	for _, v6 := range []bool{false, true} {
 		var mg, fl, nt strings.Builder
 		for _, id := range ids {
@@ -586,18 +597,21 @@ func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 		}
 		if _, err := e.R.RunInput(in, bin, "--noflush"); err != nil {
 			errs = append(errs, err.Error())
+			failed[b2i(v6)] = true
 		}
 	}
+	s.mu.Lock()
+	for _, se := range writing {
+		if !failed[b2i(isV6(se.Addr))] {
+			se.loaded = true
+		}
+	}
+	s.mu.Unlock()
 	if len(errs) > 0 {
 		err := fmt.Errorf("sessions: %s", strings.Join(errs, "; "))
 		logx.Warnf("%v", err)
 		return err
 	}
-	s.mu.Lock()
-	for _, se := range writing {
-		se.loaded = true
-	}
-	s.mu.Unlock()
 	return nil
 }
 

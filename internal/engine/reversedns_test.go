@@ -1,10 +1,14 @@
 package engine
 
 import (
+	"errors"
 	"net/netip"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/system"
@@ -68,6 +72,67 @@ func TestReverseAction(t *testing.T) {
 	}
 	if ok, _ := e.reverseAction(2, dev, addr, []string{"a.site.example"}); ok {
 		t.Error("a policy that is not there")
+	}
+}
+
+// failRestore counts the chain writes of each family, and fails some.
+type failRestore struct {
+	system.Recorder
+	mu     sync.Mutex
+	writes map[string]int
+	last   string // the last IPv4 write
+	fail   string
+}
+
+func (f *failRestore) RunInput(in, name string, args ...string) (string, error) {
+	time.Sleep(time.Millisecond)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writes[name]++
+	if name == "iptables-restore" {
+		f.last = in
+	}
+	if name == f.fail {
+		return "", errors.New("no")
+	}
+	return "", nil
+}
+
+// A connection goes on only when its session is in the kernel, as it is now.
+func TestReverseActionWaitsForTheChain(t *testing.T) {
+	e := reverseEngine(t, "route[matchreversedns=1;share=192.168.50.30]:a.example", "route[matchreversedns=1;share=192.168.50.31]:a.example")
+	for i := range 100 {
+		r := &failRestore{writes: map[string]int{}}
+		e.R = r
+		addr := "203.0.113." + strconv.Itoa(i+1)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				if ok, err := e.reverseAction(1, "192.168.50.23", addr, []string{"a.example"}); !ok || err != nil {
+					t.Errorf("%v %v", ok, err)
+				}
+			})
+		}
+		wg.Wait()
+		if !strings.Contains(r.last, "-s 192.168.50.31 -d "+addr+" ") || strings.Contains(r.last, "-s 192.168.50.30 -d "+addr+" ") {
+			t.Fatalf("round %d: the chain is not what the session says:\n%s", i, r.last)
+		}
+	}
+
+	// The other family's failure is not this session's.
+	r := &failRestore{writes: map[string]int{}, fail: "ip6tables-restore"}
+	e.R = r
+	e.sess.mu.Lock()
+	ch := e.sess.active[1]
+	ch.Route = [2]bool{true, true}
+	e.sess.active[1] = ch
+	e.sess.mu.Unlock()
+	if ok, _ := e.reverseAction(1, "192.168.50.23", "203.0.113.200", []string{"a.example"}); !ok || !e.sessionLoaded(1, "192.168.50.23", "203.0.113.200") {
+		t.Error("IPv6 failed: the IPv4 session does not count")
+	}
+	r.fail = "iptables-restore"
+	if ok, err := e.reverseAction(1, "192.168.50.23", "203.0.113.201", []string{"a.example"}); ok || err == nil {
+		t.Error("a session that is not in the kernel counts")
 	}
 }
 

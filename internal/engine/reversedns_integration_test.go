@@ -193,8 +193,11 @@ func TestIntegrationReverseDNS(t *testing.T) {
 
 	// A block of another add-on in the raw table still counts.
 	sh(t, "iptables -t raw -A PREROUTING -i br0 -d 203.0.113.81 -j DROP")
-	if err := e.Apply("another rule"); err != nil {
+	if err := (netfilter.Applier{R: e.R}).KeepLast(e.plan.Hooks); err != nil {
 		t.Fatal(err)
+	}
+	if s := sh(t, "iptables -t raw -S PREROUTING"); strings.Count(s, "-j SNAKE_RAW") != 1 || !strings.HasSuffix(strings.TrimSpace(s), "-j SNAKE_RAW") {
+		t.Errorf("raw hook not last:\n%s", s)
 	}
 	if got := get("snakea", "udp", "203.0.113.81"); !strings.HasPrefix(got, "failed") {
 		t.Errorf("blocked address answered by %q", got)
