@@ -1267,6 +1267,7 @@
   "! is for domain lists; to leave something out, use an exclusion list": "! 用於網域名稱列表；要排除內容，請使用排除列表",
   "\"{0}\" has no topic: use a URL like https://ntfy.sh/my-topic": "「{0}」沒有主題：請使用類似 https://ntfy.sh/my-topic 的 URL",
   "\"{0}\" is not a release version (vX.Y.Z)": "「{0}」不是正式版本號（vX.Y.Z）",
+  "\"{0}\" is not a rule": "「{0}」不是規則",
   "\"{0}\" is not an IP address": "「{0}」不是 IP 位址",
   "\"{0}\" must be the http(s) URL of an ntfy topic, or \"{1}\"": "「{0}」必須是 ntfy 主題的 http(s) URL，或「{1}」",
   "\"{0}\" would match a whole top-level domain; use **.{1} if you really mean it": "「{0}」會符合整個頂級網域名稱；如果確實需要，請使用 **.{1}",

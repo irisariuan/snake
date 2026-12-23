@@ -631,6 +631,7 @@ ws has no URL
 and:, or: and not: go after drop: or route:, e.g. route:or:(a.com, b.com)
 a : is missing after {0}, as in drop:or:(a.com, b.com)
 several names need or:, as in drop:or:(a.com, b.com)
+"{0}" is not a rule
 "{0}": an expression is about names; write a rule for addresses on a line of its own
 {0}: needs ( ... ), e.g. {1}:(a.com, b.com)
 expected , or )

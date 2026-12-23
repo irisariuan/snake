@@ -1267,6 +1267,7 @@
   "! is for domain lists; to leave something out, use an exclusion list": "! はドメインリスト用です。除外するには除外リストを使ってください",
   "\"{0}\" has no topic: use a URL like https://ntfy.sh/my-topic": "「{0}」にトピックがありません。https://ntfy.sh/my-topic のような URL を使ってください",
   "\"{0}\" is not a release version (vX.Y.Z)": "「{0}」はリリースのバージョンではありません（vX.Y.Z）",
+  "\"{0}\" is not a rule": "「{0}」はルールではありません",
   "\"{0}\" is not an IP address": "「{0}」は IP アドレスではありません",
   "\"{0}\" must be the http(s) URL of an ntfy topic, or \"{1}\"": "「{0}」は ntfy トピックの http(s) URL か「{1}」にしてください",
   "\"{0}\" would match a whole top-level domain; use **.{1} if you really mean it": "「{0}」はトップレベルドメイン全体に一致します。本当に必要なら **.{1} を使ってください",
