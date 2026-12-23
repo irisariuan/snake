@@ -2,8 +2,10 @@ package dnsinspect
 
 import (
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 
@@ -195,5 +197,41 @@ func TestZeroAddressNotRouted(t *testing.T) {
 		if a == "0.0.0.0" || a == "::" {
 			t.Errorf("a zero address reached a condition: %v", conds[0])
 		}
+	}
+}
+
+func TestAnswered(t *testing.T) {
+	in := &Inspector{}
+	looked := netip.MustParseAddr("203.0.113.9")
+	answer := func(client, ip string) {
+		if w := in.handleMsg(net.ParseIP(client), BuildAnswer(t, "www.example.com", nil, ip), false); w != nil {
+			w()
+		}
+	}
+	answer("192.168.50.23", "203.0.113.9")
+	if in.Answered(looked) {
+		t.Error("kept without Remember")
+	}
+	in.Remember(true)
+	answer("127.0.0.1", "203.0.113.9")
+	if in.Answered(looked) {
+		t.Error("the router's own lookup counts")
+	}
+	answer("192.168.50.23", "203.0.113.9")
+	in.Remember(true) // again: keeps what is there
+	if !in.Answered(looked) || in.Answered(netip.MustParseAddr("203.0.113.10")) {
+		t.Error("the looked up address, and only it, counts")
+	}
+	// Full: room is made, the newest stays.
+	for n := range maxAnswered {
+		in.answered[netip.AddrFrom4([4]byte{100, byte(n >> 16), byte(n >> 8), byte(n)})] = time.Now().Add(time.Hour)
+	}
+	answer("192.168.50.23", "203.0.113.11")
+	if len(in.answered) > maxAnswered || !in.Answered(netip.MustParseAddr("203.0.113.11")) {
+		t.Errorf("%d kept", len(in.answered))
+	}
+	in.Remember(false)
+	if in.Answered(looked) {
+		t.Error("kept after it was turned off")
 	}
 }

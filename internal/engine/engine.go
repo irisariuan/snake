@@ -35,6 +35,7 @@ import (
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/portal"
+	"github.com/irisariuan/snake/internal/reversedns"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/sink"
 	"github.com/irisariuan/snake/internal/snakey"
@@ -132,6 +133,7 @@ type Engine struct {
 	learnRoute  atomic.Value // map[string]int: server -> policy (0 = WAN), as installed
 	dns         *dnsinspect.Inspector
 	dnsBlock    *dnsinspect.Blocker
+	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
 	dnsOn       bool
 	fwd         dnsfwd.Manager       // DoT/DoH forwarders for resolve-via-tunnel
 	sni         *sniproxy.Proxy      // transparent SNI proxy (sniff_sni)
@@ -161,6 +163,7 @@ type Engine struct {
 	conntrackPath string
 	sniErr        string               // why the SNI proxy is not running
 	quicNote      string               // why QUIC is not read (last logged)
+	reverseNote   string               // why matchreversedns=1 does nothing ("": it works)
 	dnsBlockNote  string               // why blockdns=1 does nothing ("": it works)
 	dnsBlockNo6   bool                 // blockdns=1 does nothing for lookups sent over IPv6
 	clientFlows   bool                 // the client connection sets exist (see client.go)
@@ -652,6 +655,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		rs := e.domainSet(p)
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
 		st.BlockDNS = rs.BlocksDNS()
+		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
 		if p.Leak.WebRTC == config.WebRTCTrack && p.HasDestinations() {
 			if caps.NFQueue {
@@ -898,6 +902,7 @@ func (e *Engine) Apply(reason string) error {
 	helperAddr, helperPort, helperIfaces := e.configureHelper(cfg, sniPort, sniIfaces, states)
 	sinkPort := e.configureSink(cfg, states, caps, &errs)
 	dnsBlockQueue := e.configureDNSBlock(cfg, states, caps, &errs)
+	reverseQueue, reverseUDP := e.configureReverseDNS(cfg, states, caps, sniPort > 0, ips, want, &errs)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -935,7 +940,7 @@ func (e *Engine) Apply(reason string) error {
 	}
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
-		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue,
+		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
@@ -1282,6 +1287,7 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		note("")
 		if daemon {
 			e.dnsBlock.Stop()
+			e.dnsBlock.SetPolicies(nil)
 		}
 		return 0
 	}

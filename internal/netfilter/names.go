@@ -41,6 +41,22 @@ const (
 	QUICFlowTimeout = 120
 )
 
+// Flow sets for matchreversedns=1 (global, hash:ip,port,ip like the QUIC
+// flow sets): UDP flows that had a reply recently. Their packets skip the
+// queue.
+const (
+	ReverseFlowSet4 = "SNK_RF4"
+	ReverseFlowSet6 = "SNK_RF6"
+)
+
+// ReverseFlowSet returns the matchreversedns=1 flow set of a family.
+func ReverseFlowSet(v6 bool) string {
+	if v6 {
+		return ReverseFlowSet6
+	}
+	return ReverseFlowSet4
+}
+
 // Refused QUIC sets (global, hash:ip,port,ip like the flow sets): UDP 443
 // flows whose TCP twin the mitm experiment would intercept. ChainQUIC
 // refuses those that no policy claimed.
@@ -134,23 +150,24 @@ func SetName(id int, kind string, v6 bool) string {
 
 // Chain names.
 const (
-	ChainMain   = "SNAKE"
-	ChainSave   = "SNAKE_SAVE"
-	ChainWAN    = "SNAKE_WAN"
-	ChainRTC    = "SNAKE_RTC"
-	ChainMSS    = "SNAKE_MSS"
-	ChainDNS    = "SNAKE_DNS"
-	ChainSNI    = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
-	ChainPortal = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page
-	ChainStrict = "SNAKE_STRICT" // filter: networks that require the certificate: nothing for devices that have not passed
-	ChainQUIC   = "SNAKE_QUIC"   // filter: QUIC whose TCP twin would be intercepted: refused unless claimed
-	ChainNAT    = "SNAKE_NAT"
-	ChainFwd    = "SNAKE_FWD"
-	ChainIn     = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself
-	ChainDNSOut = "SNAKE_DNSO" // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
-	ChainRaw    = "SNAKE_RAW"  // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
-	chainPolicy = "SNAKE_P"
-	chainMark   = "SNAKE_M"
+	ChainMain    = "SNAKE"
+	ChainSave    = "SNAKE_SAVE"
+	ChainWAN     = "SNAKE_WAN"
+	ChainRTC     = "SNAKE_RTC"
+	ChainMSS     = "SNAKE_MSS"
+	ChainDNS     = "SNAKE_DNS"
+	ChainSNI     = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
+	ChainPortal  = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page
+	ChainStrict  = "SNAKE_STRICT" // filter: networks that require the certificate: nothing for devices that have not passed
+	ChainQUIC    = "SNAKE_QUIC"   // filter: QUIC whose TCP twin would be intercepted: refused unless claimed
+	ChainNAT     = "SNAKE_NAT"
+	ChainFwd     = "SNAKE_FWD"
+	ChainIn      = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself
+	ChainDNSOut  = "SNAKE_DNSO" // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
+	ChainReverse = "SNAKE_RDNS" // raw: new connections -> reverse DNS queue; mangle: UDP flows that skip it
+	ChainRaw     = "SNAKE_RAW"  // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
+	chainPolicy  = "SNAKE_P"
+	chainMark    = "SNAKE_M"
 )
 
 // PolicyChain is the per-policy match chain.

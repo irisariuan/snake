@@ -72,12 +72,12 @@ func TestBlockerDevices(t *testing.T) {
 		mac  string
 		want bool
 	}{
-		"address":          {BlockPolicy{Nets: net20}, "", true},
-		"mac":              {BlockPolicy{MACs: map[string]bool{mac: true}}, mac, true},
-		"other mac":        {BlockPolicy{MACs: map[string]bool{mac: true}}, "02:00:00:00:00:02", false},
-		"no mac":           {BlockPolicy{MACs: map[string]bool{mac: true}}, "", false},
-		"excluded mac":     {BlockPolicy{ExcludeMACs: map[string]bool{mac: true}}, mac, false},
-		"excluded address": {BlockPolicy{Nets: net20, ExcludeNets: net20}, "", false},
+		"address":          {BlockPolicy{Devices: Devices{Nets: net20}}, "", true},
+		"mac":              {BlockPolicy{Devices: Devices{MACs: map[string]bool{mac: true}}}, mac, true},
+		"other mac":        {BlockPolicy{Devices: Devices{MACs: map[string]bool{mac: true}}}, "02:00:00:00:00:02", false},
+		"no mac":           {BlockPolicy{Devices: Devices{MACs: map[string]bool{mac: true}}}, "", false},
+		"excluded mac":     {BlockPolicy{Devices: Devices{ExcludeMACs: map[string]bool{mac: true}}}, mac, false},
+		"excluded address": {BlockPolicy{Devices: Devices{Nets: net20, ExcludeNets: net20}}, "", false},
 	} {
 		tc.p.Set = set
 		if _, drop := blocker(tc.p).refuse(from("192.168.1.20", "192.168.1.1", dnsQuery(t, "ads.example.com")), tc.mac); drop != tc.want {

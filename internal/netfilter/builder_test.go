@@ -1181,3 +1181,52 @@ func TestDNSBlockQueue(t *testing.T) {
 		t.Error("lookups queued without a policy that refuses them")
 	}
 }
+
+func TestReverseDNSQueue(t *testing.T) {
+	c, st := states(t)
+	st[1].ReverseDNS = true
+	st[1].IPv6Mode = V6Route
+	opt := Options{IPv6: true, Raw: true, Raw6: true, ReverseDNSQueue: 4453, ReverseDNSUDP: true, WANAddrs: []string{"203.0.113.5", "2001:db8::5"}}
+	plan := Build(c.Settings, st, opt)
+	r4 := plan.Restore["4/raw"]
+	mustContain(t, r4,
+		"-A SNAKE_RDNS -d 203.0.113.5 -j RETURN",
+		"-A SNAKE_RDNS -p tcp -j NFQUEUE --queue-num 4453 --queue-bypass",
+		"-A SNAKE_RDNS -p udp -m set ! --match-set SNK_RF4 src,src,dst -j NFQUEUE --queue-num 4453 --queue-bypass",
+		"--mac-source aa:bb:cc:00:00:01 -p tcp --syn -j SNAKE_RDNS",
+		"--mac-source aa:bb:cc:00:00:01 -p udp ! --dport 53 -j SNAKE_RDNS")
+	if a, b := strings.Index(r4, "10.0.0.0/8"), strings.Index(r4, "--queue-num 4453"); a < 0 || a > b {
+		t.Errorf("private addresses do not come first:\n%s", r4)
+	}
+	mustContain(t, plan.Restore["4/mangle"],
+		"-A SNAKE -p udp -m conntrack --ctstate ESTABLISHED -m set ! --match-set SNK_RF4 src,src,dst -j SNAKE_RDNS",
+		"-A SNAKE_RDNS -d 203.0.113.5 -j RETURN",
+		"-A SNAKE_RDNS -p udp ! --dport 53 -j SET --add-set SNK_RF4 src,src,dst")
+	mustContain(t, plan.Restore["6/raw"],
+		"-A SNAKE_RDNS -d 2001:db8::5 -j RETURN",
+		"--match-set SNK_RF6 src,src,dst -j NFQUEUE --queue-num 4453 --queue-bypass")
+
+	// A kernel without the flow sets: TCP only.
+	opt.ReverseDNSUDP = false
+	plan = Build(c.Settings, st, opt)
+	if s := plan.Restore["4/raw"] + plan.Restore["4/mangle"]; strings.Contains(s, "SNK_RF4") || strings.Contains(s, "-p udp ! --dport 53") || !strings.Contains(s, "--syn -j SNAKE_RDNS") {
+		t.Errorf("TCP only:\n%s", s)
+	}
+
+	// A policy that leaves IPv6 alone reads none of it.
+	st[1].IPv6Mode = V6Off
+	if s := Build(c.Settings, st, opt).Restore["6/raw"]; strings.Contains(s, "--syn") {
+		t.Errorf("IPv6 queued for a policy with IPv6 off:\n%s", s)
+	}
+
+	// No queue, or no policy that asks for it.
+	opt.ReverseDNSUDP, opt.ReverseDNSQueue = true, 0
+	if s := Build(c.Settings, st, opt).Restore; strings.Contains(s["4/raw"]+s["4/mangle"], ChainReverse) {
+		t.Error("connections queued without the queue")
+	}
+	opt.ReverseDNSQueue = 4453
+	_, st = states(t)
+	if strings.Contains(Build(c.Settings, st, opt).Restore["4/raw"], "-j "+ChainReverse) {
+		t.Error("connections queued without a policy that has such rules")
+	}
+}

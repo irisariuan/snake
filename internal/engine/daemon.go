@@ -129,6 +129,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.rtc.Stop()
 	e.dns.Stop()
 	e.dnsBlock.Stop()
+	e.reverse.Stop()
 	e.fwd.Stop()
 	e.sks.Stop()
 	e.sk.StopAll()

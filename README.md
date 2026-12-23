@@ -793,6 +793,7 @@ One rule per line:
 | `session[ttl=10m;onlookup=1]:x.example` | session with [options](#session-options) |
 | `drop[type=pretend]:ads.example.com`, `drop[type=reject]:cidr:198.51.100.0/24` | **block, choosing the drop mode for this rule**: `pretend` = the connection opens and is never answered, `reject` = refused at once (see "Drop mode" below); without `type=` the policy's setting applies |
 | `drop[blockDNS=true]:ads.example.com` | **block the lookup too**: the policy's devices are told that there is no such name, and no DNS server is asked (see "Lookups of blocked names" below) |
+| `route[matchReverseDNS=true]:**.example.net` | **match addresses nobody looked up** by their reverse DNS name ([below](#reverse-dns-names)); names that are looked up are matched as with plain `route:` |
 | `drop[share=kids]:ads.example.com` | **drop session**: blocked only for the device that looked the name up, plus the `share=` devices ([options](#session-options)) |
 | `if:netflix.com;then:route:**.akamaized.net;else:drop:**.akamaized.net` | **conditional rule**: route or drop sessions per device ([below](#conditional-rules-if-then-else-finally)) |
 | `com` | rejected: a bare top-level domain would route everything (`**.com` if you really mean it) |
@@ -1294,6 +1295,7 @@ renews it. After it ends, the device's next lookup starts a new one.
 | `set=1\|0\|toggle` | with a negative `ttl`, what a lookup does to the device's session for each answered address: `1` (default) turns it **on**, `0` turns it **off** (ends a route session for `route`, a drop session for `drop`), `toggle` flips it. Without a negative `ttl` it is rejected |
 | `onlookup=0\|1` | `0` (default): the TTL counts from the device's last connection to the address. `1`: it counts from the lookup that started the session; a new lookup renews it, open connections do not |
 | `blockdns=0\|1` | `drop` only: `1` also refuses the lookup of the name, see "Lookups of blocked names" above. Does not go with the other options of this table |
+| `matchreversedns=0\|1` | `route` only: `1` also matches addresses that no device looked up, by their reverse DNS name, see [Reverse DNS names](#reverse-dns-names). Not with `onlookup=1`, `set=0` or `set=toggle` |
 | `share=VALUE` | also route the session for other devices; repeat it for a list (`share=A,share=B`). `global`: every device the policy covers; a **device group** name (`kids`, or `group:kids`); or a **device**: IP address, subnet or MAC. The shared copies start, renew and end with the session, and a live connection from a shared device (one given by address; `global` counts any device) keeps it alive |
 
 Options are separated by `;` or `,`.
@@ -1336,6 +1338,48 @@ if:netflix.com;then:route[ttl=-1;set=1]:example.tv;else:route[ttl=-1;set=0]:exam
 drop[ttl=-1]:ads.example
 drop[ttl=-1;set=0]:=ok.ads.example
 ```
+
+### Reverse DNS names
+
+Some programs connect to an address they never looked up, so no name is known
+for it. `route[matchReverseDNS=true]:RULE` (saved as `matchreversedns=1`, off
+by default, also for `route` actions of conditional rules) asks DNS for the
+name of such an address and matches the rule against it:
+
+```
+ device ──▶ 203.0.113.80          no lookup seen, no server name read
+              │  first packets are held (2 s at most)
+              ▼
+   "which name has 203.0.113.80?"          ┐ asked only through the
+   host.example.net                        │ policy's own tunnel
+   "which addresses has host.example.net?" │
+   203.0.113.80  ✓ leads back              ┘
+              ▼
+   the rule matches: device session for the address, into the tunnel
+```
+
+* **Only a confirmed name counts.** Whoever owns an address can give it any
+  reverse name, so the name must lead back to the same address.
+* **Many addresses have no such name, or only a general one** of the hosting
+  company (`ec2-203-0-113-80.compute-1.amazonaws.com`), not the name of the
+  site. Where you know the addresses, `cidr:` and `asn:` are more exact.
+* **Best effort.** An address is asked about for 2 seconds while its first
+  packets wait. When the answer comes later, that connection goes on as if the
+  option were not set, and only the next one can match. The same holds while
+  the policy has no tunnel up, while the daemon is not running, and on a
+  kernel without NFQUEUE or the raw table. So do not rely on it as the only
+  thing that keeps traffic in a tunnel.
+* **Who sees the questions:** the policy's DNS server, through the policy's
+  active tunnel, encrypted if the policy's DNS is. They never go out by WAN.
+  Private addresses are never asked about. Answers are kept for an hour,
+  failures for a minute.
+* **When an address counts as looked up:** for 24 hours after any device was
+  answered with it. With reading of server names (SNI) on, port 443 is left to
+  that.
+* `!` rules veto here too: `!=host.example.net` keeps that address out. Plain
+  rules, `drop:` and `session:` rules do not use reverse names.
+* An older version of snake does not load a configuration with this option:
+  remove it before you go back.
 
 ### Conditional rules (`if:`, `then:`, `else:`, `finally:`)
 

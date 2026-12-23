@@ -52,10 +52,7 @@ func NewBlocker() *Blocker { return &Blocker{tcp: tcpTracker{lim: queryLimits}} 
 type BlockPolicy struct {
 	Name string
 	Set  *match.Set
-	// MACs and Nets limit the policy to these devices (both empty: every
-	// device). ExcludeMACs and ExcludeNets are devices it never applies to.
-	MACs, ExcludeMACs map[string]bool
-	Nets, ExcludeNets []netip.Prefix
+	Devices
 	// Holds evaluates the if: part of a rule for a device.
 	Holds func(client string, r *match.Route) bool
 	// Refused, if set, is told of each lookup that rule refused, before it
@@ -63,7 +60,16 @@ type BlockPolicy struct {
 	Refused func(client, rule, name string)
 }
 
-func (p *BlockPolicy) covers(client netip.Addr, mac string) bool {
+// Devices are the devices a policy is for.
+type Devices struct {
+	// MACs and Nets limit it to these (both empty: every device).
+	// ExcludeMACs and ExcludeNets are devices it never applies to.
+	MACs, ExcludeMACs map[string]bool
+	Nets, ExcludeNets []netip.Prefix
+}
+
+// Covers reports whether a device is one of them.
+func (p *Devices) Covers(client netip.Addr, mac string) bool {
 	in := func(macs map[string]bool, nets []netip.Prefix) bool {
 		if macs[mac] {
 			return true
@@ -91,6 +97,12 @@ func (b *Blocker) Running() bool {
 // SetPolicies swaps the policies without reopening the queue.
 func (b *Blocker) SetPolicies(p []BlockPolicy) { b.pol.Store(&p) }
 
+// Refuses reports whether a device's lookup of name is refused.
+func (b *Blocker) Refuses(client netip.Addr, mac, name string) bool {
+	_, _, ok := b.blocks(client, mac, name)
+	return ok
+}
+
 // blocks returns the policy and rule that refuse a device's lookup of name.
 func (b *Blocker) blocks(client netip.Addr, mac, name string) (p *BlockPolicy, rule string, ok bool) {
 	pols := b.pol.Load()
@@ -100,7 +112,7 @@ func (b *Blocker) blocks(client netip.Addr, mac, name string) (p *BlockPolicy, r
 	client = client.Unmap()
 	for i := range *pols {
 		p = &(*pols)[i]
-		if !p.covers(client, mac) {
+		if !p.Covers(client, mac) {
 			continue
 		}
 		if rule, ok := p.Set.BlocksLookup(name, func(r *match.Route) bool {
