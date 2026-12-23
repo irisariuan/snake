@@ -135,6 +135,9 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.ev.ReqHeaders = content.HeaderLines(req.Header)
 	}
 	x.mu.Unlock()
+	if !blocked {
+		content.Ask(x.set.pick(host, x.path, config.ContentDownload, config.ContentBody), req)
+	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.set.pick(host, x.path, config.ContentUpload, config.ContentBody)
 		if p := content.NewPlan(rules, req.Header, x.content, decoder, x.hit); p != nil {
@@ -188,11 +191,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	if p := content.NewPlan(rules, resp.Header, x.content, decoder, x.hit); p != nil {
 		enc := resp.Header.Get("Content-Encoding")
 		if p.Edits {
-			resp.Header.Del("Content-Encoding")
-			resp.Header.Del("Content-Length")
-			resp.Header.Del("Content-MD5")
-			resp.Header.Del("Digest")
-			resp.Header.Del("Accept-Ranges")
+			p.Headers(resp.Header)
 			resp.ContentLength = -1
 			resp.Uncompressed = false
 		}
