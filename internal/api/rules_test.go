@@ -77,6 +77,14 @@ func TestWrongDrop(t *testing.T) {
 	for text, want := range map[string]string{
 		"x.example\ndrop:or:(\na.example,\nb.example\ndrop:c.example\ny.example": "line 2",
 		"drop:or(\na.example,\nb.example\n)":                                     "line 1",
+		"!drop:or(\na.example,\nb.example\n)":                                    "line 1",
+		"drop:~or:(\na.example,\nb.example\n)":                                   "line 1",
+		"session:drop:or:(\na.example,\nb.example\n)":                            "line 1",
+		"dropbox.com (files)":                                                    "",
+		"drop:a.com (old)":                                                       "",
+		"drop:a.com (old":                                                        "",
+		"drop:/(?=x)a/":                                                          "",
+		"drop:bad name # (x)":                                                    "",
 		"x.example\ndrop:or:(\na.example,\nb.example\n)\nnot a rule":             "",
 	} {
 		err := wrongDrop(rulefile.Parse(text, true).Errors)
