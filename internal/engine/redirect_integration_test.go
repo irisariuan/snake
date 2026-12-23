@@ -56,7 +56,7 @@ func TestIntegrationRedirect(t *testing.T) {
 	sh(t, "ip link set lo up; sysctl -qw net.ipv4.ip_forward=1; ip link del br0 2>/dev/null; true")
 	sh(t, "ip link add br0 type bridge; ip link set br0 up; ip addr add 192.168.77.1/24 dev br0")
 	sh(t, "ip link show wgc1 >/dev/null 2>&1 || ip tuntap add mode tun dev wgc1; ip link set wgc1 up")
-	sh(t, "ip link add wan0 type veth peer name wan1; ip link set wan0 up; ip link set wan1 up; ip route add default dev wan0")
+	sh(t, "ip link add wan0 type veth peer name wan1; ip link set wan0 up; ip link set wan1 up; ip route add default dev wan0; ip route add 198.51.100.0/28 dev wan0") // another test leaves a route to that range
 	macs := map[string]string{}
 	for i, ns := range []string{"snakea", "snakeb"} {
 		v, n := "lanv"+ns[5:], []string{"2", "3"}[i]
