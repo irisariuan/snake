@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"time"
+
+	shared "github.com/irisariuan/snake-core/shared/mitm"
 )
 
 // Bench measures what one processor core of this machine can intercept:
@@ -85,6 +87,6 @@ func Bench(d time.Duration) (float64, error) {
 // newBenchCA makes a throwaway authority, in memory only: the helper's
 // image has no directory to write to.
 func newBenchCA() (*CA, error) {
-	ca, _, _, err := generateCA(time.Now())
+	ca, _, _, err := shared.Generate(wording, time.Now())
 	return ca, err
 }

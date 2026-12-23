@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/sni/snitest"
 	"github.com/irisariuan/snake/internal/mitm"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // helloWithALPN captures the ClientHello crypto/tls sends for a name.
@@ -182,7 +183,7 @@ func TestMITMLeavesOthersAlone(t *testing.T) {
 	}
 	<-marks
 	p.askSite = realECHSite
-	ech := buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
+	ech := snitest.Hello(snitest.Name("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
 	if got := sendTo(t, p, ech); string(got) != string(ech) {
 		t.Fatal("an ECH connection was not relayed untouched")
 	}
@@ -204,7 +205,7 @@ func TestMITMDropsQUIC(t *testing.T) {
 	one := func(t *testing.T, p *Proxy, q *quicState, name string) verdict {
 		t.Helper()
 		r := &recVerdicts{}
-		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt(name)))))
+		d := snitest.Initial(snitest.V1, []byte{7, 7, 7, 7}, 0, snitest.Crypto(0, snitest.Message(snitest.Name(name))))
 		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, "203.0.113.80", d))
 		return r.wait(t, 1)[0]
 	}
@@ -289,7 +290,7 @@ func TestMITMQUICKernel(t *testing.T) {
 		}
 		p.refuseQUIC.Store(&refuse)
 		r := &recVerdicts{}
-		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt("www.example.tv")))))
+		d := snitest.Initial(snitest.V1, []byte{7, 7, 7, 7}, 0, snitest.Crypto(0, snitest.Message(snitest.Name("www.example.tv"))))
 		p.quicPacket(q, r, 5, 0x1, udp4("192.168.50.20", 50010, "203.0.113.80", d))
 		if v := r.wait(t, 1)[0]; v.kind != c.kind || v.mark != 0 {
 			t.Errorf("%s: %+v", c.what, v)

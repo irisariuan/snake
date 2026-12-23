@@ -15,7 +15,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/sni/snitest"
 )
 
 // TestIntegrationQUIC sends QUIC Initial packets from a client namespace
@@ -112,7 +113,7 @@ iptables -t nat -A POSTROUTING -o rs0 -j MASQUERADE`, queue))
 		return out
 	}
 
-	pkts := splitInitials(t, quicV1, 1, []byte{0xab, 0xcd, 0xef, 1, 2, 3, 4, 5}, quicHello(t, "play.example.tv"), 700, rand.New(rand.NewSource(3)))
+	pkts := snitest.Split(snitest.V1, []byte{0xab, 0xcd, 0xef, 1, 2, 3, 4, 5}, snitest.RealQUIC(t, "play.example.tv"), 700, rand.New(rand.NewSource(3)))
 	if len(pkts) < 2 {
 		t.Fatalf("ClientHello in %d packets", len(pkts))
 	}
@@ -161,7 +162,7 @@ iptables -t nat -A POSTROUTING -o rs0 -j MASQUERADE`, queue))
 	// unmarked.
 	other := inNetns(t, "snkc", func() (net.PacketConn, error) { return net.ListenPacket("udp4", "10.1.0.2:0") })
 	defer other.Close()
-	op := splitInitials(t, quicV1, 1, []byte{9, 8, 7, 6}, quicHello(t, "www.example.org"), 700, rand.New(rand.NewSource(4)))
+	op := snitest.Split(snitest.V1, []byte{9, 8, 7, 6}, snitest.RealQUIC(t, "www.example.org"), 700, rand.New(rand.NewSource(4)))
 	for _, d := range op {
 		_, _ = other.WriteTo(d, &net.UDPAddr{IP: net.ParseIP("10.2.0.3"), Port: 443})
 	}

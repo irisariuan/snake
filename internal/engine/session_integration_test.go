@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // TestIntegrationExcludedDevice: with real packets, an excluded device is

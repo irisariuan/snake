@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/mitm"
+
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 )
@@ -56,12 +58,12 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 				if err != nil {
 					return
 				}
-				up := tls.Client(raw, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{proto}})
+				up := tls.Client(shared.Watch(raw), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{proto}})
 				if up.Handshake() != nil {
 					return
 				}
 				if !useHTTP(proto, set, hub) {
-					relayTLS(dev, up)
+					shared.Relay(dev, up, nil)
 					return
 				}
 				relayHTTP(dev, up, proto, "site.test", netip.MustParseAddr("192.168.52.9"), netip.MustParseAddr("203.0.113.5"), set, hub)

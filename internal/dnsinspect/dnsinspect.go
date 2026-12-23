@@ -22,10 +22,10 @@ import (
 	nfqueue "github.com/florianl/go-nfqueue/v2"
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/packet"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Rules are one policy's compiled domain rules, in policy order.

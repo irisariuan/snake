@@ -48,11 +48,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/sni"
 	"github.com/irisariuan/snake/internal/dnslookup"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Policy is one policy's view for the proxy.
@@ -610,7 +611,7 @@ type decision struct {
 // learning the destinations of drop: rules. who prefixes log lines. ask:
 // the site may be asked whether its ECH is made up, which takes time and a
 // connection to it.
-func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who string, ask bool) decision {
+func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, who string, ask bool) decision {
 	var d decision
 	ok := false
 	v6 := dst.Addr().Is6()
@@ -747,7 +748,7 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who s
 // callers that rely on the set entry for this very connection. It reports
 // whether the kernel's rules now route the destination for the client
 // (false: the connection must carry the policy's mark itself).
-func (p *Proxy) commit(client, dst netip.Addr, hello Hello, d decision, now bool) bool {
+func (p *Proxy) commit(client, dst netip.Addr, hello sni.Hello, d decision, now bool) bool {
 	kernel := false
 	switch {
 	case d.res.Route:
@@ -799,11 +800,11 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	}
 
 	buf := make([]byte, 0, 4096)
-	var hello Hello
+	var hello sni.Hello
 	_ = c.SetReadDeadline(time.Now().Add(helloTimeout))
 	for {
 		if len(buf) == cap(buf) {
-			if cap(buf) >= maxHello {
+			if cap(buf) >= sni.MaxHello {
 				break
 			}
 			nb := make([]byte, len(buf), 2*cap(buf))
@@ -812,12 +813,12 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		n, rerr := c.Read(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
-		h, perr := parseHello(buf)
+		h, perr := sni.ParseHello(buf)
 		if perr == nil {
 			hello = h
 			break
 		}
-		if perr != errNeedMore || rerr != nil {
+		if perr != sni.ErrNeedMore || rerr != nil {
 			if rerr != nil && len(buf) == 0 && !isTimeout(rerr) {
 				_ = c.Close() // client went away
 				return
@@ -943,7 +944,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 // wantsMITM reports whether a connection is a candidate for the mitm
 // experiment: TLS to port 443 with a server name the experiment covers for
 // this client. With the ECH extension, it is one only if that is made up.
-func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello Hello) bool {
+func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello) bool {
 	if p.MITM == nil || hello.ServerName == "" || dst.Port() != 443 {
 		return false
 	}

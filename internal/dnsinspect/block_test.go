@@ -8,8 +8,8 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/packet"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 func dnsQuery(t *testing.T, name string) []byte {

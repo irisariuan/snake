@@ -40,6 +40,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/mitm"
+
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
@@ -83,7 +85,7 @@ type Proxy struct {
 	// Roots verify upstream certificates (nil: the system's).
 	Roots *x509.CertPool
 
-	ech    echCache
+	ech    shared.ECHCache
 	active atomic.Int64
 
 	mu      sync.Mutex
@@ -289,26 +291,26 @@ func (m *Proxy) refused(client netip.Addr, name string) bool {
 // cache or the resolver.
 func (m *Proxy) ECH(ctx context.Context, d DNS, name string) []byte {
 	now := m.clock()
-	if e, ok := m.ech.get(name, now); ok {
-		return e.cfg
+	if cfg, ok := m.ech.Get(name, now); ok {
+		return cfg
 	}
-	ctx, cancel := context.WithTimeout(ctx, echLookupTimeout)
+	ctx, cancel := context.WithTimeout(ctx, shared.LookupTimeout)
 	defer cancel()
 	cfg, ttl, err := lookupECH(ctx, d, name)
 	if err != nil {
 		m.fail("ECH configuration of %s: %v", name, err)
-		m.ech.put(name, nil, 30*time.Second, now) // do not ask again for every connection
+		m.ech.Put(name, nil, 30*time.Second, now) // do not ask again for every connection
 		return nil
 	}
-	m.ech.put(name, cfg, ttl, now)
+	m.ech.Put(name, cfg, ttl, now)
 	return cfg
 }
 
 // NoECH reports whether the site is known to publish no ECH
 // configuration. It never asks.
 func (m *Proxy) NoECH(name string) bool {
-	e, ok := m.ech.get(name, m.clock())
-	return ok && e.cfg == nil
+	cfg, ok := m.ech.Get(name, m.clock())
+	return ok && cfg == nil
 }
 
 // Plain reports whether sites without ECH are intercepted too.
@@ -392,7 +394,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			tc.MinVersion = tls.VersionTLS13 // ECH needs TLS 1.3
 			tc.EncryptedClientHelloConfigList = ech
 		}
-		site = tls.Client(raw, tc)
+		site = tls.Client(shared.Watch(raw), tc)
 		herr := site.HandshakeContext(ctx)
 		if herr == nil {
 			break
@@ -404,10 +406,10 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			// The site rotated its keys: it authenticated itself as the
 			// public name and sent its current configuration.
 			ech = rej.RetryConfigList
-			m.ech.put(r.Name, ech, echMinTTL, m.clock())
+			m.ech.Put(r.Name, ech, shared.MinTTL, m.clock())
 			m.echRetried.Add(1)
 		} else if errors.As(herr, &rej) {
-			m.ech.put(r.Name, nil, echRejectedTTL, m.clock()) // ECH is off at the site
+			m.ech.Put(r.Name, nil, shared.RejectedTTL, m.clock()) // ECH is off at the site
 			if c.Plain {
 				// The site authenticated itself and turned ECH down:
 				// once more, as ordinary TLS.
@@ -475,10 +477,11 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// With content rules for this device and site, or the live viewer
 	// open, the connection is relayed as HTTP; otherwise as bytes.
 	var fromDev int64
+	var left bool // the device ended it: the site may also end one nobody used
 	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, r.Content, m.Hub) {
-		fromDev = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, r.Content, m.Hub)
+		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, r.Content, m.Hub)
 	} else {
-		fromDev = relayTLS(dev, site)
+		fromDev, left = shared.Relay(dev, site, nil)
 	}
 	switch {
 	case fromDev > 0:
@@ -488,7 +491,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if m.OnTrust != nil {
 			m.OnTrust(r.ClientAddr)
 		}
-	case m.clock().Sub(start) < silentWithin:
+	case left && m.clock().Sub(start) < silentWithin:
 		m.mu.Lock()
 		if m.strikes == nil {
 			m.strikes = map[string]int{}
@@ -525,24 +528,6 @@ func (m *Proxy) setBypass(key, reason string) {
 	}
 	m.bypass[key] = bypassEntry{until: now.Add(bypassFor), reason: reason}
 	delete(m.strikes, key)
-}
-
-// relayTLS copies plaintext both ways until both directions end and
-// returns how many bytes the device sent.
-func relayTLS(dev, site *tls.Conn) int64 {
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(dev, site)
-		_ = dev.CloseWrite()
-	}()
-	n, _ := io.Copy(site, dev)
-	_ = site.CloseWrite()
-	wg.Wait()
-	_ = dev.Close()
-	_ = site.Close()
-	return n
 }
 
 // prefixConn replays bytes already read from a connection.

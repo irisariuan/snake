@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/sni/snitest"
 )
 
 // TestIntegrationRedirect sends a connection through a real iptables
@@ -87,7 +88,7 @@ func testRedirect(t *testing.T, iptables, network, host string) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	hello := buildHello(sniExt("www.netflix.com"))
+	hello := snitest.Hello(snitest.Name("www.netflix.com"))
 	if _, err := c.Write(append(hello, "ping"...)); err != nil {
 		t.Fatal(err)
 	}

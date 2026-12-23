@@ -16,7 +16,8 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/sni/snitest"
 )
 
 // TestIntegrationV6BlockFallback sends an IPv6 connection from a client
@@ -115,8 +116,8 @@ iptables -t nat -A PREROUTING -i rc0 -p tcp --dport 443 -j REDIRECT --to-ports `
 		what, name string
 		hello      []byte
 	}{
-		{"rule", "www.example.tv.", buildHello(sniExt("www.example.tv"))},
-		{"ech route", "cloudflare-ech.com.", buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})},
+		{"rule", "www.example.tv.", snitest.Hello(snitest.Name("www.example.tv"))},
+		{"ech route", "cloudflare-ech.com.", snitest.Hello(snitest.Name("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})},
 	} {
 		var c net.Conn
 		_ = inNetns(t, "snkc", func() (net.PacketConn, error) {

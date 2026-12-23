@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
-	"math/rand"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -13,94 +12,13 @@ import (
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/irisariuan/snake-core/shared/content"
+
 	"github.com/irisariuan/snake/internal/config"
 )
 
 func rule(dir, where, pat, action, repl string, regex bool) config.ContentRule {
 	return config.ContentRule{Direction: dir, Where: where, Pattern: pat, Regex: regex, Action: action, Replace: repl}
-}
-
-// runChain feeds data in chunks of the given sizes through the rules.
-func runChain(t *testing.T, rules []config.ContentRule, data string, chunk int) (string, map[int]int, error) {
-	t.Helper()
-	set := Compile(1, "p", rules)
-	hits := map[int]int{}
-	var out bytes.Buffer
-	ch := newChain(set.Rules, func(r *Rule) { hits[r.Index]++ }, func(b []byte) error { out.Write(b); return nil })
-	for i := 0; i < len(data); i += chunk {
-		if err := ch.write([]byte(data[i:min(len(data), i+chunk)])); err != nil {
-			return out.String(), hits, err
-		}
-	}
-	err := ch.close()
-	return out.String(), hits, err
-}
-
-// Whatever the chunk size, the result is that of matching the whole text.
-func TestStreamMatchesAcrossChunks(t *testing.T) {
-	text := strings.Repeat("lorem ipsum SECRET-12345 dolor sit amet; Secret-9 and more filler text. ", 300)
-	rules := []config.ContentRule{
-		rule("download", "body", "secret-", "record", "", false),
-		rule("download", "body", `(?i)secret-(\d+)`, "replace", "[hidden $1]", true),
-		rule("download", "body", "dolor", "replace", "DOLOR", false),
-	}
-	set := Compile(1, "p", rules)
-	want := set.Rules[1].re.ReplaceAllString(text, "[hidden $1]")
-	want = strings.ReplaceAll(want, "dolor", "DOLOR")
-	for _, chunk := range []int{1, 2, 3, 7, 64, 255, 256, 257, 4095, 4096, 4097, 10000, len(text)} {
-		got, hits, err := runChain(t, rules, text, chunk)
-		if err != nil {
-			t.Fatalf("chunk %d: %v", chunk, err)
-		}
-		if got != want {
-			t.Fatalf("chunk %d: output differs from matching the whole text (len %d, want %d)", chunk, len(got), len(want))
-		}
-		if hits[1] != 600 || hits[2] != 600 || hits[3] != 300 {
-			t.Fatalf("chunk %d: hits %v, want 600, 600, 300", chunk, hits)
-		}
-	}
-}
-
-func TestStreamRandomChunks(t *testing.T) {
-	rng := rand.New(rand.NewSource(1))
-	text := strings.Repeat("abcabcab needle abc NEEDLE xx", 2000)
-	rules := []config.ContentRule{rule("upload", "body", "needle", "replace", "pin", false)}
-	want := strings.NewReplacer("needle", "pin", "NEEDLE", "pin").Replace(text)
-	for round := 0; round < 20; round++ {
-		set := Compile(1, "p", rules)
-		var out bytes.Buffer
-		ch := newChain(set.Rules, func(*Rule) {}, func(b []byte) error { out.Write(b); return nil })
-		for i := 0; i < len(text); {
-			n := 1 + rng.Intn(700)
-			if err := ch.write([]byte(text[i:min(len(text), i+n)])); err != nil {
-				t.Fatal(err)
-			}
-			i += n
-		}
-		if err := ch.close(); err != nil {
-			t.Fatal(err)
-		}
-		if out.String() != want {
-			t.Fatalf("round %d: output differs", round)
-		}
-	}
-}
-
-func TestStreamBlockAndLimit(t *testing.T) {
-	out, hits, err := runChain(t, []config.ContentRule{rule("download", "body", "forbidden", "block", "", false)},
-		strings.Repeat("x", 5000)+"FORBIDDEN"+strings.Repeat("y", 5000), 100)
-	if err != ErrBlocked || hits[1] != 1 {
-		t.Fatalf("err %v, hits %v", err, hits)
-	}
-	if strings.Contains(strings.ToLower(out), "forbidden") || strings.Contains(out, "y") {
-		t.Error("the match or what follows it was passed on")
-	}
-	// Past the scan limit nothing is matched, and nothing is lost.
-	text := strings.Repeat("a", ScanLimit+10) + "needle" + strings.Repeat("b", 100)
-	got, hits, err := runChain(t, []config.ContentRule{rule("download", "body", "needle", "replace", "X", false)}, text, 8192)
-	if err != nil || got != text || hits[1] != 0 {
-		t.Fatalf("past the limit: err %v, hits %v, same %v", err, hits, got == text)
-	}
 }
 
 func encode(t *testing.T, enc, text string) []byte {
@@ -184,7 +102,7 @@ func TestResponseBodies(t *testing.T) {
 			resp.Header.Set("Content-Encoding", enc)
 		}
 		x.Response(resp, "www.example.com")
-		if _, err = io.ReadAll(resp.Body); err != ErrBlocked || x.ev.Blocked != "download" {
+		if _, err = io.ReadAll(resp.Body); err != content.ErrBlocked || x.ev.Blocked != "download" {
 			t.Fatalf("%q block: err %v, event %+v", enc, err, x.ev)
 		}
 		_ = resp.Body.Close()
@@ -278,29 +196,6 @@ func TestHub(t *testing.T) {
 	cancel()
 	if len(past) != 1 || len(past[0].ReqHeaders) != 0 {
 		t.Errorf("after content off: %+v", past)
-	}
-}
-
-func BenchmarkScanPlain(b *testing.B) {
-	benchScan(b, rule("download", "body", "needle-in-haystack", "record", "", false))
-}
-func BenchmarkScanRegex(b *testing.B) {
-	benchScan(b, rule("download", "body", `needle-[0-9]+`, "record", "", true))
-}
-func BenchmarkReplacePlain(b *testing.B) {
-	benchScan(b, rule("download", "body", "ipsum", "replace", "IPSUM", false))
-}
-
-func benchScan(b *testing.B, r config.ContentRule) {
-	text := []byte(strings.Repeat("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor. ", 13000)[:1000000])
-	set := Compile(1, "p", []config.ContentRule{r})
-	b.SetBytes(int64(len(text)))
-	for i := 0; i < b.N; i++ {
-		ch := newChain(set.Rules, func(*Rule) {}, func([]byte) error { return nil })
-		for j := 0; j < len(text); j += 16 << 10 {
-			_ = ch.write(text[j:min(len(text), j+16<<10)])
-		}
-		_ = ch.close()
 	}
 }
 
