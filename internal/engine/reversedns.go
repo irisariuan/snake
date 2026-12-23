@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -28,7 +29,7 @@ import (
 // Sets it needs are added to want.
 func (e *Engine) configureReverseDNS(cfg *config.Config, states []netfilter.PolicyState, caps Caps, sniffs bool, ips netfilter.IPSet, want map[string]bool, errs *[]string) (queue int, udp bool) {
 	c := reversedns.Config{Answered: e.dns.Answered, Refuses: e.dnsBlock.Refuses, Decided: func(policy int, client, addr string) bool {
-		return e.sessionState(policy, client, []string{addr}) != ""
+		return e.sessionLoaded(policy, client, addr)
 	}, Matched: e.reverseAction, Local: e.localNets.has}
 	for _, st := range states {
 		p := st.Policy
@@ -96,10 +97,18 @@ func (e *Engine) configureReverseDNS(cfg *config.Config, states []netfilter.Poli
 	queue = cfg.Settings.ReverseDNSQueue()
 	if daemon {
 		e.dns.Remember(true)
-		e.reverse.Configure(c)
-		if !e.reverse.Running() {
+		// Flows of devices that were not read before keep their route.
+		var key strings.Builder
+		for _, st := range states {
+			if st.ReverseDNS {
+				fmt.Fprintf(&key, "%d %q %q\n", st.Policy.ID, st.Clients, st.Excluded)
+			}
+		}
+		if k := key.String(); !e.reverse.Running() || k != e.reverseKey {
+			e.reverseKey = k
 			e.reverse.SetRunning(e.repliedFlows())
 		}
+		e.reverse.Configure(c)
 		if err := e.reverse.Start(uint16(queue)); err != nil {
 			*errs = append(*errs, err.Error())
 			note(err.Error())
@@ -217,7 +226,8 @@ func (e *Engine) askThrough(cfg *config.Config, st netfilter.PolicyState) rdns.A
 
 // reverseAction is RouteAction for a connection to an address that only has
 // reverse DNS names: the actions with matchreversedns=1 that take one of them
-// start the device's session. It reports whether there was one.
+// start the device's session. It reports whether there is one, with its rule in
+// the kernel: connections made at the same moment all wait for that.
 func (e *Engine) reverseAction(policy int, client, addr string, names []string) (bool, error) {
 	cfg := e.runtime()
 	if cfg == nil || e.Disabled() {
@@ -241,12 +251,14 @@ func (e *Engine) reverseAction(policy int, client, addr string, names []string) 
 		holds := e.condHolds(policy, st.Route, live)
 		for _, n := range names {
 			if a := st.Route.PickReverse(holds, n); a != nil {
-				errs = append(errs, e.AddSessions(policy, client, []string{addr}, SessionRule, st.Raw(), n, a.Opts))
+				_, err := e.putSessions(policy, client, []string{addr}, SessionRule, st.Raw(), n, a.Opts)
+				errs = append(errs, err)
 				break
 			}
 		}
 	}
-	return e.sessionState(policy, client, []string{addr}) != "", errors.Join(errs...)
+	ok, err := e.loadSession(policy, client, addr)
+	return ok, errors.Join(append(errs, err)...)
 }
 
 // reverseNotes says what testing an address leaves out when policies have

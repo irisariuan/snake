@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,12 +26,12 @@ def tcp():
     while True:
         c, _ = s.accept(); c.sendall(who.encode()); c.close()
 def udp(ip):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((ip, 5000))
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_IP, 15, 1); s.bind((ip, 5000))
     while True:
         _, a = s.recvfrom(2000); s.sendto(who.encode(), a)
 def name(n): return b"".join(bytes([len(l)]) + l.encode() for l in n.split(".")) + b"\0"
 threading.Thread(target=tcp, daemon=True).start()
-for ip in ("203.0.113.80", "203.0.113.81"): threading.Thread(target=udp, args=(ip,), daemon=True).start()
+for ip in ("203.0.113.80", "203.0.113.81", "203.0.113.91", "203.0.113.93"): threading.Thread(target=udp, args=(ip,), daemon=True).start()
 d = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); d.bind(("9.9.9.9", 53))
 open(log, "w").close()
 while True:
@@ -41,6 +42,9 @@ while True:
     with open(log, "a") as f: f.write(n + "\n")
     data = None
     if t == 12 and n in ("80.113.0.203.in-addr.arpa", "81.113.0.203.in-addr.arpa"): data = name("host.site.example")
+    p = n.split(".")
+    if t == 12 and p[0] in ("90", "91", "92", "93"): data = name("h" + p[0] + ".site.example")
+    if t == 1 and p[0][0] == "h" and p[0][1:].isdigit(): data = bytes([203, 0, 113, int(p[0][1:])])
     if t == 1 and n == "host.site.example": data = bytes([203, 0, 113, 80])
     r = q[:2] + struct.pack("!5H", 0x8180 if data else 0x8183, 1, 1 if data else 0, 0, 0) + q[12:i+5]
     if data: r += b"\xc0\x0c" + struct.pack("!HHIH", t, 1, 60, len(data)) + data
@@ -61,14 +65,14 @@ func TestIntegrationReverseDNS(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_ = exec.Command("sh", "-c", "for n in snakea snakeb snakevpn snakewan; do ip netns del $n; done; ip link del lanva; ip link del lanvb; ip link del wanv; ip link del br0; ip link del wgc1; "+
-			"iptables -t nat -D POSTROUTING -o wanv -j MASQUERADE; for s in $(ipset list -n | grep ^SNK_); do ipset flush $s; done").Run()
+			"iptables -t nat -D POSTROUTING -o wanv -j MASQUERADE; for s in $(ipset list -n | grep ^SNK_); do ipset flush $s; done; conntrack -F").Run()
 	})
 	for _, ns := range []string{"snakea", "snakeb", "snakevpn", "snakewan"} {
 		if exec.Command("ip", "netns", "add", ns).Run() != nil {
 			t.Skip("cannot create network namespaces")
 		}
 	}
-	sh(t, "ip link set lo up; sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0; ip link del br0 2>/dev/null; ip link del wgc1 2>/dev/null; true")
+	sh(t, "ip link set lo up; sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0; ip link del br0 2>/dev/null; ip link del wgc1 2>/dev/null; ip link del stunout 2>/dev/null; true") // what other tests leave
 	sh(t, "ip link add br0 type bridge; ip link set br0 up; ip addr add 192.168.77.1/24 dev br0")
 	macs := map[string]string{}
 	for i, ns := range []string{"snakea", "snakeb"} {
@@ -169,6 +173,33 @@ func TestIntegrationReverseDNS(t *testing.T) {
 	if !found {
 		t.Errorf("sessions: %+v", e.Sessions(1))
 	}
+
+	// Connections made at the same moment: each waits for the route.
+	for i, proto := range []string{"tcp", "udp", "tcp", "udp"} {
+		ip := "203.0.113." + strconv.Itoa(90+i)
+		sh(t, "for n in snakevpn snakewan; do ip netns exec $n ip addr add "+ip+"/32 dev lo; done")
+		py := "import socket, threading\nr = []\ndef go():\n"
+		if proto == "tcp" {
+			py += ` c = socket.create_connection(("` + ip + `", 80), timeout=4); r.append(c.recv(9).decode())`
+		} else {
+			py += ` c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(4); c.sendto(b"x", ("` + ip + `", 5000)); r.append(c.recv(9).decode())`
+		}
+		py += "\nts = [threading.Thread(target=go) for _ in range(12)]\nfor t in ts: t.start()\nfor t in ts: t.join()\nprint(len(r), set(r))"
+		out, err := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", py).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "12 {'vpn'}" {
+			t.Errorf("12 connections at once, %s: %s (%v)", proto, out, err)
+		}
+	}
+
+	// A block of another add-on in the raw table still counts.
+	sh(t, "iptables -t raw -A PREROUTING -i br0 -d 203.0.113.81 -j DROP")
+	if err := e.Apply("another rule"); err != nil {
+		t.Fatal(err)
+	}
+	if got := get("snakea", "udp", "203.0.113.81"); !strings.HasPrefix(got, "failed") {
+		t.Errorf("blocked address answered by %q", got)
+	}
+	sh(t, "iptables -t raw -D PREROUTING -i br0 -d 203.0.113.81 -j DROP")
 
 	// UDP flows that had a reply skip the queue.
 	if s := sh(t, "ipset list "+netfilter.ReverseFlowSet4); !strings.Contains(s, "192.168.77.2,udp:") {

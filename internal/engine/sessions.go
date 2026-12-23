@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -73,6 +74,8 @@ type Session struct {
 	// Type (drop sessions): the rule's type= option, match.TypeReject or
 	// match.TypePretend; "" is the policy's drop mode.
 	Type string `json:"type,omitempty"`
+	// loaded: the session's rule is in the kernel (writeSessionChains).
+	loaded bool
 }
 
 func (se *Session) ttl(def time.Duration) time.Duration {
@@ -128,9 +131,19 @@ func (e *Engine) sessionTTL() time.Duration {
 // ttl (opts.Permanent), the sessions never expire and opts.SetMode says
 // whether the lookup turns them on, off or flips them.
 func (e *Engine) AddSessions(policy int, client string, addrs []string, source, rule, name string, opts match.Opts) error {
+	changed, err := e.putSessions(policy, client, addrs, source, rule, name, opts)
+	if !changed || err != nil {
+		return err
+	}
+	return e.writeSessionChains(policy)
+}
+
+// putSessions is AddSessions without installing anything: it reports whether
+// the policy's chains have to be written.
+func (e *Engine) putSessions(policy int, client string, addrs []string, source, rule, name string, opts match.Opts) (changed bool, err error) {
 	c := net.ParseIP(client)
 	if c == nil {
-		return fmt.Errorf("session: bad device address %q", client)
+		return false, fmt.Errorf("session: bad device address %q", client)
 	}
 	client = c.String()
 	now := time.Now()
@@ -143,7 +156,6 @@ func (e *Engine) AddSessions(policy int, client string, addrs []string, source, 
 	s := &e.sess
 	s.mu.Lock()
 	s.init()
-	changed := false
 	for _, a := range addrs {
 		ip := net.ParseIP(a)
 		if ip == nil || (ip.To4() == nil) != (c.To4() == nil) {
@@ -211,10 +223,34 @@ func (e *Engine) AddSessions(policy int, client string, addrs []string, source, 
 		s.trim(policy)
 	}
 	s.mu.Unlock()
-	if !changed {
-		return nil
+	return changed, nil
+}
+
+// loadSession returns once the rule of the device's session for an address is
+// in the kernel, and reports whether there is one. Another caller may have
+// started the session and still be loading it; of several that wait, one
+// writes for all.
+func (e *Engine) loadSession(policy int, client, addr string) (bool, error) {
+	if e.sessionLoaded(policy, client, addr) {
+		return true, nil
 	}
-	return e.writeSessionChains(policy)
+	if e.sessionState(policy, client, []string{addr}) == "" {
+		return false, nil
+	}
+	err := e.writeSessionChainsUnless(func() bool { return e.sessionLoaded(policy, client, addr) }, policy)
+	return e.sessionLoaded(policy, client, addr), err
+}
+
+func (e *Engine) sessionLoaded(policy int, client, addr string) bool {
+	c, a := net.ParseIP(client), net.ParseIP(addr)
+	if c == nil || a == nil {
+		return false
+	}
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	se := s.m[sessionKey{policy, c.String(), a.String()}]
+	return se != nil && se.loaded
 }
 
 // sessionState says what the device's sessions do with these addresses
@@ -472,7 +508,11 @@ func (e *Engine) setSessionChains(active map[int]sessionChains) {
 
 // writeSessionChains rewrites the session chains of the given policies
 // (iptables-restore --noflush: declaring the chain flushes only it).
-func (e *Engine) writeSessionChains(ids ...int) error {
+func (e *Engine) writeSessionChains(ids ...int) error { return e.writeSessionChainsUnless(nil, ids...) }
+
+// writeSessionChainsUnless does nothing if done, asked when it is this
+// writer's turn, says that an earlier writer did it.
+func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 	e.savePermanent()
 	if e.DryRun || e.Disabled() {
 		return nil
@@ -482,9 +522,18 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 	// and drop a session added in between.
 	e.sessWriteMu.Lock()
 	defer e.sessWriteMu.Unlock()
+	if done != nil && done() {
+		return nil
+	}
 	s := &e.sess
 	s.mu.Lock()
 	active := s.active
+	var writing []*Session
+	for k, se := range s.m {
+		if slices.Contains(ids, k.Policy) {
+			writing = append(writing, se)
+		}
+	}
 	s.mu.Unlock()
 	var errs []string
 	for _, v6 := range []bool{false, true} {
@@ -544,6 +593,11 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 		logx.Warnf("%v", err)
 		return err
 	}
+	s.mu.Lock()
+	for _, se := range writing {
+		se.loaded = true
+	}
+	s.mu.Unlock()
 	return nil
 }
 

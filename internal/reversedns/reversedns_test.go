@@ -222,7 +222,8 @@ func TestQueueNames(t *testing.T) {
 	})
 }
 
-// One device cannot take all the room, and what is over the limit goes on.
+// One device cannot take all the room, and connections over the limit go on.
+// Packets over the limit of a held connection are dropped.
 func TestQueueLimits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(rule)

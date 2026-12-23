@@ -316,11 +316,9 @@ func (q *Queue) packet(id uint32, raw []byte, mac string, verdict Verdict) {
 	}
 	pols := c.policies(d, k.Dst)
 	if !slices.ContainsFunc(pols, (*Policy).canAsk) && len(q.cache.Known(k.Dst.Addr())) == 0 {
-		if len(pols) > 0 {
-			q.fmu.Lock()
-			q.goesOnLocked(k)
-			q.fmu.Unlock()
-		}
+		q.fmu.Lock()
+		q.goesOnLocked(k)
+		q.fmu.Unlock()
 		verdict(id, true)
 		return
 	}

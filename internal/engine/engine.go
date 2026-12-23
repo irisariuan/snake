@@ -164,6 +164,7 @@ type Engine struct {
 	sniErr        string // why the SNI proxy is not running
 	quicNote      string // why QUIC is not read (last logged)
 	localNets     localNets
+	reverseKey    string               // the devices it reads, at the last apply
 	reverseNote   string               // why matchreversedns=1 does nothing ("": it works)
 	dnsBlockNote  string               // why blockdns=1 does nothing ("": it works)
 	dnsBlockNo6   bool                 // blockdns=1 does nothing for lookups sent over IPv6
