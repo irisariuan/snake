@@ -109,3 +109,32 @@ func TestRouterRouteUsesCompiledRules(t *testing.T) {
 		t.Errorf("the route compiled the rules again:\n%s", got)
 	}
 }
+
+// A policy with nothing but drop: rules says too when the kernel cannot do
+// them all.
+func TestDropOnlyNeedsInspector(t *testing.T) {
+	e, rec := learnEngine(t)
+	rec.Fail = nil
+	p := e.runtime().Policies[0]
+	for rule, want := range map[string]string{
+		"drop:~ads":              "degraded: plain rules only",
+		"drop:ads.example":       "dnsmasq",
+		"drop:asn:64500":         "",
+		"drop:cidr:192.0.2.0/24": "",
+	} {
+		cfg := *e.runtime()
+		q := p
+		q.Domains, q.ASNs, q.CIDRs, q.Lists = []string{rule}, nil, nil, nil
+		cfg.Policies = []config.Policy{q}
+		e.mu.Lock()
+		e.cfg, e.rt, e.compiled = &cfg, &cfg, nil
+		e.mu.Unlock()
+		if got := e.Status().Policies[0].DomainMode; got != want {
+			t.Errorf("%s: domain mode %q, want %q", rule, got, want)
+		}
+		warned := strings.Contains(strings.Join(e.LeakChecks()[0].Warn, "\n"), "need NFQUEUE")
+		if warned != strings.HasPrefix(want, "degraded") {
+			t.Errorf("%s: warned %v", rule, warned)
+		}
+	}
+}
