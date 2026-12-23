@@ -36,11 +36,17 @@ type Blocker struct {
 	cancel context.CancelFunc
 	queue  uint16
 	tcp    tcpTracker
-	cut    map[flowKey]time.Time // TCP connections that were reset
 
 	pol     atomic.Pointer[[]BlockPolicy]
 	refused atomic.Uint64
 }
+
+// queryLimits bounds what is kept of the devices' own TCP connections: any
+// device can open them, without a server. Queries are short.
+var queryLimits = tcpLimits{flows: 1024, perSource: 64, buf: 4096}
+
+// NewBlocker returns a Blocker that is not running yet.
+func NewBlocker() *Blocker { return &Blocker{tcp: tcpTracker{lim: queryLimits}} }
 
 // BlockPolicy is a policy with a blockdns=1 rule.
 type BlockPolicy struct {
@@ -52,6 +58,9 @@ type BlockPolicy struct {
 	Nets, ExcludeNets []netip.Prefix
 	// Holds evaluates the if: part of a rule for a device.
 	Holds func(client string, r *match.Route) bool
+	// Refused, if set, is told of each lookup that rule refused, before it
+	// is answered.
+	Refused func(client, rule, name string)
 }
 
 func (p *BlockPolicy) covers(client netip.Addr, mac string) bool {
@@ -83,24 +92,24 @@ func (b *Blocker) Running() bool {
 func (b *Blocker) SetPolicies(p []BlockPolicy) { b.pol.Store(&p) }
 
 // blocks returns the policy and rule that refuse a device's lookup of name.
-func (b *Blocker) blocks(client netip.Addr, mac, name string) (policy, rule string, ok bool) {
+func (b *Blocker) blocks(client netip.Addr, mac, name string) (p *BlockPolicy, rule string, ok bool) {
 	pols := b.pol.Load()
 	if pols == nil {
-		return "", "", false
+		return nil, "", false
 	}
 	client = client.Unmap()
 	for i := range *pols {
-		p := &(*pols)[i]
+		p = &(*pols)[i]
 		if !p.covers(client, mac) {
 			continue
 		}
 		if rule, ok := p.Set.BlocksLookup(name, func(r *match.Route) bool {
 			return p.Holds != nil && p.Holds(client.String(), r)
 		}); ok {
-			return p.Name, rule, true
+			return p, rule, true
 		}
 	}
-	return "", "", false
+	return nil, "", false
 }
 
 // asked returns the name a DNS query asks for.
@@ -145,7 +154,10 @@ func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, drop bool) {
 		pol, rule, ok := b.blocks(client, mac, name)
 		if ok {
 			b.refused.Add(1)
-			logx.Debugf("dns: lookup of %s by %s refused by %q (policy %s)", name, client.Unmap(), rule, pol)
+			logx.Debugf("dns: lookup of %s by %s refused by %q (policy %s)", name, client.Unmap(), rule, pol.Name)
+			if pol.Refused != nil {
+				pol.Refused(client.Unmap().String(), rule, name)
+			}
 		}
 		return h, q, ok
 	}
@@ -160,51 +172,27 @@ func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, drop bool) {
 		}
 		return answer, true
 	case pk.TCP:
-		if b.isCut(pk) {
-			return packet.ResetTCP(pk), pk.Flags&packet.FlagRST == 0
+		if pk.Flags&packet.FlagRST != 0 {
+			b.tcp.forget(pk)
+			return nil, false
 		}
-		for _, msg := range b.tcp.feed(pk) {
+		msgs, lost := b.tcp.feed(pk)
+		for _, msg := range msgs {
 			if _, _, ok := check(msg); ok {
-				b.setCut(pk)
-				return packet.ResetTCP(pk), true
+				lost = true
+				break
 			}
+		}
+		if lost {
+			// Also what cannot be read (a segment is missing, the query is
+			// too long, or the connection is older than the daemon): the
+			// device connects again. No longer followed, so a query sent
+			// again before the reset arrives ends up here too.
+			b.tcp.forget(pk)
+			return packet.ResetTCP(pk), true
 		}
 	}
 	return nil, false
-}
-
-// isCut reports whether the segment belongs to a connection that was reset:
-// its query is sent again until the reset arrives. A new SYN begins another
-// connection on the same ports.
-func (b *Blocker) isCut(pk packet.Packet) bool {
-	k := keyOf(pk)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if pk.Flags&packet.FlagSYN != 0 {
-		delete(b.cut, k)
-	}
-	_, ok := b.cut[k]
-	return ok
-}
-
-func (b *Blocker) setCut(pk packet.Packet) {
-	now := time.Now()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.cut == nil {
-		b.cut = map[flowKey]time.Time{}
-	}
-	if len(b.cut) >= maxTCPFlows {
-		for k, t := range b.cut {
-			if now.Sub(t) > tcpIdle {
-				delete(b.cut, k)
-			}
-		}
-		if len(b.cut) >= maxTCPFlows {
-			b.cut = map[flowKey]time.Time{}
-		}
-	}
-	b.cut[keyOf(pk)] = now
 }
 
 // Start opens the queue (no-op if already open on the same number).
@@ -297,7 +285,7 @@ func (b *Blocker) Start(queue uint16) error {
 func (b *Blocker) Stop() {
 	b.mu.Lock()
 	cancel := b.cancel
-	b.nf, b.cancel, b.cut = nil, nil, nil
+	b.nf, b.cancel = nil, nil
 	b.mu.Unlock()
 	if cancel != nil {
 		cancel()

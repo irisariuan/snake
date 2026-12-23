@@ -676,6 +676,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				mangle.add(ChainMain, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-j DSCP --set-dscp 0")
 			}
 		}
+		// Also when the policy leaves IPv6 alone: a lookup sent over IPv6
+		// asks for the same name.
+		if st.BlockDNS && !st.Policy.TagOnly() {
+			addScope("dnsblock", st)
+		}
 		if v6 && st.IPv6Mode == V6Off {
 			continue
 		}
@@ -809,9 +814,6 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// settings must not spread to the whole network.
 		if p.TagOnly() {
 			continue
-		}
-		if st.BlockDNS {
-			addScope("dnsblock", st)
 		}
 		l := p.Leak
 		if l.HijackDNS {

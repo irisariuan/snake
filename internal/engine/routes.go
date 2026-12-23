@@ -139,6 +139,27 @@ func (e *Engine) condHolds(policy int, rt *match.Route, live map[string]bool) bo
 	})
 }
 
+// refusedLookup does for a lookup that blockdns=1 refused what RouteAction
+// does with an answer: the device may still know the name's addresses from
+// before, when another branch of the rule routed them. Those sessions become
+// what the rules say now.
+func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
+	var addrs []string
+	s := &e.sess
+	s.mu.Lock()
+	for k, se := range s.m {
+		if k.Policy == policy && k.Client == client && se.Name == name && se.Source != SessionDrop {
+			addrs = append(addrs, k.Addr)
+		}
+	}
+	s.mu.Unlock()
+	if len(addrs) == 0 {
+		return nil
+	}
+	_, err := e.RouteAction(policy, client, addrs, rule, name, name)
+	return err
+}
+
 // RouteAction handles a lookup matching route/drop session rules (if:,
 // route: and drop[...]: rules): every rule matching name or matched (the
 // name the rules matched: name or a CNAME of it) applies, top to bottom,

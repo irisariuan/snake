@@ -111,6 +111,7 @@ block
 blockdns must be 0 or 1, not "{0}"
 blockdns=1 does not go with ttl, onlookup, share or set: those start with the answer to a lookup
 blockdns=1 does not work on this router, so the name is still looked up; connections to it are blocked
+blockdns=1 works for lookups sent over IPv4 only on this router: over IPv6 the name is still looked up
 blockdns=1: while that rule blocks the name for a device, the device's lookups of it are refused too
 blocked by a content rule
 blocked by a drop rule ({0}): devices of that policy cannot connect
@@ -348,6 +349,7 @@ peer {0} needs AllowedIPs (0.0.0.0/0, ::/0 to send any traffic)
 peer {0} needs a PublicKey
 peer {0} needs an Endpoint (snake connects out to the VPN server)
 plain DNS
+policy "{0}" has a rule for this name too: {1}. What it does for its other devices was not tested
 policy "{0}", content rule {1}: {2}
 policy "{0}": at most {1} content rules
 policy "{0}": {1}

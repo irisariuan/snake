@@ -131,7 +131,7 @@ type Engine struct {
 	learnMu     sync.Mutex   // serialises learning-set syncs
 	learnRoute  atomic.Value // map[string]int: server -> policy (0 = WAN), as installed
 	dns         *dnsinspect.Inspector
-	dnsBlock    dnsinspect.Blocker
+	dnsBlock    *dnsinspect.Blocker
 	dnsOn       bool
 	fwd         dnsfwd.Manager       // DoT/DoH forwarders for resolve-via-tunnel
 	sni         *sniproxy.Proxy      // transparent SNI proxy (sniff_sni)
@@ -162,6 +162,7 @@ type Engine struct {
 	sniErr        string               // why the SNI proxy is not running
 	quicNote      string               // why QUIC is not read (last logged)
 	dnsBlockNote  string               // why blockdns=1 does nothing ("": it works)
+	dnsBlockNo6   bool                 // blockdns=1 does nothing for lookups sent over IPv6
 	clientFlows   bool                 // the client connection sets exist (see client.go)
 	passFails     map[string]time.Time // failed pass requests last logged (client.go)
 	directWhy     map[int]string       // per policy: may apps go straight to the server (client.go)
@@ -208,6 +209,7 @@ type Engine struct {
 func New(p Paths, r system.Runner) *Engine {
 	mp := &mitm.Proxy{Dir: p.Base, Hub: &inspect.Hub{}}
 	e := &Engine{
+		dnsBlock:    dnsinspect.NewBlocker(),
 		P:           p,
 		mitm:        mp,
 		portal:      &portal.Server{Dir: p.Base, CA: mp.CA, MAC: sniproxy.MAC},
@@ -1250,6 +1252,10 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		id := p.ID
 		bp := dnsinspect.BlockPolicy{Name: p.Name, Set: e.domainSet(p), Holds: func(client string, r *match.Route) bool {
 			return e.condHolds(id, r, e.liveDsts(client))
+		}, Refused: func(client, rule, name string) {
+			if err := e.refusedLookup(id, client, rule, name); err != nil {
+				logx.Warnf("refused lookup of a blockdns name: %v", err)
+			}
 		}}
 		bp.MACs, bp.Nets = splitClients(st.Clients)
 		bp.ExcludeMACs, bp.ExcludeNets = splitClients(st.Excluded)
@@ -1258,11 +1264,15 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		}
 		pols = append(pols, bp)
 	}
+	no6 := len(pols) > 0 && caps.IPv6 && !caps.Raw6
 	note := func(why string) {
 		e.mu.Lock()
-		same := e.dnsBlockNote == why
-		e.dnsBlockNote = why
+		same, same6 := e.dnsBlockNote == why, e.dnsBlockNo6 == no6
+		e.dnsBlockNote, e.dnsBlockNo6 = why, no6
 		e.mu.Unlock()
+		if no6 && why == "" && !same6 {
+			logx.Warnf("blockdns=1 works for lookups sent over IPv4 only: this router's kernel has no raw table for IPv6")
+		}
 		if why != "" && !same {
 			logx.Warnf("blockdns=1 does nothing, the names are still looked up: %s", why)
 		}
@@ -1725,25 +1735,51 @@ func (e *Engine) PreResolve() {
 	r := LocalResolver()
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
+	for _, h := range e.preResolveNames(cfg) {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(h string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = r.LookupIPAddr(ctx, h)
+		}(h)
+	}
+	wg.Wait()
+}
+
+// preResolveNames are the names PreResolve asks for: not those whose lookup
+// the policy itself refuses, or a policy for every device does (blockdns=1).
+func (e *Engine) preResolveNames(cfg *config.Config) []string {
+	never := func(*match.Route) bool { return false }
+	var everyone []*match.Set
+	for _, p := range cfg.Policies {
+		if s := e.domainSet(p); p.Enabled && !p.TagOnly() && len(p.Devices) == 0 && s.BlocksDNS() {
+			everyone = append(everyone, s)
+		}
+	}
+	var out []string
 	for _, p := range cfg.Policies {
 		if !p.Enabled {
 			continue
 		}
-		for _, d := range e.domainSet(p).Bases() {
+		set := e.domainSet(p)
+		for _, d := range set.Bases() {
 			for _, h := range []string{d, "www." + d} {
-				wg.Add(1)
-				sem <- struct{}{}
-				go func(h string) {
-					defer wg.Done()
-					defer func() { <-sem }()
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					_, _ = r.LookupIPAddr(ctx, h)
-				}(h)
+				_, no := set.BlocksLookup(h, never)
+				for _, s := range everyone {
+					if !no {
+						_, no = s.BlocksLookup(h, never)
+					}
+				}
+				if !no {
+					out = append(out, h)
+				}
 			}
 		}
 	}
-	wg.Wait()
+	return out
 }
 
 // LocalResolver queries the router's dnsmasq.

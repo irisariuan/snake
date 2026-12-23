@@ -1162,6 +1162,10 @@ func TestDNSBlockQueue(t *testing.T) {
 		"-A SNAKE_X1_DNSB -i br+ -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass",
 		"-A SNAKE_RAW -j SNAKE_X1_DNSB")
 
+	// A policy that leaves IPv6 alone: the name is still refused there.
+	st[1].IPv6Mode = V6Off
+	mustContain(t, Build(c.Settings, st, opt).Restore["6/raw"], "--mac-source aa:bb:cc:00:00:01 -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass")
+
 	// No raw table in IPv6, no queue, or no policy that asks for it.
 	opt.Raw6 = false
 	if _, ok := Build(c.Settings, st, opt).Restore["6/raw"]; ok {

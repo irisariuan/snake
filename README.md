@@ -827,11 +827,17 @@ One rule per line:
     lookup as well. The daemon reads the DNS queries (port 53, whichever
     server is asked) of the policy's devices from an NFQUEUE in the raw
     table, drops those for the name and answers "no such name" itself; over
-    TCP it resets the connection. Other devices are not affected.
+    TCP it resets the connection, also when it cannot read what is sent there.
+    Other devices are not affected.
     * For domain rules and for `drop` actions of conditional rules, where it
       holds while the rule blocks the name for the device. Not for `asn:` and
       `cidr:` (which names lead to an address is only known after the lookup)
       and not with `ttl`, `onlookup`, `share` or `set`.
+    * The router learns a name's addresses from its lookups. When it refuses
+      them all, it does not know them: a device that has an address from
+      before, or from an encrypted lookup, can still connect. To block those
+      too, turn on reading of server names (SNI) and block encrypted DNS in
+      the policy's leak protection.
     * It goes by the name that is asked. A name that is an *alias* of a
       blocked one is still looked up; the connection is blocked.
     * Lookups over DoT or DoH are not seen: block those in the policy's leak

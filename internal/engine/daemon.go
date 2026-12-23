@@ -531,13 +531,20 @@ func (e *Engine) TestDomain(name string) DomainTest {
 			res.Addrs = []AddrResult{}
 			res.Notes = append(res.Notes, "blocked by a drop: rule with blockdns=1: the policy's devices are told that there is no such name, and no resolver is asked (not by this test either)")
 			e.mu.Lock()
-			why := e.dnsBlockNote
+			why, no6 := e.dnsBlockNote, e.dnsBlockNo6
 			e.mu.Unlock()
 			if why != "" {
 				res.Notes = append(res.Notes, "blockdns=1 does not work on this router, so the name is still looked up; connections to it are blocked")
+			} else if no6 {
+				res.Notes = append(res.Notes, "blockdns=1 works for lookups sent over IPv4 only on this router: over IPv6 the name is still looked up")
 			}
 			if len(p.Devices) > 0 {
 				res.Notes = append(res.Notes, "policy is limited to selected devices")
+				for _, o := range cfg.Policies {
+					if r := e.domainSet(o).MatchAny(name); o.ID != p.ID && o.Enabled && !o.TagOnly() && r.Matched && !r.Drop {
+						res.Notes = append(res.Notes, fmt.Sprintf("policy %q has a rule for this name too: %s. What it does for its other devices was not tested", o.Name, r.Rule))
+					}
+				}
 			}
 			return res
 		}

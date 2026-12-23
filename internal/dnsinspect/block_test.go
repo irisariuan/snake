@@ -30,7 +30,7 @@ func from(src, dst string, payload []byte) []byte {
 }
 
 func blocker(p ...BlockPolicy) *Blocker {
-	b := &Blocker{}
+	b := NewBlocker()
 	b.SetPolicies(p)
 	return b
 }
@@ -140,4 +140,61 @@ func TestBlockerTCP(t *testing.T) {
 	cut("sent again", querySeg(seq+2, packet.FlagACK, bad[2:]), end)
 	pass("new connection", querySeg(5000, packet.FlagSYN, nil))
 	pass("its query", querySeg(5001, packet.FlagACK, ok))
+}
+
+// What cannot be read does not get past: the device has to connect again.
+func TestBlockerTCPUnread(t *testing.T) {
+	q := dnsQuery(t, "ads.example.com")
+	bad := append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)
+	syn := querySeg(99, packet.FlagSYN, nil)
+	for name, segs := range map[string][][]byte{
+		"out of order":     {syn, querySeg(110, packet.FlagACK, bad[10:])},
+		"no SYN seen":      {querySeg(100, packet.FlagACK, bad)},
+		"query in the SYN": {querySeg(99, packet.FlagSYN, bad)},
+		"too long":         {syn, querySeg(100, packet.FlagACK, append([]byte{0xff, 0xff}, make([]byte, queryLimits.buf)...))},
+	} {
+		b := blocker(BlockPolicy{Set: match.MustCompile([]string{"drop[blockdns=1]:ads.example.com"})})
+		for i, seg := range segs {
+			answer, drop := b.refuse(seg, "")
+			if last := i == len(segs)-1; drop != last || drop && answer == nil {
+				t.Errorf("%s: segment %d: dropped %v", name, i, drop)
+			}
+		}
+		if n := b.tcp.len(); n != 0 {
+			t.Errorf("%s: %d connections kept", name, n)
+		}
+	}
+}
+
+// Devices cannot fill the memory with connections nobody answers.
+func TestQueryLimits(t *testing.T) {
+	tr := &tcpTracker{lim: queryLimits}
+	pk := packet.Packet{Dst: net.IPv4(192, 168, 1, 1), DstPort: 53, TCP: true}
+	open := func(host byte, port int) {
+		pk.Src, pk.SrcPort = net.IPv4(192, 168, 1, host), uint16(port)
+		pk.Flags, pk.Seq, pk.Payload = packet.FlagSYN, 0, nil
+		tr.feed(pk)
+		pk.Flags, pk.Seq, pk.Payload = packet.FlagACK, 1, []byte{0x0f, 0xff, 1}
+		tr.feed(pk)
+	}
+	open(2, 1)
+	for p := range 3 * queryLimits.perSource {
+		open(1, p)
+	}
+	if n := tr.len(); n != queryLimits.perSource+1 {
+		t.Errorf("one device keeps %d connections", n)
+	}
+	for h := range 100 {
+		for p := range queryLimits.perSource {
+			open(byte(h+3), p)
+		}
+	}
+	if n := tr.len(); n != queryLimits.flows {
+		t.Errorf("%d connections kept", n)
+	}
+	// The newest is followed.
+	pk.Seq, pk.Payload = 4, []byte{1}
+	if _, lost := tr.feed(pk); lost {
+		t.Error("newest connection lost")
+	}
 }
