@@ -694,6 +694,7 @@ and:, or: and not: go after drop: or route:, e.g. route:or:(a.com, b.com)
 a : is missing after {0}, as in drop:or:(a.com, b.com)
 several names need or:, as in drop:or:(a.com, b.com)
 "{0}" is not a rule
+this is no rule: only wildcards are left of it (write ** for every name)
 "{0}": an expression is about names; write a rule for addresses on a line of its own
 {0}: needs ( ... ), e.g. {1}:(a.com, b.com)
 expected , or )
@@ -701,3 +702,9 @@ unterminated /regex/
 the list was not changed: its line {0} has a mistake: {1}
 the list was not changed: the download has no rules
 the address answered with a web page, not a rule list
+only for the snake app, which asks the router by its IP address
+the device does not ask any more: start again on the device
+too many devices follow this router: remove one first
+the device is not on the list any more
+the policies changed meanwhile, on a device or another page: reload this page and make your change again
+device {0} changed the policy

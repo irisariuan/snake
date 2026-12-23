@@ -36,6 +36,7 @@ import (
 //	POST /api/client/pass                 a pass to a policy's snakey server
 //	POST /api/client/heartbeat            keep passes alive
 //	POST /api/client/pass/cancel          end a pass
+//	POST /api/client/follow               the policies, for a device the owner allowed (follow.go)
 //
 // policies gives more: every policy's rules (sites, ASNs, address ranges)
 // and options, never devices or tunnel keys (engine.CopyPolicy). So it
@@ -226,6 +227,7 @@ func VerifyHello(h Hello, nonce string) (ed25519.PublicKey, error) {
 }
 
 func (s *Server) clientRoutes(mux *http.ServeMux) {
+	s.followRoutes(mux)
 	mux.HandleFunc("GET /api/client/hello", func(w http.ResponseWriter, r *http.Request) {
 		nonce := r.URL.Query().Get("nonce")
 		if b, err := hex.DecodeString(nonce); err != nil || len(b) < 16 || len(b) > 64 {

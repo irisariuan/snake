@@ -570,6 +570,25 @@ app's first request. What a device gains is limited to its own traffic: any
 device on the network can send its own connections through an offered
 policy. To limit that, list devices in the policy: then only they can.
 
+### Devices that follow the policies
+
+The snake app can take over the policies as a profile of its own, use them
+away from home too, and keep up with later changes. The device asks, and shows
+up on the **Policies** tab with a code; allow it if the app shows the same one.
+
+- It gets the policies that apply to it: their sites, lists and options, and
+  the names of their tunnels. Tunnel settings and keys never leave the router,
+  and policies for other devices are only counted. Rules are sent as written,
+  so a `share=` option shows the devices or group it names.
+- **May change these policies** lets the device change their names,
+  rules, protection and how a tunnel is chosen. It is off until you tick it, for each device. Which tunnels and
+  devices a policy has, and whether it is on, is changed here only.
+- A device that is removed keeps what it has and gets no more changes.
+
+Requests are signed with the device's key, answers are signed with the
+router's and encrypted (`shared/follow` in snake-core). The list is in
+`followers.json`.
+
 ## More than ten VPNs: saved tunnels
 
 The firmware has five WireGuard and five OpenVPN clients. For more, save the

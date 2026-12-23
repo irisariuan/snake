@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/rulefile"
 	"github.com/irisariuan/snake-core/shared/suggest"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/engine"
 )
 
 const maxRuleFile = 4 << 20
@@ -295,26 +296,30 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 		orig = ""
 	}
 	var res rulefile.Result
+	var before string
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
+		before = engine.PoliciesRevision(c)
 		var err error
 		res, err = SaveList(c, orig, req.Text, req.Convert)
 		return err
 	})
-	if err != nil {
-		writeErr(w, 400, err)
-		return
-	}
 	name := res.File.Name
 	if name == "" {
 		name = orig
 	}
+	if err != nil {
+		changeErr(w, err, c, map[string]any{"before": before, "list": name})
+		return
+	}
 	// "list", not "name": the page translates some values of "name".
-	writeJSON(w, map[string]any{"config": c, "list": name, "warnings": res.Warnings, "converted": res.Converted})
+	writeJSON(w, map[string]any{"config": withRevision(c), "before": before, "list": name, "warnings": res.Warnings, "converted": res.Converted})
 }
 
 func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	var before string
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
+		before = engine.PoliciesRevision(c)
 		var users []string
 		for _, p := range c.Policies {
 			for _, n := range p.Lists {
@@ -336,10 +341,10 @@ func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeErr(w, 400, err)
+		changeErr(w, err, c, map[string]any{"before": before})
 		return
 	}
-	writeJSON(w, map[string]any{"config": c})
+	writeJSON(w, map[string]any{"config": withRevision(c), "before": before})
 }
 
 // refreshList re-downloads a list from its @source.
@@ -364,7 +369,9 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("the list was not changed: the download has no rules"))
 		return
 	}
+	var before string
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
+		before = engine.PoliciesRevision(c)
 		// Keep our name and source even if the remote file says otherwise.
 		f := res.File
 		f.Name, f.Source = name, l.Source
@@ -375,19 +382,22 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		writeErr(w, 400, err)
+		changeErr(w, err, c, map[string]any{"before": before})
 		return
 	}
 	// Of the downloaded text: a line with an error was left out of the list.
-	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings, "skipped": len(res.Errors)})
+	writeJSON(w, map[string]any{"config": withRevision(c), "before": before, "warnings": res.Warnings, "skipped": len(res.Errors)})
 }
 
 // wrongDrop is an error for a list with a wrong drop: rule of several names.
 // Without the rule its names would be routed, or what follows a missing )
-// would be gone.
+// would be gone. So is one for a drop: rule for every name that is refused,
+// such as drop:**:443: without it nothing would be blocked.
 func wrongDrop(errs []rulefile.Issue) error {
 	for _, e := range errs {
-		if first, _, _ := strings.Cut(e.Text, "\n"); match.IsDropExpr(first) || match.OpensDrop(first) {
+		first, _, _ := strings.Cut(e.Text, "\n")
+		stars := e.Message == match.ErrStars && strings.HasPrefix(strings.ToLower(strings.TrimSpace(first)), "drop")
+		if stars || match.IsDropExpr(first) || match.OpensDrop(first) {
 			return fmt.Errorf("the list was not changed: its line %d has a mistake: %s", e.Line, e.Message)
 		}
 	}

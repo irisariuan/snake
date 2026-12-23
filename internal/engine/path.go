@@ -153,7 +153,7 @@ func wholeWay(cfg *config.Config, device netip.Addr) (config.Policy, pass.Why) {
 			continue // the device's app chooses connections for these itself
 		}
 		to := cfg.ResolveDevices(*p)
-		if len(to) > 0 && !names(to, device) || names(cfg.ResolveExcluded(*p), device) {
+		if len(to) > 0 && !coversDevice(to, device) || coversDevice(cfg.ResolveExcluded(*p), device) {
 			continue
 		}
 		switch {
@@ -174,9 +174,9 @@ func wholeWay(cfg *config.Config, device netip.Addr) (config.Policy, pass.Why) {
 	return config.Policy{}, pass.WhyMixed
 }
 
-// names reports whether a list of devices (addresses, networks, MACs) has an
+// coversDevice reports whether a list of devices (addresses, networks, MACs) has an
 // address in it.
-func names(devices []string, a netip.Addr) bool {
+func coversDevice(devices []string, a netip.Addr) bool {
 	return slices.ContainsFunc(devices, func(d string) bool {
 		if p, err := netip.ParsePrefix(d); err == nil {
 			return p.Contains(a)
