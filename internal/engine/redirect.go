@@ -1,0 +1,257 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/irisariuan/snake-core/shared/dnslookup"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/dnsfwd"
+	"github.com/irisariuan/snake/internal/dnsinspect"
+	"github.com/irisariuan/snake/internal/netfilter"
+)
+
+// Redirect: rules on the router: a device that looks up the site in front gets
+// the addresses of where the rule leads (dnsinspect/lead.go), and these join
+// the policy's set first, so the connection takes the policy's tunnel, or
+// stops at its kill switch. The other site is asked for the way the policy's
+// own names are.
+
+const (
+	leadTimeout = 4 * time.Second // devices ask again after about 5 s
+	leadLife    = time.Minute
+	leadMax     = 256
+)
+
+var errLeadKill = errors.New("no healthy tunnel: kill switch is blocking this traffic")
+
+// leader looks up where the redirect: rules of one policy lead, for one state
+// of its tunnels: a new one is made each time the rules are applied.
+type leader struct {
+	e  *Engine
+	st netfilter.PolicyState
+	// mark and iface keep a lookup in the policy's tunnel.
+	mark  uint32
+	iface string
+	dial  func(ctx context.Context, network string) (net.Conn, error) // for tests
+
+	mu sync.Mutex
+	m  map[leadKey]*lead
+}
+
+type leadKey struct {
+	to string
+	v6 bool
+}
+
+type lead struct {
+	done chan struct{}
+	ans  dnsinspect.Answer
+	exp  time.Time
+	err  error
+}
+
+func (e *Engine) newLeader(cfg *config.Config, st netfilter.PolicyState) *leader {
+	l := &leader{e: e, st: st, m: map[leadKey]*lead{}}
+	if st.ActiveTunnel != "" {
+		l.mark, l.iface = cfg.Settings.ProbeMark(st.ActiveTunnel), config.TunnelInterface(st.ActiveTunnel)
+	}
+	return l
+}
+
+// resolver is how the policy asks for the names of its sites.
+func (l *leader) resolver() (*net.Dialer, string, error) {
+	p, local := l.st.Policy, "127.0.0.1:53"
+	plain := &net.Dialer{Timeout: leadTimeout}
+	if !p.Leak.DNSViaTunnel {
+		return plain, local, nil
+	}
+	if l.st.ActiveTunnel == "" {
+		if p.KillSwitch {
+			return nil, "", errLeadKill
+		}
+		return plain, local, nil
+	}
+	if p.Leak.Encrypted() {
+		ep := l.e.fwd.Endpoint(p.ID)
+		if ep == "" {
+			return nil, "", errors.New("the policy's encrypted DNS is not running")
+		}
+		return plain, ep, nil
+	}
+	server := "1.1.1.1:53"
+	if ap, err := dnslookup.Server(p.Leak.DNSServer); err == nil {
+		server = ap.String()
+	}
+	return dnsfwd.Dialer(l.mark, l.iface, leadTimeout), server, nil
+}
+
+// carries reports whether the policy has a way for IPv6 connections.
+func (l *leader) carries(v6 bool) bool { return !v6 || l.st.IPv6Mode == netfilter.V6Route }
+
+// find looks up the addresses of to of one family.
+func (l *leader) find(to string, v6 bool) (dnsinspect.Answer, time.Duration, error) {
+	ans := dnsinspect.Answer{Question: to}
+	if !l.carries(v6) {
+		return ans, leadLife, nil
+	}
+	if a, err := netip.ParseAddr(to); err == nil {
+		if a.Is6() == v6 {
+			ans.IPs = []net.IP{a.AsSlice()}
+		}
+		return ans, leadLife, nil
+	}
+	k, now := leadKey{to, v6}, time.Now()
+	l.mu.Lock()
+	r := l.m[k]
+	if r != nil {
+		select {
+		case <-r.done:
+			if !now.Before(r.exp) {
+				r = nil
+			}
+		default: // another device just asked
+		}
+	}
+	if r == nil {
+		if len(l.m) >= leadMax {
+			clear(l.m)
+		}
+		r = &lead{done: make(chan struct{})}
+		l.m[k] = r
+		go l.ask(r, to, v6)
+	}
+	l.mu.Unlock()
+	<-r.done // ask ends by itself
+	return r.ans, time.Until(r.exp), r.err
+}
+
+func (l *leader) ask(r *lead, to string, v6 bool) {
+	defer close(r.done)
+	r.ans, r.exp = dnsinspect.Answer{Question: to}, time.Now().Add(5*time.Second) // after a failure
+	dial := l.dial
+	if dial == nil {
+		d, server, err := l.resolver()
+		if err != nil {
+			r.err = err
+			return
+		}
+		dial = func(ctx context.Context, network string) (net.Conn, error) {
+			return d.DialContext(ctx, network, server)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), leadTimeout)
+	defer cancel()
+	typ := "A"
+	if v6 {
+		typ = "AAAA"
+	}
+	res := dnslookup.Lookup(ctx, dnslookup.Over(dial), to, typ)
+	if res.Error != "" {
+		r.err = errors.New(res.Error)
+		return
+	}
+	if res.Rcode != "NOERROR" && res.Rcode != "NXDOMAIN" {
+		r.err = fmt.Errorf("%s: %s", to, res.Rcode)
+		return
+	}
+	ttl := leadLife
+	for _, rec := range res.Records {
+		if rec.Section != "answer" {
+			continue
+		}
+		ttl = min(ttl, time.Duration(rec.TTL)*time.Second)
+		switch rec.Type {
+		case "CNAME":
+			r.ans.Chain = append(r.ans.Chain, match.Normalize(rec.Data))
+		case typ:
+			if a, err := netip.ParseAddr(rec.Data); err == nil && match.CanLeadTo(a) {
+				r.ans.IPs = append(r.ans.IPs, a.Unmap().AsSlice())
+			}
+		}
+	}
+	r.exp = time.Now().Add(max(ttl, 5*time.Second))
+}
+
+// lead is dnsinspect.BlockPolicy.Lead.
+func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error) {
+	ans, ttl, err := l.find(to, v6)
+	if err != nil || len(ans.IPs) == 0 {
+		return nil, ttl, err
+	}
+	l.e.dns.Led(l.st.Policy.ID, rule, name, net.ParseIP(client), ans)
+	var out []netip.Addr
+	for _, ip := range ans.IPs {
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			out = append(out, a.Unmap())
+		}
+	}
+	return out, ttl, nil
+}
+
+// testRedirect is TestDomain for a site that a redirect: rule leads elsewhere.
+func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) bool {
+	for _, p := range cfg.Policies {
+		if !p.Enabled || p.TagOnly() {
+			continue
+		}
+		set := e.domainSet(p)
+		m := set.MatchAny(name)
+		if !m.Matched {
+			continue
+		}
+		r, ok := set.Redirect(name, netip.Addr{})
+		if !ok || m.Drop {
+			return false
+		}
+		e.mu.Lock()
+		l, why, no6 := e.leaders[p.ID], e.dnsBlockNote, e.dnsBlockNo6
+		e.mu.Unlock()
+		if l == nil || why != "" {
+			return false // TestDomain says why
+		}
+		res.Policy, res.PolicyID, res.Matched, res.Via, res.Tunnel = p.Name, p.ID, r.Raw, name, l.st.ActiveTunnel
+		res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: the policy's devices connect to %s instead, and nobody is asked for this name", r.To))
+		var ips []net.IP
+		for _, v6 := range []bool{false, true} {
+			a, _, err := l.find(r.To, v6)
+			if err != nil {
+				res.Error = err.Error()
+			}
+			for _, ip := range a.IPs {
+				if !slices.ContainsFunc(ips, ip.Equal) {
+					ips = append(ips, ip)
+				}
+			}
+		}
+		res.Addrs = e.addrResults(cfg, ips, res, true)
+		if res.Addrs == nil {
+			res.Addrs = []AddrResult{}
+		}
+		if st, ok := e.mon.Get(res.Tunnel); ok {
+			res.Country = st.Country
+		}
+		switch {
+		case res.Tunnel != "":
+		case p.KillSwitch:
+			res.Notes = append(res.Notes, "no healthy tunnel: kill switch is blocking this traffic")
+		default:
+			res.Notes = append(res.Notes, "no healthy tunnel: traffic currently goes via WAN")
+		}
+		if no6 {
+			res.Notes = append(res.Notes, "redirect: works for lookups sent over IPv4 only on this router: over IPv6 the name itself is looked up")
+		}
+		if len(p.Devices) > 0 {
+			res.Notes = append(res.Notes, "policy is limited to selected devices")
+		}
+		return true
+	}
+	return false
+}

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -498,6 +499,31 @@ func routable(ips []net.IP) []net.IP {
 // handleMsg inspects one DNS message sent to dst.
 func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	ans, ok := ParseAnswer(msg)
+	return i.handleAnswer(dst, ans, ok, tcp)
+}
+
+// Led takes an answer that Snake itself gives the device at dst for name,
+// whose redirect: rule in policy leads to the site ans is about: the addresses
+// go that policy's way, and what any policy says of the other site holds as if
+// the device had looked it up. It returns once that is in force.
+func (i *Inspector) Led(policy int, rule, name string, dst net.IP, ans Answer) {
+	ans.IPs = slices.Clone(ans.IPs)
+	if w := i.handleAnswer(dst, ans, true, false); w != nil {
+		w()
+	}
+	i.mu.Lock()
+	rules := i.rules
+	i.mu.Unlock()
+	for _, r := range rules {
+		if r.ID == policy {
+			if w := i.apply(r, match.Result{Matched: true, Rule: rule, Name: name}, Answer{Question: name, IPs: ans.IPs}, dst); w != nil {
+				w()
+			}
+		}
+	}
+}
+
+func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() {
 	ans.IPs = routable(ans.IPs)
 	if !ok || len(ans.IPs) == 0 {
 		return nil

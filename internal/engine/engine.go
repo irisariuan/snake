@@ -135,6 +135,7 @@ type Engine struct {
 	learnRoute  atomic.Value // map[string]int: server -> policy (0 = WAN), as installed
 	dns         *dnsinspect.Inspector
 	dnsBlock    *dnsinspect.Blocker
+	leaders     map[int]*leader  // of the policies with redirect: rules (mu)
 	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
 	dnsOn       bool
 	fwd         dnsfwd.Manager           // DoT/DoH forwarders for resolve-via-tunnel
@@ -689,6 +690,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		rs := e.domainSet(p)
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
 		st.BlockDNS = rs.BlocksDNS()
+		st.Redirects = rs.HasRedirects()
 		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
 		if p.Leak.WebRTC == config.WebRTCTrack && p.HasDestinations() {
@@ -1300,9 +1302,16 @@ func (e *Engine) configureSink(cfg *config.Config, states []netfilter.PolicyStat
 // devices' DNS queries to (0: none).
 func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.PolicyState, caps Caps, errs *[]string) int {
 	var pols []dnsinspect.BlockPolicy
-	for _, st := range states {
+	last := -1 // of the policies with redirect: rules; those before it count too
+	for i, st := range states {
+		if st.Redirects && !st.Policy.TagOnly() {
+			last = i
+		}
+	}
+	leaders := map[int]*leader{}
+	for i, st := range states {
 		p := st.Policy
-		if !st.BlockDNS || p.TagOnly() {
+		if !st.BlockDNS && i > last || p.TagOnly() {
 			continue
 		}
 		id := p.ID
@@ -1313,6 +1322,11 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 				logx.Warnf("refused lookup of a blockdns name: %v", err)
 			}
 		}}
+		bp.All = len(st.Clients) > 0 && !p.HasDestinations()
+		if st.Redirects {
+			leaders[id] = e.newLeader(cfg, st)
+			bp.Lead = leaders[id].lead
+		}
 		bp.MACs, bp.Nets = splitClients(st.Clients)
 		bp.ExcludeMACs, bp.ExcludeNets = splitClients(st.Excluded)
 		if len(st.Clients) > 0 && len(bp.MACs)+len(bp.Nets) == 0 {
@@ -1320,6 +1334,9 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		}
 		pols = append(pols, bp)
 	}
+	e.mu.Lock()
+	e.leaders = leaders
+	e.mu.Unlock()
 	no6 := len(pols) > 0 && caps.IPv6 && !caps.Raw6
 	note := func(why string) {
 		e.mu.Lock()
@@ -1327,10 +1344,10 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		e.dnsBlockNote, e.dnsBlockNo6 = why, no6
 		e.mu.Unlock()
 		if no6 && why == "" && !same6 {
-			logx.Warnf("blockdns=1 works for lookups sent over IPv4 only: this router's kernel has no raw table for IPv6")
+			logx.Warnf("blockdns=1 and redirect: work for lookups sent over IPv4 only: this router's kernel has no raw table for IPv6")
 		}
 		if why != "" && !same {
-			logx.Warnf("blockdns=1 does nothing, the names are still looked up: %s", why)
+			logx.Warnf("blockdns=1 and redirect: do nothing, the names are still looked up: %s", why)
 		}
 	}
 	daemon := !e.DryRun && e.isDaemon()
@@ -1825,6 +1842,9 @@ func (e *Engine) preResolveNames(cfg *config.Config) []string {
 		for _, d := range set.Bases() {
 			for _, h := range []string{d, "www." + d} {
 				_, no := set.BlocksLookup(h, never)
+				if _, led := set.Redirect(h, netip.Addr{}); led {
+					no = true // devices do not go there
+				}
 				for _, s := range everyone {
 					if !no {
 						_, no = s.BlocksLookup(h, never)

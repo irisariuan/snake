@@ -946,6 +946,37 @@ One rule per line:
       without any answer.
     * Blocking is by address: an address that one rule refuses and another
       pretends for is in both sets, and pretending wins for TCP.
+* **Redirect rules** connect to another server in place of a site's own:
+  `redirect:old.example.com;to:new.example.com` (or `;to:192.0.2.10`). The
+  long form is `redirect[mode=connect]:`.
+
+  ```
+  device looks up old.example.com
+            │  read before anybody is asked, as with blockDNS
+            ▼
+  snake looks up new.example.com  the way the policy asks for its names,
+            │                     not at all when its kill switch says so
+            ▼
+  device gets new.example.com's address, which first joins the policy's set
+            │
+            ▼
+  connection takes the policy's tunnel, or stops at its kill switch
+  ```
+
+  * In front stands a site with its subdomains, or any other domain rule;
+    behind `to:` one name or one address. `!` and `drop:` rules come first, and
+    a `drop:` rule about the new site blocks it too.
+  * The device still says the old name, so a secure site needs a certificate
+    for the old name on the new server.
+  * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
+    given only while the policy carries IPv6.
+  * Not on the router yet: `mode=browser`, and rules that start from an address.
+    Not in rule lists, which may come from elsewhere.
+  * It works on lookups that snake can read: block DoT and DoH in the policy's
+    leak protection. A lookup over TCP is reset. While the daemon is not running,
+    or without NFQUEUE and the raw table, devices reach the old site itself, by
+    the policy's way. *Test a domain* says so.
+  * An older snake does not start with a configuration that has such a rule.
 * **CNAME chains**: when on (the default, per-policy toggle), a rule also
   matches when any name in the answer's CNAME chain matches. For example,
   `play.partner.tv → x1.cdn.nflxvideo.net` is caught by `**.nflxvideo.net`, and
