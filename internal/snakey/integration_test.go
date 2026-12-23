@@ -189,8 +189,8 @@ func TestIntegrationTunnels(t *testing.T) {
 	sc.Devices = []ServerDevice{
 		{Name: "fast", Pin: fast.Pin, Address: netip.MustParseAddr("10.99.0.2")},
 		{Name: "slow", Pin: slow.Pin, Address: netip.MustParseAddr("10.99.0.3")},
-		{Name: "mamba", Pin: mb.Pin, Address: netip.MustParseAddr("10.99.0.4"), MambaKey: mb.MambaPublic()},
-		{Name: "cobra", Pin: cb.Pin, Address: netip.MustParseAddr("10.99.0.5"), MambaKey: cb.MambaPublic()},
+		{Name: "mamba", Pin: mb.Pin, Address: netip.MustParseAddr("10.99.0.4"), MambaKey: mb.MambaPub()},
+		{Name: "cobra", Pin: cb.Pin, Address: netip.MustParseAddr("10.99.0.5"), MambaKey: cb.MambaPub()},
 	}
 	confPath := t.TempDir() + "/server.json"
 	raw, _ := json.Marshal(sc)

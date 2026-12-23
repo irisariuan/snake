@@ -742,6 +742,7 @@ daemon, in both directions, on the Tunnels tab.
 | Protocol | Underneath | Good for |
 | --- | --- | --- |
 | **Mamba** | Noise over plain UDP, like WireGuard | the fastest to connect: its first packet already carries data |
+| **Krait** | Mamba to a server without an open port, found through a meeting point | servers behind a router you cannot change; outgoing tunnels only |
 | **Viper** | HTTP/3 (QUIC) over UDP | looking like ordinary web traffic |
 | **Boa** | a WebSocket over TLS, on TCP | networks that block UDP; slower |
 

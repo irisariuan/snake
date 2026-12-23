@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 )
 
 func testServer(t *testing.T) *ServerConf {
@@ -212,7 +214,7 @@ func TestInviteWithMamba(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, _ := ParseInvite(line)
+	inv, _ := snakeyconf.ParseInvite(line)
 	if inv.Endpoints.MambaAddr != "home.example.net:7443" || !ValidMambaKey(inv.MambaKey) || strings.Join(inv.Endpoints.Order, ",") != "mamba,quic,ws" {
 		t.Fatalf("invite: %+v", inv)
 	}
@@ -220,16 +222,16 @@ func TestInviteWithMamba(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Mamba == nil || c.Mamba.ServerKey != inv.MambaKey || c.MambaPublic() == "" || c.Mamba.Public != c.MambaPublic() || c.MambaPublic() == inv.MambaKey {
+	if c.Mamba == nil || c.Mamba.ServerKey != inv.MambaKey || c.MambaPub() == "" || c.Mamba.Pub != c.MambaPub() || c.MambaPub() == inv.MambaKey {
 		t.Fatalf("mamba: %+v", c.Mamba)
 	}
-	if got := strings.Join(c.Available(), ","); got != "mamba,quic,ws" {
+	if got := strings.Join(c.Offered(), ","); got != "mamba,quic,ws" {
 		t.Fatalf("available: %s", got)
 	}
 	// Snake names work as well as config names; an unknown one does not.
 	for names, want := range map[string]string{"Viper": "quic", "boa": "ws", "MAMBA": "mamba"} {
 		c.Transports = []string{names}
-		if _, targets, err := c.build(); err != nil || len(targets) != 1 || targets[0].Name() != want {
+		if _, targets, err := c.Dialer(); err != nil || len(targets) != 1 || targets[0].Name() != want {
 			t.Errorf("%s: %v %v", names, targets, err)
 		}
 	}
@@ -239,7 +241,7 @@ func TestInviteWithMamba(t *testing.T) {
 	}
 	// A Mamba key that does not match its public half is refused.
 	c.Transports = nil
-	c.Mamba.Public = inv.MambaKey
+	c.Mamba.Pub = inv.MambaKey
 	if _, err := Parse(c.Text()); err == nil {
 		t.Error("a wrong Mamba public key was accepted")
 	}
@@ -250,7 +252,7 @@ func TestInviteWithMamba(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, _ = ParseInvite(line)
+	inv, _ = snakeyconf.ParseInvite(line)
 	if inv.Endpoints.QUICAddr != "" || inv.KnockKey != "" || inv.Endpoints.WSURL != "" || strings.Join(inv.Endpoints.Order, ",") != "mamba" {
 		t.Fatalf("Mamba-only invite: %+v", inv)
 	}
@@ -318,7 +320,7 @@ func TestInviteWithCobra(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, _ := ParseInvite(line)
+	inv, _ := snakeyconf.ParseInvite(line)
 	if inv.Endpoints.CobraAddr != "home.example.net:7443" || strings.Join(inv.Endpoints.Order, ",") != "mamba,cobra,quic,ws" {
 		t.Fatalf("invite: %+v", inv)
 	}
@@ -329,11 +331,11 @@ func TestInviteWithCobra(t *testing.T) {
 	if c.Cobra == nil || c.Cobra.Addr != "home.example.net:7443" {
 		t.Fatalf("cobra: %+v", c.Cobra)
 	}
-	if got := strings.Join(c.Available(), ","); got != "mamba,cobra,quic,ws" {
+	if got := strings.Join(c.Offered(), ","); got != "mamba,cobra,quic,ws" {
 		t.Fatalf("available: %s", got)
 	}
 	c.Transports = []string{"Cobra"}
-	if _, targets, err := c.build(); err != nil || len(targets) != 1 || targets[0].Name() != "cobra" {
+	if _, targets, err := c.Dialer(); err != nil || len(targets) != 1 || targets[0].Name() != "cobra" {
 		t.Fatalf("cobra only: %v %v", targets, err)
 	}
 
@@ -343,12 +345,12 @@ func TestInviteWithCobra(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, _ = ParseInvite(line)
+	inv, _ = snakeyconf.ParseInvite(line)
 	if !ValidMambaKey(inv.MambaKey) || strings.Join(inv.Endpoints.Order, ",") != "cobra" {
 		t.Fatalf("Cobra-only invite: %+v", inv)
 	}
 	c, err = Import(line, "")
-	if err != nil || c.Mamba != nil || c.Cobra == nil || c.MambaPublic() == "" || c.Server() != "home.example.net:7443" {
+	if err != nil || c.Mamba != nil || c.Cobra == nil || c.MambaPub() == "" || c.Server() != "home.example.net:7443" {
 		t.Fatalf("Cobra-only import: %+v %v", c, err)
 	}
 	if _, err := Parse(c.Text()); err != nil {

@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
 	"github.com/irisariuan/snakey-protocol/snakey/cobra"
@@ -173,7 +174,7 @@ func (c *ServerConf) build() (*built, error) {
 	if b.knock, err = auth.ParseKnockKey(c.KnockKey); err != nil {
 		return nil, errors.New("no valid knock key")
 	}
-	if b.mtu, err = CheckMTU(c.MTU); err != nil {
+	if b.mtu, err = snakeyconf.CheckMTU(c.MTU); err != nil {
 		return nil, err
 	}
 	if b.cc, err = transport.ParseCongestion(c.Congestion); err != nil {
@@ -305,7 +306,7 @@ func (c *ServerConf) Invite(host string) (string, error) {
 		return "", errors.New("no host name: enter the name or address devices reach this router at")
 	}
 	hp := net.JoinHostPort(host, strconv.Itoa(c.Port))
-	inv := Invite{Version: 1, ServerPin: pin}
+	inv := snakeyconf.Invite{Version: 1, ServerPin: pin}
 	inv.Endpoints.Order = []string{}
 	if c.MambaPort != 0 {
 		k, err := mamba.ParseKey(c.MambaKey)

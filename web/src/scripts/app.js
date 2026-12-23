@@ -359,20 +359,22 @@ function snakeyConf(w) {
 function snakeyCode(sc) {
   return deviceCode(sc.name || 'router', sc.pin, snakeyKey(sc));
 }
-// This router's Mamba key in a snakey tunnel (Mamba and Cobra share it).
+// This router's Mamba key in a snakey tunnel (Mamba, Krait and Cobra
+// share it). A configuration from an app names it "pub".
 function snakeyKey(sc) {
-  return (sc.mamba && sc.mamba.public) || (sc.cobra && sc.cobra.public) || '';
+  var of = function (b) { return (b && (b.public || b.pub)) || ''; };
+  return of(sc.mamba) || of(sc.cobra) || of(sc.krait);
 }
 // The snakey protocols, by config name, with their snake names.
-var SNAKEY_PROTOS = [['mamba', 'Mamba'], ['cobra', 'Cobra'], ['quic', 'Viper'], ['ws', 'Boa']];
+var SNAKEY_PROTOS = [['mamba', 'Mamba'], ['krait', 'Krait'], ['cobra', 'Cobra'], ['quic', 'Viper'], ['ws', 'Boa']];
 function protoName(t) {
   for (var i = 0; i < SNAKEY_PROTOS.length; i++) if (SNAKEY_PROTOS[i][0] === t) return SNAKEY_PROTOS[i][1];
   return t || '?';
 }
 // Which protocols a snakey tunnel's configuration can use, in the default
-// order (Mamba, Cobra, Viper, Boa).
+// order (Mamba, Krait, Cobra, Viper, Boa).
 function snakeyAvail(c) {
-  var has = { mamba: !!c.mamba, cobra: !!c.cobra, quic: !!c.quic, ws: !!c.ws };
+  var has = { mamba: !!c.mamba, krait: !!c.krait, cobra: !!c.cobra, quic: !!c.quic, ws: !!c.ws };
   return SNAKEY_PROTOS.map(function (p) { return p[0]; }).filter(function (t) { return has[t]; });
 }
 function snakeyName(t) {
@@ -501,22 +503,22 @@ function tunnelSection(b, kind) {
         el('span', { class: 'small muted' }, tx`Password`), passwordInput({ value: w.password || '', size: 20, autocomplete: 'new-password', onchange: function (e) { w.password = e.target.value; markDirty(); } }),
         el('span', { class: 'small muted' }, tx`for servers that ask for them (auth-user-pass)`)) : null,
       sc ? el('div', { class: 'kv tw:my-1.5' },
-        el('span', null, tx`Server`), el('span', null, (sc.quic && sc.quic.addr) || (sc.mamba && sc.mamba.addr) || (sc.cobra && sc.cobra.addr) || (sc.ws && sc.ws.url) || '?'),
+        el('span', null, tx`Server`), el('span', null, (sc.quic && sc.quic.addr) || (sc.mamba && sc.mamba.addr) || (sc.cobra && sc.cobra.addr) || (sc.ws && sc.ws.url) || (sc.krait && sc.krait.meet) || '?'),
         el('span', null, tx`Protocol`), snakeyProtoSelect(w, sc),
-        sc.mamba ? el('span', null, tx`UDP offload`) : null,
-        sc.mamba ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !sc.mamba.no_offload, 'aria-label': tx`UDP offload of ${w.id}`, onchange: function (e) {
+        sc.mamba || sc.krait ? el('span', null, tx`UDP offload`) : null,
+        sc.mamba || sc.krait ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !(sc.mamba || sc.krait).no_offload, 'aria-label': tx`UDP offload of ${w.id}`, onchange: function (e) {
           var c = JSON.parse(w.conf);
-          if (e.target.checked) delete c.mamba.no_offload; else c.mamba.no_offload = true;
+          [c.mamba, c.krait].forEach(function (b) { if (b && e.target.checked) delete b.no_offload; else if (b) b.no_offload = true; });
           w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
         } }), el('span', null, tx`On`)), el('span', { class: 'small muted' }, OFFLOAD_HELP)) : null,
-        sc.mamba || sc.cobra ? el('span', null, tx`Passthrough`) : null,
-        sc.mamba || sc.cobra ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !!sc.passthrough, 'aria-label': tx`Passthrough of ${w.id}`, onchange: function (e) {
+        sc.mamba || sc.krait || sc.cobra ? el('span', null, tx`Passthrough`) : null,
+        sc.mamba || sc.krait || sc.cobra ? el('span', { class: 'row' }, el('label', { class: 'chk' }, checkbox({ checked: !!sc.passthrough, 'aria-label': tx`Passthrough of ${w.id}`, onchange: function (e) {
           var c = JSON.parse(w.conf);
           if (e.target.checked) c.passthrough = true; else delete c.passthrough;
           w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
         } }), el('span', null, tx`On`)), el('span', { class: 'small muted' }, tx`${PASSTHROUGH_HELP} Applies to what this router sends.`)) : null,
         el('span', null, tx`Device code`), el('span', { class: 'row' }, el('code', { class: 'small tw:break-all', 'data-snakey-code': w.id }, snakeyCode(sc)), copyBtn(snakeyCode(sc), tx`Copy the device code`)),
-        el('span', null, ''), el('span', { class: 'small muted' }, (snakeyKey(sc) ? tx`Give this one line to the server's owner. It holds this router's pin and its Mamba key, nothing secret. ` : tx`Give this one line to the server's owner. It holds this router's pin, nothing secret. `) + tx`With the snakey program: run "snakey device add" and paste it when it asks. On another snake router: paste it into its snakey server's "+ Add device".${snakeyKey(sc) ? tx` If only the pin is added, Mamba and Cobra refuse this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.` : ''}`),
+        el('span', null, ''), el('span', { class: 'small muted' }, (snakeyKey(sc) ? tx`Give this one line to the server's owner. It holds this router's pin and its Mamba key, nothing secret. ` : tx`Give this one line to the server's owner. It holds this router's pin, nothing secret. `) + tx`With the snakey program: run "snakey device add" and paste it when it asks. On another snake router: paste it into its snakey server's "+ Add device".${snakeyKey(sc) ? tx` If only the pin is added, Mamba, Krait and Cobra refuse this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.` : ''}`),
         el('span', null, tx`This router's pin`), el('span', { class: 'row' }, el('code', { 'data-snakey-pin': w.id }, sc.pin), copyBtn(sc.pin)),
         snakeyKey(sc) ? el('span', null, tx`This router's Mamba key`) : null,
         snakeyKey(sc) ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, snakeyKey(sc)), copyBtn(snakeyKey(sc))) : null) : null,
@@ -552,7 +554,7 @@ function tunnelSection(b, kind) {
 // Which of the server's protocols an outbound snakey tunnel uses. The
 // choice is written into the configuration's "transports".
 // Shown next to both Mamba offload switches.
-var PASSTHROUGH_HELP = tx`Mamba and Cobra encrypt only the headers of packets that already carry TLS or QUIC, which saves CPU. Off by default: the tunnel then no longer hides or checks those payloads, and an observer on the path sees the inner TLS records and can tamper with them unnoticed by the tunnel.`;
+var PASSTHROUGH_HELP = tx`Mamba, Krait and Cobra encrypt only the headers of packets that already carry TLS or QUIC, which saves CPU. Off by default: the tunnel then no longer hides or checks those payloads, and an observer on the path sees the inner TLS records and can tamper with them unnoticed by the tunnel.`;
 var OFFLOAD_HELP = tx`Mamba lets the kernel join and split its packets (GSO/GRO): about 20% faster. Turn off only if Mamba misbehaves; the router's kernel may support only part of it.`;
 
 function snakeyProtoSelect(w, sc) {
@@ -568,7 +570,7 @@ function snakeyProtoSelect(w, sc) {
   var opts = [el('option', { value: 'auto', selected: cur === 'auto' ? true : null }, tx`Automatic: ${then(avail)}`)];
   if (custom) opts.push(el('option', { value: 'custom', selected: true }, tx`Saved order: ${then(order)}`));
   if (avail.length > 1) avail.forEach(function (t) { opts.push(el('option', { value: t, 'data-icon': t, selected: cur === t ? true : null }, tx`${protoName(t)} only`)); });
-  var help = { mamba: tx`Mamba: plain UDP, fastest to connect.`, cobra: tx`Cobra: encrypted bytes over several TCP connections, for networks that block UDP; faster than Boa.`, quic: tx`Viper: HTTP/3 over UDP, looks like web traffic.`, ws: tx`Boa: WebSocket over TCP, for networks that block UDP; slower.` };
+  var help = { mamba: tx`Mamba: plain UDP, fastest to connect.`, krait: tx`Krait: Mamba to a server that has no open port. A meeting point introduces the two, then they connect directly.`, cobra: tx`Cobra: encrypted bytes over several TCP connections, for networks that block UDP; faster than Boa.`, quic: tx`Viper: HTTP/3 over UDP, looks like web traffic.`, ws: tx`Boa: WebSocket over TCP, for networks that block UDP; slower.` };
   return el('span', { class: 'row' },
     select({ 'aria-label': tx`Protocol of ${w.id}`, icon: protoIcon, onchange: function (e) {
       var c = JSON.parse(w.conf);

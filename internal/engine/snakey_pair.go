@@ -144,11 +144,7 @@ func (e *Engine) SnakeyPairNearby(ctx context.Context) []pair.Found {
 // outbound tunnel named name; the state says whether to enter its icons or
 // to compare them.
 func (e *Engine) SnakeyPairJoin(ctx context.Context, where, name string) (snakey.PairStatus, error) {
-	targets, err := snakey.PairTargets(where)
-	if err != nil {
-		return snakey.PairStatus{}, err
-	}
-	j, err := snakey.JoinServer(ctx, targets, name, nil)
+	j, err := snakey.JoinServer(ctx, where, name)
 	if err != nil {
 		return snakey.PairStatus{}, err
 	}

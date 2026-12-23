@@ -219,10 +219,10 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the saved tunnel: %v", err)
 	}
-	if mine.MambaPublic() == "" {
+	if mine.MambaPub() == "" {
 		t.Fatal("the saved tunnel has no Mamba key")
 	}
-	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, MambaKey: mine.MambaPublic(), Address: netip.MustParseAddr("10.98.0.2"), MayIssue: true}}
+	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, MambaKey: mine.MambaPub(), Address: netip.MustParseAddr("10.98.0.2"), MayIssue: true}}
 	if !strings.Contains(c.Settings.LANInterfaces, config.SnakeyServerIface) {
 		t.Fatalf("the server's interface is not a client interface: %q", c.Settings.LANInterfaces)
 	}
@@ -239,7 +239,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin, MambaKey: phone.MambaPublic(), Passes: true}}
+	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin, MambaKey: phone.MambaPub(), Passes: true}}
 	c.Normalize()
 	if got := c.SnakeyServer.Devices[0].Address; got != "10.99.0.2" {
 		t.Fatalf("device address %q", got)

@@ -465,6 +465,21 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(page.getByLabel('Protocol of skx1')).toHaveAttribute('data-value', 'auto');
   await expect(page.getByLabel('snakey configuration of skx1')).not.toHaveValue(/"transports"/);
   await page.getByRole('button', { name: 'Discard' }).click();
+  // Krait, from a server without an open port: in its place in the order,
+  // with its icon, and UDP offload covers it too.
+  await page.getByLabel('snakey configuration of skx1').evaluate((ta) => {
+    const c = JSON.parse(ta.value);
+    c.krait = { meet: 'https://meet.example.net', room: 'ab'.repeat(32) };
+    delete c.transports;
+    ta.value = JSON.stringify(c);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.getByLabel('UDP offload of skx1').click();
+  await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/("no_offload": true[^]*){2}/);
+  expect(await labels(page.getByLabel('Protocol of skx1'))).toEqual(['Automatic: Mamba, then Krait, then Viper', 'Mamba only', 'Krait only', 'Viper only']);
+  await choose(page.getByLabel('Protocol of skx1'), 'krait');
+  await expect(page.getByLabel('Protocol of skx1').locator('.proto-ic svg path')).not.toHaveCount(0);
+  await page.getByRole('button', { name: 'Discard' }).click();
   // UDP offload is on by default; turning it off writes no_offload.
   await expect(page.getByLabel('UDP offload of skx1')).toBeChecked();
   await page.getByLabel('UDP offload of skx1').click();

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Krait</title>
+  <path fill="#153f35" fill-rule="evenodd" d="
+    M2 16 V11 Q2 4 9 4 H12 L9 14 H5 L2 16 Z
+    M15 4 H20 Q25 4 29 11 Q31 14 27 14 H12 Z
+    M18 7 Q19 12 24 11 Q23 7 18 7 Z
+    M30 16 V21 Q30 28 23 28 H20 L23 18 H27 L30 16 Z
+    M17 28 H12 Q7 28 3 21 Q1 18 5 18 H20 Z
+    M14 25 Q13 20 8 21 Q9 25 14 25 Z"/>
+</svg>

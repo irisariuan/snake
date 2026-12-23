@@ -81,7 +81,7 @@ func TestMambaNoOffload(t *testing.T) {
 		t.Fatalf("no_offload lost: %v", err)
 	}
 	c2.Transports = []string{"mamba"}
-	if _, targets, err := c2.build(); err != nil || len(targets) != 1 {
+	if _, targets, err := c2.Dialer(); err != nil || len(targets) != 1 {
 		t.Fatalf("build: %v %v", targets, err)
 	}
 }
