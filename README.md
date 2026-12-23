@@ -830,8 +830,8 @@ One rule per line:
     What `not:` excepts is excepted for the whole answer, as with `!`:
     `drop:and:(~ads, not:ok.com)` does not block `ok.com` when that is an
     alias (CNAME) of `ads.cdn.net`. Such a rule may span lines while its
-    parentheses are open. A router with an older snake skips the rule (over
-    several lines, a name in it that has no comma would then be routed).
+    parentheses are open. An older snake does not start with a configuration
+    that has such a rule: remove it before you go back to an older version.
   * Drop rules do not change what a policy routes: a whole-device policy with
     only `drop:` lines still routes the whole device.
   * Blocking is by address. A CDN address shared by a dropped name and an

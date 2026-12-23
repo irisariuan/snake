@@ -1191,7 +1191,7 @@ function hlLine(line) {
   }
   var out = esc(lead);
   if (t[0] === '!') { out += span('neg', '!'); t = t.slice(1); }
-  if (/(^|[\s(,;:\]])(route(\[[^\]]*\])?:|if:|then:|else:|finally:|and:|or:|not:)/i.test(t) || /^[();,]/.test(t)) {
+  if (/(^|[\s(,;:\]])(route(\[[^\]]*\])?:|if:|then:|else:|finally:|and:|or:|not:)/i.test(t) || /^[();,]|^drop(\[[^\]]*\])?:\s*\(/i.test(t)) {
     // if:/route: rules and their continuation lines: keywords and punctuation.
     var rc = splitComment(t);
     return out + rc[0].split(/((?:route|drop)(?:\[[^\]]*\])?:|if:|then:|else:|finally:|and:|or:|not:|[(),;])/i).map(function (part) {
