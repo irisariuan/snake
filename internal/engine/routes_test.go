@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/pkg/match"
 )
@@ -161,6 +162,34 @@ func TestRefusedLookupEndsRoute(t *testing.T) {
 	}
 	if a := e.sessionState(p.ID, "192.168.50.24", []string{"203.0.113.80"}); a != match.ActRoute {
 		t.Errorf("another device's address: %q, want route", a)
+	}
+
+	// A plain drop: rule added later: the session of a route: rule for the
+	// name ends instead of being renewed.
+	if _, err := e.UpdateConfig(func(c *config.Config) error {
+		c.Policies[0].Domains = append(c.Policies[0].Domains, "drop[blockdns=1]:chat.example")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("test"); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.R.(*system.Recorder)
+	rec.Commands = nil
+	set = e.domainSet(e.runtime().Policies[0])
+	refused, ok = set.BlocksLookup("chat.example", func(*match.Route) bool { return false })
+	if !ok || refused != "drop[blockdns=1]:chat.example" {
+		t.Fatalf("refused by %q", refused)
+	}
+	if err := e.refusedLookup(p.ID, "192.168.50.24", refused, "chat.example"); err != nil {
+		t.Fatal(err)
+	}
+	if a := e.sessionState(p.ID, "192.168.50.24", []string{"203.0.113.80"}); a != "" {
+		t.Errorf("session left: %q", a)
+	}
+	if got := strings.Join(rec.Commands, "\n"); !strings.Contains(got, netfilter.SetName(p.ID, netfilter.KindDrop, false)+" 203.0.113.80") {
+		t.Errorf("address not in the drop set:\n%s", got)
 	}
 
 	// The router itself does not ask for the refused name either.
