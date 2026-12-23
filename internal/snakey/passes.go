@@ -314,6 +314,11 @@ func tokenFor(c *Conf, is pass.Issued) pass.Token {
 			t.Order = append(t.Order, n)
 		}
 	}
+	if len(c.Transports) > 0 && len(t.Order) == 0 {
+		// The tunnel is held to Krait: no order would mean every other
+		// protocol, which is not what the person chose.
+		t.QUICAddr, t.MambaAddr, t.CobraAddr, t.WSURL = "", "", "", ""
+	}
 	return t
 }
 

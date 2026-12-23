@@ -736,13 +736,14 @@ first. A client taken over twice is not copied twice.
 ## snakey tunnels (experimental)
 
 [snakey](https://github.com/irisariuan/snakey-protocol) is a family of
-three tunnel protocols, named after snakes. snake carries it inside the
+five tunnel protocols, named after snakes. snake carries it inside the
 daemon, in both directions, on the Tunnels tab.
 
 | Protocol | Underneath | Good for |
 | --- | --- | --- |
 | **Mamba** | Noise over plain UDP, like WireGuard | the fastest to connect: its first packet already carries data |
 | **Krait** | Mamba to a server without an open port, found through a meeting point | servers behind a router you cannot change; outgoing tunnels only |
+| **Cobra** | Noise over several TCP connections | networks that block UDP; faster than Boa |
 | **Viper** | HTTP/3 (QUIC) over UDP | looking like ordinary web traffic |
 | **Boa** | a WebSocket over TLS, on TCP | networks that block UDP; slower |
 

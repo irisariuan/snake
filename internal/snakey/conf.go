@@ -101,6 +101,25 @@ func Parse(conf string) (*Conf, error) {
 	return &c, nil
 }
 
+// ApplyInvite is snakeyconf's, except that Krait never joins a saved order
+// by itself: an older snake refuses the whole router configuration for a
+// name it does not know. The usual order becomes automatic, which tries
+// Krait too; another one stays as it was saved.
+func (c *Conf) ApplyInvite(line string) (bool, error) {
+	usual := slices.Equal(c.Transports, c.Offered())
+	had := slices.Contains(c.Transports, KraitUDP)
+	changed, err := c.Conf.ApplyInvite(line)
+	if err != nil || had || !slices.Contains(c.Transports, KraitUDP) {
+		return changed, err
+	}
+	if usual {
+		c.Transports = nil
+	} else {
+		c.Transports = slices.DeleteFunc(c.Transports, func(t string) bool { return t == KraitUDP })
+	}
+	return changed, nil
+}
+
 // Text is the configuration as the JSON text Parse reads. The public
 // halves of the Mamba key keep the name "public" that routers have always
 // written: an older snake's web page shows the key from there. An order

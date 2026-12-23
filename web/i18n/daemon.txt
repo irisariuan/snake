@@ -11,6 +11,7 @@
 1 hour
 10 minutes
 <{0}> is not closed
+a message that is not what it should be
 a STUN server is host:port, not "{0}"
 AS{0} refresh failed, using cache: {1}
 Address "{0}" invalid
@@ -60,6 +61,7 @@ MTU "{0}" invalid (1280-9000)
 Main network
 Mamba port {0} is outside 1..65535
 Network on {0}
+no answer from the server
 no direct path to the server: a network in between lets no such connection through
 No healthy tunnel: the query is not sent
 No policy resolves this name through a tunnel
@@ -84,6 +86,7 @@ the server did not answer at the meeting point: it may have lost its connection
 the server did not answer in time
 the server is not at the meeting point: it is off, offline, or uses another one
 the server said no: it does not know this device, one of the two clocks is wrong, or it is busy
+the way to the server is gone
 this code is for managing a computer, not for connecting through a server
 this device has no network
 this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router

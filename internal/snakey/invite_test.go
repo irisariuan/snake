@@ -141,6 +141,50 @@ func TestConfText(t *testing.T) {
 	}
 }
 
+// A server that starts to offer Krait does not put it into a saved order,
+// which an older snake would refuse.
+func TestKraitJoinsNoSavedOrder(t *testing.T) {
+	sc := testServer(t)
+	sc.MambaPort = 7443
+	var err error
+	if sc.MambaKey, err = NewMambaKey(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := sc.Invite("home.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := snakeyconf.ParseInvite(line)
+	inv.Endpoints.KraitMeet, inv.Endpoints.KraitRoom = "https://meet.example.net/x", strings.Repeat("ab", 32)
+	inv.Endpoints.Order = []string{"mamba", "krait", "quic", "ws"}
+	for _, tc := range []struct{ had, want string }{
+		{"mamba,quic,ws", ""}, {"quic,mamba,ws", "quic,mamba,ws"}, {"mamba", "mamba"}, {"", ""},
+	} {
+		c, err := Import(line, "r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Transports = nil
+		if tc.had != "" {
+			c.Transports = strings.Split(tc.had, ",")
+		}
+		if changed, err := c.ApplyInvite(inv.String()); err != nil || !changed || c.Krait == nil {
+			t.Fatal(changed, err)
+		}
+		if got := strings.Join(c.Transports, ","); got != tc.want {
+			t.Errorf("order %q became %q, want %q", tc.had, got, tc.want)
+		}
+		if changed, _ := c.ApplyInvite(inv.String()); changed {
+			t.Error("the same invite changed it again")
+		}
+		// Held to Krait, no pass may name the other protocols.
+		c.Transports = []string{"krait"}
+		if tokenCanSay(c) {
+			t.Error("a token for a tunnel held to Krait")
+		}
+	}
+}
+
 func TestRouterWords(t *testing.T) {
 	bad := snakeyconf.InvitePrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":3}`))
 	if _, err := Parse(bad); err == nil || err.Error() != "this invite is version 3; snake understands version 1" {
