@@ -82,7 +82,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		a.mu.Unlock()
 	}
-	a.sni = &sniproxy.Proxy{MITM: a.mitm, Resolve: a.resolve, Allow: a.allow}
+	a.sni = &sniproxy.Proxy{MITM: a.mitm, Roots: a.testRoots, Resolve: a.resolve, Allow: a.allow}
 	if a.testDial != nil {
 		a.sni.SetDial(a.testDial)
 	}

@@ -180,6 +180,7 @@ func TestMITMLeavesOthersAlone(t *testing.T) {
 		t.Fatal("an unlisted name was not relayed untouched")
 	}
 	<-marks
+	p.askSite = realECHSite
 	ech := buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
 	if got := sendTo(t, p, ech); string(got) != string(ech) {
 		t.Fatal("an ECH connection was not relayed untouched")

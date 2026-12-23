@@ -173,7 +173,7 @@ func newHarness(t *testing.T, pols []Policy, setup ...func(*harness)) *harness {
 	}()
 	h := &harness{sets: &fakeSets{}, marks: make(chan uint32, 10), up: up}
 	upAddr := up.Addr().(*net.TCPAddr).AddrPort()
-	h.p = &Proxy{Sets: h.sets,
+	h.p = &Proxy{Sets: h.sets, askSite: realECHSite,
 		origDst: func(*net.TCPConn) (netip.AddrPort, error) { return upAddr, nil },
 		dial: func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
 			h.marks <- mark

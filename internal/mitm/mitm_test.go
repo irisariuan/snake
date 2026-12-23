@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,6 +67,7 @@ func configList(keys ...tls.EncryptedClientHelloKey) []byte {
 // name and the public (outer) name.
 type site struct {
 	ln    net.Listener
+	cfg   *tls.Config // changed only before the first connection
 	roots *x509.CertPool
 	mu    sync.Mutex
 	seen  []tls.ConnectionState
@@ -101,7 +103,7 @@ func newSite(t *testing.T, keys ...tls.EncryptedClientHelloKey) *site {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.ln = ln
+	s.ln, s.cfg = ln, cfg
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		for {
@@ -713,5 +715,73 @@ func TestWantsWildcardAndExclusion(t *testing.T) {
 	a := netip.MustParseAddr("192.168.52.7")
 	if !m.Wants(a, nil, "anything.test") || m.Wants(a, nil, "bank.example") || m.Wants(a, nil, "www.bank.example") {
 		t.Fatal("wildcard with an exclusion")
+	}
+}
+
+// The site tells whether the name next to a device's ECH extension may
+// stand for a hidden one.
+func TestHidesName(t *testing.T) {
+	ask := func(s *site, name string, roots *x509.CertPool) (bool, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return HidesName(ctx, func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", s.ln.Addr().String())
+		}, name, roots)
+	}
+	none, with := newSite(t), newSite(t, echKey(t, 1, "other.example"), echKey(t, 2, publicName))
+	old := newSite(t)
+	old.cfg.MaxVersion = tls.VersionTLS12
+	picky := newSite(t) // has TLS 1.3, fails the first handshake
+	var n atomic.Int32
+	picky.cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		if n.Add(1) == 1 {
+			return nil, errors.New("not now")
+		}
+		return nil, nil
+	}
+	for what, c := range map[string]struct {
+		s     *site
+		name  string
+		hides bool
+		fails bool
+	}{
+		"no ECH":                 {s: none, name: secretName},
+		"another public name":    {s: with, name: secretName},
+		"its public name":        {s: with, name: publicName, hides: true},
+		"TLS 1.2 only":           {s: old, name: secretName},
+		"handshake fails once":   {s: picky, name: secretName, hides: true, fails: true},
+		"no certificate for it":  {s: none, name: "elsewhere.example", hides: true, fails: true},
+		"not a name ECH can use": {s: none, name: "under_score.example", hides: true, fails: true},
+	} {
+		if hides, err := ask(c.s, c.name, c.s.roots); hides != c.hides || (err != nil) != c.fails {
+			t.Errorf("%s: %v, %v", what, hides, err)
+		}
+	}
+	if hides, err := ask(none, secretName, x509.NewCertPool()); !hides || err == nil {
+		t.Errorf("untrusted certificate: %v, %v", hides, err)
+	}
+	none.ln.Close()
+	if hides, err := ask(none, secretName, none.roots); !hides || err == nil {
+		t.Errorf("unreachable: %v, %v", hides, err)
+	}
+}
+
+func TestHasPublicName(t *testing.T) {
+	one, two := echKey(t, 1, "a.example"), echKey(t, 2, "B.example")
+	other := append([]byte{0xfe, 0x0a}, echKey(t, 3, "c.example").Config[2:]...) // an older version
+	list := configList(one, tls.EncryptedClientHelloKey{Config: other}, two)
+	for name, want := range map[string]bool{"a.example": true, "b.example": true, "c.example": false, "d.example": false} {
+		if got, err := hasPublicName(list, name); got != want || err != nil {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+	if got, err := hasPublicName(nil, "a.example"); got || err != nil {
+		t.Errorf("no list: %v %v", got, err)
+	}
+	for i := 1; i < len(list); i++ {
+		if got, err := hasPublicName(list[:i], "d.example"); !got || err == nil {
+			t.Fatalf("cut at %d: %v %v", i, got, err)
+		}
 	}
 }

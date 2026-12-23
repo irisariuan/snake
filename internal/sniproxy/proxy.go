@@ -29,10 +29,14 @@
 //   - passthrough: takes all of them and sends them via WAN untouched.
 //
 // With no policy taking it, the connection goes via WAN.
+//
+// Browsers also send a made-up ECH extension to sites without ECH. Such a
+// connection is one like any other, with its real name visible (ech.go).
 package sniproxy
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -177,7 +181,7 @@ type Stats struct {
 	Dropped    uint64         `json:"dropped"`              // matched a drop: rule
 	Held       uint64         `json:"held,omitempty"`       // blocked connections kept open unanswered (drop mode "pretend")
 	NoSNI      uint64         `json:"no_sni"`               // not TLS or no server name: sent via WAN
-	ECH        uint64         `json:"ech"`                  // Encrypted Client Hello connections seen
+	ECH        uint64         `json:"ech"`                  // connections with the ECH extension seen, browsers' made-up ones included
 	ECHRefused uint64         `json:"ech_refused"`          // ECH connections reset (a policy has ech: drop)
 	ECHPassed  uint64         `json:"ech_passed"`           // ECH connections relayed untouched (ech: passthrough)
 	ECHRouted  uint64         `json:"ech_routed"`           // ECH connections sent through a tunnel by ech: route
@@ -218,11 +222,14 @@ type Proxy struct {
 	Sets SetAdder
 	// MITM is the mitm experiment (nil: not part of this proxy).
 	MITM Interceptor
+	// Roots verify the sites asked about ECH (nil: the system's).
+	Roots *x509.CertPool
 
 	// Test hooks.
 	origDst  func(*net.TCPConn) (netip.AddrPort, error)
 	dial     func(ctx context.Context, mark uint32, addr string) (net.Conn, error)
 	lookupV4 func(ctx context.Context, pol Policy, name string) ([]netip.Addr, error)
+	askSite  func(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, roots *x509.CertPool) (bool, error) // mitm.HidesName
 
 	mu    sync.Mutex
 	cfg   Config
@@ -249,6 +256,8 @@ type Proxy struct {
 
 	learnMu sync.Mutex
 	learned map[string]time.Time
+
+	echAnswers echAnswers // ech.go
 
 	v4Mu    sync.Mutex
 	v4Cache map[string]v4CacheEntry
@@ -541,6 +550,7 @@ const (
 	echRouteAll        // a route policy took it: through its tunnel, not learned
 	echReset           // a drop policy took it: reset
 	echPassed          // a passthrough policy took it: via WAN untouched
+	echMadeUp          // the extension is made up: matched like any other connection
 )
 
 // matchECH finds, in policy order, the first of pols that takes an ECH
@@ -587,15 +597,45 @@ type decision struct {
 // decide applies the policies applicable to client to a connection's
 // ClientHello, counts the outcome and runs what must happen before the
 // connection is routed: conditions of if: atoms, conditional rules and
-// learning the destinations of drop: rules. who prefixes log lines.
-func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who string) decision {
+// learning the destinations of drop: rules. who prefixes log lines. wait:
+// it may take the time to ask the site whether its ECH is made up.
+func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello Hello, who string, wait bool) decision {
 	var d decision
 	ok := false
 	v6 := dst.Addr().Is6()
 	if hello.ECH {
 		p.ech.Add(1)
 		var outcome int
-		d.pol, d.res, outcome = matchECH(hello.ServerName, p.applicable(client), v6)
+		pols := p.applicable(client)
+		d.pol, d.res, outcome = matchECH(hello.ServerName, pols, v6)
+		if outcome == echReset || outcome == echPassed || outcome == echRouteAll {
+			// A made-up extension must not decide: then the connection is
+			// matched by its name, like any other.
+			var plain *Policy
+			pol, res, matched := matchIn(hello.ServerName, pols, v6)
+			if matched {
+				plain = &pol
+			}
+			switch {
+			case outcome == echPassed && !matched: // via WAN either way
+			case outcome == echReset && matched && res.Drop:
+				d.pol, d.res, ok, outcome = pol, res, true, echMadeUp // refused either way
+			default:
+				via := askVia(d.pol, plain, outcome)
+				hides, known := p.hidesName(hello.ServerName, dst, func(ctx context.Context) (net.Conn, error) {
+					return p.dialSite(ctx, via, hello.ServerName, dst)
+				}, wait)
+				switch {
+				case !hides:
+					d.pol, d.res, ok, outcome = pol, res, matched, echMadeUp
+				case !known && outcome == echPassed:
+					// Not past the rules on a guess. The client tries
+					// again, over TCP, where there is time to ask.
+					d.reset = true
+					return d
+				}
+			}
+		}
 		switch outcome {
 		case echReset:
 			p.echRef.Add(1)
@@ -791,7 +831,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		dst = netip.AddrPortFrom(a.Unmap(), 443)
 	}
-	d := p.decide(client, dst, hello, "sni proxy")
+	d := p.decide(client, dst, hello, "sni proxy", true)
 	var mark uint32
 	routed := d.routed
 	v4Fallback := false
@@ -819,34 +859,8 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		p.commit(client, dst.Addr(), hello, d, false)
 	}
 	pol, ok := d.pol, routed
-	dial := p.dial
-	if dial == nil {
-		dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
-			return markedDialer(mark, dialTimeout).DialContext(ctx, "tcp", addr)
-		}
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	var up net.Conn
-	switch {
-	case v4Fallback:
-		up, err = p.dialV4(ctx, dial, d, hello.ServerName, dst.Port())
-	case routed && dst.Addr().Is6() && hello.ServerName != "":
-		// Through a tunnel that should carry IPv6. If it does not (an
-		// IPv6 address configured for a provider that routes IPv4 only),
-		// the client cannot fall back by itself any more: its connection
-		// to the proxy is already open. Try IPv4 by name instead.
-		c6, cancel6 := context.WithTimeout(ctx, dialTimeout/3)
-		up, err = dial(c6, mark, dst.String())
-		cancel6()
-		if err != nil {
-			if up4, err4 := p.dialV4(ctx, dial, d, hello.ServerName, dst.Port()); err4 == nil {
-				logx.Debugf("sni proxy: %s (%s) via policy %s: IPv6 failed (%v), connected over IPv4", dst, hello.ServerName, pol.Name, err)
-				up, err = up4, nil
-			}
-		}
-	default:
-		up, err = dial(ctx, mark, dst.String())
-	}
+	up, err := p.dialSite(ctx, d, hello.ServerName, dst)
 	cancel()
 	if err != nil {
 		who := "WAN"
@@ -863,20 +877,21 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		p.open(pol.ID, 1)
 		defer p.open(pol.ID, -1)
 	}
-	if p.wantsMITM(client, dst, hello) {
+	// redial opens another connection to the site, the way up was.
+	upAddr := dst.String()
+	if ra := up.RemoteAddr(); ra != nil {
+		upAddr = ra.String() // the address that worked (IPv4 after a fallback)
+	}
+	redial := func(ctx context.Context) (net.Conn, error) {
+		if v4Fallback {
+			return p.dialV4(ctx, p.dialer(), d, hello.ServerName, dst.Port())
+		}
+		return p.dialer()(ctx, mark, upAddr)
+	}
+	if want, _ := p.wantsMITM(client, dst, hello, redial, true); want {
 		// The mitm experiment may take the connection over. If it does
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
-		upAddr := dst.String()
-		if ra := up.RemoteAddr(); ra != nil {
-			upAddr = ra.String() // the address that worked (IPv4 after a fallback)
-		}
-		redial := func(ctx context.Context) (net.Conn, error) {
-			if v4Fallback {
-				return p.dialV4(ctx, dial, d, hello.ServerName, dst.Port())
-			}
-			return dial(ctx, mark, upAddr)
-		}
 		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName,
 			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok),
 			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
@@ -901,13 +916,19 @@ func (p *Proxy) handle(c *net.TCPConn) {
 }
 
 // wantsMITM reports whether a connection is a candidate for the mitm
-// experiment: plain (not ECH) TLS to port 443 with a server name the
-// experiment covers for this client.
-func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello Hello) bool {
-	if p.MITM == nil || hello.ECH || hello.ServerName == "" || dst.Port() != 443 {
-		return false
+// experiment: TLS to port 443 with a server name the experiment covers for
+// this client, and that does not stand for a hidden one (ECH). dial opens
+// a connection to the site, to ask it that. Without wait, sure is false
+// while it is being asked.
+func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello Hello, dial func(context.Context) (net.Conn, error), wait bool) (want, sure bool) {
+	if p.MITM == nil || hello.ServerName == "" || dst.Port() != 443 || !p.MITM.Wants(client, p.policyIDs(client), hello.ServerName) {
+		return false, true
 	}
-	return p.MITM.Wants(client, p.policyIDs(client), hello.ServerName)
+	if !hello.ECH {
+		return true, true
+	}
+	hides, known := p.hidesName(hello.ServerName, dst, dial, wait)
+	return !hides, known
 }
 
 func (p *Proxy) policyIDs(client netip.Addr) []int {
