@@ -57,12 +57,33 @@ func numbers(icons []Icon) []int {
 	return out
 }
 
+func entered(icons []ColorIcon) (out []snakeypair.ColorIcon) {
+	for _, i := range icons {
+		out = append(out, snakeypair.ColorIcon{N: i.N, Color: i.Color})
+	}
+	return out
+}
+
+// The page lists the icons group by group, each once.
+func TestAllIcons(t *testing.T) {
+	seen := map[int]bool{}
+	for i, ic := range AllIcons() {
+		if seen[ic.N] || ic.Group != pair.IconGroups[i/8].Name || !strings.Contains(ic.SVG, "currentColor") {
+			t.Errorf("place %d: %d in %q", i, ic.N, ic.Group)
+		}
+		seen[ic.N] = true
+	}
+	if len(seen) != len(pair.IconNames) {
+		t.Errorf("%d icons", len(seen))
+	}
+}
+
 // One router waits, another joins and enters its icons: the joiner has a
 // working configuration with the keys it sent.
 func TestPairRouterToRouter(t *testing.T) {
 	w, addr, got := pairServer(t)
 	icons := w.Status().Enter
-	if len(icons) != pair.IconCount || strings.Contains(icons[0].SVG, "#153f35") {
+	if len(icons) != pair.EntryCount || icons[0].Group == "" || strings.Contains(icons[0].SVG, "#153f35") {
 		t.Fatalf("icons to enter: %+v", icons)
 	}
 	j, err := JoinServer(context.Background(), addr, "r2")
@@ -72,7 +93,7 @@ func TestPairRouterToRouter(t *testing.T) {
 	if st := j.Status(); st.State != PairEnter || len(st.Icons) != 0 {
 		t.Fatalf("joiner: %+v", st)
 	}
-	conf, err := j.Answer(Verdict{Icons: numbers(icons)})
+	conf, err := j.Answer(Verdict{Entered: entered(icons)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +129,9 @@ func TestPairWrongIcons(t *testing.T) {
 			}
 		}
 	}
-	wrong := numbers(w.Status().Enter)
-	wrong[6] = (wrong[6] + 1) % 64
-	for _, v := range []Verdict{{}, {Icons: wrong[:3]}, {Match: true}} {
+	wrong := entered(w.Status().Enter)
+	wrong[4].Color = (wrong[4].Color + 1) % 5
+	for _, v := range []Verdict{{}, {Entered: wrong[:3]}, {Match: true}} {
 		if _, err := join().Answer(v); err == nil {
 			t.Fatalf("%+v paired", v)
 		}
@@ -118,7 +139,7 @@ func TestPairWrongIcons(t *testing.T) {
 	if st := w.Status(); st.State != PairWaiting {
 		t.Fatalf("a stopped pairing ended the wait: %+v", st)
 	}
-	if _, err := join().Answer(Verdict{Icons: wrong}); err == nil || !strings.Contains(err.Error(), "icons differ") {
+	if _, err := join().Answer(Verdict{Entered: wrong}); err == nil || !strings.Contains(err.Error(), "icons differ") {
 		t.Fatalf("wrong icons: %v", err)
 	}
 	waitState(t, w.Status, PairFailed)
@@ -248,7 +269,7 @@ func TestPairAddFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := j.Answer(Verdict{Icons: numbers(w.Status().Enter)}); err == nil || !strings.Contains(err.Error(), "full") {
+	if _, err := j.Answer(Verdict{Entered: entered(w.Status().Enter)}); err == nil || !strings.Contains(err.Error(), "full") {
 		t.Fatalf("joiner: %v", err)
 	}
 }

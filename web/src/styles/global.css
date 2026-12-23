@@ -318,3 +318,31 @@
 #snake .live-table { table-layout: fixed; min-width: 640px; }
 #snake .live-table td { @apply tw:align-top; }
 #snake .live-cut { @apply tw:truncate; max-width: 0; }
+
+/* Pairing icons: a tile per icon, in its colour with that colour's mark. */
+#snake .pi-tile { position: relative; display: block; width: 100%; aspect-ratio: 1; border-radius: 20%; background: var(--tw-color-panel2); color: var(--tw-color-fg); }
+#snake .pi-pic { position: absolute; inset: 14%; }
+#snake .pi-mark { position: absolute; right: 7%; bottom: 7%; width: 24%; }
+#snake .pi-pic svg, #snake .pi-mark svg { display: block; width: 100%; height: 100%; }
+#snake .pi-tinted .pi-pic { inset: 6% auto auto 8%; width: 66%; height: 66%; }
+#snake .pi-c0 { background: #d63a3a; color: #fff; }
+#snake .pi-c1 { background: #f2bd1d; color: #2a2200; }
+#snake .pi-c2 { background: #1c8a50; color: #fff; }
+#snake .pi-c3 { background: #2a74dc; color: #fff; }
+#snake .pi-c4 { background: #9250cf; color: #fff; }
+#snake .pi-row { display: flex; gap: clamp(6px, 2%, 14px); margin: 10px 0; } /* one row, so that the order is clear */
+#snake .pi-show { flex: 0 1 76px; min-width: 0; text-align: center; }
+#snake .pi-show .small { display: block; margin-top: 4px; }
+#snake .pi-colors { display: flex; gap: 10px; margin: 8px 0; }
+#snake .pi-color { position: relative; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
+#snake .pi-color .pi-mark { inset: 30%; width: auto; }
+#snake .pi-color[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--tw-color-panel), 0 0 0 6px var(--tw-color-fg); }
+#snake .pi-pad { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 400px)); gap: 8px 24px; }
+#snake .pi-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+#snake .pi-key { padding: 0; border: 0; background: none; cursor: pointer; border-radius: 20%; }
+#snake .pi-key:hover:not(:disabled) { filter: brightness(1.15); }
+#snake .pi-key:disabled { opacity: .5; cursor: default; }
+#snake .pi-slots { display: flex; gap: 8px; margin: 12px 0; }
+#snake .pi-slots .pi-tile { width: 50px; }
+#snake .pi-empty { background: none; border: 1px solid var(--tw-color-line); }
+#snake .pi-next { border: 2px solid var(--tw-color-accent); }

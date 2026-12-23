@@ -732,3 +732,11 @@ the encrypted DNS server refused the lookup
 the encrypted DNS server refused the lookup (HTTP {0})
 the policies changed meanwhile, on a device or another page: reload this page and make your change again
 device {0} changed the policy
+Snakes and Faces
+Tunnels
+Network
+Security
+Devices
+Travel
+Status
+Things

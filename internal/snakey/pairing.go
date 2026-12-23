@@ -16,16 +16,34 @@ import (
 
 // Pairing by icons (snake-core shared/snakeypair): the router either waits
 // for a device to join its own snakey server (Waiting), or joins someone
-// else's server as a device (Joining). The server shows 7 icons and the
-// person enters them on the device. With an older version on the other
+// else's server as a device (Joining). The server shows 5 coloured icons and
+// the person enters them on the device. With an older version on the other
 // side both show the same 7 icons, and the person compares them.
 
-// Icon is one icon to show: its number, name and SVG picture (32x32;
-// fill is currentColor so it follows the page's colour).
+// Icon is one icon to show: its number, name (for screen readers), the
+// group the page lists it in and its SVG picture (32x32; fill is
+// currentColor so it follows the page's colour).
 type Icon struct {
-	N    int    `json:"n"`
-	Name string `json:"name"`
-	SVG  string `json:"svg"`
+	N     int    `json:"n"`
+	Name  string `json:"name"`
+	Group string `json:"group"`
+	SVG   string `json:"svg"`
+}
+
+// ColorIcon is an icon to enter, in one of 5 colours (0-4, PAIR_COLORS in
+// app.js); its name says both.
+type ColorIcon struct {
+	Icon
+	Color int `json:"color"`
+}
+
+func colorIconsOf(in []snakeypair.ColorIcon) []ColorIcon {
+	out := make([]ColorIcon, len(in))
+	for i, c := range in {
+		out[i] = ColorIcon{Icon: icon(c.N), Color: c.Color}
+		out[i].Name = c.Name
+	}
+	return out
 }
 
 // IconsOf adds the pictures.
@@ -40,7 +58,7 @@ func IconsOf(in []snakeypair.Icon) []Icon {
 func icon(n int) Icon {
 	svg, _ := pair.IconSVG(n)
 	svg = bytes.ReplaceAll(svg, []byte(`"#153f35"`), []byte(`"currentColor"`)) // fill and stroke
-	return Icon{N: n, Name: pair.IconName(n), SVG: string(svg)}
+	return Icon{N: n, Name: pair.IconName(n), Group: pair.GroupOf(n), SVG: string(svg)}
 }
 
 // QRSVG draws text as a QR code in SVG, black on white with the 4-module
@@ -64,11 +82,13 @@ func QRSVG(text string) (string, error) {
 	return b.String(), nil
 }
 
-// AllIcons are the 64 icons to choose from, by number.
+// AllIcons are the 64 icons to choose from, group by group.
 var AllIcons = sync.OnceValue(func() []Icon {
-	out := make([]Icon, 64)
-	for n := range out {
-		out[n] = icon(n)
+	var out []Icon
+	for _, g := range pair.IconGroups {
+		for _, n := range g.Icons {
+			out = append(out, icon(n))
+		}
 	}
 	return out
 })
@@ -89,13 +109,16 @@ type PairStatus struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 	// Enter is the icons to enter on the device (Waiting).
-	Enter []Icon `json:"enter,omitempty"`
+	Enter []ColorIcon `json:"enter,omitempty"`
 	// Older is a connected device of an older version, while waiting:
 	// the person may compare its icons and Answer.
 	Older *OlderDevice `json:"older,omitempty"`
 	// OlderRefused says that an older device came that this wait cannot
 	// take any more: a new one can.
 	OlderRefused bool `json:"older_refused,omitempty"`
+	// OlderAgain says that an older device came that asks for 7 icons:
+	// once it connects again it can compare.
+	OlderAgain bool `json:"older_again,omitempty"`
 	// Icons are the icons to compare.
 	Icons []Icon `json:"icons,omitempty"`
 	// From is where the device connected from (Waiting).
@@ -163,7 +186,7 @@ func WaitForDevice(listen, name string, addrs []string, add AddDevice) (*Waiting
 // Status is the current state.
 func (w *Waiting) Status() PairStatus {
 	st := w.Waiting.Status()
-	out := PairStatus{ID: st.ID, State: st.State, Enter: IconsOf(st.Enter), OlderRefused: st.OlderRefused, Icons: IconsOf(st.Icons),
+	out := PairStatus{ID: st.ID, State: st.State, Enter: colorIconsOf(st.Enter), OlderRefused: st.OlderRefused, OlderAgain: st.OlderAgain, Icons: IconsOf(st.Icons),
 		From: st.From, Device: st.Device, Error: st.Error, Addresses: st.Addresses, QR: w.qr, Nearby: st.Nearby, Until: st.Until}
 	if st.Older != nil {
 		out.Older = &OlderDevice{From: st.Older.From, Icons: IconsOf(st.Older.Icons)}
