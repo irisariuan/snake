@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -123,7 +125,7 @@ func (e *Engine) syncLearnings(cfg *config.Config) error {
 		counts = ips.Counts()
 	}
 	var errs []string
-	for id := range usable {
+	for _, id := range slices.Sorted(maps.Keys(usable)) { // in order: a retry compares the error with the last one
 		v4, v6 := netfilter.SplitFamilies(per[id])
 		sort.Strings(v4)
 		sort.Strings(v6)
