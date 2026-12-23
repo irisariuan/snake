@@ -1290,6 +1290,7 @@
   "\"{0}\" is not a release version (vX.Y.Z)": "「{0}」はリリースのバージョンではありません（vX.Y.Z）",
   "\"{0}\" is not a rule": "「{0}」はルールではありません",
   "\"{0}\" is not an IP address": "「{0}」は IP アドレスではありません",
+  "\"{0}\" is not an address or address range": "「{0}」はアドレスでもアドレス範囲でもありません",
   "\"{0}\" must be the http(s) URL of an ntfy topic, or \"{1}\"": "「{0}」は ntfy トピックの http(s) URL か「{1}」にしてください",
   "\"{0}\" would match a whole top-level domain; use **.{1} if you really mean it": "「{0}」はトップレベルドメイン全体に一致します。本当に必要なら **.{1} を使ってください",
   "\"{0}\": an expression is about names; write a rule for addresses on a line of its own": "「{0}」：式に使えるのは名前だけです。アドレスのルールは別の行に書いてください",
@@ -2039,7 +2040,6 @@
   "{0}: {1}[...]: blockdns= is for drop actions": "{0}：{1}[...]：blockdns= は drop の動作用です",
   "{0}: {1}[...]: matchreversedns= is for route actions": "{0}：{1}[...]：matchreversedns= は route の動作用です",
   "{0}: {1}[...]: type= is for drop actions": "{0}：{1}[...]：type= は drop の動作用です",
-  "{0}; tunnel currently unhealthy: {1}": "{0}。トンネルは現在異常：{1}",
-  "\"{0}\" is not an address or address range": "「{0}」はアドレスでもアドレス範囲でもありません"
+  "{0}; tunnel currently unhealthy: {1}": "{0}。トンネルは現在異常：{1}"
  }
 }

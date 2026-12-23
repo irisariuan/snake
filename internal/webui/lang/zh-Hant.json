@@ -1290,6 +1290,7 @@
   "\"{0}\" is not a release version (vX.Y.Z)": "「{0}」不是正式版本號（vX.Y.Z）",
   "\"{0}\" is not a rule": "「{0}」不是規則",
   "\"{0}\" is not an IP address": "「{0}」不是 IP 位址",
+  "\"{0}\" is not an address or address range": "「{0}」不是位址或位址範圍",
   "\"{0}\" must be the http(s) URL of an ntfy topic, or \"{1}\"": "「{0}」必須是 ntfy 主題的 http(s) URL，或「{1}」",
   "\"{0}\" would match a whole top-level domain; use **.{1} if you really mean it": "「{0}」會符合整個頂級網域名稱；如果確實需要，請使用 **.{1}",
   "\"{0}\": an expression is about names; write a rule for addresses on a line of its own": "「{0}」：表示式只用於網域名稱；位址規則請單獨寫一行",
@@ -2039,7 +2040,6 @@
   "{0}: {1}[...]: blockdns= is for drop actions": "{0}：{1}[...]：blockdns= 僅用於 drop 動作",
   "{0}: {1}[...]: matchreversedns= is for route actions": "{0}：{1}[...]：matchreversedns= 僅用於 route 動作",
   "{0}: {1}[...]: type= is for drop actions": "{0}：{1}[...]：type= 用於 drop 動作",
-  "{0}; tunnel currently unhealthy: {1}": "{0}；通道目前異常：{1}",
-  "\"{0}\" is not an address or address range": "「{0}」不是位址或位址範圍"
+  "{0}; tunnel currently unhealthy: {1}": "{0}；通道目前異常：{1}"
  }
 }

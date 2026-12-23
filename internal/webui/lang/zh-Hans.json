@@ -1290,6 +1290,7 @@
   "\"{0}\" is not a release version (vX.Y.Z)": "“{0}”不是正式版本号（vX.Y.Z）",
   "\"{0}\" is not a rule": "“{0}”不是规则",
   "\"{0}\" is not an IP address": "“{0}”不是 IP 地址",
+  "\"{0}\" is not an address or address range": "“{0}”不是地址或地址范围",
   "\"{0}\" must be the http(s) URL of an ntfy topic, or \"{1}\"": "“{0}”必须是 ntfy 主题的 http(s) URL，或“{1}”",
   "\"{0}\" would match a whole top-level domain; use **.{1} if you really mean it": "“{0}”会匹配整个顶级域名；如果确实需要，请使用 **.{1}",
   "\"{0}\": an expression is about names; write a rule for addresses on a line of its own": "“{0}”：表达式只用于域名；地址规则请单独写一行",
@@ -2039,7 +2040,6 @@
   "{0}: {1}[...]: blockdns= is for drop actions": "{0}：{1}[...]：blockdns= 仅用于 drop 动作",
   "{0}: {1}[...]: matchreversedns= is for route actions": "{0}：{1}[...]：matchreversedns= 仅用于 route 动作",
   "{0}: {1}[...]: type= is for drop actions": "{0}：{1}[...]：type= 用于 drop 动作",
-  "{0}; tunnel currently unhealthy: {1}": "{0}；隧道目前异常：{1}",
-  "\"{0}\" is not an address or address range": "“{0}”不是地址或地址范围"
+  "{0}; tunnel currently unhealthy: {1}": "{0}；隧道目前异常：{1}"
  }
 }
