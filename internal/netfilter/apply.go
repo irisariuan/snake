@@ -136,6 +136,18 @@ func (a Applier) removeIfaceHooks(v6 bool, drop func(table, chain, iface, target
 	}
 }
 
+// RefusesQUIC reports whether the family's rules refuse the flows in the
+// refused QUIC set. They may be gone without the daemon having removed
+// them: a one-shot apply, a disable, a firewall restart.
+func (a Applier) RefusesQUIC(v6 bool) bool {
+	for _, rule := range []string{"FORWARD -j " + ChainFwd, ChainFwd + " " + quicRefuseJump(v6)} {
+		if _, err := a.R.Run(bin(v6, "tables"), append([]string{"-t", "filter", "-C"}, strings.Fields(rule)...)...); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (a Applier) ensureHook(h Hook) error {
 	b := bin(h.V6, "tables")
 	args := append([]string{"-t", h.Table, "-C", h.Chain}, h.Args...)

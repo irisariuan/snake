@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -762,6 +763,56 @@ func TestSNIIfaces(t *testing.T) {
 	off := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, Raw: true, Raw6: true, SNIPort: 5340, QUICQueue: 455})
 	if strings.Contains(off.Restore["4/nat"], "SNAKE_SNI") || strings.Contains(off.Restore["4/raw"], "NFQUEUE --queue-num 455") {
 		t.Error("proxy rules without anything to redirect")
+	}
+}
+
+// QUIC the mitm experiment wants over TCP is refused where the TCP
+// connection would be redirected: same exceptions, in the same order, but
+// for the DoH and drop sets, whose rules QUIC has already passed.
+func TestQUICRefuse(t *testing.T) {
+	c, st := states(t)
+	st[0].Drops, st[0].Holds = true, true
+	opt := Options{IPv6: true, IPv6NAT: true, Raw: true, Raw6: true, SNIPort: 5340, QUICQueue: 455, QUICRefuse: true, SNIIfaces: []string{"br52"},
+		WANAddrs: []string{"198.51.100.7", "2001:db8::7"}, HelperAddr: "192.168.50.9", HelperPort: 5350, HelperIfaces: []string{"br52"}}
+	plan := Build(c.Settings, st, opt)
+	returns := func(text, chain string) (out []string) {
+		for _, l := range strings.Split(text, "\n") {
+			if rule, ok := strings.CutPrefix(l, "-A "+chain+" "); ok && strings.HasSuffix(l, "-j RETURN") && !strings.Contains(l, "SNK_UP") {
+				out = append(out, rule)
+			}
+		}
+		return out
+	}
+	for fam, ip := range map[string]string{"4": "198.51.100.7", "6": "2001:db8::7"} {
+		filter := plan.Restore[fam+"/filter"]
+		mustContain(t, filter,
+			"-A SNAKE_FWD -p udp --dport 443 -m set --match-set SNK_QR"+fam+" src,src,dst -j SNAKE_QUIC",
+			"-A SNAKE_QUIC -m connmark ! --mark 0/0x3fc00000 -j RETURN",
+			"-A SNAKE_QUIC -d "+ip+" -j RETURN",
+		)
+		tcp, quic := returns(plan.Restore[fam+"/nat"], "SNAKE_SNI"), returns(filter, "SNAKE_QUIC")
+		tcp = slices.DeleteFunc(tcp, func(r string) bool { return strings.Contains(r, "--match-set") })
+		if !slices.Equal(tcp, quic) {
+			t.Errorf("IPv%s exceptions differ:\nTCP  %q\nQUIC %q", fam, tcp, quic)
+		}
+		jump := strings.Index(filter, "-j SNAKE_QUIC\n")
+		for _, set := range []string{"SNK_DOH", "SNK_1_x", "SNK_1_h"} {
+			if i := strings.LastIndex(filter, set+fam+" "); i < 0 || i > jump {
+				t.Errorf("IPv%s: the %s rules do not come first", fam, set)
+			}
+		}
+		if last := strings.LastIndex(filter, "-A SNAKE_QUIC "); !strings.HasPrefix(filter[last:], "-A SNAKE_QUIC -j REJECT") {
+			t.Errorf("IPv%s: the refusal is not last", fam)
+		}
+	}
+	// IPv6 TCP is not redirected without NAT: its QUIC is not refused.
+	opt.IPv6NAT = false
+	if strings.Contains(Build(c.Settings, st, opt).Restore["6/filter"], "SNAKE_QUIC") {
+		t.Error("IPv6 QUIC refused where TCP is not redirected")
+	}
+	opt.QUICRefuse = false
+	if strings.Contains(Build(c.Settings, st, opt).Restore["4/filter"], "SNAKE_QUIC") {
+		t.Error("QUIC refused without the experiment")
 	}
 }
 

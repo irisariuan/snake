@@ -3,6 +3,7 @@ package sniproxy
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -39,7 +40,7 @@ type fakeMITM struct {
 	take   bool // take the connection over (answer "TAKEN")
 	redial bool // use a second upstream connection for the relay
 	drops  int
-	ech    []byte
+	noECH  bool // sites are known to publish no ECH configuration
 }
 
 func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
@@ -48,8 +49,8 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
 	f.asked = append(f.asked, policies)
 	return f.want[name]
 }
-func (f *fakeMITM) ECH(context.Context, mitm.DNS, string) []byte { return f.ech }
-func (f *fakeMITM) Plain() bool                                  { return f.plain }
+func (f *fakeMITM) NoECH(string) bool { return f.noECH }
+func (f *fakeMITM) Plain() bool       { return f.plain }
 
 func (f *fakeMITM) NoteQUICDrop() {
 	f.mu.Lock()
@@ -207,7 +208,7 @@ func TestMITMDropsQUIC(t *testing.T) {
 		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, "203.0.113.80", d))
 		return r.wait(t, 1)[0]
 	}
-	f := &fakeMITM{want: map[string]bool{"www.example.tv": true}, ech: []byte{1}}
+	f := &fakeMITM{want: map[string]bool{"www.example.tv": true}}
 	p, q, _ := quicProxy(quicPolicy())
 	p.MITM = f
 	if v := one(t, p, q, "www.example.tv"); v.kind != "drop" || f.drops != 1 {
@@ -218,7 +219,7 @@ func TestMITMDropsQUIC(t *testing.T) {
 	if v := one(t, p, q, "unlisted.example.tv"); v.kind == "drop" {
 		t.Fatalf("unlisted name: %+v", v)
 	}
-	f.ech = nil
+	f.noECH = true
 	p, q, _ = quicProxy(quicPolicy())
 	p.MITM = f
 	if v := one(t, p, q, "www.example.tv"); v.kind == "drop" {
@@ -260,5 +261,44 @@ func TestMITMNetworkWithoutPolicies(t *testing.T) {
 	}
 	if err := p.Configure(Config{Port: 0}); err != nil || p.Running() {
 		t.Fatal("the proxy keeps running with nothing to do")
+	}
+}
+
+// Which QUIC connections interception wants refused is the kernel's to
+// carry out: a policy may have claimed them, and the proxy cannot tell.
+func TestMITMQUICKernel(t *testing.T) {
+	errFull := errors.New("set full")
+	for _, c := range []struct {
+		what    string
+		applies bool
+		err     error
+		kind    string
+		learned bool
+	}{
+		{"refused by the rules unless claimed", true, nil, "accept", false},
+		{"TCP of this kind is not intercepted: the policy's rule applies", false, nil, "accept", true},
+		{"the kernel could not be told", false, errFull, "drop", false},
+	} {
+		f := &fakeMITM{want: map[string]bool{"www.example.tv": true}}
+		p, q, sets := quicProxy(quicPolicy())
+		p.MITM = f
+		var got []string
+		refuse := func(client netip.AddrPort, dst netip.Addr) (bool, error) {
+			got = append(got, client.String()+" "+dst.String())
+			return c.applies, c.err
+		}
+		p.refuseQUIC.Store(&refuse)
+		r := &recVerdicts{}
+		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt("www.example.tv")))))
+		p.quicPacket(q, r, 5, 0x1, udp4("192.168.50.20", 50010, "203.0.113.80", d))
+		if v := r.wait(t, 1)[0]; v.kind != c.kind || v.mark != 0 {
+			t.Errorf("%s: %+v", c.what, v)
+		}
+		if len(got) != 1 || got[0] != "192.168.50.20:50010 203.0.113.80" {
+			t.Errorf("%s: asked for %v", c.what, got)
+		}
+		if l := len(sets.get("SNK_2_d4")) > 0; l != c.learned {
+			t.Errorf("%s: learned %v", c.what, l)
+		}
 	}
 }
