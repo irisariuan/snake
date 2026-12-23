@@ -402,6 +402,18 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: '+ Add device' }).click();
   await expect(card.locator('table')).toContainText(pin);
   await expect(page.getByLabel('Mamba key of office')).toHaveValue(mk);
+  // A name the router would refuse on save is written in what it takes.
+  await page.getByLabel('New device name').fill("Ann's tablet");
+  await page.getByLabel('New device pin').fill('not-checked-until-saved');
+  await page.getByRole('button', { name: '+ Add device' }).click();
+  await expect(page.locator('#snake .toast', { hasText: 'Added as Anns tablet' })).toContainText('has no Mamba key');
+  await expect(card.locator('table')).toContainText('Anns tablet');
+  for (const [given, want] of [['我的手机', 'device'], ['我的平板', 'device-2']]) {
+    await page.getByLabel('New device name').fill(given);
+    await page.getByLabel('New device pin').fill('not-checked-until-saved');
+    await page.getByRole('button', { name: '+ Add device' }).click();
+    await expect(card.locator('table').getByRole('cell', { name: want, exact: true })).toBeVisible();
+  }
   // Passes are off by default and can be ticked per device.
   await expect(page.getByLabel('Let phone hand out passes')).not.toBeChecked();
   await page.getByLabel('Let phone hand out passes').check();

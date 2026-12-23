@@ -68,6 +68,7 @@
   "Add to group": "新增到群組",
   "Add tunnel": "新增通道",
   "Added": "已新增",
+  "Added as {0}: a device's name can have English letters, digits, spaces and _ . - +.": "已新增為「{0}」：裝置名稱只能包含英文字母、數字、空格和 _ . - +。",
   "Address": "位址",
   "Address (upload only)": "位址（僅上傳）",
   "Address of a rule file": "規則檔案的位址",

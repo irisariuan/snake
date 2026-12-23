@@ -68,6 +68,7 @@
   "Add to group": "グループに追加",
   "Add tunnel": "トンネルを追加",
   "Added": "追加しました",
+  "Added as {0}: a device's name can have English letters, digits, spaces and _ . - +.": "「{0}」として追加しました。デバイス名に使えるのは、英字、数字、スペース、_ . - + だけです。",
   "Address": "アドレス",
   "Address (upload only)": "アドレス（アップロードのみ）",
   "Address of a rule file": "ルールファイルのアドレス",
