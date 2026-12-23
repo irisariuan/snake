@@ -2,7 +2,6 @@ package engine
 
 import (
 	"fmt"
-	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/internal/testport"
 	"github.com/irisariuan/snake/pkg/match"
 )
 
@@ -315,13 +315,7 @@ func TestPermanentSessions(t *testing.T) {
 // attempts counted in either table renew it.
 func TestDropSessionsPretend(t *testing.T) {
 	e, rec := sessionEngine(t)
-	// A free port for the sink (the one after the SNI proxy's).
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	port := testport.Free(t, 2) + 1 // for the sink: the one after the SNI proxy's
 	set := func(c *config.Config) error {
 		c.Settings.SNIProxyPort = port - 1
 		c.Policies[0].DropMode = config.DropPretend
@@ -398,12 +392,7 @@ func TestDropSessionsPretend(t *testing.T) {
 // are still refused.
 func TestDropTypePerRule(t *testing.T) {
 	e, rec := sessionEngine(t)
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	port := testport.Free(t, 2) + 1 // for the sink: the one after the SNI proxy's
 	e.daemon = true
 	defer e.dns.Stop()
 	defer e.sink.Stop()
