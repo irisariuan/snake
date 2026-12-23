@@ -1822,6 +1822,8 @@
   "the device does not ask any more: start again on the device": "デバイスはもう要求していません。デバイスでもう一度始めてください",
   "the device is not on the list any more": "このデバイスはもうリストにありません",
   "the device sent a bad pin": "デバイスから無効なピンが届きました",
+  "the encrypted DNS server refused the lookup": "暗号化 DNS サーバーが検索を拒否しました",
+  "the encrypted DNS server refused the lookup (HTTP {0})": "暗号化 DNS サーバーが検索を拒否しました（HTTP {0}）",
   "the firmware has not written its configuration ({0}): start the client once in VPN → VPN Client, then try again": "ファームウェアが設定をまだ書き込んでいません（{0}）。VPN → VPN クライアントで一度起動してから、もう一度試してください",
   "the helper has not received the router's settings yet": "ヘルパーはまだルーターの設定を受け取っていません",
   "the helper's settings changed": "ヘルパーの設定が変わりました",
