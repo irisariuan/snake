@@ -232,7 +232,7 @@ func (j *Joining) Answer(v Verdict) (*Conf, error) {
 		return nil, err
 	}
 	j.st.State, j.st.Device = PairDone, p.Listed
-	return &Conf{*p.Conf}, nil
+	return served(p.Conf), nil
 }
 
 // Cancel stops the pairing. Once answered it goes on: the server may

@@ -65,7 +65,33 @@ func Import(inviteLine, name string) (*Conf, error) {
 	if err != nil {
 		return nil, said(err)
 	}
-	return &Conf{*c}, nil
+	return served(c), nil
+}
+
+// served is a configuration as a server's invite made it. The server's
+// order may name Krait; see dropKrait.
+func served(sc *snakeyconf.Conf) *Conf {
+	c := &Conf{*sc}
+	c.dropKrait()
+	return c
+}
+
+// dropKrait takes Krait out of an order that the person did not choose: an
+// older snake refuses the whole router configuration for a name it does not
+// know. The usual order becomes automatic, which tries Krait too; so does
+// one that would be left with a single protocol, which would hold the
+// tunnel to it.
+func (c *Conf) dropKrait() {
+	if !slices.Contains(c.Transports, KraitUDP) {
+		return
+	}
+	without := func(l []string) []string {
+		return slices.DeleteFunc(slices.Clone(l), func(t string) bool { return t == KraitUDP })
+	}
+	c.Transports = without(c.Transports)
+	if len(c.Transports) < 2 || slices.Equal(c.Transports, without(c.Offered())) {
+		c.Transports = nil
+	}
 }
 
 // orRouter is the name this router goes by: name, unless it is empty.
@@ -101,10 +127,8 @@ func Parse(conf string) (*Conf, error) {
 	return &c, nil
 }
 
-// ApplyInvite is snakeyconf's, except that Krait never joins a saved order
-// by itself: an older snake refuses the whole router configuration for a
-// name it does not know. The usual order becomes automatic, which tries
-// Krait too; another one stays as it was saved.
+// ApplyInvite is snakeyconf's, except that Krait does not join a saved
+// order by itself (dropKrait).
 func (c *Conf) ApplyInvite(line string) (bool, error) {
 	usual := slices.Equal(c.Transports, c.Offered())
 	had := slices.Contains(c.Transports, KraitUDP)
@@ -112,10 +136,8 @@ func (c *Conf) ApplyInvite(line string) (bool, error) {
 	if err != nil || had || !slices.Contains(c.Transports, KraitUDP) {
 		return changed, err
 	}
-	if usual {
+	if c.dropKrait(); usual {
 		c.Transports = nil
-	} else {
-		c.Transports = slices.DeleteFunc(c.Transports, func(t string) bool { return t == KraitUDP })
 	}
 	return changed, nil
 }

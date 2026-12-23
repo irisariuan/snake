@@ -185,6 +185,42 @@ func TestKraitJoinsNoSavedOrder(t *testing.T) {
 	}
 }
 
+// Nor does the order of a new tunnel's server.
+func TestImportLeavesKraitOut(t *testing.T) {
+	sc := testServer(t)
+	sc.MambaPort = 7443
+	var err error
+	if sc.MambaKey, err = NewMambaKey(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := sc.Invite("home.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := snakeyconf.ParseInvite(line)
+	inv.Endpoints.KraitMeet, inv.Endpoints.KraitRoom = "https://meet.example.net/x", strings.Repeat("ab", 32)
+	for order, want := range map[string]string{"mamba,krait,quic,ws": "", "quic,mamba,krait,ws": "quic,mamba,ws", "quic,krait": "", "krait": "", "mamba,quic,ws": "mamba,quic,ws"} {
+		inv.Endpoints.Order = strings.Split(order, ",")
+		c, err := Import(inv.String(), "r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(c.Transports, ","); got != want || c.Krait == nil {
+			t.Errorf("order %s became %q, want %q", order, got, want)
+		}
+	}
+	// A server that goes on with less leaves no single protocol behind.
+	c, err := Import(line, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Transports = []string{"quic", "mamba"}
+	inv.Endpoints.QUICAddr, inv.Endpoints.WSURL, inv.Endpoints.Order = "", "", []string{"mamba", "krait"}
+	if _, err := c.ApplyInvite(inv.String()); err != nil || len(c.Transports) != 0 {
+		t.Error(c.Transports, err)
+	}
+}
+
 func TestRouterWords(t *testing.T) {
 	bad := snakeyconf.InvitePrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":3}`))
 	if _, err := Parse(bad); err == nil || err.Error() != "this invite is version 3; snake understands version 1" {
