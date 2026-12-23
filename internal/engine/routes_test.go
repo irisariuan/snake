@@ -197,3 +197,23 @@ func TestRefusedLookupEndsRoute(t *testing.T) {
 		t.Errorf("asked in advance: %s", got)
 	}
 }
+
+// What a drop[...]: rule excepts with not: it excepts by every name of the
+// answer, also one in the middle of a chain of aliases.
+func TestRouteActionDropExpression(t *testing.T) {
+	e, _ := sessionEngine(t)
+	if _, err := e.UpdateConfig(func(c *config.Config) error {
+		c.Policies[0].Domains = []string{"route:cdn.example", "drop[ttl=10m]:and:(~ads, not:ok.example)"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	set := e.domainSet(e.runtime().Policies[0])
+	for _, tc := range []struct{ middle, want string }{{"ok.example", match.ActRoute}, {"other.example", match.ActDrop}} {
+		r := set.MatchAny("www.example", tc.middle, "ads.cdn.example")
+		act, err := e.RouteAction(1, "192.168.50.23", []string{"203.0.113.80"}, r.Rule, "www.example", r.Name, r.Names...)
+		if err != nil || act != tc.want {
+			t.Errorf("%s: %q %v, want %q", tc.middle, act, err, tc.want)
+		}
+	}
+}

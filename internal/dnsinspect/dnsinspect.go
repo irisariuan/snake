@@ -51,7 +51,7 @@ type Rules struct {
 	// device's sessions now do with the addresses (match.ActRoute,
 	// match.ActDrop or ""). matched is the name the rules matched (the
 	// question or a CNAME). nil: such rules are not routed.
-	Route func(client string, addrs []string, rule, name, matched string) (string, error)
+	Route func(client string, addrs []string, rule, name, matched string, all []string) (string, error)
 	// Cond receives the addresses of answers matching if: atoms (which are
 	// routed like plain rules too).
 	Cond func(addrs []string, hits []match.CondHit)
@@ -505,7 +505,7 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 			addrs = append(addrs, ip.String())
 		}
 		return func() {
-			act, err := r.Route(client, addrs, res.Rule, ans.Question, res.Name)
+			act, err := r.Route(client, addrs, res.Rule, ans.Question, res.Name, res.Names)
 			if err != nil {
 				atomic.AddUint64(&i.stats.Errors, 1)
 				logx.Warnf("dns inspector: conditional rule: %v", err)

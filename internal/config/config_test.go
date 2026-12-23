@@ -655,3 +655,25 @@ func TestClientTunnelIDsAfter(t *testing.T) {
 		t.Errorf("an id moved to another tunnel: %v", got)
 	}
 }
+
+// A drop: rule with an expression is one rule, over several lines too, and
+// changes nothing of what the policy routes.
+func TestDropExpression(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"DROP:or:(", "a.example,", "b.example", ")", "drop:or:(c.example, d.example)"}, Leak: Leak{IPv6: "off", WebRTC: "off"}}}
+	c.Normalize()
+	if err := c.Validate(); err != nil && strings.Contains(err.Error(), "rule") {
+		t.Fatal(err)
+	}
+	p := c.Policies[0]
+	if len(p.Domains) != 2 || p.Domains[0] != "drop:or:(\na.example,\nb.example\n)" || p.HasDomains() || !p.HasDrops() {
+		t.Fatalf("%q", p.Domains)
+	}
+	for rule, want := range map[string]string{"or:(a.example, b.example)": "go after drop: or route:", "drop:or:(a.example, cidr:10.0.0.0/8)": "about names"} {
+		c.Policies[0].Domains = []string{rule}
+		c.Normalize()
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", rule, err)
+		}
+	}
+}

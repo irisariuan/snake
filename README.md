@@ -787,6 +787,7 @@ One rule per line:
 | `/^ipv4-c\d+-.*\.oca\.nflxvideo\.net$/` | RE2 regular expression, case-insensitive (`re:...` also works) |
 | `!=ads.example.com` | exclusion: any rule prefixed with `!` |
 | `drop:ads.example.com` | **block**: any domain rule after `drop:` (`drop:**.tracker.net`, `drop:~adserver`, `drop:/re/`) |
+| `drop:or:(ads.com, track.com)`, `drop:and:(~ads, not:ok.com)` | **block by an [expression](#conditional-rules-if-then-else-finally)**: any of the names; names with "ads" in them, but not `ok.com` |
 | `drop:asn:1234`, `drop:cidr:198.51.100.0/24` | **block** an autonomous system or an address range / single IP (`drop:ip:` also works) |
 | `session:**.akamaized.net` | **device session**: any domain rule after `session:`; its answers are routed only for the device that looked the name up ([below](#device-sessions)) |
 | `session[ttl=10m;onlookup=1]:x.example` | session with [options](#session-options) |
@@ -822,6 +823,15 @@ One rule per line:
     rules: `drop:ads.example.com` blocks `ads.example.com` even if
     `example.com` routes the rest, and `!=ok.ads.example.com` still exempts
     that one name. `!drop:...` is an error; write the plain `!` rule.
+  * `drop:or:(...)`, `drop:and:(...)` and `drop:not:...` take the
+    expressions of [conditional rules](#conditional-rules-if-then-else-finally)
+    and are drop rules like any other: for every device, with the same
+    options. They are for names: `asn:` and `cidr:` go on lines of their own.
+    What `not:` excepts is excepted for the whole answer, as with `!`:
+    `drop:and:(~ads, not:ok.com)` does not block `ok.com` when that is an
+    alias (CNAME) of `ads.cdn.net`. Such a rule may span lines while its
+    parentheses are open. A router with an older snake skips the rule (over
+    several lines, a name in it that has no comma would then be routed).
   * Drop rules do not change what a policy routes: a whole-device policy with
     only `drop:` lines still routes the whole device.
   * Blocking is by address. A CDN address shared by a dropped name and an
