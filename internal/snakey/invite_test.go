@@ -131,6 +131,10 @@ func TestConfText(t *testing.T) {
 	if err != nil || only.Server() != "https://other.example.net/x" || only.MambaPub() == "" {
 		t.Fatal(only, err)
 	}
+	only.Transports = []string{"krait"} // a choice, though there is nothing else yet
+	if again, err := Parse(only.Text()); err != nil || len(again.Transports) != 1 {
+		t.Fatal(again, err)
+	}
 	if tokenCanSay(only) || !tokenCanSay(c) {
 		t.Fatal("tokenCanSay")
 	}

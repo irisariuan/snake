@@ -169,7 +169,7 @@ func (c *Conf) Text() string {
 	if c.Cobra != nil {
 		out.Cobra = &cobra{Cobra: *c.Cobra, Public: c.Cobra.Pub}
 	}
-	if slices.Contains(c.Transports, KraitUDP) && slices.Equal(c.Transports, c.Offered()) {
+	if len(c.Transports) > 1 && slices.Contains(c.Transports, KraitUDP) && slices.Equal(c.Transports, c.Offered()) {
 		out.Transports = nil
 	}
 	b, _ := json.MarshalIndent(out, "", "  ")
