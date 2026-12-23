@@ -1516,11 +1516,10 @@ function viewLists(b) {
 }
 function viewListEditor(b) {
   var le = state.listEdit;
-  var saving = false;
   var ed = ruleEditor({ value: le.text, height: 420, list: true, onChange: function (v) { le.text = v; le.changed = true; }, onSave: save });
   function save() {
-    if (saving) return;
-    saving = true;
+    if (le.saving) return; // kept in le: the page may redraw meanwhile
+    le.saving = true;
     var name = encodeURIComponent(le.orig || 'new');
     var sent = le.text = ed.get();
     api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: sent }).then(function (r) {
@@ -1528,8 +1527,8 @@ function viewListEditor(b) {
       le.orig = r.name;
       le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
-      saving = false;
-    }).catch(function (e) { saving = false; toast(e.message); });
+      le.saving = false;
+    }).catch(function (e) { le.saving = false; toast(e.message); });
   }
   b.appendChild(el('h3', null, le.orig ? tx`Edit rule list ${le.orig}` : tx`New rule list`));
   b.appendChild(syntaxHelp());
