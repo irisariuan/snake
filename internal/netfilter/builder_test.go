@@ -1144,3 +1144,40 @@ func TestBuildClientPick(t *testing.T) {
 		t.Error("registered IPv6 of a pick with IPv6 off is not refused")
 	}
 }
+
+func TestDNSBlockQueue(t *testing.T) {
+	c, st := states(t)
+	st[1].BlockDNS = true
+	opt := Options{IPv6: true, SNIPort: 5340, Raw: true, Raw6: true, DNSBlockQueue: 4454}
+	plan := Build(c.Settings, st, opt)
+	mustContain(t, plan.Restore["4/raw"],
+		"-A SNAKE_RAW -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass",
+		"-A SNAKE_RAW -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p tcp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass")
+	mustContain(t, plan.Restore["6/raw"], "--mac-source aa:bb:cc:00:00:01 -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass")
+
+	// A policy with an excluded device: that device's lookups go on.
+	st[0].BlockDNS, st[0].Excluded = true, []string{"aa:bb:cc:00:00:99"}
+	mustContain(t, Build(c.Settings, st, opt).Restore["4/raw"],
+		"-A SNAKE_X1_DNSB -m mac --mac-source aa:bb:cc:00:00:99 -j RETURN",
+		"-A SNAKE_X1_DNSB -i br+ -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass",
+		"-A SNAKE_RAW -j SNAKE_X1_DNSB")
+
+	// A policy that leaves IPv6 alone: the name is still refused there.
+	st[1].IPv6Mode = V6Off
+	mustContain(t, Build(c.Settings, st, opt).Restore["6/raw"], "--mac-source aa:bb:cc:00:00:01 -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass")
+
+	// No raw table in IPv6, no queue, or no policy that asks for it.
+	opt.Raw6 = false
+	if _, ok := Build(c.Settings, st, opt).Restore["6/raw"]; ok {
+		t.Error("raw table rules without a raw table")
+	}
+	opt.DNSBlockQueue = 0
+	if strings.Contains(Build(c.Settings, st, opt).Restore["4/raw"], "--dport 53") {
+		t.Error("lookups queued without the queue")
+	}
+	opt.DNSBlockQueue = 4454
+	_, st = states(t)
+	if strings.Contains(Build(c.Settings, st, opt).Restore["4/raw"], "--dport 53") {
+		t.Error("lookups queued without a policy that refuses them")
+	}
+}

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/webrtc"
 	"github.com/irisariuan/snake/pkg/match"
 )
@@ -137,6 +139,42 @@ func (e *Engine) condHolds(policy int, rt *match.Route, live map[string]bool) bo
 		}
 		return false
 	})
+}
+
+// refusedLookup does for a lookup that blockdns=1 refused what RouteAction
+// does with an answer: the device may still know the name's addresses from
+// before, when another branch of the rule routed them. Those sessions become
+// what the rules say now. After a plain drop: rule, which comes before the
+// others and has no sessions, they end, and the addresses join the drop set.
+func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
+	q, err := match.Parse(rule)
+	plain := err == nil && q.Drop
+	var addrs []string
+	s := &e.sess
+	s.mu.Lock()
+	for k, se := range s.m {
+		if k.Policy == policy && k.Client == client && se.Name == name && se.Source != SessionDrop {
+			addrs = append(addrs, k.Addr)
+			if plain {
+				delete(s.m, k)
+			}
+		}
+	}
+	s.mu.Unlock()
+	if len(addrs) == 0 {
+		return nil
+	}
+	if plain {
+		kind := netfilter.KindDrop
+		for _, p := range e.runtime().Policies {
+			if p.ID == policy && match.Pretends(q.Opts.Type, p.Pretends()) {
+				kind = netfilter.KindHold
+			}
+		}
+		return errors.Join(e.ipset().AddMany(netfilter.SetName(policy, kind, isV6(client)), addrs), e.writeSessionChains(policy))
+	}
+	_, err = e.RouteAction(policy, client, addrs, rule, name, name)
+	return err
 }
 
 // RouteAction handles a lookup matching route/drop session rules (if:,

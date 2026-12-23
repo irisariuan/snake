@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 const routeRule = `if:and:(netflix.com, not:=help.netflix.com);
@@ -119,5 +121,79 @@ func TestSessionOnLookup(t *testing.T) {
 	e.refreshSessions(strings.NewReader(conn("192.168.50.23", "203.0.113.90")), start.Add(130*time.Second))
 	if n := len(e.Sessions(1)); n != 0 {
 		t.Fatalf("onlookup session renewed by connections (%d left)", n)
+	}
+}
+
+// A lookup refused by then:drop[blockdns=1] ends the route session the
+// other branch gave the device's address for the name.
+func TestRefusedLookupEndsRoute(t *testing.T) {
+	e, ct := routeEngine(t)
+	const rule = "if:game.example;then:drop[blockdns=1]:chat.example;else:route:chat.example"
+	if _, err := e.UpdateConfig(func(c *config.Config) error {
+		c.Policies[0].Domains = []string{rule, "video.example", "drop[blockdns=1]:=www.video.example"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("test"); err != nil {
+		t.Fatal(err)
+	}
+	p := e.runtime().Policies[0]
+	set := e.domainSet(p)
+	e.recordCond(p.ID, []string{"198.51.100.10"}, set.CondHits("game.example"))
+	const device = "192.168.50.23"
+	_ = os.WriteFile(ct, nil, 0o644)
+	r := set.MatchAny("chat.example")
+	for _, d := range []string{device, "192.168.50.24"} {
+		if a, err := e.RouteAction(p.ID, d, []string{"203.0.113.80"}, r.Rule, "chat.example", r.Name); a != match.ActRoute || err != nil {
+			t.Fatalf("condition not met: %q %v", a, err)
+		}
+	}
+	_ = os.WriteFile(ct, []byte(conn(device, "198.51.100.10")), 0o644)
+	refused, ok := set.BlocksLookup("chat.example", func(r *match.Route) bool { return e.condHolds(p.ID, r, e.liveDsts(device)) })
+	if !ok {
+		t.Fatal("lookup not refused")
+	}
+	if err := e.refusedLookup(p.ID, device, refused, "chat.example"); err != nil {
+		t.Fatal(err)
+	}
+	if a := e.sessionState(p.ID, device, []string{"203.0.113.80"}); a != match.ActDrop {
+		t.Errorf("the refused device's address: %q, want drop", a)
+	}
+	if a := e.sessionState(p.ID, "192.168.50.24", []string{"203.0.113.80"}); a != match.ActRoute {
+		t.Errorf("another device's address: %q, want route", a)
+	}
+
+	// A plain drop: rule added later: the session of a route: rule for the
+	// name ends instead of being renewed.
+	if _, err := e.UpdateConfig(func(c *config.Config) error {
+		c.Policies[0].Domains = append(c.Policies[0].Domains, "drop[blockdns=1]:chat.example")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("test"); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.R.(*system.Recorder)
+	rec.Commands = nil
+	set = e.domainSet(e.runtime().Policies[0])
+	refused, ok = set.BlocksLookup("chat.example", func(*match.Route) bool { return false })
+	if !ok || refused != "drop[blockdns=1]:chat.example" {
+		t.Fatalf("refused by %q", refused)
+	}
+	if err := e.refusedLookup(p.ID, "192.168.50.24", refused, "chat.example"); err != nil {
+		t.Fatal(err)
+	}
+	if a := e.sessionState(p.ID, "192.168.50.24", []string{"203.0.113.80"}); a != "" {
+		t.Errorf("session left: %q", a)
+	}
+	if got := strings.Join(rec.Commands, "\n"); !strings.Contains(got, netfilter.SetName(p.ID, netfilter.KindDrop, false)+" 203.0.113.80") {
+		t.Errorf("address not in the drop set:\n%s", got)
+	}
+
+	// The router itself does not ask for the refused name either.
+	if got := strings.Join(e.preResolveNames(e.runtime()), " "); strings.Contains(got, "www.video.example") || !strings.Contains(got, "video.example") {
+		t.Errorf("asked in advance: %s", got)
 	}
 }

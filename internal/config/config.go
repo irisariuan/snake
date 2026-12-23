@@ -1038,6 +1038,10 @@ func (s Settings) probeValue(idx int) uint32 {
 // (QueueBase+id, ids up to 200).
 func (s Settings) QUICQueue() int { return s.QueueBase + 255 }
 
+// DNSBlockQueue is the NFQUEUE number the devices' DNS queries are read on
+// for drop: rules with blockdns=1, below QUICQueue.
+func (s Settings) DNSBlockQueue() int { return s.QueueBase + 254 }
+
 // MaxPolicyID is the largest policy id allowed.
 func (s Settings) MaxPolicyID() int {
 	max := int(s.MaxMarkValue()) - len(TunnelNames)

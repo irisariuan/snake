@@ -51,6 +51,8 @@ type PolicyState struct {
 	// HoldSessions: some of those drop sessions can pretend, so the nat
 	// table has the policy's drop session chain too.
 	HoldSessions bool
+	// BlockDNS: the policy has rules that refuse lookups (blockdns=1).
+	BlockDNS bool
 	// KeptFlows: the policy is no longer offered to client apps, and
 	// connections they registered for it are still open: they stay.
 	KeptFlows bool
@@ -126,6 +128,9 @@ type Options struct {
 	// QUICRefuse: the mitm experiment is on, and the proxy adds the QUIC
 	// flows it would rather have over TCP to the refused QUIC sets.
 	QUICRefuse bool
+	// DNSBlockQueue > 0 is the queue that refuses the lookups of drop:
+	// rules with blockdns=1 (PolicyState.BlockDNS). Needs the raw table.
+	DNSBlockQueue int
 	// SessionPairs returns the policy's current session rules in a family:
 	// [source match ("-s IP", "-m mac --mac-source MAC", "" = any device
 	// of the policy), address].
@@ -671,6 +676,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				mangle.add(ChainMain, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-j DSCP --set-dscp 0")
 			}
 		}
+		// Also when the policy leaves IPv6 alone: a lookup sent over IPv6
+		// asks for the same name.
+		if st.BlockDNS && !st.Policy.TagOnly() {
+			addScope("dnsblock", st)
+		}
 		if v6 && st.IPv6Mode == V6Off {
 			continue
 		}
@@ -1064,6 +1074,15 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			raw.add(ChainRaw, "-i", ifc, "-p udp --dport 443 -m set ! --match-set", QUICFlowSet(v6),
 				"src,src,dst -j NFQUEUE --queue-num", fmt.Sprint(opt.QUICQueue), "--queue-bypass")
 		}
+	}
+
+	// blockdns=1: the devices' DNS queries, whichever server they ask.
+	// Fail-open too.
+	if opt.DNSBlockQueue > 0 && opt.raw(v6) {
+		q := fmt.Sprint(opt.DNSBlockQueue)
+		emit(raw, ChainRaw, "dnsblock", "dnsb", rules(raw,
+			[]string{"-p udp --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass"},
+			[]string{"-p tcp --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass"}))
 	}
 
 	ifaces := make([]string, 0, len(tunnels))

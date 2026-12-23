@@ -33,6 +33,12 @@ import (
 // device (drop[type=pretend]:ads.example.com, drop[type=pretend]:cidr:...);
 // it does not make it a drop session.
 //
+// blockdns=1 (plain drop: rules for names, and drop actions of if: rules)
+// also answers the lookup of the name itself with "no such name", so no
+// resolver is asked. Without it the name still resolves and only the
+// connections are blocked. It does not go with the session options (ttl,
+// onlookup, share, set): a drop session starts with the answer to a lookup.
+//
 // Options are separated by ";" or ",".
 
 // Opts are a session's options.
@@ -47,6 +53,8 @@ type Opts struct {
 	// Type (drop only): TypeReject or TypePretend; "" is the policy's
 	// drop mode.
 	Type string `json:"type,omitempty"`
+	// BlockDNS (drop only): the name is not looked up either.
+	BlockDNS bool `json:"blockdns,omitempty"`
 }
 
 // type= values: what a device sees of a blocked connection.
@@ -97,9 +105,9 @@ func (o Opts) SetMode() string {
 const ShareGlobal = "global"
 
 // IsZero reports whether no option is set.
-func (o Opts) IsZero() bool { return o.Plain() && o.Type == "" }
+func (o Opts) IsZero() bool { return o.Plain() && o.Type == "" && !o.BlockDNS }
 
-// Plain reports whether no session option is set (type= aside): a drop:
+// Plain reports whether no session option is set (type= and blockdns= aside): a drop:
 // rule with such options is not a drop session, it blocks for every
 // device.
 func (o Opts) Plain() bool { return o.TTL == 0 && !o.OnLookup && len(o.Share) == 0 && o.Set == "" }
@@ -124,6 +132,9 @@ func (o Opts) String() string {
 	}
 	if o.Type != "" {
 		parts = append(parts, "type="+o.Type)
+	}
+	if o.BlockDNS {
+		parts = append(parts, "blockdns=1")
 	}
 	return strings.Join(parts, ";")
 }
@@ -217,8 +228,17 @@ func parseOpts(text string) (Opts, error) {
 			default:
 				return o, fmt.Errorf("type must be reject or pretend, not %q", v)
 			}
+		case "blockdns":
+			switch strings.ToLower(v) {
+			case "1", "true", "yes", "on":
+				o.BlockDNS = true
+			case "0", "false", "no", "off":
+				o.BlockDNS = false
+			default:
+				return o, fmt.Errorf("blockdns must be 0 or 1, not %q", v)
+			}
 		default:
-			return o, fmt.Errorf("unknown option %q (ttl, onlookup, share, set, type)", k)
+			return o, fmt.Errorf("unknown option %q (ttl, onlookup, share, set, type, blockdns)", k)
 		}
 	}
 	if o.Set != "" && !o.Permanent() {
@@ -226,6 +246,9 @@ func parseOpts(text string) (Opts, error) {
 	}
 	if o.Permanent() && o.OnLookup {
 		return o, fmt.Errorf("onlookup has no effect with a negative ttl (it never expires)")
+	}
+	if o.BlockDNS && !o.Plain() {
+		return o, fmt.Errorf("blockdns=1 does not go with ttl, onlookup, share or set: those start with the answer to a lookup")
 	}
 	return o, nil
 }
