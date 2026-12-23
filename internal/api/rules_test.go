@@ -85,6 +85,8 @@ func TestWrongDrop(t *testing.T) {
 		"drop:a.com (old":                                                        "",
 		"drop:/(?=x)a/":                                                          "",
 		"drop:bad name # (x)":                                                    "",
+		"drop:re:(ads|trk":                                                       "",
+		"drop:re:(?:a|\\()x":                                                     "",
 		"x.example\ndrop:or:(\na.example,\nb.example\n)\nnot a rule":             "",
 	} {
 		err := wrongDrop(rulefile.Parse(text, true).Errors)
