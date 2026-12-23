@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/sendon"
 	"github.com/irisariuan/snake/internal/config"
 )
 
@@ -55,6 +57,8 @@ type PolicyState struct {
 	BlockDNS bool
 	// Redirects: the policy has redirect: rules, whose lookups Snake answers.
 	Redirects bool
+	// SendsOn: some of them send browsers on (see Options.SenderPort).
+	SendsOn bool
 	// ReverseDNS: the policy has rules for reverse DNS names
 	// (matchreversedns=1).
 	ReverseDNS bool
@@ -155,6 +159,11 @@ type Options struct {
 	// to it (families with NAT), so they open and then stay silent. 0, or
 	// a family without NAT: those connections are discarded unanswered.
 	SinkPort int
+	// SenderPort is the port of what answers for the sites that policies
+	// send browsers away from: their lookups lead to sendon.Addr, whose
+	// connections to web ports go there (0: nothing listens). Nothing else
+	// to it is let out, and with the daemon gone they are refused.
+	SenderPort int
 	// Snakey is the running inbound snakey server (nil: none).
 	Snakey *SnakeyServer
 	// LANAddr is the router's LAN IPv4 address. DNS hijacking on routed
@@ -367,6 +376,21 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	if v6 {
 		private = PrivateV6
 		reject = "icmp6-port-unreachable"
+	}
+
+	if !v6 && slices.ContainsFunc(states, func(st PolicyState) bool { return st.Policy.Enabled && st.SendsOn }) {
+		at := sendon.Addr.String()
+		for _, lan := range lans {
+			if opt.SenderPort == 0 {
+				break
+			}
+			for _, port := range []string{"80", "443"} {
+				nat.add(ChainDNS, "-i", lan, "-d", at, "-p tcp --dport", port, "-j REDIRECT --to-ports", fmt.Sprint(opt.SenderPort))
+			}
+			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SenderPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+		}
+		filter.add(ChainFwd, "-d", at, "-p tcp -j REJECT --reject-with tcp-reset")
+		filter.add(ChainFwd, "-d", at, "-j REJECT --reject-with", reject)
 	}
 
 	// Networks that require the certificate come first: nothing below may

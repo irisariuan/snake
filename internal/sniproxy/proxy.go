@@ -954,6 +954,9 @@ func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello
 	return p.MITM.Wants(client, p.policyIDs(client), hello.ServerName)
 }
 
+// PoliciesOf lists the policies that sniff and apply to the client.
+func (p *Proxy) PoliciesOf(client netip.Addr) []int { return p.policyIDs(client) }
+
 func (p *Proxy) policyIDs(client netip.Addr) []int {
 	var ids []int
 	for _, ap := range p.applicable(client) {

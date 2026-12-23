@@ -437,6 +437,10 @@ func (s Settings) PortalPort() int { return s.APIPort + 2 }
 // unanswered instead.
 func (s Settings) SinkPort() int { return s.SNIProxyPort + 1 }
 
+// SenderPort is the port of what answers for the sites that
+// redirect[mode=browser]: rules send browsers away from.
+func (s Settings) SenderPort() int { return s.SNIProxyPort + 2 }
+
 func (s Settings) ClientInterfaces() []string {
 	f := strings.FieldsFunc(s.LANInterfaces, func(r rune) bool { return r == ' ' || r == ',' || r == '\t' })
 	if len(f) == 0 {
@@ -1325,6 +1329,9 @@ func (c *Config) Validate() error {
 	case p > s.DNSForwardPort && p <= s.DNSForwardPort+s.MaxPolicyID():
 		add("sni_proxy_port %d is inside the DoT/DoH forwarder range %d-%d", p, s.DNSForwardPort+1, s.DNSForwardPort+s.MaxPolicyID())
 	}
+	if p := s.SenderPort(); c.SendsBrowsersOn() && (p > 65535 || p >= s.APIPort && p <= s.APIPort+3 || p > s.DNSForwardPort && p <= s.DNSForwardPort+s.MaxPolicyID()) {
+		add("sni_proxy_port %d: redirect[mode=browser]: rules use the port two after it, which is not free", s.SNIProxyPort)
+	}
 	if s.AutoSwitchMargin > 90 {
 		add("auto_switch_margin %d must be 1-90 (percent)", s.AutoSwitchMargin)
 	}
@@ -1440,10 +1447,7 @@ func (c *Config) Validate() error {
 			add(pre+"rule %q: %s", le.Rule, le.Error)
 		}
 		for _, r := range match.MustCompile(p.Domains).Redirects {
-			switch {
-			case r.Browser:
-				add(pre+"rule %q: the router cannot send browsers on yet: leave out [mode=browser]", r.Raw)
-			case r.Kind == match.CIDR:
+			if r.Kind == match.CIDR {
 				add(pre+"rule %q: on the router a redirect starts from a site, not from an address", r.Raw)
 			}
 		}
@@ -1642,6 +1646,13 @@ func (p Policy) DomainRules() *match.Set {
 		}
 	}
 	return s
+}
+
+// SendsBrowsersOn reports whether a policy has redirect[mode=browser]: rules.
+func (c *Config) SendsBrowsersOn() bool {
+	return slices.ContainsFunc(c.Policies, func(p Policy) bool {
+		return slices.ContainsFunc(match.MustCompile(p.Domains).Redirects, func(r match.Pattern) bool { return r.Browser })
+	})
 }
 
 // HasDestinations reports whether the policy matches on destination.

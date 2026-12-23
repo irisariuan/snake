@@ -973,7 +973,17 @@ One rule per line:
   * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
     given only while the policy carries IPv6. On a router without a raw table
     for IPv6, lookups sent over IPv6 are not redirected.
-  * Not on the router yet: `mode=browser`, and rules that start from an address.
+  * `redirect[mode=browser]:old.example.com;to:new.example.com` sends the
+    browser itself on to the same page of the other site, so the address bar
+    changes. The lookup is answered with 198.19.0.1, where the router answers
+    web requests with "the page is there" (307) and refuses everything else;
+    nothing of it leaves the router. `http://` pages work as they are.
+    `https://` ones need [HTTPS interception](#experiment-mitm-tls-interception-with-encrypted-client-hello-upstream) on for the device,
+    with the old site in its list; without it the browser shows an error. The
+    port after the drop sink's (5342) is used for this. The browser then looks
+    the new site up itself, and that goes the way your other rules say: add a
+    rule for the new site too if it is to take the tunnel.
+  * Not on the router yet: rules that start from an address.
     Not in rule lists, which may come from elsewhere.
   * It works on lookups that snake can read: block DoT and DoH in the policy's
     leak protection. A lookup over TCP is reset. While the daemon is not running,

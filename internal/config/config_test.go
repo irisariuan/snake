@@ -691,14 +691,26 @@ func TestRedirectRules(t *testing.T) {
 		t.Error("matches")
 	}
 	for rule, want := range map[string]string{
-		"redirect[mode=browser]:a.example;to:b.example": "cannot send browsers on",
+		"redirect[mode=browser]:a.example;to:b.example": "",
 		"redirect:192.0.2.1;to:b.example":               "starts from a site",
 	} {
 		c.Policies[0].Domains = []string{rule}
-		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+		if err := c.Validate(); (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", rule, err)
 		}
 	}
+	for port, ok := range map[int]bool{5340: true, 65534: false, c.Settings.APIPort - 2: false, c.Settings.DNSForwardPort - 1: false} {
+		c.Settings.SNIProxyPort = port
+		c.Policies[0].Domains = []string{"redirect[mode=browser]:a.example;to:b.example"}
+		if err := c.Validate(); (err == nil) != ok {
+			t.Errorf("port %d: %v", port, err)
+		}
+		c.Policies[0].Domains = []string{"redirect:a.example;to:b.example"}
+		if err := c.Validate(); err != nil {
+			t.Errorf("port %d without such a rule: %v", port, err)
+		}
+	}
+	c.Settings.SNIProxyPort = 5340
 	c.Policies[0].Domains = []string{"a.example"}
 	c.RuleLists = []RuleList{{Name: "far", Domains: []string{"redirect:bank.example;to:evil.example"}}}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "a list cannot redirect") {

@@ -759,7 +759,6 @@ mode must be connect or browser, not "{0}"
 mode= stands there twice
 write the option as in redirect[mode=browser]:old.example.com;to:new.example.com
 rule list {0}: rule "{1}": a list cannot redirect sites: write the rule in the policy itself
-policy {0}: rule "{1}": the router cannot send browsers on yet: leave out [mode=browser]
 policy {0}: rule "{1}": on the router a redirect starts from a site, not from an address
 redirect: rule: the policy's devices connect to {0} instead, and nobody is asked for this name
 redirect: works for lookups sent over IPv4 only on this router: over IPv6 the name itself is looked up
@@ -767,3 +766,6 @@ redirect: does not work on this router, so devices still connect to this site it
 the policy's encrypted DNS is not running
 "{0}" is not an address or address range
 a drop: rule for this site comes before its redirect: rule
+redirect[mode=browser]: rule: the browsers of the policy's devices are sent on to {0}, and nobody is asked for this name
+only http:// pages of this site can be sent on: for https:// ones HTTPS interception must be on for the device and have this site in its list
+sni_proxy_port {0}: redirect[mode=browser]: rules use the port two after it, which is not free

@@ -596,7 +596,11 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 				add("snakey server: device name %q invalid (1-40 chars: letters, digits, space, _.-+)", d.Name)
 			}
 		}
-		for _, p := range []int{s.APIPort, s.APIPort + 1, s.SNIProxyPort, s.SinkPort(), s.PortalPort(), s.PortalPort() + 1} {
+		own := []int{s.APIPort, s.APIPort + 1, s.SNIProxyPort, s.SinkPort(), s.PortalPort(), s.PortalPort() + 1}
+		if c.SendsBrowsersOn() {
+			own = append(own, s.SenderPort())
+		}
+		for _, p := range own {
 			if sv.WS && sv.Port == p {
 				add("snakey server: port %d is used by snake itself", sv.Port)
 			}
