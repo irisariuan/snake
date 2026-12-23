@@ -1849,6 +1849,7 @@
   "this device already holds {0} passes; end one first": "このデバイスはすでに {0} 個のパスを持っています。先に 1 つ終了してください",
   "this invite is version {0}; snake understands version 1": "この招待はバージョン {0} です。snake が対応するのはバージョン 1 です",
   "this is a server configuration; snake needs a client one": "これはサーバー用の設定です。snake にはクライアント用が必要です",
+  "this is no rule: only wildcards are left of it (write ** for every name)": "これはルールではありません：ワイルドカードしか残っていません（すべての名前を対象にするには ** と書きます）",
   "this match needs the DNS inspector, which is not running (kernel without NFQUEUE?)": "この照合には DNS の検査機能が必要ですが、動いていません（カーネルに NFQUEUE がない？）",
   "this pairing is over: start again": "このペアリングは終了しました。もう一度始めてください",
   "this policy has no healthy tunnel right now": "このポリシーには現在正常なトンネルがありません",

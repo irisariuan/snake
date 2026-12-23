@@ -1849,6 +1849,7 @@
   "this device already holds {0} passes; end one first": "이 기기가 이미 패스 {0}개를 가지고 있음. 먼저 하나를 종료하십시오",
   "this invite is version {0}; snake understands version 1": "이 초대는 버전 {0}이며 snake는 버전 1만 지원함",
   "this is a server configuration; snake needs a client one": "이것은 서버 구성임. snake에는 클라이언트 구성이 필요함",
+  "this is no rule: only wildcards are left of it (write ** for every name)": "규칙이 아닙니다: 와일드카드만 남았습니다(모든 이름에 적용하려면 **를 쓰세요)",
   "this match needs the DNS inspector, which is not running (kernel without NFQUEUE?)": "이 일치에는 DNS 검사기가 필요하지만 실행 중이 아님(커널에 NFQUEUE 없음?)",
   "this pairing is over: start again": "이 페어링은 끝났습니다. 다시 시작하십시오",
   "this policy has no healthy tunnel right now": "이 정책에 현재 정상 터널 없음",
