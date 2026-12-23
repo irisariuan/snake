@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
@@ -32,7 +34,7 @@ func pairServer(t *testing.T) (*Waiting, string, chan pair.Device) {
 		t.Fatal(err)
 	}
 	t.Cleanup(w.Cancel)
-	return w, w.addr.String(), got
+	return w, w.Addr().String(), got
 }
 
 func waitState(t *testing.T, f func() PairStatus, want string) PairStatus {
@@ -63,7 +65,7 @@ func TestPairRouterToRouter(t *testing.T) {
 	if len(icons) != pair.IconCount || strings.Contains(icons[0].SVG, "#153f35") {
 		t.Fatalf("icons to enter: %+v", icons)
 	}
-	j, err := JoinServer(context.Background(), []string{addr}, "r2", nil)
+	j, err := JoinServer(context.Background(), addr, "r2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +77,8 @@ func TestPairRouterToRouter(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev := <-got
-	if dev.Name != "r2" || dev.Pin != conf.Pin || dev.MambaKey != conf.MambaPublic() || conf.Mamba == nil {
-		t.Fatalf("sent %+v, conf pin %s mamba %s", dev, conf.Pin, conf.MambaPublic())
+	if dev.Name != "r2" || dev.Pin != conf.Pin || dev.MambaKey != conf.MambaPub() || conf.Mamba == nil {
+		t.Fatalf("sent %+v, conf pin %s mamba %s", dev, conf.Pin, conf.MambaPub())
 	}
 	if _, err := Parse(conf.Text()); err != nil {
 		t.Fatal(err)
@@ -97,7 +99,7 @@ func TestPairWrongIcons(t *testing.T) {
 		// The server takes two connections of an address at a time. It may
 		// not have seen yet that the last ones ended.
 		for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			j, err := JoinServer(context.Background(), []string{addr}, "r2", nil)
+			j, err := JoinServer(context.Background(), addr, "r2")
 			if err == nil {
 				return j
 			}
@@ -149,7 +151,7 @@ func TestPairOlderDevice(t *testing.T) {
 		if older == nil || w.Status().State != PairWaiting || [7]int(numbers(older.Icons)) != s.Icons {
 			t.Fatalf("older device: %+v", w.Status())
 		}
-		keys, err := newDeviceKeys("old")
+		keys, err := snakeyconf.NewKeys("old")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +160,7 @@ func TestPairOlderDevice(t *testing.T) {
 		}
 		msg := pair.Message{Type: pair.NoMatch}
 		if tc.there {
-			msg = pair.Message{Type: pair.Match, Device: &pair.Device{Name: "old", Pin: keys.pin}}
+			msg = pair.Message{Type: pair.Match, Device: &pair.Device{Name: "old", Pin: keys.Pin}}
 		}
 		s.Send(msg)
 		if tc.here && tc.there {
@@ -206,7 +208,7 @@ func TestPairJoinsOlderServer(t *testing.T) {
 				s.Send(pair.Message{Type: pair.Match, Name: "r2", Invite: invite})
 			}
 		}()
-		j, err := JoinServer(context.Background(), []string{ln.Addr().String()}, "r2", nil)
+		j, err := JoinServer(context.Background(), ln.Addr().String(), "r2")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +244,7 @@ func TestPairAddFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Cancel()
-	j, err := JoinServer(context.Background(), []string{w.addr.String()}, "r2", nil)
+	j, err := JoinServer(context.Background(), w.Addr().String(), "r2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,17 +253,13 @@ func TestPairAddFails(t *testing.T) {
 	}
 }
 
-func TestQRSVGAndTargets(t *testing.T) {
-	svg, err := QRSVG(PairPrefix + "192.168.50.1:7445")
+func TestQRSVGAndNoTarget(t *testing.T) {
+	svg, err := QRSVG(snakeypair.Prefix + "192.168.50.1:7445")
 	if err != nil || !strings.HasPrefix(svg, "<svg") {
 		t.Fatal(err)
 	}
-	got, err := PairTargets("snakey-pair:192.168.50.1:7445,home.example.net:7445")
-	if err != nil || len(got) != 2 {
-		t.Fatal(got, err)
-	}
-	if got, _ := PairTargets("10.0.0.1"); got[0] != "10.0.0.1:7445" {
-		t.Fatal(got)
+	if _, err := JoinServer(context.Background(), " ", "r2"); err == nil || err.Error() != "enter the server's address, or paste its snakey-pair: line" {
+		t.Fatal(err)
 	}
 }
 
@@ -275,7 +273,7 @@ func TestPairSilentServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := JoinServer(ctx, []string{ln.Addr().String()}, "r2", nil); err == nil {
+	if _, err := JoinServer(ctx, ln.Addr().String(), "r2"); err == nil {
 		t.Fatal("joined a silent server")
 	}
 	if d := time.Since(start); d > 5*time.Second {

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
@@ -157,7 +158,7 @@ func (e *Engine) snakeyFirewall(c *config.Config) *netfilter.SnakeyServer {
 	if !st.Running || !ok {
 		return nil
 	}
-	mtu, _ := snakey.CheckMTU(c.SnakeyServer.MTU)
+	mtu, _ := snakeyconf.CheckMTU(c.SnakeyServer.MTU)
 	fw := &netfilter.SnakeyServer{Iface: config.SnakeyServerIface, Port: c.SnakeyServer.Port, NoViper: c.SnakeyServer.NoViper, WS: c.SnakeyServer.WS, Net: gw.Masked().String(), MTU: mtu}
 	if c.SnakeyServer.Mamba {
 		fw.MambaPort = c.SnakeyServer.MambaPort

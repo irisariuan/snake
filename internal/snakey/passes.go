@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
 )
 
@@ -181,6 +182,9 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 	if !ok {
 		return PassAnswer{}, fmt.Errorf("snakey tunnel %s is not connected", tunnelName)
 	}
+	if req.Hops <= 0 && !tokenCanSay(conf) {
+		return PassAnswer{}, errOnlyKrait
+	}
 	d := m.desk()
 	if req.From.IsValid() {
 		n := 0
@@ -218,6 +222,10 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 			return PassAnswer{}, fmt.Errorf("the snakey server answered a malformed pass id %q", is.ID)
 		}
 		token := is.Token // made by the server before the one it is for
+		if token == "" && !tokenCanSay(conf) {
+			m.cancelAtServer(&heldPass{id: is.ID, tunnel: tunnelName, gw: gw})
+			return PassAnswer{}, errOnlyKrait
+		}
 		if token == "" {
 			token = tokenFor(conf, is).String()
 		} else if t, err := pass.ParseToken(token); err != nil || t.ID != is.ID {
@@ -270,6 +278,15 @@ func isRefusal(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "server refused")
 }
 
+// errOnlyKrait: a token has no place for Krait's meeting point.
+var errOnlyKrait = errors.New("this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router")
+
+// tokenCanSay reports whether a token can name a way to the tunnel's server.
+func tokenCanSay(c *Conf) bool {
+	t := tokenFor(c, pass.Issued{})
+	return t.QUICAddr != "" || t.MambaAddr != "" || t.CobraAddr != "" || t.WSURL != ""
+}
+
 // tokenFor builds the app's token from how this router reaches the server.
 func tokenFor(c *Conf, is pass.Issued) pass.Token {
 	t := pass.Token{Version: 1, ID: is.ID, Issuer: c.Name, ServerPin: c.ServerPin, UseBy: is.UseBy.Unix(), Grace: is.GraceSeconds}
@@ -293,21 +310,16 @@ func tokenFor(c *Conf, is pass.Issued) pass.Token {
 		t.WSURL, t.PinOuter = c.WS.URL, c.WS.PinOuter
 	}
 	for _, n := range c.Transports {
-		if n = configName(n); n != CobraTCP || t.CobraAddr != "" {
+		if n = snakeyconf.TransportName(n); n != KraitUDP && (n != CobraTCP || t.CobraAddr != "") {
 			t.Order = append(t.Order, n)
 		}
 	}
-	return t
-}
-
-func configName(s string) string {
-	switch s {
-	case "viper", "Viper":
-		return "quic"
-	case "boa", "Boa":
-		return "ws"
+	if len(c.Transports) > 0 && len(t.Order) == 0 {
+		// The tunnel is held to Krait: no order would mean every other
+		// protocol, which is not what the person chose.
+		t.QUICAddr, t.MambaAddr, t.CobraAddr, t.WSURL = "", "", "", ""
 	}
-	return s
+	return t
 }
 
 // Heartbeat notes a heartbeat for each pass id and returns the ids the

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
 	"github.com/irisariuan/snakey-protocol/snakey/tun"
 	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
@@ -280,13 +281,13 @@ const (
 // wanted, and a session on it whenever the server can be reached.
 func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 	log := m.log().With("tunnel", c.name)
-	dialer, targets, err := conf.build()
+	dialer, targets, err := conf.Dialer()
 	if err != nil { // rejected by Validate; never reached with a loaded config
 		c.set(func(st *ClientStatus) { st.Error = err.Error() })
 		return
 	}
 	dialer.Log = log
-	mtu, _ := CheckMTU(conf.MTU)
+	mtu, _ := snakeyconf.CheckMTU(conf.MTU)
 	built := conf
 
 	wait := func(d time.Duration) bool {
@@ -326,7 +327,7 @@ func (m *Manager) loop(ctx context.Context, c *client, conf *Conf) {
 		cur := c.conf
 		c.mu.Unlock()
 		if cur != built {
-			if d, t, err := cur.build(); err == nil {
+			if d, t, err := cur.Dialer(); err == nil {
 				d.Log, d.Early = log, held.newest
 				dialer, targets, built = d, t, cur
 			}
@@ -454,32 +455,27 @@ func (m *Manager) takeInvite(c *client, line string, log *slog.Logger) {
 	if line == "" {
 		return
 	}
-	inv, err := ParseInvite(line)
-	if err != nil {
-		log.Warn("snakey: the server sent an invite snake cannot read", "err", err)
-		return
-	}
 	c.mu.Lock()
-	cur := c.conf
+	next := *c.conf
 	c.mu.Unlock()
-	next, err := Parse(cur.Text())
-	if err != nil || !next.ApplyInvite(inv) {
+	changed, err := next.ApplyInvite(line)
+	if err != nil {
+		log.Warn("snakey: cannot use the server's new invite; keeping the configuration", "err", said(err))
 		return
 	}
-	if _, _, err := next.build(); err != nil {
-		log.Warn("snakey: the server's new invite leaves this router no way in; keeping the configuration", "err", err)
+	if !changed {
 		return
 	}
 	m.mu.Lock()
-	c.hash = confHash(next)
+	c.hash = confHash(&next)
 	m.mu.Unlock()
 	c.mu.Lock()
-	c.conf = next
+	c.conf = &next
 	c.st.Server = next.Server()
 	c.mu.Unlock()
 	log.Info("snakey: took the server's new invite; the next connection uses it")
 	if m.OnInvite != nil {
-		go m.OnInvite(c.name, next)
+		go m.OnInvite(c.name, &next)
 	}
 }
 

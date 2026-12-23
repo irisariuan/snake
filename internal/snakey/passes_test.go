@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
 	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
@@ -40,7 +41,7 @@ func passWorld(t *testing.T, may bool) (*Manager, *pass.Book) {
 		}
 	}}
 	knock, _ := auth.NewKnockKey()
-	conf := &Conf{Name: "home", ServerPin: me.Pin, QUIC: &QUIC{Addr: "far.example:443", KnockKey: knock.String()}, Mamba: &Mamba{Addr: "far.example:7443", ServerKey: "c2VydmVyLWtleS1zZXJ2ZXIta2V5LXNlcnZlci1rZXk="}}
+	conf := &Conf{snakeyconf.Conf{Name: "home", ServerPin: me.Pin, QUIC: &snakeyconf.QUIC{Addr: "far.example:443", KnockKey: knock.String()}, Mamba: &snakeyconf.Mamba{Addr: "far.example:7443", ServerKey: "c2VydmVyLWtleS1zZXJ2ZXIta2V5LXNlcnZlci1rZXk="}}}
 	c := &client{name: "skx1", conf: conf, params: params}
 	c.st.Up = true
 	m.run = map[string]*client{"skx1": c}
@@ -195,7 +196,7 @@ func TestTokenCarriesCobra(t *testing.T) {
 	key := "c2VydmVyLWtleS1zZXJ2ZXIta2V5LXNlcnZlci1rZXk="
 	is := pass.Issued{ID: "0123456789abcdef", UseBy: time.Now().Add(time.Minute)}
 	// Mamba and Cobra: Cobra shares the mamba block's server key.
-	conf := &Conf{Name: "home", ServerPin: pin, Mamba: &Mamba{Addr: "far.example:7443", ServerKey: key}, Cobra: &Cobra{Addr: "far.example:7443"}, Transports: []string{"mamba", "cobra"}}
+	conf := &Conf{snakeyconf.Conf{Name: "home", ServerPin: pin, Mamba: &snakeyconf.Mamba{Addr: "far.example:7443", ServerKey: key}, Cobra: &snakeyconf.Cobra{Addr: "far.example:7443"}, Transports: []string{"mamba", "cobra"}}}
 	tok, err := pass.ParseToken(tokenFor(conf, is).String())
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +205,7 @@ func TestTokenCarriesCobra(t *testing.T) {
 		t.Fatalf("token %+v", tok)
 	}
 	// Cobra alone: the key comes from the cobra block.
-	conf = &Conf{Name: "home", ServerPin: pin, Cobra: &Cobra{Addr: "far.example:7443", ServerKey: key}}
+	conf = &Conf{snakeyconf.Conf{Name: "home", ServerPin: pin, Cobra: &snakeyconf.Cobra{Addr: "far.example:7443", ServerKey: key}}}
 	if tok, err = pass.ParseToken(tokenFor(conf, is).String()); err != nil || tok.CobraAddr != "far.example:7443" || tok.MambaKey != key || tok.MambaAddr != "" {
 		t.Fatalf("cobra only: %+v %v", tok, err)
 	}
