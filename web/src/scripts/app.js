@@ -735,11 +735,11 @@ function snakeyServerSection(b) {
 }
 
 // ---------- pairing by icons ----------
-// The server shows 7 icons (snakey/pair) and the person enters them on the
-// device. With an older version on the other side both show the same 7
+// The server shows 5 coloured icons (snakey/pair) and the person enters them
+// on the device. With an older version on the other side both show the same 7
 // icons, and the person compares them. pairUI keeps what survives a
 // redraw; the panel boxes are refilled in place while a pairing runs.
-// all: the 64 icons to choose from; compare: the wait whose older device
+// all: the 64 icons to choose from, group by group; compare: the wait whose older device
 // the person compares icons with; unsure: the wait that may have added a
 // device this page does not have yet.
 var pairUI = { wait: null, waitBox: null, timer: 0, join: {}, nearby: null, all: null, compare: '', unsure: '' };
@@ -750,10 +750,36 @@ function pairIcon(ic, size) {
   if (svg) { svg.setAttribute('width', size); svg.setAttribute('height', size); svg.setAttribute('aria-hidden', 'true'); }
   return pic;
 }
-function pairIcons(icons) {
-  return el('div', { class: 'row tw:my-2', style: 'gap:14px;flex-wrap:wrap', 'aria-label': tx`Icons: ${icons.map(function (i) { return i.name; }).join(', ')}` }, icons.map(function (ic, k) {
-    return el('span', { style: 'display:inline-flex;flex-direction:column;align-items:center;min-width:64px' },
-      pairIcon(ic, 44), el('span', { class: 'small' }, (k + 1) + '. ' + ic.name));
+// The colours of icons to enter, in the order of snakey/pair ColorNames,
+// each with its mark for people who cannot tell them apart. The names, like
+// those of the icons, are for screen readers and stay English.
+var PAIR_COLORS = [
+  { name: 'Red', mark: 'M5 .8a4.2 4.2 0 1 1 0 8.4 4.2 4.2 0 0 1 0-8.4z' },
+  { name: 'Yellow', mark: 'M5 .8 9.6 9H.4z' },
+  { name: 'Green', mark: 'M1 1h8v8H1z' },
+  { name: 'Blue', mark: 'M5 0l5 5-5 5-5-5z' },
+  { name: 'Purple', mark: 'M3.4 0h3.2v3.4H10v3.2H6.6V10H3.4V6.6H0V3.4h3.4z' }
+];
+var PAIR_COUNT = 5;
+function pairMark(c) {
+  var m = el('span', { class: 'pi-mark', 'aria-hidden': 'true' });
+  m.innerHTML = '<svg viewBox="0 0 10 10"><path fill="currentColor" d="' + PAIR_COLORS[c].mark + '"/></svg>';
+  return m;
+}
+// An icon on its tile, in colour c if it has one.
+function pairTile(ic, c) {
+  var pic = pairIcon(ic, 32);
+  pic.className = 'pi-pic'; pic.removeAttribute('style');
+  var has = c >= 0;
+  return el('span', { class: 'pi-tile' + (has ? ' pi-tinted pi-c' + c : ''), 'aria-hidden': 'true' }, pic, has ? pairMark(c) : null);
+}
+// Icons to look at, in order: to enter on the device (with the group it is
+// found in there), or to compare. Icons to compare have no colour and show
+// their names: snakey's command line writes only the names of those.
+function pairIcons(icons, find) {
+  function below(ic) { return find ? said(ic.group || '') : ic.color == null ? ic.name : ''; }
+  return el('div', { class: 'pi-row', role: 'img', 'aria-label': tx`Icons: ${icons.map(function (i) { return i.name; }).join(', ')}` }, icons.map(function (ic) {
+    return el('span', { class: 'pi-show' }, pairTile(ic, ic.color), below(ic) ? el('span', { class: 'small muted', 'aria-hidden': 'true' }, below(ic)) : null);
   }));
 }
 var PAIR_DIFFER = tx`Someone may be in between; try again, and if it happens again, pair on a network you trust.`;
@@ -889,10 +915,11 @@ function fillWait() {
   } else if (w.state === 'waiting') {
     var left = pairUI.compare === w.id; // the device compared with has gone
     box.appendChild(el('div', { class: 'card' },
-      el('b', null, tx`Enter these icons on the device, in this order`),
-      w.enter ? pairIcons(w.enter) : el('p', { class: 'small muted' }, tx`Getting ready…`),
+      el('b', null, tx`Enter these icons on the device, with their colors, in this order`),
+      w.enter ? pairIcons(w.enter, true) : el('p', { class: 'small muted' }, tx`Getting ready…`),
       el('div', { class: 'small muted' }, tx`Only a device with the right icons is added. Wrong ones end the wait, and new icons are needed.`),
-      w.older ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version connected from ${w.older.from}. It cannot take these icons, but you can compare its own. `,
+      !w.older && w.older_again ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version connected, which asks for 7 icons. Update it, or stop there and connect again: then you can compare icons with it.`) : null,
+      w.older ? el('div', { class: 'banner tw:my-1.5' }, tx`A device connected from ${w.older.from} that cannot take these icons, most likely an older version. You can compare its own icons instead. `,
         btn(tx`Compare icons instead`, function () { pairUI.compare = w.id; fillWait(); })) : null,
       !w.older && (left || w.older_refused) ? el('div', { class: left ? 'err' : 'banner tw:my-1.5' }, left ? tx`The older device left or said the icons differ. Nothing was shared with it. To compare with it again, start again. ` : tx`A device with an older version tried to connect. To compare icons with it, start again. `,
         btn(tx`Start again`, function () {
@@ -918,7 +945,7 @@ function pairWaitPanel(box) {
   box.appendChild(el('div', { class: 'row tw:mt-2' }, btn(tx`Pair a device (icons)`, function () {
     if (state.dirty) { toast(tx`Save or discard your unsaved changes first`); return; }
     startWait();
-  }, 'pri'), el('span', { class: 'small muted' }, tx`The easiest way: nothing to copy. This page shows seven icons; you enter them on the device.`)));
+  }, 'pri'), el('span', { class: 'small muted' }, tx`The easiest way: nothing to copy. This page shows five icons in color; you enter them on the device.`)));
   box.appendChild(holder);
   fillWait();
   if (pairRuns() && pairUI.wait.id && !pairUI.timer) pairPoll();
@@ -939,44 +966,69 @@ function pairJoinPanel(w) {
       toast(j.device ? tx`Paired as ${j.device}. Save & apply to connect.` : tx`Paired. Save & apply to connect.`);
     }).catch(function (e) { j.state = 'failed'; j.error = e.message; j.fill(); });
   }
-  // All 64 icons to pick from, and the 7 picked so far.
+  // The colour comes first and stays, then the icon: all 64, group by
+  // group, in that colour. Below, what is picked so far.
   function fillEnter() {
-    var slots = el('div', { class: 'row tw:my-2', style: 'gap:6px', role: 'status' });
+    var slots = el('div', { class: 'pi-slots', 'aria-hidden': 'true' }), told = el('span', { class: 'tw:sr-only', role: 'status' });
     var undo = btn(tx`Undo`, function () { j.picks.pop(); show(); });
-    var pair = btn(tx`Pair now`, function () { answer({ icons: j.picks }); }, 'pri');
-    var all = pairUI.all.map(function (ic) {
-      return el('button', { type: 'button', class: 'btn', title: ic.name, 'aria-label': ic.name, style: 'display:inline-flex;flex-direction:column;align-items:center;padding:6px 2px;min-width:0', onclick: function () {
-        if (j.picks.length < 7) { j.picks.push(ic.n); show(); }
-      } }, pairIcon(ic, 32), el('span', { class: 'small', style: 'max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, ic.name));
+    var pair = btn(tx`Pair now`, function () { answer({ entered: j.picks.map(function (p) { return { n: p.ic.n, color: p.color }; }) }); }, 'pri');
+    var pad = el('div', { class: 'pi-pad', role: 'group', 'aria-label': tx`Icons to choose from` });
+    var named = {}, buttons = [];
+    pairUI.all.forEach(function (ic) {
+      if (!named[ic.group]) {
+        named[ic.group] = el('div', { class: 'pi-grid' });
+        pad.appendChild(el('div', { role: 'group', 'aria-label': said(ic.group) }, el('div', { class: 'small muted', 'aria-hidden': 'true' }, said(ic.group)), named[ic.group]));
+      }
+      var b = el('button', { type: 'button', class: 'pi-key', onclick: function () {
+        if (j.picks.length < PAIR_COUNT) { j.picks.push({ ic: ic, color: j.color }); show(); }
+      } });
+      buttons.push({ b: b, ic: ic });
+      named[ic.group].appendChild(b);
     });
+    var colors = PAIR_COLORS.map(function (c, k) {
+      return el('button', { type: 'button', class: 'pi-color pi-c' + k, 'aria-label': c.name, onclick: function () { j.color = k; paint(); } }, pairMark(k));
+    });
+    function paint() {
+      colors.forEach(function (b, k) { b.setAttribute('aria-pressed', k === j.color ? 'true' : 'false'); });
+      buttons.forEach(function (x) {
+        x.b.innerHTML = '';
+        x.b.appendChild(pairTile(x.ic, j.color));
+        x.b.setAttribute('aria-label', PAIR_COLORS[j.color].name + ' ' + x.ic.name);
+      });
+    }
     function show() {
       slots.innerHTML = '';
-      for (var k = 0; k < 7; k++) {
-        var ic = pairUI.all[j.picks[k]];
-        slots.appendChild(el('span', { class: 'small muted', 'aria-hidden': 'true', style: 'display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border:1px solid var(--tw-color-line);border-radius:3px' }, ic ? pairIcon(ic, 32) : String(k + 1)));
+      for (var k = 0; k < PAIR_COUNT; k++) {
+        var p = j.picks[k];
+        slots.appendChild(p ? pairTile(p.ic, p.color) : el('span', { class: 'pi-tile pi-empty' + (k === j.picks.length ? ' pi-next' : ''), 'aria-hidden': 'true' }));
       }
-      slots.setAttribute('aria-label', tx`Entered ${j.picks.length} of 7: ${j.picks.map(function (n) { return pairUI.all[n].name; }).join(', ')}`);
+      told.textContent = tx`Entered ${j.picks.length} of ${PAIR_COUNT}: ${j.picks.map(pickName).join(', ')}`;
       undo.disabled = !j.picks.length;
-      pair.disabled = j.picks.length < 7;
-      all.forEach(function (b) { b.disabled = j.picks.length >= 7; });
+      pair.disabled = j.picks.length < PAIR_COUNT;
+      var full = j.picks.length >= PAIR_COUNT;
+      if (full && pad.contains(document.activeElement)) pair.focus(); // the icon in focus is switched off now
+      buttons.forEach(function (x) { x.b.disabled = full; });
     }
-    show();
-    box.appendChild(el('b', null, tx`Enter the 7 icons the server shows, in the same order`));
-    box.appendChild(el('p', { class: 'small muted' }, tx`The same icon can come more than once.`));
+    paint(); show();
+    box.appendChild(el('b', null, tx`Enter the 5 icons the server shows, in the same order`));
+    box.appendChild(el('p', { class: 'small muted' }, tx`Pick the color, then the icon. The same icon can come more than once.`));
+    box.appendChild(el('div', { class: 'pi-colors', role: 'group', 'aria-label': tx`Color` }, colors));
+    box.appendChild(pad);
     box.appendChild(slots);
+    box.appendChild(told);
     box.appendChild(el('div', { class: 'row' }, pair, undo, btn(tx`Stop`, function () {
       j.state = 'canceled'; j.error = ''; fill();
       api('POST', '/api/snakey/pair/join/' + j.id + '/answer', { match: false }).catch(function () {});
     })));
-    box.appendChild(el('div', { class: 'tw:mt-2', role: 'group', 'aria-label': tx`Icons to choose from`, style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:6px' }, all));
   }
+  function pickName(p) { return PAIR_COLORS[p.color].name + ' ' + p.ic.name; }
   function fill() {
     box.innerHTML = '';
     var name = (w.name || 'router').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'router';
     if (!j.state || j.state === 'failed' || j.state === 'canceled') {
       var where = textInput({ size: 34, value: j.where || '', placeholder: tx`Address, or snakey-pair:… line`, spellcheck: 'false', 'aria-label': tx`Server address for ${w.id}`, oninput: function (e) { j.where = e.target.value; } });
       function connect(to) {
-        j.where = to; j.state = 'connecting'; j.error = ''; j.picks = []; fill(); // at once
+        j.where = to; j.state = 'connecting'; j.error = ''; j.picks = []; j.color = 0; fill(); // at once
         api('POST', '/api/snakey/pair/join', { where: to, name: name }).then(function (s) {
           if (s.state !== 'enter' || pairUI.all) return s;
           return api('GET', '/api/snakey/pair/icons').then(function (all) { pairUI.all = all; return s; });
@@ -1007,7 +1059,7 @@ function pairJoinPanel(w) {
     } else if (j.state === 'icons') {
       box.appendChild(el('b', null, tx`Does the server show these 7 icons, in this order?`));
       box.appendChild(pairIcons(j.icons || []));
-      box.appendChild(el('p', { class: 'small muted' }, tx`The server runs an older version, so the icons are compared and not entered.`));
+      box.appendChild(el('p', { class: 'small muted' }, tx`One side has an older version, or the connection was cut once, so the icons are compared and not entered.`));
       box.appendChild(el('div', { class: 'row' },
         btn(tx`They match`, function () { answer({ match: true }); }, 'pri'),
         btn(tx`They differ`, function () {
@@ -1017,7 +1069,7 @@ function pairJoinPanel(w) {
     } else if (j.state === 'other') {
       var entered = (j.picks || []).length > 0;
       box.appendChild(el('b', null, entered ? tx`Pairing…` : tx`Confirmed here. Now confirm on the server…`));
-      box.appendChild(pairIcons(entered ? j.picks.map(function (n) { return pairUI.all[n]; }) : j.icons || []));
+      box.appendChild(pairIcons(entered ? j.picks.map(function (p) { return Object.assign({}, p.ic, { color: p.color, name: pickName(p) }); }) : j.icons || []));
     }
   }
   j.fill = fill; // the panel on screen, for answers that come after a redraw
@@ -1606,7 +1658,7 @@ function copyWindowCtl() {
     if (open()) {
       box.appendChild(el('div', { class: 'card tw:mb-2.5' },
         el('b', null, tx`Enter these icons in the snake app, in this order`),
-        pairIcons(w.icons),
+        pairIcons(w.icons, true),
         el('div', { class: 'small muted' }, tx`In the app, choose to copy the policies of this router. The device gets their rules and options, never the tunnels' keys. The icons work for one device, until ${new Date(w.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}; three wrong tries end them. If the app does not ask for icons, update it.`),
         el('div', { class: 'row tw:mt-2.5' }, btn(tx`Stop copying`, function () { set(0); }))));
       return;
