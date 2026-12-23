@@ -31,8 +31,8 @@ func TestLeaderResolver(t *testing.T) {
 	}{
 		"through the tunnel": {st(func(s *netfilter.PolicyState) {}), "9.9.9.9:53", "", true},
 		"as the router asks": {st(func(s *netfilter.PolicyState) { s.Policy.Leak.DNSViaTunnel = false }), "127.0.0.1:53", "", false},
-		"no tunnel":          {st(func(s *netfilter.PolicyState) { s.ActiveTunnel = "" }), "127.0.0.1:53", "", false},
-		"kill switch":        {st(func(s *netfilter.PolicyState) { s.ActiveTunnel, s.Policy.KillSwitch = "", true }), "", "kill switch", false},
+		"no tunnel":          {st(func(s *netfilter.PolicyState) { s.ActiveTunnel, s.Policy.KillSwitch = "", false }), "", "no healthy tunnel", false},
+		"kill switch":        {st(func(s *netfilter.PolicyState) { s.ActiveTunnel, s.Policy.KillSwitch = "", true }), "", "no healthy tunnel", false},
 		"encrypted, not up":  {st(func(s *netfilter.PolicyState) { s.Policy.Leak.DNSProtocol = config.DNSDoT }), "", "not running", false},
 	} {
 		l := e.newLeader(e.cfg, c.st)

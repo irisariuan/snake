@@ -757,3 +757,4 @@ redirect: rule: the policy's devices connect to {0} instead, and nobody is asked
 redirect: works for lookups sent over IPv4 only on this router: over IPv6 the name itself is looked up
 redirect: does not work on this router, so devices still connect to this site itself
 the policy's encrypted DNS is not running
+"{0}" is not an address or address range

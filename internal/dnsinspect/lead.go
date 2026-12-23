@@ -2,6 +2,7 @@ package dnsinspect
 
 import (
 	"net/netip"
+	"sync"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -17,7 +18,10 @@ import (
 const (
 	// leadsMax is how many of these lookups run at once. The queue does not
 	// wait for them.
-	leadsMax = 64
+	leadsMax = 128
+	// leadsEach is how many of them one device has at most: a tunnel that
+	// does not answer holds each for some seconds.
+	leadsEach = 16
 	// leadLife bounds how long a device keeps such an answer: the rule may be
 	// taken back.
 	leadLife = time.Minute
@@ -30,6 +34,58 @@ const (
 
 // Led is the number of lookups answered for redirect: rules.
 func (b *Blocker) Led() uint64 { return b.led.Load() }
+
+// Leads returns the redirect: rule of a policy's set for name. Exclusions and
+// what blocks the name come first; of the drop[...], route: and if: rules the
+// last one that acts counts, as for the connections. holds evaluates an if:.
+func Leads(set *match.Set, name string, holds func(*match.Route) bool) (match.Pattern, bool) {
+	q, ok := set.Redirect(name, netip.Addr{})
+	if !ok {
+		return q, false
+	}
+	if r := set.MatchAny(name); !r.Matched || r.Drop {
+		return q, false
+	}
+	blocked := false
+	for _, st := range set.StepsFor(name) {
+		if st.Route == nil {
+			blocked = true
+		} else if a := st.Route.Pick(st.Route.If == nil || holds(st.Route), name); a != nil {
+			blocked = a.Kind == match.ActDrop
+		}
+	}
+	return q, !blocked
+}
+
+// leadSlots bounds the lookups under way, in all and for each device.
+type leadSlots struct {
+	mu  sync.Mutex
+	n   int
+	dev map[string]int
+}
+
+func (s *leadSlots) take(device string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n >= leadsMax || s.dev[device] >= leadsEach {
+		return false
+	}
+	if s.dev == nil {
+		s.dev = map[string]int{}
+	}
+	s.n++
+	s.dev[device]++
+	return true
+}
+
+func (s *leadSlots) free(device string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n--
+	if s.dev[device]--; s.dev[device] <= 0 {
+		delete(s.dev, device)
+	}
+}
 
 // Redirect returns the rule that leads a device's connections to name
 // elsewhere, and its policy: the first one that has a rule for the name.
@@ -45,7 +101,8 @@ func (b *Blocker) Redirect(client netip.Addr, mac, name string) (*BlockPolicy, m
 			continue
 		}
 		if r := p.Set.MatchAny(name); r.Matched {
-			if q, ok := p.Set.Redirect(name, netip.Addr{}); ok && !r.Drop && p.Lead != nil {
+			q, ok := Leads(p.Set, name, func(r *match.Route) bool { return p.Holds != nil && p.Holds(client.String(), r) })
+			if ok && p.Lead != nil {
 				return p, q, true
 			}
 			break
@@ -58,19 +115,28 @@ func (b *Blocker) Redirect(client netip.Addr, mac, name string) (*BlockPolicy, m
 }
 
 // lead returns what answers a device's question for a site that is led
-// elsewhere, nil for any other.
-func (b *Blocker) lead(client netip.Addr, mac string, h dnsmessage.Header, q dnsmessage.Question) func() []byte {
+// elsewhere, nil for any other. slow: it may take a lookup.
+func (b *Blocker) lead(client netip.Addr, mac string, h dnsmessage.Header, q dnsmessage.Question) (answer func() []byte, slow bool) {
 	switch q.Type {
 	case dnsmessage.TypeA, dnsmessage.TypeAAAA, typeSVCB, typeHTTPS:
 	default: // not about where to connect
-		return nil
+		return nil, false
 	}
 	name := clean(q.Name.String())
 	p, r, ok := b.Redirect(client, mac, name)
 	if !ok {
-		return nil
+		return nil, false
+	}
+	// Nobody is asked for the other site either if its lookup is refused.
+	if pol, rule, ok := b.blocks(client, mac, r.To); ok {
+		return func() []byte {
+			b.refuseLookup(pol, client, rule, r.To)
+			out, _ := noSuchName(h, q)
+			return out
+		}, false
 	}
 	b.led.Add(1)
+	slow = q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeAAAA
 	return func() []byte {
 		m := dnsmessage.Message{Header: dnsmessage.Header{ID: h.ID, Response: true, RecursionDesired: h.RecursionDesired, RecursionAvailable: true},
 			Questions: []dnsmessage.Question{q}}
@@ -95,5 +161,5 @@ func (b *Blocker) lead(client netip.Addr, mac string, h dnsmessage.Header, q dns
 			return nil
 		}
 		return out
-	}
+	}, slow
 }

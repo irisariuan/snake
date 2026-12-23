@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,13 +45,16 @@ func TestLead(t *testing.T) {
 	ask := func(name string, typ dnsmessage.Type) (m dnsmessage.Message, led bool) {
 		t.Helper()
 		answer, later, drop := b.refuse(from("192.168.1.20", "192.168.1.1", queryOf(t, name, typ)), "")
-		if answer != nil || drop != (later != nil) {
+		if drop != (later != nil || answer != nil) || later != nil && answer != nil {
 			t.Fatalf("%s: %x, drop %v", name, answer, drop)
 		}
-		if later == nil {
+		if !drop {
 			return m, false
 		}
-		pk, ok := packet.Parse(later())
+		if later != nil {
+			answer = later()
+		}
+		pk, ok := packet.Parse(answer)
 		if !ok || !pk.Dst.Equal(net.IPv4(192, 168, 1, 20)) || pk.DstPort != 4000 || m.Unpack(pk.Payload) != nil || m.ID != 77 || !m.Response || len(m.Questions) != 1 {
 			t.Fatalf("%s: %+v %+v", name, pk, m)
 		}
@@ -80,6 +84,13 @@ func TestLead(t *testing.T) {
 	if m, _ := ask("old.example", dnsmessage.TypeA); m.RCode != dnsmessage.RCodeServerFailure {
 		t.Errorf("no tunnel: %+v", m)
 	}
+	// The other site's lookup is refused as well.
+	fail, asked = nil, nil
+	b = blocker(p, BlockPolicy{Name: "q", Set: match.MustCompile([]string{"drop[blockdns=1]:new.example"})})
+	if m, led := ask("old.example", dnsmessage.TypeA); !led || m.RCode != dnsmessage.RCodeNameError || asked != nil {
+		t.Errorf("blockdns of the other site: %+v, asked %q", m, asked)
+	}
+	b = blocker(p)
 	// Over TCP the device connects again, and nobody else is asked.
 	b.refuse(querySeg(99, packet.FlagSYN, nil), "")
 	q := queryOf(t, "old.example", dnsmessage.TypeA)
@@ -116,7 +127,12 @@ func TestLed(t *testing.T) {
 		{ID: 2, Set: match.MustCompile([]string{"redirect:old.example;to:new.example"}), Set4: "two"},
 		{ID: 3, Set: match.MustCompile([]string{"other.example"}), Set4: "three"},
 	})
-	i.Led(2, "redirect:old.example;to:new.example", "old.example", net.IPv4(192, 168, 1, 20), Answer{Question: "new.example", IPs: []net.IP{net.IPv4(192, 0, 2, 1)}})
+	led := func(policy int, ip string) error {
+		return i.Led(policy, "redirect:old.example;to:new.example", "old.example", net.IPv4(192, 168, 1, 20), Answer{Question: "new.example", IPs: []net.IP{net.ParseIP(ip)}})
+	}
+	if err := led(2, "192.0.2.1"); err != nil {
+		t.Error(err)
+	}
 	var added []string
 	for _, r := range i.AllRecords() {
 		added = append(added, r.Set+" "+r.Addr+" "+r.Name)
@@ -124,5 +140,66 @@ func TestLed(t *testing.T) {
 	slices.Sort(added)
 	if !slices.Equal(added, []string{"drop 192.0.2.1 new.example", "two 192.0.2.1 old.example"}) {
 		t.Errorf("added %q", added)
+	}
+	// The device must not get an address that did not join the set.
+	if led(9, "192.0.2.1") == nil {
+		t.Error("a policy that is not in force")
+	}
+	if led(2, "2001:db8::1") == nil {
+		t.Error("a policy without a set for IPv6")
+	}
+	i.IPSet.R = &system.Recorder{Fail: map[string]bool{"ipset": true}}
+	if led(2, "192.0.2.7") == nil {
+		t.Error("the set did not take the address")
+	}
+}
+
+func TestLeads(t *testing.T) {
+	no, yes := func(*match.Route) bool { return false }, func(*match.Route) bool { return true }
+	for rule, want := range map[string][2]bool{ // led without and with the condition
+		"other.example":                          {true, true},
+		"!old.example":                           {false, false},
+		"drop:old.example":                       {false, false},
+		"drop[type=pretend]:old.example":         {false, false},
+		"drop[ttl=10m]:old.example":              {false, false},
+		"drop[ttl=-1]:old.example":               {false, false},
+		"route[ttl=10m]:old.example":             {true, true},
+		"if:x.example;then:drop:old.example":     {true, false},
+		"if:x.example;then:route:old.example":    {true, true},
+		"if:old.example;then:drop:x.example":     {true, true},
+		"drop[ttl=10m]:old.example\nold.example": {false, false},
+	} {
+		s, errs := match.Compile(append(strings.Split(rule, "\n"), "redirect:old.example;to:new.example"))
+		if len(errs) > 0 {
+			t.Fatal(rule, errs)
+		}
+		s.Include = append(s.Include, s.Redirects...)
+		_, a := Leads(s, "old.example", no)
+		_, b := Leads(s, "old.example", yes)
+		if a != want[0] || b != want[1] {
+			t.Errorf("%s: %v %v", rule, a, b)
+		}
+	}
+}
+
+func TestLeadSlots(t *testing.T) {
+	var s leadSlots
+	take := func(d string) (n int) {
+		for s.take(d) {
+			n++
+		}
+		return
+	}
+	if n := take("a"); n != leadsEach {
+		t.Errorf("one device has %d", n)
+	}
+	if n := take("b"); n != leadsEach {
+		t.Errorf("another has %d", n)
+	}
+	for range leadsEach {
+		s.free("a")
+	}
+	if len(s.dev) != 1 || s.n != leadsEach {
+		t.Errorf("left %v, %d", s.dev, s.n)
 	}
 }

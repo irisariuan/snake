@@ -2039,6 +2039,7 @@
   "{0}: {1}[...]: blockdns= is for drop actions": "{0}：{1}[...]：blockdns= は drop の動作用です",
   "{0}: {1}[...]: matchreversedns= is for route actions": "{0}：{1}[...]：matchreversedns= は route の動作用です",
   "{0}: {1}[...]: type= is for drop actions": "{0}：{1}[...]：type= は drop の動作用です",
-  "{0}; tunnel currently unhealthy: {1}": "{0}。トンネルは現在異常：{1}"
+  "{0}; tunnel currently unhealthy: {1}": "{0}。トンネルは現在異常：{1}",
+  "\"{0}\" is not an address or address range": "「{0}」はアドレスでもアドレス範囲でもありません"
  }
 }

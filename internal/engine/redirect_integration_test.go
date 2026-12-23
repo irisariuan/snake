@@ -168,6 +168,9 @@ func TestIntegrationRedirect(t *testing.T) {
 	if dt := e.TestDomain("old.example.org"); dt.Matched != "redirect:old.example.org;to:new.example.org" || len(dt.Addrs) != 1 || dt.Addrs[0].IP != "203.0.113.80" || dt.Addrs[0].InSet == "" {
 		t.Errorf("TestDomain = %+v", dt)
 	}
+	if dt := e.TestDomain("led.example.org"); !dt.Blocked || dt.Matched == "" {
+		t.Errorf("TestDomain of one that leads to a blocked site = %+v", dt)
+	}
 	netfilter.Applier{R: e.R}.Teardown(false, c.Settings.LANInterfaces)
 }
 

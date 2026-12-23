@@ -2039,6 +2039,7 @@
   "{0}: {1}[...]: blockdns= is for drop actions": "{0}: {1}[...]: blockdns=는 drop 동작용입니다",
   "{0}: {1}[...]: matchreversedns= is for route actions": "{0}: {1}[...]: matchreversedns=는 route 동작용입니다",
   "{0}: {1}[...]: type= is for drop actions": "{0}: {1}[...]: type=은 drop 동작용임",
-  "{0}; tunnel currently unhealthy: {1}": "{0}. 터널이 현재 비정상: {1}"
+  "{0}; tunnel currently unhealthy: {1}": "{0}. 터널이 현재 비정상: {1}",
+  "\"{0}\" is not an address or address range": "“{0}”은(는) 주소나 주소 범위가 아닙니다"
  }
 }

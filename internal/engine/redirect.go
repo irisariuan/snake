@@ -30,7 +30,8 @@ const (
 	leadMax     = 256
 )
 
-var errLeadKill = errors.New("no healthy tunnel: kill switch is blocking this traffic")
+// As for the policy's own names: never past the tunnel, kill switch or not.
+var errLeadDown = errors.New("no healthy tunnel for DNS")
 
 // leader looks up where the redirect: rules of one policy lead, for one state
 // of its tunnels: a new one is made each time the rules are applied.
@@ -74,10 +75,7 @@ func (l *leader) resolver() (*net.Dialer, string, error) {
 		return plain, local, nil
 	}
 	if l.st.ActiveTunnel == "" {
-		if p.KillSwitch {
-			return nil, "", errLeadKill
-		}
-		return plain, local, nil
+		return nil, "", errLeadDown
 	}
 	if p.Leak.Encrypted() {
 		ep := l.e.fwd.Endpoint(p.ID)
@@ -135,7 +133,12 @@ func (l *leader) find(to string, v6 bool) (dnsinspect.Answer, time.Duration, err
 
 func (l *leader) ask(r *lead, to string, v6 bool) {
 	defer close(r.done)
-	r.ans, r.exp = dnsinspect.Answer{Question: to}, time.Now().Add(5*time.Second) // after a failure
+	defer func() {
+		if r.err != nil {
+			r.exp = time.Now().Add(5 * time.Second)
+		}
+	}()
+	r.ans = dnsinspect.Answer{Question: to}
 	dial := l.dial
 	if dial == nil {
 		d, server, err := l.resolver()
@@ -186,7 +189,9 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 	if err != nil || len(ans.IPs) == 0 {
 		return nil, ttl, err
 	}
-	l.e.dns.Led(l.st.Policy.ID, rule, name, net.ParseIP(client), ans)
+	if err := l.e.dns.Led(l.st.Policy.ID, rule, name, net.ParseIP(client), ans); err != nil {
+		return nil, 0, err
+	}
 	var out []netip.Addr
 	for _, ip := range ans.IPs {
 		if a, ok := netip.AddrFromSlice(ip); ok {
@@ -203,12 +208,11 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 			continue
 		}
 		set := e.domainSet(p)
-		m := set.MatchAny(name)
-		if !m.Matched {
+		if !set.MatchAny(name).Matched {
 			continue
 		}
-		r, ok := set.Redirect(name, netip.Addr{})
-		if !ok || m.Drop {
+		r, ok := dnsinspect.Leads(set, name, func(*match.Route) bool { return false })
+		if !ok {
 			return false
 		}
 		e.mu.Lock()
@@ -219,12 +223,33 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 		}
 		res.Policy, res.PolicyID, res.Matched, res.Via, res.Tunnel = p.Name, p.ID, r.Raw, name, l.st.ActiveTunnel
 		res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: the policy's devices connect to %s instead, and nobody is asked for this name", r.To))
+		for _, s := range set.StepsFor(name) { // an if: may block it for a device
+			if s.Route != nil && s.Route.If != nil {
+				res.Notes = append(res.Notes, stepNotes(s, e.sessionTTL(), name)...)
+			}
+		}
+		// What the policy itself, or one for every device, says of the other site.
+		about := func(f func(o config.Policy, set *match.Set) bool) bool {
+			return slices.ContainsFunc(cfg.Policies, func(o config.Policy) bool {
+				return o.Enabled && !o.TagOnly() && (o.ID == p.ID || len(o.Devices) == 0) && f(o, e.domainSet(o))
+			})
+		}
+		if about(func(_ config.Policy, set *match.Set) bool {
+			_, ok := set.BlocksLookup(r.To, func(*match.Route) bool { return false })
+			return ok
+		}) {
+			res.Blocked, res.Addrs = true, []AddrResult{}
+			res.Notes = append(res.Notes, "blocked by a drop: rule with blockdns=1: the policy's devices are told that there is no such name, and no resolver is asked (not by this test either)")
+			return true
+		}
+		names := []string{r.To}
 		var ips []net.IP
 		for _, v6 := range []bool{false, true} {
 			a, _, err := l.find(r.To, v6)
 			if err != nil {
 				res.Error = err.Error()
 			}
+			names = append(names, a.Chain...)
 			for _, ip := range a.IPs {
 				if !slices.ContainsFunc(ips, ip.Equal) {
 					ips = append(ips, ip)
@@ -237,6 +262,15 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 		}
 		if st, ok := e.mon.Get(res.Tunnel); ok {
 			res.Country = st.Country
+		}
+		if about(func(o config.Policy, set *match.Set) bool {
+			if o.IgnoreCNAME {
+				return set.MatchAny(r.To).Drop
+			}
+			return set.MatchAny(names...).Drop
+		}) {
+			res.Blocked = true
+			res.Notes = append(res.Notes, "blocked by a drop: rule: connections to these addresses are rejected for the policy's devices")
 		}
 		switch {
 		case res.Tunnel != "":

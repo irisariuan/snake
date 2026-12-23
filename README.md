@@ -955,7 +955,8 @@ One rule per line:
             │  read before anybody is asked, as with blockDNS
             ▼
   snake looks up new.example.com  the way the policy asks for its names,
-            │                     not at all when its kill switch says so
+            │                     not at all while names go through a tunnel
+            │                     that is down
             ▼
   device gets new.example.com's address, which first joins the policy's set
             │
@@ -964,18 +965,22 @@ One rule per line:
   ```
 
   * In front stands a site with its subdomains, or any other domain rule;
-    behind `to:` one name or one address. `!` and `drop:` rules come first, and
-    a `drop:` rule about the new site blocks it too.
+    behind `to:` one name or one address. `!` and `drop:` rules come first (one in
+    an `if:` rule while its condition holds), and a `drop:` rule about the new
+    site blocks it too.
   * The device still says the old name, so a secure site needs a certificate
     for the old name on the new server.
   * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
-    given only while the policy carries IPv6.
+    given only while the policy carries IPv6. On a router without a raw table
+    for IPv6, lookups sent over IPv6 are not redirected.
   * Not on the router yet: `mode=browser`, and rules that start from an address.
     Not in rule lists, which may come from elsewhere.
   * It works on lookups that snake can read: block DoT and DoH in the policy's
     leak protection. A lookup over TCP is reset. While the daemon is not running,
     or without NFQUEUE and the raw table, devices reach the old site itself, by
     the policy's way. *Test a domain* says so.
+  * A device gets an address only once it is in the policy's set; until then the
+    lookup fails.
   * An older snake does not start with a configuration that has such a rule.
 * **CNAME chains**: when on (the default, per-policy toggle), a rule also
   matches when any name in the answer's CNAME chain matches. For example,

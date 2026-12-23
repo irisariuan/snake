@@ -64,7 +64,8 @@ type BlockPolicy struct {
 	// All: it takes everything of its devices, so no later policy redirects.
 	All bool
 	// Lead looks up the site to, where a redirect: rule leads name, for a
-	// device. Its addresses are routed by the policy when it returns.
+	// device. Its addresses are routed by the policy when it returns
+	// without an error.
 	Lead func(client, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error)
 }
 
@@ -132,6 +133,15 @@ func (b *Blocker) blocks(client netip.Addr, mac, name string) (p *BlockPolicy, r
 	return nil, "", false
 }
 
+// refuseLookup notes a lookup that a rule refused.
+func (b *Blocker) refuseLookup(pol *BlockPolicy, client netip.Addr, rule, name string) {
+	b.refused.Add(1)
+	logx.Debugf("dns: lookup of %s by %s refused by %q (policy %s)", name, client.Unmap(), rule, pol.Name)
+	if pol.Refused != nil {
+		pol.Refused(client.Unmap().String(), rule, name)
+	}
+}
+
 // asked returns the name a DNS query asks for.
 func asked(msg []byte) (dnsmessage.Header, dnsmessage.Question, bool) {
 	var p dnsmessage.Parser
@@ -174,11 +184,7 @@ func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, later func() []
 		name := clean(q.Name.String())
 		pol, rule, ok := b.blocks(client, mac, name)
 		if ok {
-			b.refused.Add(1)
-			logx.Debugf("dns: lookup of %s by %s refused by %q (policy %s)", name, client.Unmap(), rule, pol.Name)
-			if pol.Refused != nil {
-				pol.Refused(client.Unmap().String(), rule, name)
-			}
+			b.refuseLookup(pol, client, rule, name)
 		}
 		return h, q, ok
 	}
@@ -186,15 +192,20 @@ func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, later func() []
 	case pk.UDP:
 		h, q, ok := check(pk.Payload)
 		if !ok {
-			if a := b.lead(client, mac, h, q); a != nil {
-				return nil, func() []byte {
-					if m := a(); m != nil {
-						return packet.ReplyUDP(pk, m)
-					}
-					return nil
-				}, true
+			a, slow := b.lead(client, mac, h, q)
+			if a == nil {
+				return nil, nil, false
 			}
-			return nil, nil, false
+			reply := func() []byte {
+				if m := a(); m != nil {
+					return packet.ReplyUDP(pk, m)
+				}
+				return nil
+			}
+			if !slow {
+				return reply(), nil, true
+			}
+			return nil, reply, true
 		}
 		if m, err := noSuchName(h, q); err == nil {
 			answer = packet.ReplyUDP(pk, m)
@@ -209,7 +220,12 @@ func (b *Blocker) refuse(raw []byte, mac string) (answer []byte, later func() []
 		for _, msg := range msgs {
 			// One to be led elsewhere is not answered here either: a
 			// device asks over UDP first, and that answer is never cut.
-			if h, q, ok := check(msg); ok || b.lead(client, mac, h, q) != nil {
+			h, q, ok := check(msg)
+			if !ok {
+				a, _ := b.lead(client, mac, h, q)
+				ok = a != nil
+			}
+			if ok {
 				lost = true
 				break
 			}
@@ -253,7 +269,7 @@ func (b *Blocker) Start(queue uint16) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	sem := make(chan struct{}, inspectorWorkers)
-	leads := make(chan struct{}, leadsMax)
+	leads := &leadSlots{}
 	fn := func(a nfqueue.Attribute) int {
 		if a.PacketID == nil {
 			return 0
@@ -278,13 +294,17 @@ func (b *Blocker) Start(queue uint16) error {
 					send(answer)
 				}
 				if later != nil {
-					select {
-					case leads <- struct{}{}:
+					device := hw.String()
+					if hw == nil {
+						if pk, ok := packet.Parse(*a.Payload); ok {
+							device = pk.Src.String()
+						}
+					}
+					if leads.take(device) { // else too many at once: it asks again
 						go func() {
-							defer func() { <-leads }()
+							defer leads.free(device)
 							send(later())
 						}()
-					default: // too many at once: the device asks again
 					}
 				}
 			}

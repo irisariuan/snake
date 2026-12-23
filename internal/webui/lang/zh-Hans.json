@@ -2039,6 +2039,7 @@
   "{0}: {1}[...]: blockdns= is for drop actions": "{0}：{1}[...]：blockdns= 仅用于 drop 动作",
   "{0}: {1}[...]: matchreversedns= is for route actions": "{0}：{1}[...]：matchreversedns= 仅用于 route 动作",
   "{0}: {1}[...]: type= is for drop actions": "{0}：{1}[...]：type= 用于 drop 动作",
-  "{0}; tunnel currently unhealthy: {1}": "{0}；隧道目前异常：{1}"
+  "{0}; tunnel currently unhealthy: {1}": "{0}；隧道目前异常：{1}",
+  "\"{0}\" is not an address or address range": "“{0}”不是地址或地址范围"
  }
 }

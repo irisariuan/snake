@@ -938,6 +938,16 @@ func (e *Engine) Apply(reason string) error {
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
 	helperAddr, helperPort, helperIfaces := e.configureHelper(cfg, sniPort, sniIfaces, states)
 	sinkPort := e.configureSink(cfg, states, caps, &errs)
+	if dnsOn && !e.DryRun && e.isDaemon() {
+		// Before the lookups are answered for redirect: rules, which fills
+		// the same sets.
+		ttl := 10 * time.Minute
+		if s.DomainSetTimeout > 0 {
+			ttl = time.Duration(s.DomainSetTimeout/2) * time.Second
+		}
+		e.dns.SetCacheTTL(ttl)
+		e.dns.SetRules(dnsRules)
+	}
 	dnsBlockQueue := e.configureDNSBlock(cfg, states, caps, &errs)
 	reverseQueue, reverseUDP := e.configureReverseDNS(cfg, states, caps, sniPort > 0, ips, want, &errs)
 	sessActive := map[int]sessionChains{}
@@ -1008,12 +1018,6 @@ func (e *Engine) Apply(reason string) error {
 	// 5. dnsmasq
 	if !e.DryRun && e.isDaemon() {
 		if dnsOn {
-			ttl := 10 * time.Minute
-			if s.DomainSetTimeout > 0 {
-				ttl = time.Duration(s.DomainSetTimeout/2) * time.Second
-			}
-			e.dns.CacheTTL = ttl
-			e.dns.SetRules(dnsRules)
 			if err := e.dns.Start(uint16(s.QueueBase)); err != nil {
 				errs = append(errs, err.Error())
 			}
