@@ -296,3 +296,13 @@ func TestQueueReopened(t *testing.T) {
 		}
 	})
 }
+
+// A queue that is opened again can have two readers for a moment, and both
+// let the same connection go.
+func TestQueueReleaseTwice(t *testing.T) {
+	q := &Queue{}
+	q.release(Flow{UDP: true})
+	if len(q.clients) != 0 {
+		t.Errorf("clients: %v", q.clients)
+	}
+}

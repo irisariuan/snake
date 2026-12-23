@@ -773,6 +773,7 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		hs = &http.Server{
 			Handler:           cdn.Handler(c.WSPath, ep),
 			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute, // the port is open to the internet
 			ErrorLog:          slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
 		}
 		go hs.Serve(ln)

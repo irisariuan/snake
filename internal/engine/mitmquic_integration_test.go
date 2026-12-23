@@ -21,12 +21,14 @@ import (
 // onFilterRestore runs do before the IPv4 filter table is restored.
 type onFilterRestore struct {
 	system.Runner
-	do func()
+	do atomic.Pointer[func()]
 }
 
 func (r *onFilterRestore) RunInput(in, name string, args ...string) (string, error) {
 	if name == "iptables-restore" && strings.Contains(in, "*filter") {
-		r.do()
+		if do := r.do.Load(); do != nil {
+			(*do)()
+		}
 	}
 	return r.Runner.RunInput(in, name, args...)
 }
@@ -126,7 +128,8 @@ for ip in sys.argv[2:]:
 	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
 		t.Fatal(err)
 	}
-	e := New(DefaultPaths(dir), fakeMerlin{})
+	restore := &onFilterRestore{Runner: fakeMerlin{}} // in place before the queues read e.R
+	e := New(DefaultPaths(dir), restore)
 	e.daemon = true
 	if err := e.Load(); err != nil {
 		t.Fatal(err)
@@ -207,7 +210,8 @@ except socket.timeout: print("no answer")
 	jump := " SNAKE_FWD -p udp --dport 443 -m set --match-set SNK_QR4 src,src,dst -j SNAKE_QUIC"
 	sh(t, "iptables -D"+jump)
 	during := ""
-	e.R = &onFilterRestore{Runner: e.R, do: func() { during = send("snakea", "203.0.113.80") }}
+	do := func() { during = send("snakea", "203.0.113.80") }
+	restore.do.Store(&do)
 	if err := e.Apply("rules back"); err != nil {
 		t.Fatal(err)
 	}

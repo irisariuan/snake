@@ -42,7 +42,7 @@ func TestSeal(t *testing.T) {
 	if _, err := openAt(k, "/x", s, now); err == nil {
 		t.Error("opened a changed message")
 	}
-	if string(sealAt(k, "/x", []byte("hello"), now)) == string(sealAt(k, "/x", []byte("hello"), now)) {
+	if one, two := sealAt(k, "/x", []byte("hello"), now), sealAt(k, "/x", []byte("hello"), now); string(one) == string(two) {
 		t.Error("two seals of one message are the same")
 	}
 }
