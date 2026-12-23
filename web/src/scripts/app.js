@@ -1386,9 +1386,12 @@ function ruleEditor(opt) {
     set: function (v) { noSuggest(); ta.value = v; paint(); check(); if (opt.onChange) opt.onChange(v); },
     check: check,
     last: function () { return last; },
-    tidy: function () {
+    // clean: what else to take out of the tidied text.
+    tidy: function (clean) {
+      var sent = ta.value, self = this;
       return check().then(function (r) {
-        if (r && r.formatted != null) { noSuggest(); ta.value = r.formatted; paint(); check(); if (opt.onChange) opt.onChange(ta.value); }
+        if (ta.value !== sent) return; // typed on meanwhile: that text stays
+        if (r && r.formatted != null) self.set(clean ? clean(r.formatted) : r.formatted);
         else toast(tx`Fix the errors first`);
       });
     }
@@ -1513,11 +1516,12 @@ function viewListEditor(b) {
     if (saving) return;
     saving = true;
     var name = encodeURIComponent(le.orig || 'new');
-    api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: ed.get() }).then(function (r) {
+    var sent = ed.get();
+    api('PUT', '/api/lists/' + name + (le.orig ? '' : '?new=1'), { text: sent }).then(function (r) {
       adoptConfig(r.config);
       var parsed = ed.last() && ed.last().file;
       le.orig = (parsed && parsed.name) || le.orig;
-      le.changed = false;
+      le.changed = ed.get() !== sent; // typed on meanwhile
       toast(tx`Saved rule list ${le.orig} and applied`);
       saving = false;
     }).catch(function (e) { saving = false; toast(e.message); });
@@ -1755,7 +1759,7 @@ function viewEditor(b) {
       el('span', { class: 'row' },
         btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { rulesEd.set(stripMeta(r.text)); }); }); }),
         btn(tx`Append file…`, function () { pickFile(function (text) { importText(text).then(function (r) { rulesEd.set(rulesEd.get().replace(/\n*$/, '\n\n') + stripMeta(r.text)); }); }); }),
-        btn(tx`Tidy`, function () { rulesEd.tidy().then(function () { rulesEd.set(stripMeta(rulesEd.get())); }); }),
+        btn(tx`Tidy`, function () { rulesEd.tidy(stripMeta); }),
         btn(tx`Export`, function () { download(fileName(p.name || 'policy'), '# snake rules v1\n' + (p.name ? '@name ' + p.name + '\n' : '') + '\n' + rulesEd.get().replace(/\n*$/, '\n')); }))),
     syntaxHelp(), rulesEd.el,
     el('label', { class: 'chk' }, checkbox({ checked: !p.ignore_cname, onchange: function (e) { p.ignore_cname = !e.target.checked; } }),
