@@ -2,6 +2,7 @@ package match
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -187,6 +188,17 @@ func (r *Route) HasDrop() bool {
 	return false
 }
 
+// BlocksDNS reports whether a branch has blockdns=1 (with names: one that
+// has such a name).
+func (r *Route) BlocksDNS(names ...string) bool {
+	for _, a := range r.Branches() {
+		if a.Opts.BlockDNS && (len(names) == 0 || slices.ContainsFunc(names, a.Match)) {
+			return true
+		}
+	}
+	return false
+}
+
 // CondHit says an address belongs to atom Atom of the if: part of Rule.
 type CondHit struct {
 	Rule string `json:"rule"`
@@ -352,6 +364,9 @@ func ParseRoute(text string) (*Route, error) {
 	if o.Type != "" {
 		return nil, fmt.Errorf("route[...]: type= is for drop rules and drop actions")
 	}
+	if o.BlockDNS {
+		return nil, fmt.Errorf("route[...]: blockdns= is for drop rules and drop actions")
+	}
 	p := &exprParser{s: rest}
 	r.Then = &Action{Kind: ActRoute, Opts: o}
 	if r.Then.Expr, err = p.expr(); err != nil {
@@ -380,6 +395,9 @@ func (p *exprParser) action(part string) (*Action, error) {
 		}
 		if o.Type != "" && kind != ActDrop {
 			return nil, fmt.Errorf("%s: %s[...]: type= is for drop actions", part, kind)
+		}
+		if o.BlockDNS && kind != ActDrop {
+			return nil, fmt.Errorf("%s: %s[...]: blockdns= is for drop actions", part, kind)
 		}
 		p.i = len(p.s) - len(after)
 		x, err := p.expr()

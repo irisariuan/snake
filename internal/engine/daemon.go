@@ -128,6 +128,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.sink.Stop()
 	e.rtc.Stop()
 	e.dns.Stop()
+	e.dnsBlock.Stop()
 	e.fwd.Stop()
 	e.sks.Stop()
 	e.sk.StopAll()
@@ -295,7 +296,9 @@ type Status struct {
 	Policies []PolicyStatus    `json:"policies"`
 	Events   []Event           `json:"events"`
 	DNS      *dnsinspect.Stats `json:"dns_inspector,omitempty"`
-	SNI      *sniproxy.Stats   `json:"sni_proxy,omitempty"`
+	// DNSRefused counts the lookups refused by blockdns=1 rules.
+	DNSRefused uint64          `json:"dns_refused,omitempty"`
+	SNI        *sniproxy.Stats `json:"sni_proxy,omitempty"`
 	// DropSink: the connections held for policies whose drop mode is
 	// "pretend" (nil: none has it, or the sink is not running).
 	DropSink *sink.Stats `json:"drop_sink,omitempty"`
@@ -359,6 +362,7 @@ func (e *Engine) Status() Status {
 		ds := e.dns.Stats()
 		st.DNS = &ds
 	}
+	st.DNSRefused = e.dnsBlock.Refused()
 	st.WANIP = system.NVRAM{R: e.R}.Get("wan0_ipaddr")
 	st.Tunnels = e.mon.Snapshot()
 	st.IdleTunnels = e.IdleTunnels()
@@ -514,6 +518,30 @@ func (e *Engine) TestDomain(name string) DomainTest {
 	cfg := e.runtime()
 	name = match.Normalize(name)
 	res := DomainTest{Domain: name}
+	for _, p := range cfg.Policies {
+		if !p.Enabled || p.TagOnly() {
+			continue
+		}
+		// Not asked here either: nobody is to see the name.
+		if rule, ok := e.domainSet(p).BlocksLookup(name, func(*match.Route) bool { return false }); ok {
+			if q, err := match.Parse(rule); err != nil || !q.Drop {
+				continue // an if: rule: depends on the device
+			}
+			res.Policy, res.PolicyID, res.Matched, res.Via, res.Blocked = p.Name, p.ID, rule, name, true
+			res.Addrs = []AddrResult{}
+			res.Notes = append(res.Notes, "blocked by a drop: rule with blockdns=1: the policy's devices are told that there is no such name, and no resolver is asked (not by this test either)")
+			e.mu.Lock()
+			why := e.dnsBlockNote
+			e.mu.Unlock()
+			if why != "" {
+				res.Notes = append(res.Notes, "blockdns=1 does not work on this router, so the name is still looked up; connections to it are blocked")
+			}
+			if len(p.Devices) > 0 {
+				res.Notes = append(res.Notes, "policy is limited to selected devices")
+			}
+			return res
+		}
+	}
 	ans, err := dnsinspect.Query("127.0.0.1:53", name, 4*time.Second)
 	if err != nil {
 		res.Error = err.Error()
@@ -566,6 +594,9 @@ func (e *Engine) TestDomain(name string) DomainTest {
 			}
 			for _, st := range steps {
 				res.Notes = append(res.Notes, stepNotes(st, e.sessionTTL(), mr.Name, name)...)
+				if st.Route != nil && st.Route.BlocksDNS(name) {
+					res.Notes = append(res.Notes, "blockdns=1: while that rule blocks the name for a device, the device's lookups of it are refused too")
+				}
 			}
 		}
 		if len(mr.Cond) > 0 {

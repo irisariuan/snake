@@ -131,6 +131,7 @@ type Engine struct {
 	learnMu     sync.Mutex   // serialises learning-set syncs
 	learnRoute  atomic.Value // map[string]int: server -> policy (0 = WAN), as installed
 	dns         *dnsinspect.Inspector
+	dnsBlock    dnsinspect.Blocker
 	dnsOn       bool
 	fwd         dnsfwd.Manager       // DoT/DoH forwarders for resolve-via-tunnel
 	sni         *sniproxy.Proxy      // transparent SNI proxy (sniff_sni)
@@ -160,6 +161,7 @@ type Engine struct {
 	conntrackPath string
 	sniErr        string               // why the SNI proxy is not running
 	quicNote      string               // why QUIC is not read (last logged)
+	dnsBlockNote  string               // why blockdns=1 does nothing ("": it works)
 	clientFlows   bool                 // the client connection sets exist (see client.go)
 	passFails     map[string]time.Time // failed pass requests last logged (client.go)
 	directWhy     map[int]string       // per policy: may apps go straight to the server (client.go)
@@ -647,6 +649,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		}
 		rs := e.domainSet(p)
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
+		st.BlockDNS = rs.BlocksDNS()
 		st.WebRTCMode = netfilter.RTCOff
 		if p.Leak.WebRTC == config.WebRTCTrack && p.HasDestinations() {
 			if caps.NFQueue {
@@ -892,6 +895,7 @@ func (e *Engine) Apply(reason string) error {
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
 	helperAddr, helperPort, helperIfaces := e.configureHelper(cfg, sniPort, sniIfaces, states)
 	sinkPort := e.configureSink(cfg, states, caps, &errs)
+	dnsBlockQueue := e.configureDNSBlock(cfg, states, caps, &errs)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -929,7 +933,7 @@ func (e *Engine) Apply(reason string) error {
 	}
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
-		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse,
+		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
 		errs = append(errs, err.Error())
@@ -1231,6 +1235,63 @@ func (e *Engine) configureSink(cfg *config.Config, states []netfilter.PolicyStat
 		return 0
 	}
 	return port
+}
+
+// configureDNSBlock starts, updates or stops what refuses the lookups of
+// drop: rules with blockdns=1, and returns the queue the rules may send the
+// devices' DNS queries to (0: none).
+func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.PolicyState, caps Caps, errs *[]string) int {
+	var pols []dnsinspect.BlockPolicy
+	for _, st := range states {
+		p := st.Policy
+		if !st.BlockDNS || p.TagOnly() {
+			continue
+		}
+		id := p.ID
+		bp := dnsinspect.BlockPolicy{Name: p.Name, Set: e.domainSet(p), Holds: func(client string, r *match.Route) bool {
+			return e.condHolds(id, r, e.liveDsts(client))
+		}}
+		bp.MACs, bp.Nets = splitClients(st.Clients)
+		bp.ExcludeMACs, bp.ExcludeNets = splitClients(st.Excluded)
+		if len(st.Clients) > 0 && len(bp.MACs)+len(bp.Nets) == 0 {
+			continue // no usable device entry: the policy applies to no one here
+		}
+		pols = append(pols, bp)
+	}
+	note := func(why string) {
+		e.mu.Lock()
+		same := e.dnsBlockNote == why
+		e.dnsBlockNote = why
+		e.mu.Unlock()
+		if why != "" && !same {
+			logx.Warnf("blockdns=1 does nothing, the names are still looked up: %s", why)
+		}
+	}
+	daemon := !e.DryRun && e.isDaemon()
+	if len(pols) == 0 {
+		note("")
+		if daemon {
+			e.dnsBlock.Stop()
+		}
+		return 0
+	}
+	if !caps.NFQueue || !caps.Raw {
+		note("this router's kernel cannot queue packets before connection tracking (NFQUEUE, raw table)")
+		return 0
+	}
+	queue := cfg.Settings.DNSBlockQueue()
+	if daemon {
+		e.dnsBlock.SetPolicies(pols)
+		if err := e.dnsBlock.Start(uint16(queue)); err != nil {
+			*errs = append(*errs, err.Error())
+			note(err.Error())
+			return 0
+		}
+	}
+	note("")
+	// Also for one-shot applies (firewall hooks): the daemon's queue is
+	// open, and without a daemon the packets go on by themselves.
+	return queue
 }
 
 // sniPolicies is the SNI proxy's view of the sniffing policies.

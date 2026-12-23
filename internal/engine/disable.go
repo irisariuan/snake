@@ -63,6 +63,7 @@ func (e *Engine) Disable(reason string) error {
 	routing.Manager{R: e.R}.Teardown(caps.IPv6)
 	if !e.DryRun && e.isDaemon() {
 		e.dns.Stop()
+		e.dnsBlock.Stop()
 		e.rtc.Stop()
 		e.fwd.Stop()
 		e.sni.Stop() // its redirect went with the rules above

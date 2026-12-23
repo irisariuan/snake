@@ -784,6 +784,7 @@ One rule per line:
 | `session:**.akamaized.net` | **device session**: any domain rule after `session:`; its answers are routed only for the device that looked the name up ([below](#device-sessions)) |
 | `session[ttl=10m;onlookup=1]:x.example` | session with [options](#session-options) |
 | `drop[type=pretend]:ads.example.com`, `drop[type=reject]:cidr:198.51.100.0/24` | **block, choosing the drop mode for this rule**: `pretend` = the connection opens and is never answered, `reject` = refused at once (see "Drop mode" below); without `type=` the policy's setting applies |
+| `drop[blockDNS=true]:ads.example.com` | **block the lookup too**: the policy's devices are told that there is no such name, and no DNS server is asked (see "Lookups of blocked names" below) |
 | `drop[share=kids]:ads.example.com` | **drop session**: blocked only for the device that looked the name up, plus the `share=` devices ([options](#session-options)) |
 | `if:netflix.com;then:route:**.akamaized.net;else:drop:**.akamaized.net` | **conditional rule**: route or drop sessions per device ([below](#conditional-rules-if-then-else-finally)) |
 | `com` | rejected: a bare top-level domain would route everything (`**.com` if you really mean it) |
@@ -820,6 +821,24 @@ One rule per line:
     allowed one is blocked for both.
   * Plain `drop:` domains are also handled by dnsmasq; wildcards, keywords,
     regexes and CNAME matches need the DNS inspector.
+  * **Lookups of blocked names**: a plain `drop:` rule does not stop the DNS
+    lookup, so the router's DNS server still sees the name.
+    `drop[blockDNS=true]:ads.example.com` (saved as `blockdns=1`) refuses the
+    lookup as well. The daemon reads the DNS queries (port 53, whichever
+    server is asked) of the policy's devices from an NFQUEUE in the raw
+    table, drops those for the name and answers "no such name" itself; over
+    TCP it resets the connection. Other devices are not affected.
+    * For domain rules and for `drop` actions of conditional rules, where it
+      holds while the rule blocks the name for the device. Not for `asn:` and
+      `cidr:` (which names lead to an address is only known after the lookup)
+      and not with `ttl`, `onlookup`, `share` or `set`.
+    * It goes by the name that is asked. A name that is an *alias* of a
+      blocked one is still looked up; the connection is blocked.
+    * Lookups over DoT or DoH are not seen: block those in the policy's leak
+      protection. While the daemon is not running, names are looked up as if
+      the option were not set.
+    * It needs NFQUEUE and the raw table in the kernel. *Test a domain* says
+      when a router cannot do it.
   * **Drop mode**: what the device sees of a blocked connection. Each rule
     can choose with the `type=` option, `drop[type=pretend]:ads.example.com`
     or `drop[type=reject]:...` (domain rules, `asn:` and `cidr:`; also with
@@ -1251,6 +1270,7 @@ renews it. After it ends, the device's next lookup starts a new one.
 | `ttl=TIME` | this rule's session lifetime instead of `session_ttl`: seconds, or `90s`, `10m`, `1h` (10 s to 7 days). **Negative** (`ttl=-1`, `route` and `drop` only): the session never expires, see `set` |
 | `set=1\|0\|toggle` | with a negative `ttl`, what a lookup does to the device's session for each answered address: `1` (default) turns it **on**, `0` turns it **off** (ends a route session for `route`, a drop session for `drop`), `toggle` flips it. Without a negative `ttl` it is rejected |
 | `onlookup=0\|1` | `0` (default): the TTL counts from the device's last connection to the address. `1`: it counts from the lookup that started the session; a new lookup renews it, open connections do not |
+| `blockdns=0\|1` | `drop` only: `1` also refuses the lookup of the name, see "Lookups of blocked names" above. Does not go with the other options of this table |
 | `share=VALUE` | also route the session for other devices; repeat it for a list (`share=A,share=B`). `global`: every device the policy covers; a **device group** name (`kids`, or `group:kids`); or a **device**: IP address, subnet or MAC. The shared copies start, renew and end with the session, and a live connection from a shared device (one given by address; `global` counts any device) keeps it alive |
 
 Options are separated by `;` or `,`.

@@ -277,6 +277,9 @@ func parseDrop(s string) (Pattern, error) {
 		if !o.Plain() && (strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:")) {
 			return Pattern{Raw: s, Drop: true}, fmt.Errorf("drop[...] session options need a domain rule (a drop session starts with a DNS lookup); drop:asn:/cidr: block for every device and take type= only")
 		}
+		if o.BlockDNS && (strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:")) {
+			return Pattern{Raw: s, Drop: true}, fmt.Errorf("drop[...]: blockdns=1 needs a domain rule: which names lead to an address is only known after the lookup")
+		}
 		q, err := parseDrop(DropPrefix + rest)
 		if err != nil {
 			return q, err
@@ -344,6 +347,9 @@ func parseSession(s string) (Pattern, error) {
 	}
 	if o.Type != "" {
 		return p, fmt.Errorf("session[...]: type= is for drop rules and drop actions")
+	}
+	if o.BlockDNS {
+		return p, fmt.Errorf("session[...]: blockdns= is for drop rules and drop actions")
 	}
 	q.Raw, q.Session, q.Opts = s, true, o
 	return q, nil
@@ -445,6 +451,7 @@ type Set struct {
 	once               sync.Once
 	inc, exc, drp, ses index
 	plainDrop          []Pattern // drop: rules without options (blocked for everyone)
+	dns                index     // those of them with blockdns=1
 	Include            []Pattern
 	Exclude            []Pattern
 	Drop               []Pattern // drop: domain rules
@@ -726,11 +733,16 @@ func (x *index) first(name string) int {
 }
 
 func (s *Set) build() {
+	var dns []Pattern
 	for _, p := range s.Drop {
 		if p.Opts.Plain() {
 			s.plainDrop = append(s.plainDrop, p)
+			if p.Opts.BlockDNS {
+				dns = append(dns, p)
+			}
 		}
 	}
+	s.dns = newIndex(dns)
 	s.inc, s.exc, s.drp, s.ses = newIndex(s.Include), newIndex(s.Exclude), newIndex(s.plainDrop), newIndex(s.Session)
 }
 
@@ -779,6 +791,56 @@ func (s *Set) Route(raw string) *Route {
 		}
 	}
 	return nil
+}
+
+// BlocksDNS reports whether a rule of the set has blockdns=1.
+func (s *Set) BlocksDNS() bool {
+	if s == nil {
+		return false
+	}
+	for _, p := range s.Drop {
+		if p.Opts.BlockDNS {
+			return true
+		}
+	}
+	for _, r := range s.Routes {
+		if r.BlocksDNS() {
+			return true
+		}
+	}
+	return false
+}
+
+// BlocksLookup returns the blockdns=1 rule that refuses the lookup of name.
+// As for connections, an exclusion comes first, then plain drop: rules (one
+// with blockdns=1 is enough), then the actions of if: rules, top to bottom:
+// a route: action below lets the lookup through. holds evaluates a rule's
+// if: part (called only for rules that have the name).
+func (s *Set) BlocksLookup(name string, holds func(*Route) bool) (rule string, ok bool) {
+	if s == nil {
+		return "", false
+	}
+	s.once.Do(s.build)
+	if s.exc.first(name) >= 0 {
+		return "", false
+	}
+	if i := s.dns.first(name); i >= 0 {
+		return s.dns.pats[i].Raw, true
+	}
+	for _, r := range s.Routes {
+		if !r.BlocksDNS() && !ok || !r.MatchName(name) {
+			continue
+		}
+		a := r.Pick(r.If == nil || holds(r), name)
+		switch {
+		case a == nil:
+		case a.Kind == ActRoute:
+			rule, ok = "", false
+		case a.Opts.BlockDNS:
+			rule, ok = r.Raw, true
+		}
+	}
+	return rule, ok
 }
 
 // HasDrops reports whether the set has any drop: rule.
