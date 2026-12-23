@@ -948,7 +948,7 @@ func install() error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(binPath+".new", b, 0o755); err != nil {
+		if err := system.WriteFile(binPath+".new", b, 0o755); err != nil {
 			return err
 		}
 		if err := os.Rename(binPath+".new", binPath); err != nil {

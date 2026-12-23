@@ -75,7 +75,10 @@ func LoadToken(path string, rotate bool) (string, error) {
 // PublishToken writes the token into Merlin's custom_settings.txt so the
 // Addons page (served behind the router login) can read it.
 func PublishToken(customSettings, token string) error {
-	b, _ := os.ReadFile(customSettings)
+	b, err := os.ReadFile(customSettings)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err // the other add-ons' settings are in it
+	}
 	var lines []string
 	for _, l := range strings.Split(string(b), "\n") {
 		if l == "" || strings.HasPrefix(l, "snake_token ") {
@@ -84,7 +87,8 @@ func PublishToken(customSettings, token string) error {
 		lines = append(lines, l)
 	}
 	lines = append(lines, "snake_token "+token)
-	return system.WriteFile(customSettings, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	_, err = system.WriteIfChanged(customSettings, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	return err
 }
 
 // Handler is the unauthenticated handler served on the unix socket.

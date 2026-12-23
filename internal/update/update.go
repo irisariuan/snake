@@ -539,6 +539,7 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 	}
 
 	tmp := u.Bin + ".new"
+	_ = os.Remove(tmp) // left by an update that was cut short: the flash may not hold another
 	if err := system.WriteFile(tmp, bin, 0o755); err != nil {
 		return "", err
 	}
