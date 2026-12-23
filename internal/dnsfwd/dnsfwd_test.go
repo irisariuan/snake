@@ -141,6 +141,7 @@ func TestDoT(t *testing.T) {
 	}
 	defer l.Close()
 	var conns atomic.Int32
+	var slow atomic.Bool
 	var open struct {
 		sync.Mutex
 		conns []net.Conn
@@ -161,6 +162,9 @@ func TestDoT(t *testing.T) {
 					q, err := readMsg(c)
 					if err != nil {
 						return
+					}
+					if slow.Load() {
+						time.Sleep(1800 * time.Millisecond)
 					}
 					a := answer(t, q)
 					out := make([]byte, 2+len(a))
@@ -187,6 +191,13 @@ func TestDoT(t *testing.T) {
 	st := m.Stats()[1]
 	if st.Queries != 3 || st.Errors != 0 {
 		t.Fatalf("stats %+v", st)
+	}
+	// A slow tunnel: the connection is not dead.
+	slow.Store(true)
+	checkAnswer(t, exchangeUDP(t, listen, query(8, "slow.example.com.")), 8)
+	slow.Store(false)
+	if n := conns.Load(); n != 1 {
+		t.Errorf("a slow answer cost %d more connections", n-1)
 	}
 	// The resolver closed the connection meanwhile: the next query goes
 	// over a new one, and nobody sees a failure.

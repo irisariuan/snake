@@ -95,6 +95,13 @@ const (
 	// idleTime is how long an unused connection to a resolver is kept: a
 	// new one takes several round trips through the tunnel.
 	idleTime = 90 * time.Second
+	// quietTime is how long a kept connection may be silent on a lookup
+	// before it is taken for dead. A tunnel full of other traffic can take
+	// seconds for a round trip, and a new connection takes three; dead ones
+	// still leave time for a new one within queryTimeout.
+	quietTime = 3 * time.Second
+	// httpConns is how many connections a resolver without HTTP/2 gets.
+	httpConns = 16
 )
 
 // newClient is the client that asks u (snake-core's shared/securedns).
@@ -114,7 +121,7 @@ func newClient(u Upstream) (*securedns.Client, error) {
 	d.KeepAlive = -1
 	return securedns.New(securedns.Options{
 		Server: securedns.Server{Addr: addr, Name: u.TLSName, HTTPS: u.Proto == DoH, Path: u.Path},
-		Dial:   d.DialContext, Roots: u.RootCAs, Idle: idleTime, Conns: 4,
+		Dial:   d.DialContext, Roots: u.RootCAs, Idle: idleTime, Quiet: quietTime, Conns: httpConns,
 	}), nil
 }
 
