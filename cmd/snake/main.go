@@ -32,6 +32,7 @@ import (
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/internal/update"
 	"github.com/irisariuan/snake/internal/webui"
 )
 
@@ -948,7 +949,7 @@ func install() error {
 		if err != nil {
 			return err
 		}
-		_ = os.Remove(binPath + ".new") // left by an update that was cut short: the flash may not hold another
+		update.RemoveLeftovers(binPath)
 		if err := system.WriteFile(binPath, b, 0o755); err != nil {
 			return err
 		}
@@ -1006,7 +1007,7 @@ func uninstall(purge bool) error {
 				keep = append(keep, l)
 			}
 		}
-		_ = os.WriteFile(customSettings, []byte(strings.Join(keep, "\n")+"\n"), 0o644)
+		_ = system.WriteFile(customSettings, []byte(strings.Join(keep, "\n")+"\n"), 0o644)
 	}
 	_ = os.Remove("/opt/bin/snake")
 	_ = os.Remove(paths().Disabled) // a reinstall starts enabled

@@ -539,7 +539,7 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 	}
 
 	tmp := u.Bin + ".new"
-	_ = os.Remove(tmp) // left by an update that was cut short: the flash may not hold another
+	RemoveLeftovers(u.Bin)
 	if err := system.WriteFile(tmp, bin, 0o755); err != nil {
 		return "", err
 	}
@@ -554,6 +554,14 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 		return "", err
 	}
 	return v, nil
+}
+
+// RemoveLeftovers removes what an update or install that was cut short left
+// beside the binary: the flash may not hold another copy.
+func RemoveLeftovers(bin string) {
+	for _, s := range []string{".new", ".new.tmp", ".tmp"} {
+		_ = os.Remove(bin + s)
+	}
 }
 
 // swapIn makes path the installed binary and keeps the old one as .prev.
