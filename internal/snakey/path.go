@@ -24,6 +24,12 @@ import (
 // the network may ask.
 const pathFresh = 5 * time.Second
 
+// maxOnward is how many passes for servers further on one device of the
+// inbound server may hold. It may be a router with devices of its own, but
+// it must not use up what the next server gives this one
+// (pass.DefaultMaxPerIssuer).
+const maxOnward = pass.DefaultMaxPerIssuer / 2
+
 type pathSeen struct {
 	mu   sync.Mutex
 	at   time.Time

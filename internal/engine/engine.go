@@ -135,16 +135,17 @@ type Engine struct {
 	dnsBlock    *dnsinspect.Blocker
 	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
 	dnsOn       bool
-	fwd         dnsfwd.Manager       // DoT/DoH forwarders for resolve-via-tunnel
-	sni         *sniproxy.Proxy      // transparent SNI proxy (sniff_sni)
-	sink        *sink.Sink           // holds blocked connections (drop mode "pretend")
-	mitm        *mitm.Proxy          // the mitm experiment, behind the SNI proxy
-	portal      *portal.Server       // the mitm experiment's join page
-	ifaces      func() []fwnet.Iface // test hook for fwnet.Live
-	wg          *wireguard.Manager   // snake's own WireGuard tunnels (wgx1...)
-	ovpn        *openvpn.Manager     // snake's own OpenVPN clients (ovx1...)
-	sk          *snakey.Manager      // snake's outbound snakey tunnels (skx1...)
-	sks         *snakey.Server       // the inbound snakey server (sks1)
+	fwd         dnsfwd.Manager           // DoT/DoH forwarders for resolve-via-tunnel
+	sni         *sniproxy.Proxy          // transparent SNI proxy (sniff_sni)
+	sink        *sink.Sink               // holds blocked connections (drop mode "pretend")
+	mitm        *mitm.Proxy              // the mitm experiment, behind the SNI proxy
+	portal      *portal.Server           // the mitm experiment's join page
+	ifaces      func() []fwnet.Iface     // test hook for fwnet.Live
+	wg          *wireguard.Manager       // snake's own WireGuard tunnels (wgx1...)
+	ovpn        *openvpn.Manager         // snake's own OpenVPN clients (ovx1...)
+	sk          *snakey.Manager          // snake's outbound snakey tunnels (skx1...)
+	sks         *snakey.Server           // the inbound snakey server (sks1)
+	wanSeen     atomic.Pointer[[]string] // see noteWAN
 	// quicRefuse4/6: the family's rules refuse the QUIC flows in the
 	// refused QUIC set (see refuseQUIC).
 	quicRefuse4, quicRefuse6 atomic.Bool
@@ -961,7 +962,7 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse6.Store(false)
 	}
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.noteWAN(e.wanAddrs()), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	if err := nf.Apply(plan); err != nil {
@@ -1094,6 +1095,15 @@ func (e *Engine) wanAddrs() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// noteWAN keeps the WAN addresses for snakeyOnward, which any device can
+// make run. While WAN is down the last ones stay.
+func (e *Engine) noteWAN(addrs []string) []string {
+	if len(addrs) > 0 {
+		e.wanSeen.Store(&addrs)
+	}
+	return addrs
 }
 
 // lanAddr is the router's LAN IPv4 address ("" if unknown).

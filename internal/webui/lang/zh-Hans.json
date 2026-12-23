@@ -1837,6 +1837,7 @@
   "the site is not it": "网站不是它",
   "the sites, with commas between them": "这些网站，用逗号分隔",
   "the snakey server answered a malformed pass id \"{0}\"": "snakey 服务器应答了格式错误的通行证 ID“{0}”",
+  "the snakey server answered a token that is not for this pass": "snakey 服务器应答的令牌不属于这个通行证",
   "the snakey server did not give a pass (it must allow this router to hand out passes: snakey device passes NAME on): {0}": "snakey 服务器没有发放通行证（它必须允许此路由器发放通行证：snakey device passes NAME on）：{0}",
   "the snakey server gave no pass: {0}": "snakey 服务器没有发放通行证：{0}",
   "the snakey server is off: enable and save it first": "snakey 服务器已关闭：请先启用并保存",

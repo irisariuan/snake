@@ -24,19 +24,22 @@ func TestWholeWay(t *testing.T) {
 		s    config.Settings
 		want pass.Why
 	}{
-		"nothing":                     {want: pass.WhyLast},
-		"everything":                  {ps: []config.Policy{all}},
-		"by network and group":        {ps: []config.Policy{with(func(p *config.Policy) { p.Devices = []string{"group:g"} })}},
-		"another device":              {ps: []config.Policy{with(func(p *config.Policy) { p.Devices = []string{"10.99.0.3", "AA:BB:CC:DD:EE:FF"} })}, want: pass.WhyLast},
-		"left out":                    {ps: []config.Policy{with(func(p *config.Policy) { p.Devices, p.ExcludeDevices = []string{"10.99.0.0/24"}, []string{dev} })}, want: pass.WhyLast},
-		"off":                         {ps: []config.Policy{with(func(p *config.Policy) { p.Devices, p.Enabled = []string{dev}, false })}, want: pass.WhyLast},
-		"only sites":                  {ps: []config.Policy{sites}, want: pass.WhyMixed},
-		"sites first":                 {ps: []config.Policy{sites, all}, want: pass.WhyMixed},
-		"sites after, never reached":  {ps: []config.Policy{all, sites}},
-		"sites blocked":               {ps: []config.Policy{all, drops}, want: pass.WhyMixed},
-		"only blocked sites":          {ps: []config.Policy{drops}, want: pass.WhyMixed},
-		"apps choose, not the router": {ps: []config.Policy{with(func(p *config.Policy) { p.ClientTag = 3 }), all}},
-		"DoH blocked for everybody":   {ps: []config.Policy{all}, s: config.Settings{BlockDoH: config.BlockAlways}, want: pass.WhyMixed},
+		"nothing":                       {want: pass.WhyLast},
+		"everything":                    {ps: []config.Policy{all}},
+		"by network and group":          {ps: []config.Policy{with(func(p *config.Policy) { p.Devices = []string{"group:g"} })}},
+		"another device":                {ps: []config.Policy{with(func(p *config.Policy) { p.Devices = []string{"10.99.0.3", "AA:BB:CC:DD:EE:FF"} })}, want: pass.WhyLast},
+		"left out":                      {ps: []config.Policy{with(func(p *config.Policy) { p.Devices, p.ExcludeDevices = []string{"10.99.0.0/24"}, []string{dev} })}, want: pass.WhyLast},
+		"off":                           {ps: []config.Policy{with(func(p *config.Policy) { p.Devices, p.Enabled = []string{dev}, false })}, want: pass.WhyLast},
+		"only sites":                    {ps: []config.Policy{sites}, want: pass.WhyMixed},
+		"sites first":                   {ps: []config.Policy{sites, all}, want: pass.WhyMixed},
+		"sites after, never reached":    {ps: []config.Policy{all, sites}},
+		"sites blocked":                 {ps: []config.Policy{all, drops}, want: pass.WhyMixed},
+		"only blocked sites":            {ps: []config.Policy{drops}, want: pass.WhyMixed},
+		"apps choose, not the router":   {ps: []config.Policy{with(func(p *config.Policy) { p.ClientTag = 3 }), all}},
+		"leak protection of the policy": {ps: []config.Policy{with(func(p *config.Policy) { p.Devices, p.Leak = []string{dev}, config.DefaultLeak() })}},
+		"content rules":                 {ps: []config.Policy{all, with(func(p *config.Policy) { p.Content = []config.ContentRule{{}} })}, want: pass.WhyMixed},
+		"a tunnel apps may pick":        {ps: []config.Policy{with(func(p *config.Policy) { p.ChoiceOf, p.Devices = 1, []string{dev} }), all}},
+		"DoH blocked for everybody":     {ps: []config.Policy{all}, s: config.Settings{BlockDoH: config.BlockAlways}, want: pass.WhyMixed},
 	} {
 		cfg := &config.Config{Policies: c.ps, Settings: c.s, Groups: []config.Group{{Name: "g", MACs: []string{"10.99.0.0/24"}}}}
 		if p, why := wholeWay(cfg, netip.MustParseAddr(dev)); why != c.want || why == "" && p.ID == 0 {

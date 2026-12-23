@@ -711,7 +711,7 @@ func (s *Server) start(c *ServerConf) (func(), error) {
 		}
 	}
 	name, _ := os.Hostname()
-	svc := &pass.Service{Book: book, Who: caller, Ended: ended, Name: name, Kind: "router"}
+	svc := &pass.Service{Book: book, Who: caller, Ended: ended, Name: name, Kind: "router", MaxOnward: maxOnward}
 	if s.Next != nil {
 		svc.Next = func(d auth.Device) (*pass.Onward, error) {
 			e, ok := s.live.Load().byName[d.Name]

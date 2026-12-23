@@ -537,6 +537,15 @@ while a policy that covers the device picks only some sites, or blocks some, or
 while DNS over TLS or HTTPS is blocked for everybody, because the device's
 connections would go past those rules. The home network stays with this router.
 
+* What a policy's leak protection does (DNS to the router, DoT, DoH and QUIC
+  blocked) does not reach a device that goes straight on: its connections all
+  end at the tunnel's server or one after it, never at this router's WAN. To
+  keep a device on this router, do not let it hand out passes.
+* A new rule, or taking the pass right away, ends such a pass within about two
+  minutes, not at once.
+* Whoever may use a policy that lists no devices can also see the names of the
+  servers behind it.
+
 **One tunnel for the router and all devices.** With **Keep the router and all
 devices on one snakey tunnel** (`client_sync`), the policy switches to one of
 its snakey tunnels when a device's app connects straight to that tunnel's

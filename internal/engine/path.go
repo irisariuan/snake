@@ -124,9 +124,11 @@ func (e *Engine) snakeyOnward(device netip.Addr) (*pass.Onward, error) {
 	for _, s := range append(slices.Clone(netfilter.PrivateV4), netfilter.PrivateV6...) {
 		own = append(own, netip.MustParsePrefix(s))
 	}
-	for _, s := range e.wanAddrs() {
-		if a, err := netip.ParseAddr(s); err == nil {
-			own = append(own, netip.PrefixFrom(a, a.BitLen()))
+	if wan := e.wanSeen.Load(); wan != nil {
+		for _, s := range *wan {
+			if a, err := netip.ParseAddr(s); err == nil {
+				own = append(own, netip.PrefixFrom(a, a.BitLen()))
+			}
 		}
 	}
 	return e.sk.Onward(active, own)
@@ -136,6 +138,12 @@ func (e *Engine) snakeyOnward(device netip.Addr) (*pass.Onward, error) {
 // internet, or why there is none. It follows the order of the firewall
 // rules (netfilter.Build): the first policy that takes a connection has it,
 // and the drop: rules of every policy apply.
+//
+// The policies' leak protection (DNS, DoT, DoH, QUIC, IPv6) is no reason. It
+// keeps names and connections from going around the tunnel, and with a pass
+// they all go to the tunnel's server or one after it, never out by WAN. For
+// the apps at home it is the same (ClientPass). The settings that block DoT
+// or DoH for everybody are a reason: they are no part of a tunnel.
 func wholeWay(cfg *config.Config, device netip.Addr) (config.Policy, pass.Why) {
 	var whole *config.Policy
 	some := cfg.Settings.BlockDoT == config.BlockAlways || cfg.Settings.BlockDoH == config.BlockAlways
