@@ -467,6 +467,7 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: 'Discard' }).click();
   // Krait, from a server without an open port: in its place in the order,
   // with its icon, and UDP offload covers it too.
+  await expect(page.getByLabel('snakey configuration of skx1')).toHaveValue(/"transports"/); // discarded
   await page.getByLabel('snakey configuration of skx1').evaluate((ta) => {
     const c = JSON.parse(ta.value);
     c.krait = { meet: 'https://meet.example.net', room: 'ab'.repeat(32) };
@@ -480,6 +481,7 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await choose(page.getByLabel('Protocol of skx1'), 'krait');
   await expect(page.getByLabel('Protocol of skx1').locator('.proto-ic svg path')).not.toHaveCount(0);
   await page.getByRole('button', { name: 'Discard' }).click();
+  await expect(page.getByLabel('snakey configuration of skx1')).not.toHaveValue(/"krait"/);
   // UDP offload is on by default; turning it off writes no_offload.
   await expect(page.getByLabel('UDP offload of skx1')).toBeChecked();
   await page.getByLabel('UDP offload of skx1').click();
