@@ -237,3 +237,25 @@ func TestRulesByPath(t *testing.T) {
 		t.Error("the rule for /admin did not block")
 	}
 }
+
+// Turning contents off also reaches the exchanges that began before.
+func TestHubContentOffMidway(t *testing.T) {
+	h := &Hub{}
+	_, ch, cancel := h.Subscribe()
+	defer cancel()
+	h.SetContent(true)
+	x := Begin(nil, h, netip.MustParseAddr("192.168.1.2"), netip.Addr{}, "a.example", "h2")
+	x.ev.ReqHeaders, x.ev.RespBody = []string{"cookie: secret"}, "secret"
+	h.SetContent(false)
+	x.Finish(nil)
+	past, _, cancel2 := h.Subscribe()
+	defer cancel2()
+	for _, ev := range append(past, <-ch) {
+		if ev.ReqHeaders != nil || ev.RespBody != "" {
+			t.Errorf("contents are kept after they were turned off: %+v", ev)
+		}
+	}
+	if len(past) != 1 {
+		t.Errorf("%d events kept, want 1", len(past))
+	}
+}
