@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/system"
 )
@@ -133,6 +134,19 @@ func TestReverseActionWaitsForTheChain(t *testing.T) {
 	r.fail = "iptables-restore"
 	if ok, err := e.reverseAction(1, "192.168.50.23", "203.0.113.201", []string{"a.example"}); ok || err == nil {
 		t.Error("a session that is not in the kernel counts")
+	}
+}
+
+// A timed rule changes nothing about a permanent session.
+func TestPermanentSessionStaysLoaded(t *testing.T) {
+	e := reverseEngine(t, "a.example")
+	for _, o := range []match.Opts{{TTL: -1}, {Share: []string{"192.168.50.30"}}} {
+		if err := e.AddSessions(1, "192.168.50.23", []string{"203.0.113.80"}, SessionRule, "r", "a.example", o); err != nil {
+			t.Fatal(err)
+		}
+		if !e.sessionLoaded(1, "192.168.50.23", "203.0.113.80") {
+			t.Errorf("not loaded after %+v", o)
+		}
 	}
 }
 

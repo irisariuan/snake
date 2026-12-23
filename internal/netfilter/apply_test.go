@@ -1,6 +1,8 @@
 package netfilter
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,5 +120,53 @@ func TestIPSetEnsureAll(t *testing.T) {
 	}
 	if errs := (IPSet{R: rec}).EnsureAll(nil); errs != nil || len(rec.Commands) == 0 {
 		t.Errorf("no specs: %v", errs)
+	}
+}
+
+// chain is a runner with one iptables chain.
+type chain struct {
+	rules []string
+	fail  string // the option whose next command fails
+}
+
+func (c *chain) RunInput(string, string, ...string) (string, error) { return "", nil }
+
+func (c *chain) Run(_ string, args ...string) (string, error) {
+	op, rule := args[2], "-A "+strings.Join(args[3:], " ")
+	if op == c.fail {
+		c.fail = ""
+		return "", errors.New("locked")
+	}
+	switch op {
+	case "-S":
+		return "-P PREROUTING ACCEPT\n" + strings.Join(c.rules, "\n") + "\n", nil
+	case "-A":
+		c.rules = append(c.rules, rule)
+	case "-D":
+		i := slices.Index(c.rules, rule)
+		c.rules = slices.Delete(c.rules, i, i+1)
+	}
+	return "", nil
+}
+
+func TestRawHookStaysLast(t *testing.T) {
+	const mine, other = "-A PREROUTING -j SNAKE_RAW", "-A PREROUTING -j DROP"
+	hooks := []Hook{{Table: "raw", Chain: "PREROUTING", Args: []string{"-j", ChainRaw}}, {Table: "nat", Chain: "PREROUTING"}}
+	for _, before := range [][]string{nil, {mine}, {other}, {mine, other}, {mine, other, mine}, {mine, mine}} {
+		for _, fail := range []string{"", "-S", "-A", "-D"} {
+			c := &chain{rules: slices.Clone(before), fail: fail}
+			a := Applier{R: c}
+			_ = a.KeepLast(hooks)
+			if err := a.KeepLast(hooks); err != nil {
+				t.Error(err)
+			}
+			want := []string{mine}
+			if slices.Contains(before, other) {
+				want = []string{other, mine}
+			}
+			if !slices.Equal(c.rules, want) {
+				t.Errorf("%q with a failed %q: %q", before, fail, c.rules)
+			}
+		}
 	}
 }

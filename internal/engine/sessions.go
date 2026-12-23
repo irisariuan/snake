@@ -183,7 +183,8 @@ func (e *Engine) putSessions(policy int, client string, addrs []string, source, 
 			ok = false
 		}
 		if ok {
-			if rule != "" && (!sameStrings(se.Share, opts.Share) || se.Type != opts.Type) || opts.Permanent() && !se.Permanent {
+			timed := se.Permanent && !opts.Permanent() // changes nothing, see below
+			if !timed && (rule != "" && (!sameStrings(se.Share, opts.Share) || se.Type != opts.Type) || opts.Permanent() && !se.Permanent) {
 				// Its rules may change. A copy, not loaded yet: a writer
 				// that has read the old one marks only that.
 				c := *se

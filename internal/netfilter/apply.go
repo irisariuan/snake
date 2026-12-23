@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -180,17 +179,26 @@ func (a Applier) KeepLast(hooks []Hook) error {
 // block addresses there.
 func (a Applier) ensureLast(b string, h Hook) error {
 	mine := "-A " + h.Chain + " " + strings.Join(h.Args, " ")
-	out, _ := a.R.Run(b, "-t", h.Table, "-S", h.Chain)
+	out, err := a.R.Run(b, "-t", h.Table, "-S", h.Chain)
+	if err != nil {
+		return err
+	}
 	rules := strings.Split(strings.TrimSpace(out), "\n")
+	extra := 0
+	for _, r := range rules {
+		if r == mine {
+			extra++
+		}
+	}
 	if rules[len(rules)-1] == mine {
-		return nil
-	}
-	if _, err := a.R.Run(b, append([]string{"-t", h.Table, "-A", h.Chain}, h.Args...)...); err != nil {
+		extra--
+	} else if _, err := a.R.Run(b, append([]string{"-t", h.Table, "-A", h.Chain}, h.Args...)...); err != nil {
 		return err
 	}
-	if slices.Contains(rules, mine) { // -D takes the first
-		_, err := a.R.Run(b, append([]string{"-t", h.Table, "-D", h.Chain}, h.Args...)...)
-		return err
+	for ; extra > 0; extra-- { // -D takes the first
+		if _, err := a.R.Run(b, append([]string{"-t", h.Table, "-D", h.Chain}, h.Args...)...); err != nil {
+			return err
+		}
 	}
 	return nil
 }
