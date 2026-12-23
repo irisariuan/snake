@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -563,6 +564,9 @@ func (e *Engine) TestDomain(name string) DomainTest {
 			return res
 		}
 	}
+	if e.testRedirect(cfg, name, &res) {
+		return res
+	}
 	ans, err := dnsinspect.Query("127.0.0.1:53", name, 4*time.Second)
 	if err != nil {
 		res.Error = err.Error()
@@ -618,6 +622,16 @@ func (e *Engine) TestDomain(name string) DomainTest {
 				if st.Route != nil && st.Route.BlocksDNS(name) {
 					res.Notes = append(res.Notes, "blockdns=1: while that rule blocks the name for a device, the device's lookups of it are refused too")
 				}
+			}
+		}
+		if _, ok := e.domainSet(p).Redirect(name, netip.Addr{}); ok {
+			e.mu.Lock()
+			works := e.leaders[p.ID] != nil && e.dnsBlockNote == ""
+			e.mu.Unlock()
+			if works {
+				res.Notes = append(res.Notes, "a drop: rule for this site comes before its redirect: rule")
+			} else {
+				res.Notes = append(res.Notes, "redirect: does not work on this router, so devices still connect to this site itself")
 			}
 		}
 		if len(mr.Cond) > 0 {

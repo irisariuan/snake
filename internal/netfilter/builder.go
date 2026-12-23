@@ -53,6 +53,8 @@ type PolicyState struct {
 	HoldSessions bool
 	// BlockDNS: the policy has rules that refuse lookups (blockdns=1).
 	BlockDNS bool
+	// Redirects: the policy has redirect: rules, whose lookups Snake answers.
+	Redirects bool
 	// ReverseDNS: the policy has rules for reverse DNS names
 	// (matchreversedns=1).
 	ReverseDNS bool
@@ -697,7 +699,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		// Also when the policy leaves IPv6 alone: a lookup sent over IPv6
 		// asks for the same name.
-		if st.BlockDNS && !st.Policy.TagOnly() {
+		if (st.BlockDNS || st.Redirects) && !st.Policy.TagOnly() {
 			addScope("dnsblock", st)
 		}
 		if v6 && st.IPv6Mode == V6Off {
@@ -1098,7 +1100,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
-	// blockdns=1: the devices' DNS queries, whichever server they ask.
+	// blockdns=1 and redirect: the devices' DNS queries, whichever server they ask.
 	// Fail-open too.
 	if opt.DNSBlockQueue > 0 && opt.raw(v6) {
 		q := fmt.Sprint(opt.DNSBlockQueue)

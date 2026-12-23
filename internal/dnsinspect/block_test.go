@@ -39,7 +39,7 @@ func TestBlockerUDP(t *testing.T) {
 	set := match.MustCompile([]string{"drop[blockdns=1]:ads.example.com"})
 	b := blocker(BlockPolicy{Name: "p", Set: set})
 	for _, ips := range [][2]string{{"192.168.1.20", "192.168.1.1"}, {"fd00::20", "fd00::1"}} {
-		answer, drop := b.refuse(from(ips[0], ips[1], dnsQuery(t, "X.Ads.example.com")), "")
+		answer, _, drop := b.refuse(from(ips[0], ips[1], dnsQuery(t, "X.Ads.example.com")), "")
 		if !drop {
 			t.Fatalf("%v: not refused", ips)
 		}
@@ -54,7 +54,7 @@ func TestBlockerUDP(t *testing.T) {
 		}
 	}
 	for _, raw := range [][]byte{from("192.168.1.20", "192.168.1.1", dnsQuery(t, "example.com")), from("192.168.1.20", "192.168.1.1", []byte("junk")), {0x45}, nil} {
-		if _, drop := b.refuse(raw, ""); drop {
+		if _, _, drop := b.refuse(raw, ""); drop {
 			t.Errorf("refused %x", raw)
 		}
 	}
@@ -80,7 +80,7 @@ func TestBlockerDevices(t *testing.T) {
 		"excluded address": {BlockPolicy{Devices: Devices{Nets: net20, ExcludeNets: net20}}, "", false},
 	} {
 		tc.p.Set = set
-		if _, drop := blocker(tc.p).refuse(from("192.168.1.20", "192.168.1.1", dnsQuery(t, "ads.example.com")), tc.mac); drop != tc.want {
+		if _, _, drop := blocker(tc.p).refuse(from("192.168.1.20", "192.168.1.1", dnsQuery(t, "ads.example.com")), tc.mac); drop != tc.want {
 			t.Errorf("%s: %v", name, drop)
 		}
 	}
@@ -91,11 +91,11 @@ func TestBlockerCondition(t *testing.T) {
 	b := blocker(BlockPolicy{Set: match.MustCompile([]string{"if:game.example.com;then:drop[blockdns=1]:ads.example.com"}),
 		Holds: func(c string, _ *match.Route) bool { client = c; return holds }})
 	q := from("192.168.1.20", "192.168.1.1", dnsQuery(t, "ads.example.com"))
-	if _, drop := b.refuse(q, ""); drop || client != "192.168.1.20" {
+	if _, _, drop := b.refuse(q, ""); drop || client != "192.168.1.20" {
 		t.Errorf("condition not met: %v for %q", drop, client)
 	}
 	holds = true
-	if _, drop := b.refuse(q, ""); !drop {
+	if _, _, drop := b.refuse(q, ""); !drop {
 		t.Error("condition met: not refused")
 	}
 }
@@ -118,13 +118,13 @@ func TestBlockerTCP(t *testing.T) {
 	}
 	pass := func(what string, seg []byte) {
 		t.Helper()
-		if _, drop := b.refuse(seg, ""); drop {
+		if _, _, drop := b.refuse(seg, ""); drop {
 			t.Errorf("%s: dropped", what)
 		}
 	}
 	cut := func(what string, seg []byte, ack uint32) {
 		t.Helper()
-		answer, drop := b.refuse(seg, "")
+		answer, _, drop := b.refuse(seg, "")
 		pk, ok := packet.Parse(answer)
 		if !drop || !ok || pk.Flags != packet.FlagRST|packet.FlagACK || pk.Seq != 9000 || pk.Ack != ack {
 			t.Errorf("%s: drop %v, answer %+v", what, drop, pk)
@@ -155,7 +155,7 @@ func TestBlockerTCPUnread(t *testing.T) {
 	} {
 		b := blocker(BlockPolicy{Set: match.MustCompile([]string{"drop[blockdns=1]:ads.example.com"})})
 		for i, seg := range segs {
-			answer, drop := b.refuse(seg, "")
+			answer, _, drop := b.refuse(seg, "")
 			if last := i == len(segs)-1; drop != last || drop && answer == nil {
 				t.Errorf("%s: segment %d: dropped %v", name, i, drop)
 			}

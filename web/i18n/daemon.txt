@@ -740,3 +740,30 @@ Devices
 Travel
 Status
 Things
+connect to another site or address instead
+the site or address to connect to instead
+! and redirect: cannot be combined; write !name to exempt a name
+say where it leads, as in redirect:old.example.com;to:new.example.com
+write a site or an address after redirect:, as in redirect:old.example.com;to:new.example.com
+a redirect cannot lead to {0}
+to: takes one name or one address, without a port or path, not "{0}"
+the redirect leads to where it starts
+redirect: takes one site or address; write a line for each
+redirect: must be followed by a site or an address
+send the browser to another site instead
+what redirect: does
+connect to the other server, unseen by the app (the default)
+tell the browser to go there
+redirect: takes the option mode= only, not "{0}"
+mode must be connect or browser, not "{0}"
+mode= stands there twice
+write the option as in redirect[mode=browser]:old.example.com;to:new.example.com
+rule list {0}: rule "{1}": a list cannot redirect sites: write the rule in the policy itself
+policy {0}: rule "{1}": the router cannot send browsers on yet: leave out [mode=browser]
+policy {0}: rule "{1}": on the router a redirect starts from a site, not from an address
+redirect: rule: the policy's devices connect to {0} instead, and nobody is asked for this name
+redirect: works for lookups sent over IPv4 only on this router: over IPv6 the name itself is looked up
+redirect: does not work on this router, so devices still connect to this site itself
+the policy's encrypted DNS is not running
+"{0}" is not an address or address range
+a drop: rule for this site comes before its redirect: rule
