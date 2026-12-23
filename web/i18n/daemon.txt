@@ -1,12 +1,14 @@
 ! and drop: cannot be combined; write !name to exempt a name from drop rules
 ! and session: cannot be combined; write !name to exempt a name
 ! is for domain lists; to leave something out, use an exclusion list
+"{0}" is not a kind of record Snake can ask for
 "{0}" has no topic: use a URL like https://ntfy.sh/my-topic
 "{0}" is not a release version (vX.Y.Z)
 "{0}" is not an IP address
 "{0}" must be the http(s) URL of an ntfy topic, or "{1}"
 "{0}" would match a whole top-level domain; use **.{1} if you really mean it
 "{0}": only domain rules (and not:, and:, or:) go in an expression; write regexes as /.../
+0 is not a port
 1 day
 1 hour
 10 minutes
@@ -62,6 +64,7 @@ Main network
 Mamba port {0} is outside 1..65535
 Network on {0}
 no answer from the server
+no answer in time
 no direct path to the server: a network in between lets no such connection through
 No healthy tunnel: the query is not sent
 No policy resolves this name through a tunnel
@@ -79,6 +82,8 @@ Sent through tunnel {0}
 Stubby on {0}
 TCP port {0} (Boa): {1}
 TCP port {0} (Cobra): {1}
+the answer is to another question
+the DNS server must be an IP address, not "{0}"
 the meeting point answered {0}
 the meeting point is a URL like https://meet.example.com
 the meeting point's URL must start with https://
@@ -89,6 +94,7 @@ the server said no: it does not know this device, one of the two clocks is wrong
 the way to the server is gone
 this code is for managing a computer, not for connecting through a server
 this device has no network
+this is not a name DNS can look up
 this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router
 TLS handshake with {0}: {1}
 TLS interception with Encrypted Client Hello upstream
@@ -138,10 +144,7 @@ at least one tunnel is required
 at most {0} {1} tunnels
 auto_switch_margin {0} must be 1-90 (percent)
 bad group id
-bad name
 bad regex: {0}
-bad resolver "{0}"
-bad resolver port "{0}"
 bad wildcard: {0}
 better balanced: score {0} vs {1}
 better latency: score {0} vs {1}
@@ -464,8 +467,6 @@ release {0} has no {1} asset
 release {0} is a draft
 release {0} not found
 remote needs a host
-resolver must be an IP address
-resolver required
 restarting {0}
 route
 route[...]: blockdns= is for drop rules and drop actions
@@ -657,7 +658,6 @@ unknown path {0}: router, wan or a tunnel in use
 unknown rule list "{0}"
 unknown section {0}
 unknown tunnel "{0}"
-unsupported record type {0}
 update_notices {0}
 updates are not available
 use * (one label) or ** (any labels)

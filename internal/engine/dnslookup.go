@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
@@ -10,9 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsfwd"
-	"github.com/irisariuan/snake/internal/dnslookup"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -150,7 +151,7 @@ func (e *Engine) DNSLookup(name, typ, via, server string) LookupResult {
 		return fail("name required")
 	}
 	timeout := 5 * time.Second
-	var dial dnslookup.Dialer
+	var dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	switch via {
 	case ViaRouter:
 		server = "127.0.0.1:53"
@@ -181,17 +182,11 @@ func (e *Engine) DNSLookup(name, typ, via, server string) LookupResult {
 				}
 			}
 		}
-		s, err := dnslookup.Server(server)
+		ap, err := dnslookup.Server(server)
 		if err != nil {
 			return fail(err.Error())
 		}
-		ap, err := netip.ParseAddrPort(s)
-		if err != nil {
-			// A name would need a lookup of its own, over a path we
-			// could not show.
-			return fail("resolver must be an IP address")
-		}
-		server = s
+		server = ap.String()
 		switch {
 		case tunnel == "" && wan != nil:
 			d := &net.Dialer{}
@@ -218,8 +213,12 @@ func (e *Engine) DNSLookup(name, typ, via, server string) LookupResult {
 			res.Route = append(res.Route, e.exitHop(tunnel), Hop{What: "Resolver " + server})
 		}
 	}
-	res.Result = dnslookup.Lookup(dial, server, name, typ, timeout)
-	res.Via = via
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	res.Result = dnslookup.Lookup(ctx, dnslookup.Over(func(ctx context.Context, network string) (net.Conn, error) {
+		return dial(ctx, network, server)
+	}), name, typ)
+	res.Server, res.Via = server, via
 	if via != ViaRouter && via != ViaWAN && strings.Contains(res.Error, "no such device") {
 		res.Error += " (the tunnel's interface does not exist: the tunnel is down, and the query was not sent another way)"
 	}
