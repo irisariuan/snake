@@ -21,7 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/sni/snitest"
 )
 
 // echExt is an ECH extension; no test here depends on what is in it.
@@ -105,7 +106,7 @@ func TestMITMTakesMadeUpECH(t *testing.T) {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", addr)
 		}
-		got := string(sendTo(t, p, buildHello(sniExt(name), echExt)))
+		got := string(sendTo(t, p, snitest.Hello(snitest.Name(name), echExt)))
 		if (got == "TAKEN") != tc.take || (len(f.reqs) == 1) != tc.take {
 			t.Errorf("%s: got %q, handed over %d", what, got, len(f.reqs))
 		}
@@ -261,7 +262,7 @@ func TestNoAnswerAboutECH(t *testing.T) {
 		what := c.mode + ", " + c.name
 		h := newHarness(t, []Policy{first(c.mode), second})
 		h.p.askSite = answers(func(string) (bool, error) { return true, errors.New("tunnel down") })
-		hello := buildHello(sniExt(c.name), echExt)
+		hello := snitest.Hello(snitest.Name(c.name), echExt)
 		got, _ := h.send(t, hello)
 		if c.want == refused {
 			if len(got) != 0 {
@@ -289,7 +290,7 @@ func TestNoAnswerAboutECH(t *testing.T) {
 		p, q, sets := quicProxy(first(c.mode), second)
 		noDial(t, p)
 		r := &recVerdicts{}
-		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt(c.name), echExt))))
+		d := snitest.Initial(snitest.V1, []byte{7, 7, 7, 7}, 0, snitest.Crypto(0, snitest.Message(snitest.Name(c.name), echExt)))
 		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, "203.0.113.80", d))
 		if v := r.wait(t, 1)[0]; v.kind != c.want || v.kind == "mark" && v.mark != 0x10000 {
 			t.Errorf("QUIC, %s, %s: %+v, want %s", c.mode, c.name, v, c.want)
@@ -321,7 +322,7 @@ func TestQUICNeverAsks(t *testing.T) {
 		noDial(t, p)
 		p.MITM = &fakeMITM{want: map[string]bool{"www.example.tv": true}, plain: true}
 		r := &recVerdicts{}
-		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt("www.example.tv"), echExt))))
+		d := snitest.Initial(snitest.V1, []byte{7, 7, 7, 7}, 0, snitest.Crypto(0, snitest.Message(snitest.Name("www.example.tv"), echExt)))
 		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, dst, d))
 		if v := r.wait(t, 1)[0]; v.kind != "drop" {
 			t.Errorf("%s: %+v", dst, v)
@@ -363,7 +364,7 @@ func TestMadeUpECHFollowsRules(t *testing.T) {
 						want = 0x10000
 					}
 				}
-				hello := buildHello(sniExt(name), echExt)
+				hello := snitest.Hello(snitest.Name(name), echExt)
 				got, _ := h.send(t, hello)
 				what := fmt.Sprintf("%s, %s, real %v", mode, name, real)
 				if want == refused {
@@ -398,7 +399,7 @@ func TestQUICMadeUpECH(t *testing.T) {
 		t.Helper()
 		r := &recVerdicts{}
 		port++
-		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt(name), echExt))))
+		d := snitest.Initial(snitest.V1, []byte{7, 7, 7, 7}, 0, snitest.Crypto(0, snitest.Message(snitest.Name(name), echExt)))
 		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", port, "203.0.113.80", d))
 		return r.wait(t, 1)[0]
 	}

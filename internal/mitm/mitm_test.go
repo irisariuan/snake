@@ -262,7 +262,7 @@ func TestInterceptWithECH(t *testing.T) {
 	key := echKey(t, 1, publicName)
 	s := newSite(t, key)
 	m := newProxy(t, s)
-	m.ech.put(secretName, configList(key), time.Hour, time.Now())
+	m.ech.Put(secretName, configList(key), time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 
 	issuer, echo, proto, err := device(t, f, deviceRoots(m))
@@ -301,7 +301,7 @@ func TestInterceptWithECH(t *testing.T) {
 func TestNoECHPassesThrough(t *testing.T) {
 	s := newSite(t)
 	m := newProxy(t, s)
-	m.ech.put(secretName, nil, time.Hour, time.Now())
+	m.ech.Put(secretName, nil, time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 	issuer, echo, _, err := device(t, f, s.roots)
 	if err != nil {
@@ -325,7 +325,7 @@ func TestECHRetry(t *testing.T) {
 	cur := echKey(t, 2, publicName)
 	s := newSite(t, cur)
 	m := newProxy(t, s)
-	m.ech.put(secretName, configList(old), time.Hour, time.Now())
+	m.ech.Put(secretName, configList(old), time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 	issuer, echo, _, err := device(t, f, deviceRoots(m))
 	if err != nil {
@@ -337,7 +337,7 @@ func TestECHRetry(t *testing.T) {
 	if got := m.Stats(); got.Intercepted != 1 || got.ECHRetried != 1 {
 		t.Fatalf("stats %+v", got)
 	}
-	if e, ok := m.ech.get(secretName, time.Now()); !ok || !bytes.Equal(e.cfg, configList(cur)) {
+	if cfg, ok := m.ech.Get(secretName, time.Now()); !ok || !bytes.Equal(cfg, configList(cur)) {
 		t.Fatal("the fresh configuration was not cached")
 	}
 }
@@ -348,7 +348,7 @@ func TestECHRejectedPassesThrough(t *testing.T) {
 	stale := echKey(t, 1, publicName)
 	s := newSite(t) // no ECH keys
 	m := newProxy(t, s)
-	m.ech.put(secretName, configList(stale), time.Hour, time.Now())
+	m.ech.Put(secretName, configList(stale), time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 	issuer, echo, _, err := device(t, f, s.roots)
 	if err != nil {
@@ -360,7 +360,7 @@ func TestECHRejectedPassesThrough(t *testing.T) {
 	if got := m.Stats(); got.Intercepted != 0 || got.UpstreamErr != 1 {
 		t.Fatalf("stats %+v", got)
 	}
-	if e, ok := m.ech.get(secretName, time.Now()); !ok || e.cfg != nil {
+	if cfg, ok := m.ech.Get(secretName, time.Now()); !ok || cfg != nil {
 		t.Fatal("the rejection was not remembered")
 	}
 }
@@ -377,7 +377,7 @@ func TestPlainInterceptsWithoutECH(t *testing.T) {
 	if !m.Plain() {
 		t.Fatal("Plain not reported")
 	}
-	m.ech.put(secretName, nil, time.Hour, time.Now())
+	m.ech.Put(secretName, nil, time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 	issuer, echo, proto, err := device(t, f, deviceRoots(m))
 	if err != nil {
@@ -406,7 +406,7 @@ func TestPlainAfterECHRejected(t *testing.T) {
 	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true}); err != nil {
 		t.Fatal(err)
 	}
-	m.ech.put(secretName, configList(stale), time.Hour, time.Now())
+	m.ech.Put(secretName, configList(stale), time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 	issuer, echo, _, err := device(t, f, deviceRoots(m))
 	if err != nil {
@@ -421,7 +421,7 @@ func TestPlainAfterECHRejected(t *testing.T) {
 	if got := m.Stats(); got.Intercepted != 1 || got.Plain != 1 || got.UpstreamErr != 0 {
 		t.Fatalf("stats %+v", got)
 	}
-	if e, ok := m.ech.get(secretName, time.Now()); !ok || e.cfg != nil {
+	if cfg, ok := m.ech.Get(secretName, time.Now()); !ok || cfg != nil {
 		t.Fatal("the rejection was not remembered")
 	}
 }
@@ -433,7 +433,7 @@ func TestBadUpstreamCertificateIsNotHidden(t *testing.T) {
 	s := newSite(t, key)
 	m := newProxy(t, s)
 	m.Roots = x509.NewCertPool() // the router trusts nobody
-	m.ech.put(secretName, configList(key), time.Hour, time.Now())
+	m.ech.Put(secretName, configList(key), time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 	if _, _, _, err := device(t, f, deviceRoots(m)); err == nil {
 		t.Fatal("the device accepted a connection the router could not verify")
@@ -453,7 +453,7 @@ func TestRefusingDeviceIsBypassed(t *testing.T) {
 	key := echKey(t, 1, publicName)
 	s := newSite(t, key)
 	m := newProxy(t, s)
-	m.ech.put(secretName, configList(key), time.Hour, time.Now())
+	m.ech.Put(secretName, configList(key), time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 	if _, _, _, err := device(t, f, s.roots); err == nil {
 		t.Fatal("a device without the authority accepted the router's certificate")
@@ -496,7 +496,7 @@ func TestRefusingDeviceIsBlocked(t *testing.T) {
 	if err := m.Configure(c); err != nil {
 		t.Fatal(err)
 	}
-	m.ech.put(secretName, configList(key), time.Hour, time.Now())
+	m.ech.Put(secretName, configList(key), time.Hour, time.Now())
 	f := newFront(t, m, s, secretName)
 	if _, _, _, err := device(t, f, s.roots); err == nil {
 		t.Fatal("a device without the authority accepted the router's certificate")
@@ -559,7 +559,7 @@ func TestWantsScope(t *testing.T) {
 		t.Fatal("domain matching")
 	}
 	// A router whose clock is not set issues nothing.
-	m.CA().now = func() time.Time { return time.Date(2018, 5, 5, 0, 0, 0, 0, time.UTC) }
+	m.CA().Now = func() time.Time { return time.Date(2018, 5, 5, 0, 0, 0, 0, time.UTC) }
 	if m.Wants(a, nil, "example.com") || m.Stats().CAError == "" {
 		t.Fatal("intercepting with an unset clock")
 	}

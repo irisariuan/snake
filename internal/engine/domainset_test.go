@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/system"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // An apply that was running when the configuration changed still asks for

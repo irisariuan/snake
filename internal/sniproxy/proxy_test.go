@@ -3,7 +3,6 @@ package sniproxy
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -17,114 +16,9 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/sni/snitest"
 )
-
-// realHello captures the ClientHello crypto/tls sends for serverName.
-func realHello(t *testing.T, serverName string) []byte {
-	t.Helper()
-	a, b := net.Pipe()
-	go func() {
-		c := tls.Client(a, &tls.Config{ServerName: serverName, InsecureSkipVerify: true})
-		_ = c.Handshake()
-	}()
-	var buf []byte
-	tmp := make([]byte, 4096)
-	_ = b.SetReadDeadline(time.Now().Add(2 * time.Second))
-	for {
-		n, err := b.Read(tmp)
-		buf = append(buf, tmp[:n]...)
-		if _, perr := parseHello(buf); perr != errNeedMore || err != nil {
-			break
-		}
-	}
-	a.Close()
-	b.Close()
-	return buf
-}
-
-// buildHello builds a single-record ClientHello with the given extensions.
-func buildHello(exts ...[]byte) []byte {
-	var body bytes.Buffer
-	body.Write([]byte{3, 3})
-	body.Write(make([]byte, 32))
-	body.WriteByte(0)                 // session id
-	body.Write([]byte{0, 2, 0x13, 1}) // one cipher suite
-	body.Write([]byte{1, 0})          // compression: null
-	var ext bytes.Buffer
-	for _, e := range exts {
-		ext.Write(e)
-	}
-	body.Write([]byte{byte(ext.Len() >> 8), byte(ext.Len())})
-	body.Write(ext.Bytes())
-	hs := append([]byte{1, 0, byte(body.Len() >> 8), byte(body.Len())}, body.Bytes()...)
-	return append([]byte{0x16, 3, 1, byte(len(hs) >> 8), byte(len(hs))}, hs...)
-}
-
-func sniExt(name string) []byte {
-	n := len(name)
-	list := append([]byte{0, byte(n >> 8), byte(n)}, name...)
-	data := append([]byte{byte(len(list) >> 8), byte(len(list))}, list...)
-	return append([]byte{0, 0, byte(len(data) >> 8), byte(len(data))}, data...)
-}
-
-func TestParseRealHello(t *testing.T) {
-	b := realHello(t, "WWW.Netflix.com")
-	h, err := parseHello(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h.ServerName != "www.netflix.com" || h.ECH {
-		t.Fatalf("got %+v", h)
-	}
-	// Every strict prefix asks for more data.
-	for i := 0; i < len(b); i += 7 {
-		if _, err := parseHello(b[:i]); err != errNeedMore {
-			t.Fatalf("prefix %d: %v", i, err)
-		}
-	}
-}
-
-func TestParseFragmentedHello(t *testing.T) {
-	one := buildHello(sniExt("api.example.com"))
-	hs := one[5:]
-	// Split the handshake message over three records.
-	var b []byte
-	for _, part := range [][]byte{hs[:3], hs[3:20], hs[20:]} {
-		b = append(b, 0x16, 3, 1, byte(len(part)>>8), byte(len(part)))
-		b = append(b, part...)
-	}
-	h, err := parseHello(b)
-	if err != nil || h.ServerName != "api.example.com" {
-		t.Fatalf("got %+v %v", h, err)
-	}
-}
-
-func TestParseHelloVariants(t *testing.T) {
-	ech := []byte{0xfe, 0x0d, 0, 1, 0}
-	h, err := parseHello(buildHello(sniExt("cloudflare-ech.com"), ech))
-	if err != nil || !h.ECH || h.ServerName != "cloudflare-ech.com" {
-		t.Fatalf("ech: %+v %v", h, err)
-	}
-	h, err = parseHello(buildHello())
-	if err != nil || h.ServerName != "" {
-		t.Fatalf("no sni: %+v %v", h, err)
-	}
-	if h, _ := parseHello(buildHello(sniExt("bad name\n.com"))); h.ServerName != "" {
-		t.Fatalf("invalid name accepted: %q", h.ServerName)
-	}
-	for _, b := range [][]byte{[]byte("GET / HTTP/1.1\r\n"), {0x16, 3, 1, 0, 4, 2, 0, 0, 0}, {0x17, 3, 3, 0, 1, 0}} {
-		if _, err := parseHello(b); err != errNotTLS {
-			t.Errorf("%q: %v, want not TLS", b, err)
-		}
-	}
-	// Truncated extensions are rejected, not read out of bounds.
-	b := buildHello(sniExt("example.com"))
-	b[len(b)-len(sniExt("example.com"))+2] = 0xff // extension length past the end
-	if _, err := parseHello(b); err != errNotTLS {
-		t.Errorf("corrupt extension: %v", err)
-	}
-}
 
 type fakeSets struct {
 	mu  sync.Mutex
@@ -231,7 +125,7 @@ func TestProxyRoutesBySNI(t *testing.T) {
 	other := Policy{ID: 2, Name: "other", Set: match.MustCompile([]string{"skip.netflix.com"}), Mark: 0x20000, Set4: "SNK_2_d4"}
 	h := newHarness(t, []Policy{netflix(), other})
 
-	hello := buildHello(sniExt("www.netflix.com"))
+	hello := snitest.Hello(snitest.Name("www.netflix.com"))
 	got, err := h.send(t, append(hello, "data"...))
 	if err != nil || !bytes.Equal(got, append(hello, "data"...)) {
 		t.Fatalf("relay: %v, got %d bytes", err, len(got))
@@ -247,7 +141,7 @@ func TestProxyRoutesBySNI(t *testing.T) {
 	}
 
 	// An exclusion in policy 1 lets the next policy match.
-	if _, err := h.send(t, buildHello(sniExt("skip.netflix.com"))); err != nil {
+	if _, err := h.send(t, snitest.Hello(snitest.Name("skip.netflix.com"))); err != nil {
 		t.Fatal(err)
 	}
 	if m := h.mark(t); m != 0x20000 {
@@ -255,7 +149,7 @@ func TestProxyRoutesBySNI(t *testing.T) {
 	}
 
 	// Unmatched and non-TLS traffic leaves unmarked (WAN).
-	for _, payload := range [][]byte{buildHello(sniExt("example.org")), []byte("SSH-2.0-x\r\n")} {
+	for _, payload := range [][]byte{snitest.Hello(snitest.Name("example.org")), []byte("SSH-2.0-x\r\n")} {
 		got, err := h.send(t, payload)
 		if err != nil || !bytes.Equal(got, payload) {
 			t.Fatalf("passthrough: %v %q", err, got)
@@ -272,7 +166,7 @@ func TestProxyRoutesBySNI(t *testing.T) {
 
 func TestProxyRefusesDrop(t *testing.T) {
 	h := newHarness(t, []Policy{netflix()})
-	got, _ := h.send(t, buildHello(sniExt("ads.netflix.com")))
+	got, _ := h.send(t, snitest.Hello(snitest.Name("ads.netflix.com")))
 	if len(got) != 0 {
 		t.Errorf("relayed %d bytes", len(got))
 	}
@@ -304,7 +198,7 @@ func TestProxyHoldsDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := c.Write(buildHello(sniExt("ads.netflix.com"))); err != nil {
+	if _, err := c.Write(snitest.Hello(snitest.Name("ads.netflix.com"))); err != nil {
 		t.Fatal(err)
 	}
 	var hc *net.TCPConn
@@ -355,7 +249,7 @@ func TestProxyHoldsDrop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = conn.Write(buildHello(sniExt(c.name)))
+		_, _ = conn.Write(snitest.Hello(snitest.Name(c.name)))
 		select {
 		case hc := <-held:
 			hc.Close()
@@ -383,7 +277,7 @@ func TestProxyRoutesECHByOuterName(t *testing.T) {
 	h := newHarness(t, []Policy{netflix(), ech})
 	ext := []byte{0xfe, 0x0d, 0, 1, 0}
 	// The outer name decides: a rule for it routes the connection.
-	payload := buildHello(sniExt("cloudflare-ech.com"), ext)
+	payload := snitest.Hello(snitest.Name("cloudflare-ech.com"), ext)
 	if got, err := h.send(t, payload); err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("relay: %v", err)
 	}
@@ -391,7 +285,7 @@ func TestProxyRoutesECHByOuterName(t *testing.T) {
 		t.Fatalf("ECH by outer name: mark %#x", m)
 	}
 	// Without a rule for the outer name it goes via WAN, not dropped.
-	payload = buildHello(sniExt("public.example.net"), ext)
+	payload = snitest.Hello(snitest.Name("public.example.net"), ext)
 	if got, err := h.send(t, payload); err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("relay: %v", err)
 	}
@@ -435,7 +329,7 @@ func TestProxyDeviceScope(t *testing.T) {
 			return map[netip.Addr]string{netip.MustParseAddr("127.0.0.1"): mac.Load().(string)}, nil
 		}
 	})
-	if _, err := h.send(t, buildHello(sniExt("www.netflix.com"))); err != nil {
+	if _, err := h.send(t, snitest.Hello(snitest.Name("www.netflix.com"))); err != nil {
 		t.Fatal(err)
 	}
 	if m := h.mark(t); m != 0 {
@@ -445,7 +339,7 @@ func TestProxyDeviceScope(t *testing.T) {
 	h.p.neigh.mu.Lock()
 	h.p.neigh.fetched = time.Time{}
 	h.p.neigh.mu.Unlock()
-	if _, err := h.send(t, buildHello(sniExt("www.netflix.com"))); err != nil {
+	if _, err := h.send(t, snitest.Hello(snitest.Name("www.netflix.com"))); err != nil {
 		t.Fatal(err)
 	}
 	if m := h.mark(t); m != 0x10000 {
@@ -461,7 +355,7 @@ func TestProxyRefusesDirectConnections(t *testing.T) {
 			return c.LocalAddr().(*net.TCPAddr).AddrPort(), nil
 		}
 	})
-	got, _ := h.send(t, buildHello(sniExt("www.netflix.com")))
+	got, _ := h.send(t, snitest.Hello(snitest.Name("www.netflix.com")))
 	if len(got) != 0 || h.p.Stats().Refused != 1 {
 		t.Fatalf("direct connection served: %q %+v", got, h.p.Stats())
 	}
@@ -473,7 +367,7 @@ func TestProxyDialFailureResets(t *testing.T) {
 			return nil, errors.New("network is unreachable")
 		}
 	})
-	got, _ := h.send(t, buildHello(sniExt("www.netflix.com")))
+	got, _ := h.send(t, snitest.Hello(snitest.Name("www.netflix.com")))
 	st := h.p.Stats()
 	if len(got) != 0 || st.Errors != 1 || !strings.Contains(st.LastError, "policy nf") {
 		t.Fatalf("got %q, stats %+v", got, st)
@@ -534,7 +428,7 @@ func TestProxyRefuseECH(t *testing.T) {
 		}
 	})
 	ext := []byte{0xfe, 0x0d, 0, 1, 0}
-	echHello := buildHello(sniExt("cloudflare-ech.com"), ext)
+	echHello := snitest.Hello(snitest.Name("cloudflare-ech.com"), ext)
 
 	// The strict policy's device: refused, even though a later policy
 	// would route the public name.
@@ -547,7 +441,7 @@ func TestProxyRefuseECH(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	// Without ECH the same device is routed as usual.
-	if _, err := h.send(t, buildHello(sniExt("www.netflix.com"))); err != nil {
+	if _, err := h.send(t, snitest.Hello(snitest.Name("www.netflix.com"))); err != nil {
 		t.Fatal(err)
 	}
 	if m := h.mark(t); m != 0x10000 {
@@ -579,7 +473,7 @@ func TestProxyPassthroughECH(t *testing.T) {
 	h := newHarness(t, []Policy{pass})
 	ext := []byte{0xfe, 0x0d, 0, 1, 0}
 	for _, outer := range []string{"cloudflare-ech.com", "ech.example.net"} {
-		hello := buildHello(sniExt(outer), ext)
+		hello := snitest.Hello(snitest.Name(outer), ext)
 		if got, err := h.send(t, hello); err != nil || !bytes.Equal(got, hello) {
 			t.Fatalf("%s: not relayed: %v", outer, err)
 		}
@@ -588,7 +482,7 @@ func TestProxyPassthroughECH(t *testing.T) {
 		}
 	}
 	// Plain TLS is still routed and blocked by the policy as usual.
-	if _, err := h.send(t, buildHello(sniExt("www.netflix.com"))); err != nil {
+	if _, err := h.send(t, snitest.Hello(snitest.Name("www.netflix.com"))); err != nil {
 		t.Fatal(err)
 	}
 	if m := h.mark(t); m != 0x10000 {
@@ -601,7 +495,7 @@ func TestProxyPassthroughECH(t *testing.T) {
 	// Policy order decides: passthrough first stops a later relay policy;
 	// a relay policy first whose rules match takes it.
 	relay := Policy{ID: 2, Name: "relay", ECH: ECHRelay, Mark: 0x20000, Set: match.MustCompile([]string{"cloudflare-ech.com"})}
-	hello := buildHello(sniExt("cloudflare-ech.com"), ext)
+	hello := snitest.Hello(snitest.Name("cloudflare-ech.com"), ext)
 	for _, c := range []struct {
 		pols   []Policy
 		mark   uint32
@@ -642,7 +536,7 @@ func TestProxyRouteECH(t *testing.T) {
 	h := newHarness(t, []Policy{route})
 	ext := []byte{0xfe, 0x0d, 0, 1, 0}
 	for _, outer := range []string{"cloudflare-ech.com", "public.example.org"} {
-		hello := buildHello(sniExt(outer), ext)
+		hello := snitest.Hello(snitest.Name(outer), ext)
 		if got, err := h.send(t, hello); err != nil || !bytes.Equal(got, hello) {
 			t.Fatalf("%s: not relayed: %v", outer, err)
 		}
@@ -657,11 +551,11 @@ func TestProxyRouteECH(t *testing.T) {
 		t.Fatalf("ECH connection opened a session window: %v", s)
 	}
 	// A drop: rule for the public name still applies.
-	if got, _ := h.send(t, buildHello(sniExt("blocked-ech.example"), ext)); len(got) != 0 {
+	if got, _ := h.send(t, snitest.Hello(snitest.Name("blocked-ech.example"), ext)); len(got) != 0 {
 		t.Fatalf("dropped public name relayed %d bytes", len(got))
 	}
 	// Plain TLS is matched by the rules as usual: unmatched goes via WAN.
-	if _, err := h.send(t, buildHello(sniExt("example.org"))); err != nil {
+	if _, err := h.send(t, snitest.Hello(snitest.Name("example.org"))); err != nil {
 		t.Fatal(err)
 	}
 	if m := h.mark(t); m != 0 {
@@ -678,7 +572,7 @@ func TestProxyRouteECH(t *testing.T) {
 	pass := Policy{ID: 3, Name: "pass", ECH: ECHPassthrough, Mark: 0x30000, Set: match.MustCompile([]string{"example.org"})}
 	h2 := newHarness(t, []Policy{relay, route, pass})
 	for outer, want := range map[string]uint32{"cloudflare-ech.com": 0x20000, "public.example.org": 0x10000} {
-		if _, err := h2.send(t, buildHello(sniExt(outer), ext)); err != nil {
+		if _, err := h2.send(t, snitest.Hello(snitest.Name(outer), ext)); err != nil {
 			t.Fatal(err)
 		}
 		if m := h2.mark(t); m != want {
@@ -691,7 +585,7 @@ func TestProxyRouteECH(t *testing.T) {
 
 	// Between route, drop and passthrough, the first policy decides.
 	drop := Policy{ID: 4, Name: "drop", ECH: ECHDrop, Mark: 0x40000, Set: match.MustCompile([]string{"x.example"})}
-	hello := buildHello(sniExt("cloudflare-ech.com"), ext)
+	hello := snitest.Hello(snitest.Name("cloudflare-ech.com"), ext)
 	h3 := newHarness(t, []Policy{route, drop})
 	if _, err := h3.send(t, hello); err != nil {
 		t.Fatal(err)
@@ -735,7 +629,7 @@ func TestProxySessionRule(t *testing.T) {
 			return nil
 		}}
 	h := newHarness(t, []Policy{pol})
-	if _, err := h.send(t, buildHello(sniExt("a1.akamaized.net"))); err != nil {
+	if _, err := h.send(t, snitest.Hello(snitest.Name("a1.akamaized.net"))); err != nil {
 		t.Fatal(err)
 	}
 	if m := h.mark(t); m != 0x10000 {
@@ -794,7 +688,7 @@ func TestProxyIPv6V6BlockDialsIPv4(t *testing.T) {
 
 	// Plain SNI over IPv6: dials resolved IPv4 with policy mark, learns IPv6
 	// (so future connections reject on SYN) and IPv4 (so IPv4 takes kernel path).
-	hello := buildHello(sniExt("www.netflix.com"))
+	hello := snitest.Hello(snitest.Name("www.netflix.com"))
 	got, err := h.send(t, append(hello, "ok"...))
 	if err != nil || !bytes.Equal(got, append(hello, "ok"...)) {
 		t.Fatalf("v6 block relay: %v, got %q", err, got)
@@ -810,7 +704,7 @@ func TestProxyIPv6V6BlockDialsIPv4(t *testing.T) {
 	}
 
 	// Multiple A records: falls back to the second IPv4 when the first fails.
-	if _, err := h.send(t, buildHello(sniExt("multi.netflix.com"))); err != nil {
+	if _, err := h.send(t, snitest.Hello(snitest.Name("multi.netflix.com"))); err != nil {
 		t.Fatalf("multi A fallback: %v", err)
 	}
 	_ = h.mark(t)
@@ -820,7 +714,7 @@ func TestProxyIPv6V6BlockDialsIPv4(t *testing.T) {
 	// policy mark, without learning the shared CDN IPv6 or IPv4 addresses.
 	h.sets = &fakeSets{}
 	h.p.Sets = h.sets
-	echHello := buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
+	echHello := snitest.Hello(snitest.Name("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
 	got, err = h.send(t, echHello)
 	if err != nil || !bytes.Equal(got, echHello) {
 		t.Fatalf("ech route v6 block relay: %v", err)
@@ -868,7 +762,7 @@ func TestProxyIPv6RouteFallsBackToIPv4(t *testing.T) {
 			return d.DialContext(ctx, "tcp", upAddr.String())
 		}
 	})
-	hello := buildHello(sniExt("www.netflix.com"))
+	hello := snitest.Hello(snitest.Name("www.netflix.com"))
 	got, err := h.send(t, append(hello, "ok"...))
 	if err != nil || !bytes.Equal(got, append(hello, "ok"...)) {
 		t.Fatalf("relay after IPv6 failure: %v, got %q", err, got)
@@ -905,8 +799,8 @@ func TestProxyIPv6V6OffLeavesIPv6Alone(t *testing.T) {
 		}
 	})
 	for _, payload := range [][]byte{
-		buildHello(sniExt("www.netflix.com")),
-		buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0}),
+		snitest.Hello(snitest.Name("www.netflix.com")),
+		snitest.Hello(snitest.Name("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0}),
 	} {
 		if _, err := h.send(t, payload); err != nil {
 			t.Fatal(err)
@@ -916,7 +810,7 @@ func TestProxyIPv6V6OffLeavesIPv6Alone(t *testing.T) {
 		}
 	}
 	// drop: rules still apply on IPv6.
-	if got, _ := h.send(t, buildHello(sniExt("ads.netflix.com"))); len(got) != 0 {
+	if got, _ := h.send(t, snitest.Hello(snitest.Name("ads.netflix.com"))); len(got) != 0 {
 		t.Fatalf("V6Off policy failed to block drop: rule on IPv6")
 	}
 }
@@ -975,7 +869,7 @@ func TestProxyCountsOpenConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	hello := buildHello(sniExt("www.netflix.com"))
+	hello := snitest.Hello(snitest.Name("www.netflix.com"))
 	if _, err := c.Write(hello); err != nil {
 		t.Fatal(err)
 	}
@@ -999,7 +893,7 @@ func TestProxyCountsOpenConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c2.Close()
-	other := buildHello(sniExt("example.org"))
+	other := snitest.Hello(snitest.Name("example.org"))
 	_, _ = c2.Write(other)
 	_ = c2.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if _, err := io.ReadFull(c2, make([]byte, len(other))); err != nil {

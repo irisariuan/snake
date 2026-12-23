@@ -33,6 +33,7 @@ import (
 
 	nfqueue "github.com/florianl/go-nfqueue/v2"
 
+	"github.com/irisariuan/snake-core/shared/sni"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/packet"
 )
@@ -75,7 +76,7 @@ type quicHeld struct {
 // quicFlow is a connection whose ClientHello is being collected.
 type quicFlow struct {
 	key    quicKey
-	crypto cryptoStream
+	crypto sni.CryptoStream
 	held   []quicHeld
 	timer  *time.Timer
 	// deciding: the ClientHello is complete (or timed out) and a worker
@@ -235,7 +236,7 @@ func (p *Proxy) quicPacket(q *quicState, v verdicter, id, mark uint32, raw []byt
 		q.mu.Unlock()
 		return
 	}
-	pkts, perr := parseDatagram(pk.Payload)
+	pkts, perr := sni.ParseDatagram(pk.Payload)
 	if f == nil {
 		if perr != nil || len(q.flows) >= maxQUICFlows {
 			// Not the start of a QUIC connection snake can read (a
@@ -256,26 +257,26 @@ func (p *Proxy) quicPacket(q *quicState, v verdicter, id, mark uint32, raw []byt
 	f.held = append(f.held, quicHeld{id: id, mark: mark})
 	bad := false
 	for _, ip := range pkts {
-		if f.crypto.add(ip.frags) != nil {
+		if f.crypto.Add(ip) != nil {
 			bad = true
 		}
 	}
-	var hello Hello
-	herr := errNotTLS
+	var hello sni.Hello
+	herr := sni.ErrNotTLS
 	if !bad {
-		hello, herr = f.crypto.hello()
+		hello, herr = f.crypto.Hello()
 	}
-	if herr == errNeedMore && len(f.held) < maxQUICHeld {
+	if herr == sni.ErrNeedMore && len(f.held) < maxQUICHeld {
 		q.mu.Unlock()
 		return // wait for the rest of the ClientHello
 	}
 	f.deciding = true
 	f.timer.Stop()
 	q.mu.Unlock()
-	if herr == errNeedMore {
-		hello = f.crypto.partialHello()
+	if herr == sni.ErrNeedMore {
+		hello = f.crypto.PartialHello()
 	} else if herr != nil {
-		hello = Hello{}
+		hello = sni.Hello{}
 	}
 	p.quicDecideAsync(q, v, f, hello)
 }
@@ -289,12 +290,12 @@ func (p *Proxy) quicTimeout(q *quicState, v verdicter, f *quicFlow) {
 		return
 	}
 	f.deciding = true
-	hello := f.crypto.partialHello()
+	hello := f.crypto.PartialHello()
 	q.mu.Unlock()
 	p.quicDecideAsync(q, v, f, hello)
 }
 
-func (p *Proxy) quicDecideAsync(q *quicState, v verdicter, f *quicFlow, hello Hello) {
+func (p *Proxy) quicDecideAsync(q *quicState, v verdicter, f *quicFlow, hello sni.Hello) {
 	select {
 	case q.sem <- struct{}{}:
 		go func() {
@@ -307,7 +308,7 @@ func (p *Proxy) quicDecideAsync(q *quicState, v verdicter, f *quicFlow, hello He
 }
 
 // quicDecide routes a flow by its ClientHello and releases its packets.
-func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) {
+func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello sni.Hello) {
 	done := quicDone{at: time.Now(), verdict: verdictAccept}
 	defer func() {
 		if r := recover(); r != nil {
@@ -407,7 +408,7 @@ func (q *quicState) sweepLocked(now time.Time) {
 // that is found out over TCP.
 //
 // drop: the kernel could not be told, the packets must not go on.
-func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello Hello) (refused, drop bool) {
+func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.Hello) (refused, drop bool) {
 	refuse := p.refuseQUIC.Load()
 	if refuse == nil || *refuse == nil || !p.wantsMITM(client.Addr(), dst, hello) ||
 		hello.ECH && p.echKnown(hello.ServerName, dst) == echHides ||

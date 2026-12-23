@@ -1753,9 +1753,13 @@ hand and run `snake reload`. See `testdata/config.json` for an example.
 Building needs Go 1.26 or newer (with the default `GOTOOLCHAIN=auto`, an
 older `go` downloads it) and, for the web UI, Node.js 22.
 
-Go packages under `pkg/` (`match`: rule matching, `rulefile`: the rule file
-format, `asn`: ASN prefix lookup, `wgconf`: WireGuard configuration files) hold no router-specific code and are
-imported by the Snake client core as well. Everything else is in `internal/`.
+Code that the router and the Snake client apps both need is in the Go module
+[`shared`](https://github.com/irisariuan/snake-core/tree/main/shared) of the
+`snake-core` repository: rule matching, the rule file format, WireGuard
+configuration files, reading server names, content rules and the common half
+of HTTPS interception. `go.mod` pins one commit of it; after a change there,
+run `go get github.com/irisariuan/snake-core/shared@<commit>`. Everything else
+is in `internal/`.
 
 The web UI is an [Astro](https://astro.build) + [React](https://react.dev) + [Tailwind CSS](https://tailwindcss.com)
 project in `web/`:

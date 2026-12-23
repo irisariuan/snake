@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -21,7 +22,6 @@ import (
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Run is the daemon main loop.

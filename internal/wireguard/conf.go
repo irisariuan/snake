@@ -3,7 +3,7 @@
 // files are parsed by package wgconf.
 package wireguard
 
-import "github.com/irisariuan/snake/pkg/wgconf"
+import "github.com/irisariuan/snake-core/shared/wgconf"
 
 // Conf is a parsed wg-quick configuration.
 type Conf = wgconf.Conf

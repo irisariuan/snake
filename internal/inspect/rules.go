@@ -1,52 +1,22 @@
-// Package inspect matches and edits the content of HTTP messages the mitm
-// experiment relays: the request's address, headers and bodies, in each
-// direction, against a policy's content rules, and shows the traffic to
-// the live viewer.
-//
-// Bodies are matched as a stream. A stage keeps the end of what it has
-// seen (the hold) until more arrives, so a match that lies across two
-// chunks is found. A match longer than the hold that also crosses a chunk
-// boundary is missed; the hold is four times a plain pattern's length
-// (at least 256 bytes) and 4 KB for a regular expression.
+// Package inspect applies a policy's content rules to the HTTP messages the
+// mitm experiment relays, in each direction, and shows the traffic to the
+// live viewer. The matching and editing is that of package shared/content of
+// snake-core, which the client apps use too.
 package inspect
 
 import (
 	"net/netip"
-	"regexp"
+
+	"github.com/irisariuan/snake-core/shared/content"
 
 	"github.com/irisariuan/snake/internal/config"
 )
-
-// ScanLimit is how much of a body (decompressed) is matched; the rest
-// passes unmatched.
-const ScanLimit = 1 << 20
-
-const regexHold = 4096
-
-// Rule is a compiled content rule.
-type Rule struct {
-	config.ContentRule
-	Index int // position in the policy's list, from 1
-	re    *regexp.Regexp
-	hold  int
-	// plain is the pattern in lower case when it is plain ASCII text: a
-	// stream is then searched without the regular expression engine.
-	plain []byte
-}
-
-// Label names the rule for the viewer.
-func (r *Rule) Label() string {
-	if r.Name != "" {
-		return r.Name
-	}
-	return r.Pattern
-}
 
 // Set is the content rules of one policy.
 type Set struct {
 	PolicyID   int
 	PolicyName string
-	Rules      []*Rule
+	Rules      []*content.Rule
 	// Learn adds a site's address to the policy's sets (ContentRoute);
 	// nil: the policy routes nothing.
 	Learn func(dst netip.Addr)
@@ -60,19 +30,12 @@ func Compile(id int, name string, rules []config.ContentRule) *Set {
 		if r.Disabled {
 			continue
 		}
-		re, err := r.Regexp()
-		if err != nil || re.MatchString("") {
+		c, err := content.Rule{Name: r.Name, Index: i + 1, Sites: r.Sites, Direction: r.Direction, Where: r.Where,
+			Pattern: r.Pattern, Regex: r.Regex, Action: r.Action, Replace: r.Replace}.Compile()
+		if err != nil {
 			continue
 		}
-		hold := regexHold
-		if !r.Regex {
-			hold = max(4*len(r.Pattern), 256)
-		}
-		cr := &Rule{ContentRule: r, Index: i + 1, re: re, hold: hold}
-		if !r.Regex && isASCII(r.Pattern) {
-			cr.plain = lowerASCII(nil, []byte(r.Pattern))
-		}
-		s.Rules = append(s.Rules, cr)
+		s.Rules = append(s.Rules, c)
 	}
 	if len(s.Rules) == 0 {
 		return nil
@@ -87,7 +50,7 @@ func (s *Set) Covers(name string) bool {
 		return false
 	}
 	for _, r := range s.Rules {
-		if r.Covers(name) {
+		if content.Covers(r.Sites, name) {
 			return true
 		}
 	}
@@ -96,32 +59,9 @@ func (s *Set) Covers(name string) bool {
 
 // pick returns the set's rules for a request to a site (its path without
 // the query), direction and place, in order.
-func (s *Set) pick(name, path, direction, where string) []*Rule {
+func (s *Set) pick(name, path, direction, where string) []*content.Rule {
 	if s == nil {
 		return nil
 	}
-	var out []*Rule
-	for _, r := range s.Rules {
-		if r.Direction == direction && r.Where == where && r.CoversPath(name, path) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-// expand returns what replaces one match.
-func (r *Rule) expand(dst, src []byte, loc []int) []byte {
-	if !r.Regex {
-		return append(dst, r.Replace...)
-	}
-	return r.re.Expand(dst, []byte(r.Replace), src, loc)
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
+	return content.Pick(s.Rules, name, path, direction, where)
 }

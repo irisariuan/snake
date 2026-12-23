@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // DefaultDir is where domain_vpn_routing keeps its configuration.
