@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,23 +10,23 @@ import (
 func TestApplyRetryWaits(t *testing.T) {
 	var r applyRetry
 	now := time.Now()
-	r.note("lock", now)
+	r.note("lock, line 1", now)
 	first := r.at
 	if first != now.Add(retryFirst) {
 		t.Fatalf("first retry after %v", first.Sub(now))
 	}
 	// Several applies within seconds: the retry stays when it is.
 	for i := range 6 {
-		r.note("lock", now.Add(time.Duration(i)*2*time.Second))
+		r.note("lock, line 1", now.Add(time.Duration(i)*2*time.Second))
 	}
 	if r.at != first {
 		t.Errorf("applies before the retry moved it by %v", r.at.Sub(first))
 	}
 	// An error that stays: less and less often, but never given up.
 	var waits []time.Duration
-	for range 10 {
+	for i := range 10 {
 		now = r.at
-		r.note("lock", now)
+		r.note(fmt.Sprintf("lock, line %d", i), now)
 		waits = append(waits, r.at.Sub(now))
 	}
 	if waits[0] != 2*retryFirst || waits[9] != retryMax {

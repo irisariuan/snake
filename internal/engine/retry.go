@@ -1,6 +1,9 @@
 package engine
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // An apply can fail for a moment: the firmware holds the firewall's lock
 // while it restarts its own rules, a port is still taken. Nothing else may
@@ -15,7 +18,7 @@ const (
 
 // applyRetry is when to apply again after an apply that had errors.
 type applyRetry struct {
-	err  string // of the last apply; "" when it had none
+	err  string // of the last apply, without its numbers; "" when it had none
 	wait time.Duration
 	at   time.Time
 }
@@ -24,6 +27,14 @@ type applyRetry struct {
 // wait; at an apply before it is time (a firewall restart brings several
 // within seconds) the retry stays when it is.
 func (r *applyRetry) note(err string, now time.Time) {
+	// Numbers aside: the line that iptables-restore names moves with the
+	// number of live sessions.
+	err = strings.Map(func(c rune) rune {
+		if c >= '0' && c <= '9' {
+			return -1
+		}
+		return c
+	}, err)
 	switch {
 	case err == "":
 		*r = applyRetry{}
