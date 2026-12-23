@@ -164,7 +164,9 @@ func TestHTTPRelayRules(t *testing.T) {
 			if res.StatusCode != http.StatusForbidden {
 				t.Errorf("blocked address: %d", res.StatusCode)
 			}
-			res, err = c.Get("https://site.test/secret")
+			// A POST: Go's client asks again by itself when a GET's connection
+			// ends without an answer, and that would count as another block.
+			res, err = c.Post("https://site.test/secret", "", nil)
 			if err == nil {
 				body, err = io.ReadAll(res.Body)
 				_ = res.Body.Close()
