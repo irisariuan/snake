@@ -21,6 +21,7 @@ import (
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
 // The manage experiment: the Snake Apps manage the router like a computer
@@ -84,6 +85,9 @@ func (e *Engine) configureManage(cfg *config.Config) {
 			e.manage.err = err
 			e.mu.Unlock()
 		}
+	}
+	if !on { // Set does it only when it could save that
+		e.manage.waits.Stop(pair.Control)
 	}
 	e.followMainNet()
 }
@@ -225,7 +229,12 @@ func (e *Engine) ManagePair() (snakey.PairStatus, error) {
 		if busy {
 			return snakeypair.Status{}, errors.New("the snakey server is waiting for a device: stop that first")
 		}
-		return m.PairWait("", true)
+		st, err := m.PairWait("", true)
+		if err == nil && !e.manage.on.Load() { // switched off just now
+			m.PairCancel(st.ID)
+			return snakeypair.Status{}, errManageOff
+		}
+		return st, err
 	})
 }
 

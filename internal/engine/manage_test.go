@@ -227,3 +227,32 @@ func TestManageSaysWhy(t *testing.T) {
 		}
 	}
 }
+
+// Switched off while a device pairs and the file cannot be written: the wait
+// ends all the same.
+func TestManageOffEndsPairing(t *testing.T) {
+	oldV, oldL := Version, pairListen
+	defer func() { Version, pairListen = oldV, oldL }()
+	Version, pairListen = "v2.1.0-exp.1", "127.0.0.1:0"
+	e := New(DefaultPaths(t.TempDir()), &system.Recorder{Responses: map[string]string{"nvram get lan_ifname": "lo"}})
+	defer e.stopManage()
+	cfg := config.Default()
+	cfg.Experiments = map[string]config.FlagScope{config.FlagManage: {Router: true}}
+	e.cfg, e.rt, e.daemon = cfg, cfg, true
+	file := filepath.Join(e.P.Base, "control.json")
+	os.WriteFile(file, []byte(`{"port":1}`), 0o600)
+	e.configureManage(cfg)
+	if _, err := e.ManagePair(); err != nil || !e.managePairs() {
+		t.Fatal(err)
+	}
+	os.Remove(file)
+	os.MkdirAll(filepath.Join(file, "in the way"), 0o700)
+	cfg.Experiments = nil
+	e.configureManage(cfg)
+	if !e.manager().Config().On {
+		t.Fatal("it could be saved")
+	}
+	if e.managePairs() || e.Manage() != nil || e.onMainNetwork(netip.MustParseAddr("127.0.0.1")) {
+		t.Error("still on")
+	}
+}
