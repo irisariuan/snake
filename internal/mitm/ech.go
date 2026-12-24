@@ -15,6 +15,8 @@ import (
 	"golang.org/x/crypto/cryptobyte"
 	"golang.org/x/net/dns/dnsmessage"
 
+	shared "github.com/irisariuan/snake-core/shared/mitm"
+
 	"github.com/irisariuan/snake/internal/logx"
 )
 
@@ -107,10 +109,18 @@ func exchange(ctx context.Context, d DNS, network string, q []byte) ([]byte, err
 //
 // Only an answer from a server with a valid certificate for the name
 // counts; otherwise an error is returned. dial opens a connection to the
-// site and is called at most twice. roots: see New.
-func HidesName(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, roots *x509.CertPool) (bool, error) {
+// site and is called at most four times. roots: see New.
+//
+// Asking shows the name. Where the router's own connection to the site will
+// hide it, list is the site's ECHConfigList from its DNS record: if that hides
+// the name behind another one and the site takes it, the name is the site's
+// own, and was not shown. nil: the name is to be seen anyway.
+func HidesName(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, list []byte, roots *x509.CertPool) (bool, error) {
 	if strings.Contains(name, "_") {
 		return false, nil // not a host name: clients ignore configurations with such a public_name
+	}
+	if own, err := shared.OwnName(ctx, dial, name, list, roots); own || err != nil {
+		return !own, err
 	}
 	list, err := madeUpECH(name)
 	if err != nil {

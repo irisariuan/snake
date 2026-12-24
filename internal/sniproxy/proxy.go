@@ -177,6 +177,9 @@ type Interceptor interface {
 	EndFakes()
 	// NoECH: the site is known to publish no ECH configuration (never asks).
 	NoECH(name string) bool
+	// ECHOf: the ECHConfigList with which Intercept will hide the site's name
+	// (nil: none), asking dns if that is not known.
+	ECHOf(ctx context.Context, name string, dns mitm.DNS) []byte
 	// Blocks: the device refused the certificate for the site, and nothing
 	// of it is to get there.
 	Blocks(client netip.Addr, name string) bool
@@ -254,7 +257,7 @@ type Proxy struct {
 	origDst  func(*net.TCPConn) (netip.AddrPort, error)
 	dial     func(ctx context.Context, mark uint32, addr string) (net.Conn, error)
 	lookupV4 func(ctx context.Context, pol Policy, name string) ([]netip.Addr, error)
-	askSite  func(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, roots *x509.CertPool) (bool, error) // mitm.HidesName
+	askSite  func(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, list []byte, roots *x509.CertPool) (bool, error) // mitm.HidesName
 
 	mu    sync.Mutex
 	cfg   Config
@@ -668,7 +671,11 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 			case outcome == echReset && matched && res.Drop: // refused either way
 			case ask:
 				via := askVia(d.pol, plain, outcome)
-				answer = p.askECH(client, hello.ServerName, dst, via.pol.Mark, func(ctx context.Context) (net.Conn, error) {
+				var list func(context.Context) []byte
+				if p.wantsMITM(client, dst, hello) {
+					list = p.echList(hello.ServerName, via.pol, true)
+				}
+				answer = p.askECH(client, hello.ServerName, dst, via.pol.Mark, list, func(ctx context.Context) (net.Conn, error) {
 					return p.dialSite(ctx, via, hello.ServerName, dst)
 				})
 			default:
@@ -963,7 +970,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	}
 	want := p.wantsMITM(client, dst, hello)
 	if want && hello.ECH {
-		ech := p.askECH(client, hello.ServerName, dst, mark, redial)
+		ech := p.askECH(client, hello.ServerName, dst, mark, p.echList(hello.ServerName, pol, ok), redial)
 		if ech == echUnknown && p.MITM.Blocks(client, hello.ServerName) {
 			// It refused the certificate for this name and is blocked: that
 			// the name may be hidden does not let it through.
@@ -1048,6 +1055,11 @@ func (p *Proxy) policyIDs(client netip.Addr) []int {
 		ids = append(ids, ap.ID)
 	}
 	return ids
+}
+
+// echList looks up the ECH configuration of a site that is to be intercepted.
+func (p *Proxy) echList(name string, pol Policy, routed bool) func(context.Context) []byte {
+	return func(ctx context.Context) []byte { return p.MITM.ECHOf(ctx, name, p.mitmDNS(pol, routed)) }
 }
 
 // mitmDNS is the resolver asked for a site's ECH configuration: the

@@ -801,7 +801,7 @@ func TestHidesName(t *testing.T) {
 		return HidesName(ctx, func(ctx context.Context) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", s.ln.Addr().String())
-		}, name, roots)
+		}, name, nil, roots)
 	}
 	none, with := newSite(t), newSite(t, echKey(t, 1, "other.example"), echKey(t, 2, publicName))
 	old := newSite(t)
@@ -838,6 +838,45 @@ func TestHidesName(t *testing.T) {
 	none.ln.Close()
 	if hides, err := ask(none, secretName, none.roots); !hides || err == nil {
 		t.Errorf("unreachable: %v, %v", hides, err)
+	}
+}
+
+// sent keeps what goes to a site.
+type sent struct {
+	net.Conn
+	b *bytes.Buffer
+}
+
+func (s sent) Write(b []byte) (int, error) {
+	s.b.Write(b)
+	return s.Conn.Write(b)
+}
+
+// Asking does not show a name that the router's own connection hides.
+func TestHidesNameUnseen(t *testing.T) {
+	k, old := echKey(t, 1, publicName), echKey(t, 2, publicName)
+	for what, c := range map[string]struct {
+		list  []byte
+		keys  []tls.EncryptedClientHelloKey
+		name  string
+		hides bool
+		shown bool
+	}{
+		"its key":           {list: configList(k), keys: []tls.EncryptedClientHelloKey{k}, name: secretName},
+		"an old key":        {list: configList(old), keys: []tls.EncryptedClientHelloKey{k}, name: secretName},
+		"no ECH any more":   {list: configList(k), name: secretName, shown: true},
+		"no ECH":            {name: secretName, shown: true},
+		"hides other names": {list: configList(k), keys: []tls.EncryptedClientHelloKey{k}, name: publicName, hides: true, shown: true},
+	} {
+		s := newSite(t, c.keys...)
+		var out bytes.Buffer
+		hides, err := HidesName(t.Context(), func(context.Context) (net.Conn, error) {
+			c, err := net.Dial("tcp", s.ln.Addr().String())
+			return sent{c, &out}, err
+		}, c.name, c.list, s.roots)
+		if err != nil || hides != c.hides || bytes.Contains(out.Bytes(), []byte(c.name)) != c.shown {
+			t.Errorf("%s: %v %v, shown %v", what, hides, err, !c.shown)
+		}
 	}
 }
 

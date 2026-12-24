@@ -41,9 +41,10 @@ type fakeMITM struct {
 	take   bool // take the connection over (answer "TAKEN")
 	redial bool // use a second upstream connection for the relay
 	drops  int
-	noECH  bool // sites are known to publish no ECH configuration
-	blocks bool // the device refused the certificate and is blocked
-	fakes  bool // fake: lines answer everything
+	noECH  bool   // sites are known to publish no ECH configuration
+	blocks bool   // the device refused the certificate and is blocked
+	fakes  bool   // fake: lines answer everything
+	list   []byte // the sites' ECH configuration
 }
 
 func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
@@ -56,9 +57,10 @@ func (f *fakeMITM) Fakes(netip.Addr, []int, string) (bool, bool) { return f.fake
 func (f *fakeMITM) Ended() uint64                                { return 0 }
 func (f *fakeMITM) EndFakes()                                    {}
 
-func (f *fakeMITM) NoECH(string) bool              { return f.noECH }
-func (f *fakeMITM) Plain() bool                    { return f.plain }
-func (f *fakeMITM) Blocks(netip.Addr, string) bool { return f.blocks }
+func (f *fakeMITM) ECHOf(context.Context, string, mitm.DNS) []byte { return f.list }
+func (f *fakeMITM) NoECH(string) bool                              { return f.noECH }
+func (f *fakeMITM) Plain() bool                                    { return f.plain }
+func (f *fakeMITM) Blocks(netip.Addr, string) bool                 { return f.blocks }
 
 func (f *fakeMITM) NoteQUICDrop() {
 	f.mu.Lock()
