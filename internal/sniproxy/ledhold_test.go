@@ -74,7 +74,7 @@ func ledRequestWaits(t *testing.T, now string, used bool) {
 	defer srv.Close()
 
 	m := mitm.New(t.TempDir(), roots)
-	if err := m.Configure(mitm.Config{Enabled: true, Plain: true, Router: true, Domains: []string{"old.example.org"}}); err != nil {
+	if err := m.Configure(mitm.Config{Enabled: true, Plain: true, Router: true, Lists: map[int][]string{9: {"old.example.org"}}}); err != nil {
 		t.Fatal(err)
 	}
 	m.Hub().SetContent(true)
@@ -96,9 +96,9 @@ func ledRequestWaits(t *testing.T, now string, used bool) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp4", ln.Addr().String())
 		},
 		Claimed: func(_, _ netip.Addr) (Policy, bool) { return pol, true },
-		Leads: func(netip.Addr, string, string) (string, mitm.DNS, bool) {
+		Leads: func(netip.Addr, string, string) (int, string, mitm.DNS, bool) {
 			s := to.Load().(string)
-			return s, mitm.DNS{Dial: func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }}, s != ""
+			return 9, s, mitm.DNS{Dial: func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }}, s != ""
 		}}
 	if err := p.Configure(Config{KeepRunning: true, Kernel: []Policy{kernel}}); err != nil {
 		t.Fatal(err)

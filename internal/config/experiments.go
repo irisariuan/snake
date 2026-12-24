@@ -153,7 +153,8 @@ func FlagAvailable(name string, experimental bool) bool {
 
 // MITM are the settings of the mitm experiment.
 type MITM struct {
-	// Domains are intercepted: each entry covers the name and its
+	// Domains are intercepted of the connections that no policy takes (for
+	// the others see Policy.MITM): each entry covers the name and its
 	// subdomains ("example.com" covers www.example.com). "*" covers
 	// every site; "!example.com" excludes a name and its subdomains and
 	// wins over every other entry.
@@ -168,6 +169,10 @@ type MITM struct {
 	// quotation marks where they need them. A file without it is from
 	// before: Load writes its lines the new way.
 	QuotedSites bool `json:"quoted_sites,omitempty"`
+	// PerPolicy is true once the policies have lists of their own
+	// (Policy.MITM). A file without it is from when Domains and SiteRules
+	// were for every connection: see shareSites.
+	PerPolicy bool `json:"per_policy,omitempty"`
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
 	MaxConns int `json:"max_conns,omitempty"`
@@ -269,6 +274,10 @@ func (c *Config) normalizeExperiments() {
 		}
 	}
 	c.MITM.QuotedSites = len(c.MITM.SiteRules) > 0
+	c.shareSites()
+	for i := range c.Policies {
+		c.Policies[i].MITM = trimLines(c.Policies[i].MITM)
+	}
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
 	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
 	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)
@@ -347,10 +356,19 @@ func (m MITM) CheckQuoted() error {
 // Sites is the list of intercepted sites, ready for use.
 func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
 
-// Intercepts reports whether the list has any site, not only some to leave
-// out. It does not compile the list.
-func (m MITM) Intercepts() bool {
-	return slices.ContainsFunc(slices.Concat(m.Domains, m.SiteRules), func(l string) bool {
+// Intercepts reports whether some list has any site, not only some to leave
+// out. It does not compile the lists.
+func (c *Config) Intercepts() bool {
+	return c.MITM.Intercepts() ||
+		slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.Enabled && opensSites(p.MITM) })
+}
+
+// Intercepts reports whether the list for connections that no policy takes has
+// any site.
+func (m MITM) Intercepts() bool { return opensSites(m.Domains) || opensSites(m.SiteRules) }
+
+func opensSites(lines []string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool {
 		l = strings.TrimSpace(l)
 		if l == "" || l[0] == '!' || l[0] == '#' {
 			return false
@@ -387,6 +405,11 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 	if len(c.MITM.SiteRules) > 0 {
 		if _, _, err := c.MITM.foldSites(); err != nil {
 			add("mitm.site_rules: %v", err)
+		}
+	}
+	for _, p := range c.Policies {
+		if err := checkSiteLines(p.MITM); err != nil {
+			add("policy %s: interception rules: %v", p.Name, err)
 		}
 	}
 	for _, n := range c.MITM.StrictNetworks {

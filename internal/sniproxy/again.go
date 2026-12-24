@@ -30,7 +30,7 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 // redirect: rule leads, for as long as it leads there. claimed: dst is the new
 // place, so that only this address will do.
 func (p *Proxy) ledAgain(l *ledConn, dst netip.AddrPort, claimed bool) (mitm.Route, error) {
-	if to, _, still := p.Leads(l.client, l.mac, l.name); !still || to != l.to || l.ended() {
+	if _, to, _, still := p.Leads(l.client, l.mac, l.name); !still || to != l.to || l.ended() {
 		return mitm.Route{}, errLeadGone
 	}
 	r, by, err := p.again(l.client, l.mac, dst, l.name, true)

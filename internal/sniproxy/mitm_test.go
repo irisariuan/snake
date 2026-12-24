@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -36,7 +37,9 @@ type fakeMITM struct {
 	plain  bool // sites without ECH are intercepted too
 	mu     sync.Mutex
 	want   map[string]bool
+	lists  map[int][]string // instead of want: the sites of each policy's list
 	asked  [][]int
+	takers []int
 	reqs   []mitm.Request
 	take   bool // take the connection over (answer "TAKEN")
 	redial bool // use a second upstream connection for the relay
@@ -46,15 +49,20 @@ type fakeMITM struct {
 	fakes  bool // fake: lines answer everything
 }
 
-func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
+func (f *fakeMITM) Wants(client netip.Addr, policies []int, taker int, name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.asked = append(f.asked, policies)
+	f.asked, f.takers = append(f.asked, policies), append(f.takers, taker)
+	if f.lists != nil {
+		return slices.Contains(f.lists[taker], name)
+	}
 	return f.want[name]
 }
-func (f *fakeMITM) Fakes(netip.Addr, []int, string) (bool, bool) { return f.fakes, f.fakes }
-func (f *fakeMITM) Ended() uint64                                { return 0 }
-func (f *fakeMITM) EndFakes()                                    {}
+func (f *fakeMITM) Fakes(_ netip.Addr, _ []int, taker int, _ string) (bool, bool) {
+	return f.fakes && taker == 2, f.fakes && taker == 2
+}
+func (f *fakeMITM) Ended() uint64 { return 0 }
+func (f *fakeMITM) EndFakes()     {}
 
 func (f *fakeMITM) NoECH(string) bool              { return f.noECH }
 func (f *fakeMITM) Plain() bool                    { return f.plain }
@@ -142,8 +150,11 @@ func TestMITMHandover(t *testing.T) {
 	}
 	f.mu.Lock()
 	r := f.reqs[0]
-	asked := f.asked[0]
+	asked, taker := f.asked[0], f.takers[0]
 	f.mu.Unlock()
+	if taker != 7 || r.Policy != 7 {
+		t.Fatalf("asked for policy %d, intercepted for %d", taker, r.Policy)
+	}
 	if r.Name != "www.example.com" || len(r.ALPN) != 2 || r.ALPN[0] != "h2" || r.ALPN[1] != "http/1.1" || string(r.Prefix) != string(hello) ||
 		r.ClientAddr.String() != "127.0.0.1" || r.DNS.Server != "1.1.1.1:53" || len(asked) != 1 || asked[0] != 7 {
 		t.Fatalf("request %+v, policies %v", r, asked)
@@ -172,8 +183,11 @@ func TestMITMHandover(t *testing.T) {
 		t.Fatalf("mark %#x for an unrouted connection", m)
 	}
 	f.mu.Lock()
-	last := f.reqs[len(f.reqs)-1]
+	last, taker := f.reqs[len(f.reqs)-1], f.takers[len(f.takers)-1]
 	f.mu.Unlock()
+	if taker != 0 || last.Policy != 0 {
+		t.Fatalf("policies %d and %d for a connection that none takes", taker, last.Policy)
+	}
 	if last.Name != "other.test" || last.DNS.Server != "127.0.0.1:53" {
 		t.Fatalf("request %+v", last)
 	}

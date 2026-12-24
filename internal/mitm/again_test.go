@@ -131,7 +131,7 @@ func TestSendAgain(t *testing.T) {
 func TestLater(t *testing.T) {
 	policy, dials, open := 7, 0, 0
 	var no, failed error
-	r := Request{Policy: 7, Later: func() (Route, error) {
+	r := Request{Taker: 7, Later: func() (Route, error) {
 		if no != nil {
 			return Route{}, no
 		}

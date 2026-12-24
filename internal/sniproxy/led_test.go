@@ -2,6 +2,7 @@ package sniproxy
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -24,8 +25,8 @@ func TestClaimed(t *testing.T) {
 	p.Claimed = func(client, dst netip.Addr) (Policy, bool) {
 		return Policy{ID: 9, Name: "led", Mark: 0x90000}, on.Load() && dst == netip.MustParseAddr("203.0.113.9")
 	}
-	p.Leads = func(_ netip.Addr, _, name string) (string, mitm.DNS, bool) {
-		return "new.example.org", mitm.DNS{Server: "192.0.2.1:53"}, name == "www.example.com"
+	p.Leads = func(_ netip.Addr, _, name string) (int, string, mitm.DNS, bool) {
+		return 8, "new.example.org", mitm.DNS{Server: "192.0.2.1:53"}, name == "www.example.com"
 	}
 	if err := p.Configure(cfg); err != nil {
 		t.Fatal(err)
@@ -35,11 +36,13 @@ func TestClaimed(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	f.mu.Lock()
-	r, asked := f.reqs[0], f.asked[0]
+	r, asked := f.reqs[0], append(f.asked[0], f.takers...)
 	f.mu.Unlock()
-	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || len(asked) != 2 || asked[1] != 9 {
+	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || r.Policy != 8 || r.Taker != 9 || fmt.Sprint(asked[1:]) != "[9 8 8]" {
 		t.Errorf("mark %#x, policies %v, %+v", m, asked, r)
 	}
+	// The list is that of the policy whose rule it is, which may be another one
+	// than the first that leads to the address.
 	// Another name at the same address: relayed, also that way.
 	hello := helloWithALPN(t, "other.example.net")
 	if got := sendTo(t, p, hello); string(got) != string(hello) {
@@ -74,8 +77,8 @@ func TestLeadsWhileDialing(t *testing.T) {
 	p.Claimed = func(netip.Addr, netip.Addr) (Policy, bool) { return Policy{ID: 9, Mark: 0x90000}, true }
 	var to atomic.Value
 	to.Store("new.example.org")
-	p.Leads = func(netip.Addr, string, string) (string, mitm.DNS, bool) {
-		return to.Load().(string), mitm.DNS{}, true
+	p.Leads = func(netip.Addr, string, string) (int, string, mitm.DNS, bool) {
+		return 9, to.Load().(string), mitm.DNS{}, true
 	}
 	dial := p.dial
 	p.dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
@@ -111,8 +114,8 @@ func TestRecheckLeads(t *testing.T) {
 	p := &Proxy{}
 	var to atomic.Value
 	to.Store("new.example.org")
-	p.Leads = func(netip.Addr, string, string) (string, mitm.DNS, bool) {
-		return to.Load().(string), mitm.DNS{}, to.Load() != ""
+	p.Leads = func(netip.Addr, string, string) (int, string, mitm.DNS, bool) {
+		return 9, to.Load().(string), mitm.DNS{}, to.Load() != ""
 	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -152,12 +155,12 @@ func TestRecheckLeads(t *testing.T) {
 // What a fake: line answers did not go to the place that the rule leads to, but
 // is noted with its address: it is not sent again there either.
 func TestFakeWhereLed(t *testing.T) {
-	f := &fakeMITM{fakes: true}
+	f := &fakeMITM{fakes: true} // those of policy 2
 	p := &Proxy{MITM: f}
-	for _, led := range []bool{false, true} {
-		p.fake(nil, netip.MustParseAddr("192.168.50.9"), netip.MustParseAddrPort("203.0.113.9:443"), sni.Hello{ServerName: "old.example.org"}, 9, 0, led, nil, true)
-		if r := f.reqs[len(f.reqs)-1]; r.Elsewhere != led {
-			t.Errorf("led %v: %+v", led, r)
+	for _, leader := range []int{0, 2} {
+		p.fake(nil, netip.MustParseAddr("192.168.50.9"), netip.MustParseAddrPort("203.0.113.9:443"), sni.Hello{ServerName: "old.example.org"}, decision{pol: Policy{ID: 2}, routed: true, leader: leader}, 0, nil, true)
+		if r := f.reqs[len(f.reqs)-1]; r.Elsewhere != (leader != 0) {
+			t.Errorf("leader %d: %+v", leader, r)
 		}
 	}
 }

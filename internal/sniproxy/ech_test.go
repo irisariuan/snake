@@ -466,3 +466,59 @@ func TestQUICMadeUpECH(t *testing.T) {
 		}
 	}
 }
+
+// While it is not known whether the ECH of a connection is made up, an ech:
+// route policy takes it, but the list for its name counts for interception
+// too: a connection of a blocked app or over QUIC gets no way around.
+func TestUnknownECHKeepsNamesList(t *testing.T) {
+	first := Policy{ID: 1, Name: "first", ECH: ECHRoute, Mark: 0x10000, Set: match.MustCompile([]string{"one.example"})}
+	second := Policy{ID: 2, Name: "second", Mark: 0x20000, Set: match.MustCompile([]string{"two.example"})}
+	third := Policy{ID: 3, Name: "conditions", Mark: 0x30000, Set: match.MustCompile([]string{"if:x.example;then:route:cond.example"})}
+	lists := map[int][]string{0: {"other.example", "cond.example"}, 2: {"two.example"}}
+	site, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer site.Close()
+	go func() {
+		for {
+			c, err := site.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(c, c); c.Close() }()
+		}
+	}()
+	for name, listed := range map[string]bool{"two.example": true, "other.example": true, "cond.example": true, "free.example": false} {
+		tcp := &Proxy{Sets: &fakeSets{}, MITM: &fakeMITM{lists: lists, plain: true, blocks: true},
+			origDst: func(*net.TCPConn) (netip.AddrPort, error) { return netip.MustParseAddrPort("203.0.113.9:443"), nil },
+			askSite: func(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error) {
+				return false, errors.New("no answer")
+			},
+			dial: func(ctx context.Context, _ uint32, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "tcp", site.Addr().String())
+			}}
+		if err := tcp.Configure(Config{Policies: []Policy{first, second, third}}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(tcp.Stop)
+		hello := snitest.Hello(snitest.Name(name), echExt)
+		if got := sendTo(t, tcp, hello); (len(got) == 0) != listed {
+			t.Errorf("%s: %d bytes relayed", name, len(got))
+		}
+
+		p, q, _ := quicProxy()
+		noDial(t, p)
+		if err := p.Configure(Config{Policies: []Policy{first, second, third}, RefuseQUIC: func(netip.AddrPort, netip.Addr) (bool, error) { return true, errors.New("not here") }}); err != nil {
+			t.Fatal(err)
+		}
+		p.MITM = &fakeMITM{lists: lists, plain: true}
+		r := &recVerdicts{}
+		d := snitest.Initial(snitest.V1, []byte{7, 7, 7, 7}, 0, snitest.Crypto(0, snitest.Message(snitest.Name(name), echExt)))
+		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, "203.0.113.80", d))
+		if v := r.wait(t, 1)[0]; (v.kind == "drop") != listed {
+			t.Errorf("QUIC, %s: %+v", name, v)
+		}
+	}
+}

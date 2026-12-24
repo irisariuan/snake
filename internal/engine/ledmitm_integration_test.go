@@ -268,7 +268,7 @@ except socket.timeout: print("no answer")
 	check("the device again", get("old.example.org", caFile), "tunnel new.example.org")
 
 	// Off the list: as without interception.
-	if _, err := e.UpdateConfig(func(c *config.Config) error { c.MITM.Domains = []string{"other.example.org"}; return nil }); err != nil {
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].MITM = []string{"other.example.org"}; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	apply("off the list")
@@ -276,7 +276,7 @@ except socket.timeout: print("no answer")
 	check("off the list, the new site", get("new.example.org", pemFile), "tunnel new.example.org")
 
 	// The tunnel is down: the kill switch holds these connections too.
-	if _, err := e.UpdateConfig(func(c *config.Config) error { c.MITM.Domains = []string{"old.example.org"}; return nil }); err != nil {
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].MITM = []string{"old.example.org"}; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	apply("on the list again")

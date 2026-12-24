@@ -60,7 +60,7 @@ func (r Request) later(ctx context.Context) (net.Conn, intercept.Ask, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if way.Policy != r.Policy {
+	if way.Policy != r.Taker {
 		way.Done()
 		return nil, nil, errOtherWay
 	}

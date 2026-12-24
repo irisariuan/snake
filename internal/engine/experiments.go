@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -82,10 +81,10 @@ func (e *Engine) Experiments() ExperimentsInfo {
 func (e *Engine) MITM() *mitm.Proxy { return e.mitm }
 
 // mitmScope returns the mitm experiment's flag if it is in use: on
-// somewhere, with domains to intercept.
+// somewhere, with sites to intercept.
 func mitmScope(cfg *config.Config) (config.FlagScope, bool) {
 	sc := cfg.Experiment(config.FlagMITM, Experimental())
-	return sc, sc.Any() && cfg.MITM.Intercepts()
+	return sc, sc.Any() && cfg.Intercepts()
 }
 
 // mitmIfaces are the networks whose HTTPS must reach the SNI proxy for
@@ -117,8 +116,13 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 	sc, on := mitmScope(cfg)
 	c := mitm.Config{Enabled: on}
 	if c.Enabled {
-		c.Domains = slices.Clone(cfg.MITM.Domains)
-		c.SiteRules = slices.Clone(cfg.MITM.SiteRules)
+		c.Sites = cfg.MITM.SiteLines()
+		c.Lists = map[int][]string{}
+		for _, p := range cfg.Policies {
+			if p.Enabled && len(p.MITM) > 0 {
+				c.Lists[p.ID] = p.MITM
+			}
+		}
 		c.MaxConns = cfg.MITM.Max()
 		c.Plain = !cfg.MITM.ECHOnly
 		c.BlockRefused = cfg.MITM.BlockRefused

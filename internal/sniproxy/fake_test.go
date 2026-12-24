@@ -39,7 +39,7 @@ func newFakeHarness(t *testing.T, lines ...string) *fakeHarness {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	h := &fakeHarness{m: mitm.New(t.TempDir(), roots)}
-	h.conf = mitm.Config{Enabled: true, SiteRules: lines, Plain: true, Nets: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
+	h.conf = mitm.Config{Enabled: true, Sites: lines, Plain: true, Nets: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
 	h.configure(t)
 	h.p = &Proxy{Sets: &fakeSets{}, MITM: h.m, Roots: roots, DNSServer: "127.0.0.1:1",
 		origDst: func(*net.TCPConn) (netip.AddrPort, error) { return netip.MustParseAddrPort("203.0.113.9:443"), nil },
@@ -148,6 +148,11 @@ func TestFakeEnds(t *testing.T) {
 		"left the policy": func(h *fakeHarness) error {
 			return h.p.Configure(Config{KeepRunning: true, Policies: []Policy{h.policy("192.168.52.0/24")}})
 		},
+		"the policy takes the site": func(h *fakeHarness) error {
+			p := h.policy("127.0.0.0/8")
+			p.Set = match.MustCompile([]string{"www.example.com"})
+			return h.p.Configure(Config{KeepRunning: true, Policies: []Policy{p}})
+		},
 	} {
 		h := newFakeHarness(t, `fake:www.example.com;body:fake`)
 		if what == "left the policy" {
@@ -245,7 +250,7 @@ func TestFakeQUIC(t *testing.T) {
 		refuse := func(netip.AddrPort, netip.Addr) (bool, error) { return true, nil }
 		p.refuseQUIC.Store(&refuse)
 		h := sni.Hello{ServerName: "www.example.com"}
-		if refused, _ := p.quicMITM(netip.MustParseAddrPort("192.168.50.10:5000"), netip.MustParseAddrPort("203.0.113.9:443"), h); refused != fakes {
+		if refused, _ := p.quicMITM(netip.MustParseAddrPort("192.168.50.10:5000"), netip.MustParseAddrPort("203.0.113.9:443"), h, decision{byName: []int{2}}); refused != fakes {
 			t.Errorf("all answered %v: refused %v", fakes, refused)
 		}
 	}
