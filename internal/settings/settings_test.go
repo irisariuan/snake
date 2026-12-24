@@ -232,7 +232,7 @@ func TestShowTake(t *testing.T) {
 	if err != nil || c.Policies[0].Tunnels[0] != "wgc4" {
 		t.Error(err)
 	}
-	c, err = change(`"policies":[`, `"policies":[{"name":"New","enabled":false,"selection":"","leak":{},"mitm":[],"tunnels":["wgc1"]},`)
+	c, err = change(`"policies":[`, `"policies":[{"name":"New","enabled":false,"selection":"","kill_switch":true,"leak":{"block_dot":true,"block_doh":true,"block_quic":false,"webrtc":false},"mitm":[],"tunnels":["wgc1"]},`)
 	if err != nil || len(c.Policies) != 3 || c.Policies[0].Name != "New" {
 		t.Error(err)
 	}
@@ -251,6 +251,7 @@ func TestShowTake(t *testing.T) {
 		"folders":                  {`"policies":[`, `"folders":[{"name":"x"}],"policies":[`},
 		"nonsense":                 {`"policies":[`, `"nonsense":1,"policies":[`},
 		"policies[0].platform.new": {`"platform":{"client_tag"`, `"platform":{"new":true,"client_tag"`},
+		"are not complete":         {`"kill_switch":true,`, ``},
 		"is no device":             {`"device:10.8.0.0/24"`, `"name:curl"`},
 	} {
 		if _, err := change(l[0], l[1]); err == nil || !strings.Contains(err.Error(), what) {

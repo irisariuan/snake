@@ -464,8 +464,8 @@ func shown(r *http.Request, c *config.Config) (any, error) {
 }
 
 // writeChanged answers a change of the configuration to c. When c cannot be
-// shown the change is still saved: the page then reads the configuration
-// again, and says what is wrong.
+// shown, which no valid one is known to do, the change is still saved and the
+// page asks to be loaded again.
 func writeChanged(w http.ResponseWriter, r *http.Request, c *config.Config, more map[string]any) {
 	v := map[string]any{}
 	if s, err := shown(r, c); err == nil {

@@ -349,7 +349,7 @@ func Show(c *config.Config) (*shared.Config, error) {
 }
 
 // ErrUnknown: what is sent has a setting that a router does not have.
-var ErrUnknown = errors.New("the router does not have this setting")
+var ErrUnknown = errors.New("this version of Snake does not have this setting: reload the page and try again")
 
 // Take reads settings that Show made and the page changed. They are neither
 // normalized nor checked: the router does that with all settings it is sent.
@@ -358,6 +358,12 @@ func Take(b []byte, but ...string) (*config.Config, error) {
 	s := &shared.Config{}
 	if err := json.Unmarshal(b, s); err != nil {
 		return nil, err
+	}
+	for _, p := range s.Policies {
+		// Left out they would be off: that is for the person to say.
+		if p.KillSwitch == nil || p.Leak.BlockDoT == nil || p.Leak.BlockDoH == nil || p.Leak.BlockQUIC == nil || p.Leak.WebRTC == nil {
+			return nil, fmt.Errorf("the settings of the policy \"%s\" are not complete: reload the page and try again", p.Name)
+		}
 	}
 	c, err := From(s)
 	if err != nil {

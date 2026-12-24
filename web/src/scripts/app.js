@@ -12,7 +12,7 @@ import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
-import { fix, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
+import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
@@ -176,7 +176,7 @@ function askToken() {
 function own() { return state.cfg.network.platform; }
 function load() {
   state.error = '';
-  return Promise.all([api('GET', '/api/settings'), api('GET', '/api/status'), api('GET', '/api/clients')])
+  return Promise.all([api('GET', '/api/settings').catch(function (e) { throw failure(e); }), api('GET', '/api/status'), api('GET', '/api/clients')])
     .then(function (r) {
       if (!state.dirty) state.cfg = fix(r[0]);
       state.status = r[1]; state.clients = r[2] || [];
@@ -201,7 +201,7 @@ function save() {
   if (state.saving) return Promise.resolve();
   state.saving = true;
   return pairBeforeSave().then(function () {
-    return api('PUT', '/api/settings', state.cfg);
+    return api('PUT', '/api/settings', state.cfg).catch(function (e) { throw failure(e); });
   }).then(function (c) {
     state.cfg = fix(c); state.dirty = false; state.edit = null; state.exp = null;
     // The redraw in load() empties the page, a toast shown before it included.

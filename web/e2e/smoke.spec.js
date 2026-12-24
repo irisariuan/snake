@@ -1948,6 +1948,43 @@ test('What is changed on the page is what the router has', async ({ page }) => {
   expect(now.settings.block_dot).toBe('always');
   expect(sofa).toMatchObject({ name: 'Sofa', domains: ['sofa.example'], selection: 'speed', stop_idle: true, kill_switch: true, devices: [],
     leak: { dns_via_tunnel: false, dns_server: '1.1.1.1', dns_protocol: 'udp', ipv6: 'off', webrtc: 'off', hijack_dns: true, block_doh: true, ech: 'relay' } });
+
+  // Devices, a group and an exclusion go through the editor as they are, a
+  // renamed group is followed, and a DNS server can be switched off and on.
+  const full = structuredClone(now), p = full.policies.at(-1);
+  p.devices = ['group:Couch', '02:00:00:00:00:11', '10.6.0.0/24']; p.exclude_devices = ['02:00:00:00:00:12'];
+  p.leak = { ...p.leak, dns_via_tunnel: true, dns_protocol: 'doh', dns_tls_name: 'dns.example', dns_doh_path: '/q', ipv6: 'block', webrtc: 'track' };
+  expect((await page.request.put('/api/config', { headers, data: full })).ok()).toBe(true);
+  const want = await config();
+  await page.reload();
+  await expect(page.locator('#snake')).not.toContainText('Loading...');
+  const edit = async (change) => {
+    await go(page, 'Policies');
+    await page.locator('#snake tr', { hasText: 'Sofa' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await change();
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    await save();
+  };
+  const dns = async (on) => {
+    if (!(await leak.evaluate((d) => d.open))) await leak.locator('summary').click();
+    await leak.getByLabel(/^Resolve policy domains/).setChecked(on);
+  };
+  await edit(async () => {});
+  expect(await config()).toEqual(want);
+  await edit(() => dns(false));
+  want.policies.at(-1).leak.dns_via_tunnel = false;
+  expect(await config()).toEqual(want);
+  await edit(() => dns(true));
+  want.policies.at(-1).leak.dns_via_tunnel = true;
+  expect(await config()).toEqual(want);
+  await go(page, 'Devices & groups');
+  await page.getByLabel('Group name').last().fill('Den');
+  await page.getByLabel('Group name').last().press('Tab');
+  await save();
+  want.groups.at(-1).name = 'Den';
+  want.policies.at(-1).devices[want.policies.at(-1).devices.indexOf('group:Couch')] = 'group:Den';
+  expect(await config()).toEqual(want);
+
   const r = await page.request.put('/api/config', { headers, data: before });
   expect(r.ok()).toBe(true);
 });

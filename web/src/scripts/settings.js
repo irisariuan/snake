@@ -7,11 +7,17 @@ import { tx } from './i18n.js';
 
 function fill(o, keys) { keys.forEach((k) => { o[k] = o[k] || []; }); }
 
+const another = () => new Error(tx`The router runs another version of Snake now: reload this page`);
+
+/** What to say when reading or saving the settings failed: an older version
+ *  does not have the path. */
+export function failure(e) { return e.status === 404 || e.status === 405 ? another() : e; }
+
 /** Puts the lists and parts into c that the daemon leaves out when empty. */
 export function fix(c) {
   // Another version of the daemon runs since the page was loaded. Saving would
   // lose what it says in its own way.
-  if (!c || !c.network) throw new Error(tx`The router runs another version of Snake now: reload this page`);
+  if (!c || !c.network) throw another();
   fill(c, ['policies', 'rule_lists', 'extensions', 'tunnels']);
   fill(c.network, ['devices', 'groups']);
   c.network.groups.forEach((g) => fill(g, ['devices']));
