@@ -411,9 +411,13 @@ func (q *quicState) sweepLocked(now time.Time) {
 func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.Hello) (refused, drop bool) {
 	refuse := p.refuseQUIC.Load()
 	if refuse == nil || *refuse == nil || !p.wantsMITM(client.Addr(), dst, hello, 0) ||
-		hello.ECH && p.echKnown(hello.ServerName, dst) == echHides ||
-		!p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
+		hello.ECH && p.echKnown(hello.ServerName, dst) == echHides {
 		return false, false
+	}
+	if !p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
+		if _, all := p.MITM.Fakes(client.Addr(), p.policyIDs(client.Addr()), hello.ServerName); !all {
+			return false, false
+		}
 	}
 	ok, err := (*refuse)(client, dst.Addr())
 	if err != nil {

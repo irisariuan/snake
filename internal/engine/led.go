@@ -251,6 +251,7 @@ func (e *Engine) ledKey(st netfilter.PolicyState) string {
 // syncLed has the pairs follow the policies.
 func (e *Engine) syncLed(pols []ledPolicy) error {
 	return e.led.sync(pols, func(id int) error {
+		defer e.mitm.EndFakes() // open ones may be of a device that is not the policy's now
 		err := e.ipset().Flush(netfilter.SetName(id, netfilter.KindLed, false))
 		if e.Caps().IPv6 {
 			err = errors.Join(err, e.ipset().Flush(netfilter.SetName(id, netfilter.KindLed, true)))
