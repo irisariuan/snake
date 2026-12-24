@@ -122,6 +122,7 @@ the name of this site cannot be hidden, and Snake is set not to send it in clear
 the new binary does not run on this router: {0}
 the policy "{0}" blocks this site
 the policy "{0}" redirects this address
+your policies lead this site another way now: send the request again
 the request this was made from is no longer known: open it again
 the server did not answer at the meeting point: it may have lost its connection
 the server did not answer in time

@@ -122,3 +122,47 @@ func TestSendAgain(t *testing.T) {
 		t.Error("sent while interception is off")
 	}
 }
+
+// A request that waited goes by the policies of now, or not at all.
+func TestReopen(t *testing.T) {
+	s := newSite(t)
+	m := newProxy(t, s)
+	cfg := *m.cfg.Load()
+	cfg.Plain = true
+	if err := m.Configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.ech.Put(secretName, nil, time.Hour, time.Now())
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{Certificates: s.cfg.Certificates}
+	srv.StartTLS()
+	defer srv.Close()
+	policy, dials, open := 7, 0, 0
+	var no error
+	r := Request{Name: secretName, Policy: 7, Later: func() (Route, error) {
+		if no != nil {
+			return Route{}, no
+		}
+		open++
+		return Route{Policy: policy, Done: func() { open-- }, Dial: func(ctx context.Context) (net.Conn, error) {
+			dials++
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		}}, nil
+	}}
+	c, err := m.reopen(t.Context(), r, []string{"http/1.1"})
+	if err != nil || dials != 1 {
+		t.Fatalf("%v, %d dials", err, dials)
+	}
+	_ = c.Close()
+	policy = 0
+	if _, err := m.reopen(t.Context(), r, nil); !errors.Is(err, errOtherWay) || dials != 1 {
+		t.Errorf("another way: %v, %d dials", err, dials)
+	}
+	no = errors.New("blocked")
+	if _, err := m.reopen(t.Context(), r, nil); !errors.Is(err, no) || dials != 1 {
+		t.Errorf("blocked: %v, %d dials", err, dials)
+	}
+	if open != 0 {
+		t.Errorf("%d still counted", open)
+	}
+}

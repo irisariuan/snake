@@ -2216,6 +2216,7 @@
   "write the option as in redirect[mode=browser]:old.example.com;to:new.example.com": "請這樣寫選項：redirect[mode=browser]:old.example.com;to:new.example.com",
   "write the text to look for, as in drop:example.com;text:secret": "請填寫要尋找的文字，例如 drop:example.com;text:secret",
   "ws has no URL": "ws 沒有 URL",
+  "your policies lead this site another way now: send the request again": "您的策略現在讓此網站走另一條線路：請再次傳送此請求",
   "{0} (Settings: always, whole LAN)": "{0}（設定：始終，整個區域網路）",
   "{0} (Settings: always, whole LAN): lookups are hidden, connections are routed by SNI": "{0}（設定：始終，整個區域網路）：查詢被隱藏，連線按 SNI 路由",
   "{0} (Settings: never)": "{0}（設定：從不）",

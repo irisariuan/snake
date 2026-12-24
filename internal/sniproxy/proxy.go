@@ -961,11 +961,17 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		want = ech == echOpen
 	}
 	if want {
+		id := 0
+		if ok {
+			id = pol.ID
+		}
 		// The mitm experiment may take the connection over. If it does
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
-		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: p.neigh.mac(client), Prefix: buf, Name: hello.ServerName,
-			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok),
+		mac := p.neigh.mac(client)
+		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: mac, Prefix: buf, Name: hello.ServerName,
+			ALPN: hello.ALPN, Up: up, Redial: redial, Policy: id,
+			Later: func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }, DNS: p.mitmDNS(pol, ok),
 			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
 		if done {
 			return

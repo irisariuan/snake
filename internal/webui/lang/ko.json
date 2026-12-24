@@ -2216,6 +2216,7 @@
   "write the option as in redirect[mode=browser]:old.example.com;to:new.example.com": "옵션은 다음과 같이 쓰십시오: redirect[mode=browser]:old.example.com;to:new.example.com",
   "write the text to look for, as in drop:example.com;text:secret": "찾을 텍스트를 쓰세요(예: drop:example.com;text:secret)",
   "ws has no URL": "ws에 URL이 없음",
+  "your policies lead this site another way now: send the request again": "이제 정책에 따라 이 사이트로 가는 경로가 바뀌었습니다. 요청을 다시 보내세요",
   "{0} (Settings: always, whole LAN)": "{0}(설정: 항상, LAN 전체)",
   "{0} (Settings: always, whole LAN): lookups are hidden, connections are routed by SNI": "{0}(설정: 항상, LAN 전체): 조회가 숨겨지고 연결은 SNI로 라우팅됨",
   "{0} (Settings: never)": "{0}(설정: 안 함)",

@@ -2216,6 +2216,7 @@
   "write the option as in redirect[mode=browser]:old.example.com;to:new.example.com": "请这样写选项：redirect[mode=browser]:old.example.com;to:new.example.com",
   "write the text to look for, as in drop:example.com;text:secret": "请填写要查找的文字，例如 drop:example.com;text:secret",
   "ws has no URL": "ws 没有 URL",
+  "your policies lead this site another way now: send the request again": "您的策略现在让此网站走另一条线路：请再次发送此请求",
   "{0} (Settings: always, whole LAN)": "{0}（设置：始终，整个局域网）",
   "{0} (Settings: always, whole LAN): lookups are hidden, connections are routed by SNI": "{0}（设置：始终，整个局域网）：查询被隐藏，连接按 SNI 路由",
   "{0} (Settings: never)": "{0}（设置：从不）",

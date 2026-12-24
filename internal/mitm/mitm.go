@@ -383,6 +383,11 @@ type Request struct {
 	// Redial opens another connection to the site the same way (same
 	// tunnel), for a second handshake.
 	Redial func(ctx context.Context) (net.Conn, error)
+	// Later is how a new connection of the device to the site goes by the
+	// policies of then, for a request that was held. Policy is the one that
+	// this connection goes by (0: none).
+	Later  func() (Route, error)
+	Policy int
 	DNS    DNS
 }
 
@@ -583,7 +588,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	rules := r.Content.With(c.sites.Actions, r.Name)
 	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, rules, m.Hub) {
 		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.MAC, r.Dst, rules, m.Hub,
-			m.site(r.Name, []string{proto}, r.DNS, r.Redial).Open)
+			func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, []string{proto}) })
 	} else {
 		fromDev, left = shared.Relay(dev, site, nil)
 	}

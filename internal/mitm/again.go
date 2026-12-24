@@ -2,6 +2,7 @@ package mitm
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -27,17 +28,35 @@ func (m *Proxy) site(name string, alpn []string, dns DNS, dial func(context.Cont
 
 // Route is how a device's connection to a site goes.
 type Route struct {
-	Dial func(ctx context.Context) (net.Conn, error)
-	DNS  DNS
-	Done func() // the connection has ended
+	Policy int // the policy that takes it (0: none)
+	Dial   func(ctx context.Context) (net.Conn, error)
+	DNS    DNS
+	Done   func() // the connection has ended
 }
 
 var (
 	errOff       = errors.New("TLS interception is off")
 	errOtherSite = errors.New("a request can only be sent again to the site it was made for")
 	errHelper    = errors.New("the helper made this request, and only it knows the way: requests of a device on its network cannot be sent again")
+	errOtherWay  = errors.New("your policies lead this site another way now: send the request again")
 	errNoAddress = errors.New("the address of the site is not known")
 )
+
+// reopen opens another connection to the site for a request that was held
+// until the first one had ended. Meanwhile the policies may have changed.
+func (m *Proxy) reopen(ctx context.Context, r Request, alpn []string) (*tls.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*handshakeTimeout)
+	defer cancel()
+	way, err := r.Later()
+	if err != nil {
+		return nil, err
+	}
+	defer way.Done() // the first connection still counts for its policy
+	if way.Policy != r.Policy {
+		return nil, errOtherWay
+	}
+	return m.site(r.Name, alpn, way.DNS, way.Dial).Open(ctx)
+}
 
 // Send sends a request in the name of the device that made the one it was
 // edited from (Hub.Send), to the same site at the same address. route says how

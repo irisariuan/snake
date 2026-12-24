@@ -76,6 +76,12 @@ func TestAgain(t *testing.T) {
 	kernel(led)
 	refused("else.test", `"whole" redirects`)
 
+	// Where a lookup leads elsewhere, the address is the old place.
+	moved := Policy{ID: 5, Name: "moved", Mark: 0x50000, Set: match.MustCompile([]string{"redirect:old.example.com;to:new.example.org", "if:x.example;then:route:old.example.com"}),
+		Claims: says(false, false, nil), Route: func(netip.Addr, netip.Addr, string, string) (string, error) { return "", nil }}
+	kernel(moved)
+	refused("old.example.com", `"moved" redirects`)
+
 	// By the device's condition; only the first policy with one is asked.
 	act, asked := match.ActRoute, 0
 	cond := Policy{ID: 6, Name: "cond", Mark: 0x60000, Set: match.MustCompile([]string{"route:example.com"}), Claims: says(false, false, nil),

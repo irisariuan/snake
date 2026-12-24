@@ -26,14 +26,23 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
 	v6 := dst.Addr().Is6()
 	var by Policy // the first that takes it
-	routed, asked := false, false
+	routed, asked, named := false, false, false
 	for _, pol := range p.applicableTo(p.kernel.Load(), client, mac) {
+		led := false
 		takes, blocks, err := pol.Claims(client, dst.Addr())
 		if err != nil {
 			return mitm.Route{}, err
 		}
 		if pol.Set != nil {
-			switch res := pol.Set.MatchAny(name); {
+			res := pol.Set.MatchAny(name)
+			// As the DNS inspector: the first policy with a rule for the name
+			// says whether a lookup leads elsewhere. Also where an if: rule
+			// might keep it from that: rather not sent than to the old place.
+			if res.Matched && !named {
+				named = true
+				_, led = pol.Set.Redirect(name, netip.Addr{})
+			}
+			switch {
 			case !res.Matched:
 			case res.Drop:
 				blocks = true
@@ -51,6 +60,9 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 		if blocks {
 			return mitm.Route{}, fmt.Errorf("the policy %q blocks this site", pol.Name)
 		}
+		if led {
+			return mitm.Route{}, fmt.Errorf("the policy %q redirects this address", pol.Name)
+		}
 		// What leaves IPv6 alone does not route it.
 		if takes && !routed && !(v6 && pol.V6Off) {
 			by, routed = pol, true
@@ -62,7 +74,7 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 		}
 	}
 	d := decision{pol: by, routed: routed}
-	r := mitm.Route{DNS: p.mitmDNS(by, routed), Done: func() {},
+	r := mitm.Route{Policy: by.ID, DNS: p.mitmDNS(by, routed), Done: func() {},
 		Dial: func(ctx context.Context) (net.Conn, error) { return p.dialSite(ctx, d, name, dst) }}
 	if routed {
 		p.open(by.ID, 1)
