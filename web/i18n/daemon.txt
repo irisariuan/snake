@@ -798,3 +798,13 @@ redirect[mode=browser]: rule: web requests to this address are answered with the
 redirect: rule: the address of {0} is not known (yet), so connections to this address are refused
 redirect: rule: connections to this address are made to {0} instead
 redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly
+this leaves out every site
+this list only says which sites are opened: rules that block, redirect or depend on other sites go in a policy
+sites are opened by their names: write a name here, not an address or a network number
+this list counts for every app: write only the site
+this matches no site: a name has only letters, digits, dots and hyphens
+this opens very many sites, also those of banks and mail: leave some out with ! in front, such as !bank.example
+this matches only names without a dot: write ~ and a word for every name that contains it
+mitm.site_rules: "{0}": {1}
+mitm.site_rules: more than {0} sites
+mitm.site_rules: more than {0} rules with a pattern

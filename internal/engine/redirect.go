@@ -225,7 +225,7 @@ func (e *Engine) sendTest(cfg *config.Config, name, to string, res *DomainTest) 
 	e.mu.Lock()
 	res.Error = e.senderErr
 	e.mu.Unlock()
-	if _, on := mitmScope(cfg); !on || !config.MITMCovers(cfg.MITM.Domains, name) {
+	if _, on := mitmScope(cfg); !on || !cfg.MITM.Sites().Covers(name) {
 		res.Notes = append(res.Notes, "only http:// pages of this site can be sent on: for https:// ones HTTPS interception must be on for the device and have this site in its list")
 	}
 }
