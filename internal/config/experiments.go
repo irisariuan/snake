@@ -49,7 +49,7 @@ var Flags = []Flag{
 		Stable: "2.0.0",
 		Title:  "TLS interception with Encrypted Client Hello upstream",
 		Description: "For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority " +
-			"and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. " +
+			"and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it and this is not turned off, so the site name is hidden from the network between the router and the site. " +
 			"Sites that are not listed pass through untouched.",
 		Risk: "The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. " +
 			"Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.",

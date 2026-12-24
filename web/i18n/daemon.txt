@@ -42,7 +42,7 @@ Encrypted Client Hello connections are passed through via WAN untouched, unless 
 Encrypted Client Hello connections are refused
 Encrypted Client Hello connections are routed by their public name
 Endpoint "{0}" must be host:port
-For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. Sites that are not listed pass through untouched.
+For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it and this is not turned off, so the site name is hidden from the network between the router and the site. Sites that are not listed pass through untouched.
 GitHub has not confirmed this file
 GitHub answers no more questions from this network for now. Try again in {0} min.
 GitHub returned {0}

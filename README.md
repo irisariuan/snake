@@ -285,7 +285,7 @@ relayed untouched, exactly as without the experiment:
 - with `mitm.ech_only` on: the site publishes an ECH configuration. This
   is a choice from older versions; the page only offers to take it back;
 - the router's own handshake with the site succeeded (TLS 1.3 with ECH
-  accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
+  accepted, or ordinary TLS 1.2 or later for a site without ECH, or with *Upgrade connections to ECH* off) with a
   certificate valid for the name under the firmware's CA bundle. This
   happens before the device gets any answer. If it fails (bad
   certificate), the device's connection is relayed untouched and the
@@ -325,7 +325,15 @@ connections, otherwise through its own resolver.
 | publishes ECH | its name is hidden from the network beyond the router | its name goes out as the device sent it |
 | does not | its name goes out as the device sent it | the same |
 
-The switch never changes which sites are intercepted. With `mitm.ech_only`
+With the switch on, the name is still readable in two cases: when the
+router's lookup of the ECH configuration fails (for 30 seconds), and when it
+first asks the site whether a browser's ECH extension is a made-up one (about
+once an hour for each site and address). If the router's resolver is not an
+encrypted one, the lookup itself shows the name too.
+
+The switch never changes which sites are chosen. A site whose ECH connection
+fails, for example because a network blocks ECH, is left alone for a while like
+any other that fails. With `mitm.ech_only`
 it counts as on. A helper of an older version always hides the names.
 
 **A dedicated network.** The simplest setup: create a network (guest /
