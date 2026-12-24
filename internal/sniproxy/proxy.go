@@ -414,6 +414,10 @@ func (p *Proxy) configureTakenLocked(taken []Taken, v6, again bool) (failed erro
 			continue
 		}
 		lns, err := listen(port, v6)
+		if err == nil && v6 && len(lns) < 2 {
+			_ = lns[0].Close() // the kernel would send IPv6 connections here
+			err = fmt.Errorf("sni proxy: port %d: no IPv6", port)
+		}
 		if err != nil {
 			failed = errors.Join(failed, err)
 			continue

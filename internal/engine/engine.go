@@ -1566,6 +1566,9 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 		ifaces, led = nil, nil // nothing would be intercepted: do not redirect whole networks for it
 		noLed(states)
 		taken = nil
+		for i := range states {
+			states[i].TakenPort = 0
+		}
 	}
 	if err := e.syncLed(led, states); err != nil {
 		*errs = append(*errs, err.Error())
