@@ -2355,6 +2355,7 @@
   "there is no extension \"{0}\": until there is one, the rule counts as an extension that gives no answer": "没有扩展“{0}”：在有该扩展之前，此规则视为扩展没有回答",
   "there is no such extension": "没有此扩展",
   "these policies route every address for their devices and come first for those devices: {0}": "以下策略为其设备路由所有地址，并对这些设备优先生效：{0}",
+  "these settings cannot be written in the format of the Snake Apps yet (nothing else is affected): {0}": "这些设置目前还不能以 Snake 应用的格式写入（其他功能不受影响）：{0}",
   "this body cannot be changed: it is too long or not text": "无法更改此正文：它过长或不是文本",
   "this code is for managing a computer, not for connecting through a server": "此代码用于管理电脑，而不是通过服务器连接",
   "this device already holds {0} passes; end one first": "此设备已持有 {0} 个通行证；请先结束其中一个",

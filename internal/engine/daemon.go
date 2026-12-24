@@ -56,6 +56,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	go e.sniHeartbeatLoop(ctx)
 	go e.helperLoop(ctx)
 	go e.leadLoop(ctx)
+	go e.keepSettings(ctx)
 
 	healthEvery, saveEvery := e.intervals()
 	healthT := time.NewTicker(healthEvery)

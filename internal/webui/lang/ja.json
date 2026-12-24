@@ -2355,6 +2355,7 @@
   "there is no extension \"{0}\": until there is one, the rule counts as an extension that gives no answer": "拡張機能「{0}」がありません。追加されるまで、このルールは答えのない拡張機能として扱われます",
   "there is no such extension": "その拡張機能はありません",
   "these policies route every address for their devices and come first for those devices: {0}": "次のポリシーは、対象デバイスのすべてのアドレスを経路指定し、そのデバイスでは先に適用されます：{0}",
+  "these settings cannot be written in the format of the Snake Apps yet (nothing else is affected): {0}": "この設定はまだ Snake アプリの形式で書き出せません（ほかへの影響はありません）：{0}",
   "this body cannot be changed: it is too long or not text": "この本文は変更できません：長すぎるか、テキストではありません",
   "this code is for managing a computer, not for connecting through a server": "このコードはコンピュータを管理するためのもので、サーバーへの接続用ではありません",
   "this device already holds {0} passes; end one first": "このデバイスはすでに {0} 個のパスを持っています。先に 1 つ終了してください",

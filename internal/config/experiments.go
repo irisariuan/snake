@@ -271,8 +271,8 @@ func (m MITM) Max() int {
 
 func (c *Config) normalizeExperiments() {
 	for name, sc := range c.Experiments {
-		sc.Policies = dedupInt(sc.Policies)
 		sort.Ints(sc.Policies)
+		sc.Policies = dedupInt(sc.Policies)
 		sc.Networks = dedup(mapStr(sc.Networks, strings.TrimSpace))
 		if !sc.Any() {
 			delete(c.Experiments, name)

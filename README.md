@@ -1073,7 +1073,7 @@ PersistentKeepalive = 25
 
 ### Notes
 
-* Saved tunnels are kept in `config.json` (mode 0600); private keys and
+* Saved tunnels are kept in `config.json` and `settings.json` (mode 0600); private keys and
   passwords are shown in the web UI, which needs the API token.
 * Disabling a saved tunnel, or deleting it, stops it on **Save & apply**.
   *Emergency disable* leaves running tunnels up but sends no traffic into
@@ -2310,6 +2310,12 @@ If you write interception commands with quotation marks there, put
 `"quoted_sites": true` next to them under `mitm`. Without it, Snake takes the
 lines for ones saved by an older version and reads the marks as part of the
 text.
+
+The daemon writes the same settings a second time to `settings.json` beside it,
+in the format of the Snake Apps. Nothing reads that file yet: it is there to
+find out that all settings can be kept in the new format. Do not edit it; you
+may delete it. It holds your tunnels' keys, as `config.json` does, and is left
+out when it would be larger than 256 KB.
 
 ## Caveats
 

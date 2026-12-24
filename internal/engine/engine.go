@@ -238,6 +238,7 @@ type Engine struct {
 	applyCount   int
 	linkKey      string
 	kick         chan struct{}
+	sharedKick   chan struct{} // see keepSettings
 	daemon       bool
 	disabled     atomic.Bool // emergency disable: see disable.go
 }
@@ -268,6 +269,7 @@ func New(p Paths, r system.Runner) *Engine {
 		netHashes:   map[string]string{},
 		started:     time.Now(),
 		kick:        make(chan struct{}, 1),
+		sharedKick:  make(chan struct{}, 1),
 	}
 	e.sks.Host = e.snakeyHost
 	e.sks.Next = e.snakeyOnward
@@ -330,6 +332,7 @@ func (e *Engine) Load() error {
 	e.loadPermanent()
 	e.loadOverrides()
 	e.pruneOverrides(c, nil)
+	e.settingsChanged()
 	return e.openLearnings()
 }
 
@@ -440,6 +443,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	e.followExtensions()
 	e.event("", "config", "configuration saved")
 	e.pruneOverrides(c, added)
+	e.settingsChanged()
 	err := e.Apply("config change")
 	if err != nil {
 		err = &ApplyError{err}
