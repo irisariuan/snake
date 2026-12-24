@@ -8,7 +8,6 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/sendon"
 	"github.com/irisariuan/snake/internal/logx"
 )
 
@@ -119,48 +118,6 @@ func (b *Blocker) Redirect(client netip.Addr, mac, name string) (*BlockPolicy, m
 	return nil, match.Pattern{}, false
 }
 
-// SendTo returns where a policy sends the browser of a device on to that asked
-// for a page of name at the address dst.
-func (b *Blocker) SendTo(client netip.Addr, mac, name string, dst netip.Addr) (string, bool) {
-	if dst == sendon.Addr {
-		_, r, ok := b.Redirect(client, mac, name)
-		return r.To, ok && r.Browser
-	}
-	pols := b.pol.Load()
-	if pols == nil {
-		return "", false
-	}
-	for i := range *pols {
-		p := &(*pols)[i]
-		if !p.Covers(client.Unmap(), mac) {
-			continue
-		}
-		// By the address: names are led elsewhere when they are looked up.
-		if r, ok := p.Set.Redirect("", dst); ok {
-			return r.To, r.Browser && r.To != name
-		}
-		if p.All {
-			break
-		}
-	}
-	return "", false
-}
-
-// sendOn answers a question for a site that browsers are sent away from: with
-// where Snake answers for it (internal/sender).
-func sendOn(h dnsmessage.Header, q dnsmessage.Question, works bool) []byte {
-	m := dnsmessage.Message{Header: dnsmessage.Header{ID: h.ID, Response: true, RecursionDesired: h.RecursionDesired, RecursionAvailable: true},
-		Questions: []dnsmessage.Question{q}}
-	if !works {
-		m.RCode = dnsmessage.RCodeServerFailure
-	} else if q.Type == dnsmessage.TypeA {
-		m.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, Type: q.Type, TTL: uint32(leadLife / time.Second)},
-			Body: &dnsmessage.AResource{A: sendon.Addr.As4()}}}
-	}
-	out, _ := m.Pack()
-	return out
-}
-
 // lead returns what answers a device's question for a site that is led
 // elsewhere, nil for any other. slow: it may take a lookup.
 func (b *Blocker) lead(client netip.Addr, mac string, h dnsmessage.Header, q dnsmessage.Question) (answer func() []byte, slow bool) {
@@ -173,10 +130,6 @@ func (b *Blocker) lead(client netip.Addr, mac string, h dnsmessage.Header, q dns
 	p, r, ok := b.Redirect(client, mac, name)
 	if !ok {
 		return nil, false
-	}
-	if r.Browser {
-		b.led.Add(1)
-		return func() []byte { return sendOn(h, q, p.SendsOn) }, false
 	}
 	// Nobody is asked for the other site either if its lookup is refused.
 	if pol, rule, ok := b.blocks(client, mac, r.To); ok {

@@ -122,7 +122,6 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.saveSets()
 	e.stopSNI()
 	e.sink.Stop()
-	e.sender.Stop()
 	e.rtc.Stop()
 	e.dns.Stop()
 	e.dnsBlock.Stop()

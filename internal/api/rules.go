@@ -79,6 +79,11 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 			kinds[k]++
 		}
 	}
+	for i, l := range strings.Split(req.Text, "\n") {
+		if match.BrowserRedirect(match.StripComment(l)) {
+			res.Warnings = append(res.Warnings, rulefile.Issue{Line: i + 1, Text: l, Message: "the browser mode is gone, and this line now blocks the site: delete it"})
+		}
+	}
 	out := map[string]any{
 		"file": res.File, "errors": res.Errors, "warnings": res.Warnings, "converted": res.Converted,
 		"kinds": kinds, "inspector": set.NeedsInspector(),
@@ -98,8 +103,8 @@ func parseSites(text, name string) map[string]any {
 	var limits sitelist.Limits
 	for i, line := range lines {
 		l, err := limits.Read(line)
-		if err == nil && l.Action != nil && len(l.Action.Apps) > 0 {
-			err = config.ErrSiteApp
+		if err == nil && l.Action != nil {
+			err = config.CheckSiteAction(*l.Action)
 		}
 		switch {
 		case err != nil:
@@ -151,7 +156,10 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Sites {
 		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false)
-		if c == nil {
+		if c != nil {
+			c.Items = slices.DeleteFunc(c.Items, func(i suggest.Item) bool { return i.Text == "fake:" }) // see config.ErrSiteFake
+		}
+		if c == nil || len(c.Items) == 0 {
 			c = &suggest.Completion{Start: req.Cursor, End: req.Cursor, Items: []suggest.Item{}}
 		}
 		writeJSON(w, c)

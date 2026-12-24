@@ -437,10 +437,6 @@ func (s Settings) PortalPort() int { return s.APIPort + 2 }
 // unanswered instead.
 func (s Settings) SinkPort() int { return s.SNIProxyPort + 1 }
 
-// SenderPort is the port of what answers for the sites that
-// redirect[mode=browser]: rules send browsers away from.
-func (s Settings) SenderPort() int { return s.SNIProxyPort + 2 }
-
 func (s Settings) ClientInterfaces() []string {
 	f := strings.FieldsFunc(s.LANInterfaces, func(r rune) bool { return r == ' ' || r == ',' || r == '\t' })
 	if len(f) == 0 {
@@ -707,10 +703,48 @@ func (p Policy) RedirectNets() []match.Pattern {
 	if !slices.ContainsFunc(p.Domains, match.IsRedirect) {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(match.MustCompile(p.Domains).Redirects), func(r match.Pattern) bool { return r.Kind != match.CIDR })
+	return slices.DeleteFunc(slices.Clone(match.MustCompile(p.Domains).Redirects), func(r match.Pattern) bool { return r.Kind != match.CIDR || r.Browser })
 }
 
-// Expand returns the policy with the content of its rule lists merged in.
+// blockBrowserRules puts drop: rules in the place of redirect[mode=browser]:
+// ones (match.BrowserGone). What they were about stays a destination of the
+// policy, or one with nothing else would take everything.
+func (p *Policy) blockBrowserRules() {
+	if !slices.ContainsFunc(p.Domains, match.BrowserRedirect) {
+		return
+	}
+	var out []string
+	for _, d := range p.Domains {
+		r, err := match.Parse(d)
+		if err != nil || !r.Browser {
+			out = append(out, d)
+			continue
+		}
+		from, to, _ := match.CutRedirect(r.Raw)
+		switch {
+		case r.Kind == match.CIDR:
+			out = append(out, "drop:cidr:"+r.Value)
+			p.CIDRs = append(p.CIDRs, r.Value)
+		default:
+			drop := "drop[blockDNS=true]:" + from
+			if match.MustCompile([]string{from}).MatchAny(to).Matched { // to one of its own
+				name := from
+				if re, ok := strings.CutPrefix(from, "re:"); ok {
+					name = "/" + re + "/" // as an expression has it
+				}
+				// An address is not in an expression, nor in what is asked for.
+				if but := "drop[blockDNS=true]:and:(" + name + ", not:=" + to + ")"; len(compileErrs([]string{but})) == 0 {
+					drop = but
+				}
+			}
+			out = append(out, drop, from)
+		}
+	}
+	p.Domains = out
+}
+
+// Expand returns the policy with the content of its rule lists merged in, and
+// blockBrowserRules applied.
 // Exclusions from any list apply to the whole policy.
 func (c *Config) Expand(p Policy) Policy {
 	q := p
@@ -726,6 +760,7 @@ func (c *Config) Expand(p Policy) Policy {
 		q.ASNs = append(q.ASNs, l.ASNs...)
 		q.CIDRs = append(q.CIDRs, l.CIDRs...)
 	}
+	q.blockBrowserRules()
 	q.Domains = dedupKeepComments(q.Domains)
 	sort.Ints(q.ASNs)
 	q.ASNs = dedupInt(q.ASNs)
@@ -1348,9 +1383,6 @@ func (c *Config) Validate() error {
 	case p > s.DNSForwardPort && p <= s.DNSForwardPort+s.MaxPolicyID():
 		add("sni_proxy_port %d is inside the DoT/DoH forwarder range %d-%d", p, s.DNSForwardPort+1, s.DNSForwardPort+s.MaxPolicyID())
 	}
-	if p := s.SenderPort(); c.SendsBrowsersOn() && (p > 65535 || p >= s.APIPort && p <= s.APIPort+3 || p > s.DNSForwardPort && p <= s.DNSForwardPort+s.MaxPolicyID()) {
-		add("sni_proxy_port %d: redirect[mode=browser]: rules use the port two after it, which is not free", s.SNIProxyPort)
-	}
 	if s.AutoSwitchMargin > 90 {
 		add("auto_switch_margin %d must be 1-90 (percent)", s.AutoSwitchMargin)
 	}
@@ -1466,7 +1498,7 @@ func (c *Config) Validate() error {
 			add(pre+"rule %q: %s", le.Rule, le.Error)
 		}
 		for _, r := range match.MustCompile(p.Domains).Redirects {
-			if r.Kind != match.CIDR {
+			if r.Kind != match.CIDR || r.Browser {
 				continue
 			}
 			from, _ := netip.ParsePrefix(r.Value)
@@ -1476,8 +1508,6 @@ func (c *Config) Validate() error {
 				add(pre+"rule %q: on the router a redirect from an address works between internet addresses only, not with those of private networks", r.Raw)
 			case err == nil && to.Is4() != from.Addr().Is4():
 				add(pre+"rule %q: a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round", r.Raw)
-			case r.Browser && !from.Addr().Is4():
-				add(pre+"rule %q: the router can send browsers on from IPv4 addresses only", r.Raw)
 			}
 		}
 		// share= options name groups that must exist.
@@ -1687,13 +1717,6 @@ var PrivateNets = []netip.Prefix{
 
 // private reports whether some of n is private.
 func private(n netip.Prefix) bool { return slices.ContainsFunc(PrivateNets, n.Overlaps) }
-
-// SendsBrowsersOn reports whether a policy has redirect[mode=browser]: rules.
-func (c *Config) SendsBrowsersOn() bool {
-	return slices.ContainsFunc(c.Policies, func(p Policy) bool {
-		return slices.ContainsFunc(match.MustCompile(p.Domains).Redirects, func(r match.Pattern) bool { return r.Browser })
-	})
-}
 
 // HasDestinations reports whether the policy matches on destination.
 func (p Policy) HasDestinations() bool {

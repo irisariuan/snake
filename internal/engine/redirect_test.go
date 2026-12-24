@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"net"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -13,7 +12,6 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/netfilter"
 )
 
@@ -113,27 +111,5 @@ func TestLeaderFind(t *testing.T) {
 	}
 	if n.Load() != 1 {
 		t.Errorf("asked %d times", n.Load())
-	}
-}
-
-// An https:// page is sent on only for what HTTPS interception takes.
-func TestSendCert(t *testing.T) {
-	old := Version
-	defer func() { Version = old }()
-	Version = "v1.3.25-exp.1"
-	e, _ := lookupEngine(t)
-	cfg := e.cfg
-	cfg.MITM.Domains = []string{"old.example"}
-	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Networks: []string{"br52"}}}
-	e.configureMITM(cfg, []fwnet.Iface{{Name: "br52", Prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.52.0/24")}}})
-	in, out := netip.MustParseAddr("192.168.52.7"), netip.MustParseAddr("192.168.1.7")
-	if c, err := e.sendCert(in, "old.example"); err != nil || c == nil {
-		t.Error(err)
-	}
-	if _, err := e.sendCert(in, "other.example"); err == nil {
-		t.Error("a site that is not listed")
-	}
-	if _, err := e.sendCert(out, "old.example"); err == nil {
-		t.Error("a device of another network")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
@@ -300,11 +301,29 @@ func normalizeMITMDomain(s string) string {
 // ErrSiteApp is the error for a line of MITM.SiteRules that is for one app.
 var ErrSiteApp = errors.New("the router does not know which app a connection is from: app= works only in the Snake apps")
 
+// ErrSiteFake is the error for a fake: line of MITM.SiteRules.
+var ErrSiteFake = errors.New("the router cannot answer for a site yet: fake: works only in the Snake apps")
+
+// CheckSiteAction refuses what the router cannot do for a site.
+func CheckSiteAction(a sitelist.Action) error {
+	switch {
+	case slices.ContainsFunc(a.Rules, func(r *content.Rule) bool { return r.Action == content.Fake }):
+		return ErrSiteFake
+	case len(a.Apps) > 0:
+		return ErrSiteApp
+	}
+	return nil
+}
+
 // foldSites returns Domains and SiteRules as they are saved.
 func (m MITM) foldSites() (domains, rules []string, err error) {
 	domains, rules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules))
-	if err == nil && slices.ContainsFunc(sitelist.Compile(nil, rules).Actions, func(a sitelist.Action) bool { return len(a.Apps) > 0 }) {
-		err = ErrSiteApp
+	if err == nil {
+		for _, a := range sitelist.Compile(nil, rules).Actions {
+			if err = CheckSiteAction(a); err != nil {
+				break
+			}
+		}
 	}
 	return domains, rules, err
 }

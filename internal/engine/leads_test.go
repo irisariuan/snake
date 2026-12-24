@@ -29,7 +29,7 @@ func TestRefreshLeads(t *testing.T) {
 		t.Fatalf("a picked tunnel has the rules %+v", pick.Leads)
 	}
 	states := []netfilter.PolicyState{st, pick}
-	e.leadIn = leadsIn(netfilter.Build(c.Settings, states, netfilter.Options{}), states, 0)
+	e.leadIn = leadsIn(netfilter.Build(c.Settings, states, netfilter.Options{}), states)
 	if len(e.leadIn.rules) != 4 {
 		t.Fatalf("chains %v", e.leadIn.rules)
 	}
@@ -107,7 +107,7 @@ func TestLeadLoopWaits(t *testing.T) {
 		e.rt = c.Runtime()
 		st := netfilter.PolicyState{Policy: e.rt.Policies[0], ActiveTunnel: "wgc1", Leads: e.leadsOf(e.rt, e.rt.Policies[0])}
 		states := []netfilter.PolicyState{st}
-		e.leadIn = leadsIn(netfilter.Build(c.Settings, states, netfilter.Options{}), states, 0)
+		e.leadIn = leadsIn(netfilter.Build(c.Settings, states, netfilter.Options{}), states)
 		l := e.newLeader(c, st)
 		var n atomic.Int32
 		l.dial = func(context.Context, string) (net.Conn, error) { n.Add(1); return nil, errors.New("down") }

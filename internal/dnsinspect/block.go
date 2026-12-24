@@ -61,8 +61,6 @@ type BlockPolicy struct {
 	// Refused, if set, is told of each lookup that rule refused, before it
 	// is answered.
 	Refused func(client, rule, name string)
-	// SendsOn: sendon.Addr is answered for, so browsers can be sent on.
-	SendsOn bool
 	// All: it takes everything of its devices, so no later policy redirects.
 	All bool
 	// Lead looks up the site to, where a redirect: rule leads name, for a

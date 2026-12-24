@@ -194,3 +194,15 @@ func TestParseSites(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestFakeNotHere(t *testing.T) {
+	out := parseSites("fake:a.example;body:x\na.example", "")
+	if errs := out["errors"].([]rulefile.Issue); len(errs) != 1 || errs[0].Message != config.ErrSiteFake.Error() {
+		t.Errorf("%+v", errs)
+	}
+	c := config.Default()
+	c.MITM.SiteRules = []string{"fake:a.example"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "fake:") {
+		t.Errorf("saved: %v", err)
+	}
+}
