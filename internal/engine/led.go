@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,8 +58,8 @@ const (
 	// before its entry was taken out.
 	ledGrace = 2 * time.Second
 	// ledMax is how many pairs there are at most (a device can make up
-	// addresses), as in the sets.
-	ledMax = 65536
+	// addresses). A set has two entries for each, TCP and UDP.
+	ledMax = 32768
 )
 
 // sync replaces the policies. The pairs of one that is gone, or whose devices or
@@ -83,6 +84,9 @@ func (l *ledPairs) sync(pols []ledPolicy, flush func(id int) error) {
 		}
 		if err := flush(o.ID); err != nil {
 			logx.Debugf("redirected sites of policy %d: %v", o.ID, err)
+			if i >= 0 {
+				pols[i].key = "" // no new ones, and the next apply tries again
+			}
 			continue // its pairs count for as long as the kernel has them
 		}
 		end = append(end, o.ID)
@@ -222,6 +226,7 @@ func (e *Engine) ledPolicies(cfg *config.Config, states []netfilter.PolicyState)
 		}
 		p := st.Policy
 		sp := sniproxy.Policy{ID: p.ID, Name: p.Name, Mark: cfg.Settings.PolicyMark(p.ID), DNSServer: p.Leak.DNSServer}
+		sp.V6Block, sp.V6Off = st.IPv6Mode == netfilter.V6Block, st.IPv6Mode == netfilter.V6Off
 		if p.Leak.Encrypted() {
 			sp.DNSForwarder = func() string { return e.fwd.Endpoint(p.ID) }
 		}
@@ -281,7 +286,16 @@ func (e *Engine) ledSources(from netip.Addr, v6 bool) []netip.Addr {
 // ledWants reports whether the connections of a device to name, which the
 // policy leads elsewhere, are to be intercepted.
 func (e *Engine) ledWants(st netfilter.PolicyState, from netip.Addr, name string) bool {
-	if !st.Led || !from.IsValid() || !e.isDaemon() || !e.mitm.Wants(from, append(e.sni.PoliciesOf(from), st.Policy.ID), name) {
+	if !st.Led || !from.IsValid() || !e.isDaemon() {
+		return false
+	}
+	as := []netip.Addr{from}
+	if from.IsLinkLocalUnicast() { // which is in no network of the list
+		as = append(e.ledSources(from, false), e.ledSources(from, true)...)
+	}
+	if !slices.ContainsFunc(as, func(a netip.Addr) bool {
+		return e.mitm.Wants(a, append(e.sni.PoliciesOf(a), st.Policy.ID), name)
+	}) {
 		return false
 	}
 	h := e.runtime().MITM.Helper
@@ -312,15 +326,44 @@ func (l *leader) noteLed(srcs, addrs []netip.Addr) {
 	}
 }
 
-// dropsFor reports whether a drop session may block a pair.
+// dropsFor reports whether a drop session blocks a pair.
 func (e *Engine) dropsFor(k ledPair) bool {
 	client, addr := k.client.String(), k.dst.String()
+	var shared []*Session
 	s := &e.sess
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for sk, se := range s.m {
-		if sk.Addr == addr && se.Source == SessionDrop && (sk.Client == client || len(se.Share) > 0) {
+		if sk.Addr != addr || se.Source != SessionDrop {
+			continue
+		}
+		if sk.Client == client {
+			s.mu.Unlock()
 			return true
+		}
+		if len(se.Share) > 0 {
+			shared = append(shared, &Session{Client: se.Client, Share: slices.Clone(se.Share)})
+		}
+	}
+	s.mu.Unlock()
+	if len(shared) == 0 {
+		return false
+	}
+	groups, mac := e.groupMembers(), strings.ToLower(sniproxy.MAC(k.client))
+	for _, se := range shared {
+		for _, spec := range shareSpecs(se, k.dst.Is6(), groups) {
+			by, ok := strings.CutPrefix(spec, "-s ")
+			if !ok { // every device, or one by its MAC address
+				if spec == "" || mac != "" && strings.Contains(strings.ToLower(spec), mac) {
+					return true
+				}
+				continue
+			}
+			if a, err := netip.ParseAddr(by); err == nil && a == k.client {
+				return true
+			}
+			if n, err := netip.ParsePrefix(by); err == nil && n.Contains(k.client) {
+				return true
+			}
 		}
 	}
 	return false

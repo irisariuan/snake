@@ -1179,7 +1179,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			// What goes elsewhere by its address (LeadChain) stays with those rules.
 			for _, l := range st.Leads {
 				if l.From.Addr().Is6() == v6 {
-					nat.add(ChainLed, "-d", l.From.String(), "-j RETURN")
+					nat.add(ChainLed, "-m connmark --mark", hex(s.ConnMark(st.Policy.ID))+"/"+cmask, "-d", l.From.String(), "-j RETURN")
 				}
 			}
 		}

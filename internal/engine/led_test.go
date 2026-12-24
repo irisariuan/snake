@@ -79,6 +79,25 @@ func TestLedFamilies(t *testing.T) {
 	}
 }
 
+// A link-local address is in no network that interception is on for: the
+// device's others count.
+func TestLedWantsByNetwork(t *testing.T) {
+	e, _ := lookupEngine(t)
+	e.daemon = true
+	if err := e.mitm.Configure(mitm.Config{Enabled: true, Domains: []string{"old.example"}, MaxConns: 9, Plain: true, Nets: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}}); err != nil {
+		t.Fatal(err)
+	}
+	e.neighbors = func() ([]sniproxy.Neighbor, error) {
+		return []sniproxy.Neighbor{{IP: netip.MustParseAddr("192.168.1.5"), MAC: "a"}, {IP: netip.MustParseAddr("fe80::5"), MAC: "a"}, {IP: netip.MustParseAddr("fe80::6"), MAC: "b"}}, nil
+	}
+	st := netfilter.PolicyState{Policy: e.cfg.Policies[0], Led: true}
+	for from, want := range map[string]bool{"192.168.1.5": true, "fe80::5": true, "fe80::6": false, "192.168.2.5": false} {
+		if got := e.ledWants(st, netip.MustParseAddr(from), "old.example"); got != want {
+			t.Errorf("%s: %v", from, got)
+		}
+	}
+}
+
 func TestLedPairs(t *testing.T) {
 	e, rec := lookupEngine(t)
 	e.daemon = true
@@ -131,7 +150,26 @@ func TestLedPairs(t *testing.T) {
 	if e.led.settled(); len(e.led.m)+len(e.led.pols) != 0 {
 		t.Errorf("left: %v %v", e.led.m, e.led.pols)
 	}
-	// A drop session takes the pair out, and keeps it out.
+	// A flush that fails is done by the next apply; nothing is noted until then.
+	sync(st)
+	note(st)
+	rec.Fail = map[string]bool{"ipset flush": true}
+	sync(other)
+	e.led.m = map[ledPair]map[int]time.Time{k: e.led.m[k]}
+	rec.Fail = nil
+	if sync(other); left() > ledGrace+time.Second {
+		t.Errorf("not tried again: %v are left", left())
+	}
+	// A drop session for other devices changes nothing.
+	sync(st)
+	note(st)
+	if err := e.AddSessions(1, "192.168.1.7", []string{"203.0.113.1"}, SessionDrop, "x", "new.example", match.Opts{Share: []string{"192.168.1.8"}}); err != nil {
+		t.Fatal(err)
+	}
+	if left() < time.Hour {
+		t.Errorf("another device's drop session: %v are left", left())
+	}
+	// This one takes the pair out, and keeps it out.
 	sync(st)
 	note(st)
 	rec.Commands = nil
