@@ -942,7 +942,7 @@
   "The router could not ask GitHub about this file ({0}). Add the SHA256SUMS file of the same release, to check that the file is not damaged.": "路由器無法向 GitHub 確認此檔案（{0}）。請加入同一版本的 SHA256SUMS 檔案，以檢查檔案沒有損壞。",
   "The router creates its certificate authority when the experiment is turned on and saved.": "開啟實驗並儲存後，路由器會建立其憑證授權單位。",
   "The router did not say how the pairing ended: {0}": "路由器沒有說明配對的結果：{0}",
-  "The router hides the site's name from the network (ECH) where the site can do that, also when the device does not. Unticked, the name goes on as the device sent it. This never changes which sites are intercepted.": "在網站支援的情況下，路由器會對網路隱藏網站的網域名稱（ECH），即使裝置沒有這樣做。取消勾選後，網域名稱會依裝置傳送的原樣傳送。這不會改變擷取哪些網站。",
+  "The router hides the site's name from the network (ECH) where the site can do that, also when the device does not. Unticked, the name goes on as the device sent it. The list of sites to intercept stays the same.": "在網站支援的情況下，路由器會對網路隱藏網站的網域名稱（ECH），即使裝置沒有這樣做。取消勾選後，網域名稱會依裝置傳送的原樣傳送。要擷取的網站清單維持不變。",
   "The router opens the HTTPS traffic of these sites, of the connections that no policy takes. Each policy has a list of its own: Edit → MITM.": "對於沒有策略接管的連線，路由器會打開這些網站的 HTTPS 流量。每個策略都有自己的清單：編輯 → MITM。",
   "The router opens the HTTPS traffic of these sites, of the connections that this policy takes. The policy's own rules open nothing. The experiment has to be on for the devices (Interception tab), and they have to trust the router's certificate.": "對於此策略接管的連線，路由器會打開這些網站的 HTTPS 流量。策略自身的規則不會打開任何內容。必須為這些裝置開啟該實驗功能（「擷取」分頁），並且裝置必須信任路由器的憑證。",
   "The router refuses the connection at once (TCP reset, ICMP error for the rest), so apps fail immediately instead of waiting.": "路由器立即拒絕連線（TCP 重置，其他流量返回 ICMP 錯誤），因此 App 會立刻失敗，而不是等待。",

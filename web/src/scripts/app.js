@@ -3147,7 +3147,7 @@ function mitmSites(x) {
   box.appendChild(el('label', { class: 'chk' },
     checkbox({ id: 'mitm-ech', checked: !m.ech_as_sent || m.ech_only, disabled: m.ech_only, onchange: function (e) { m.ech_as_sent = !e.target.checked; markDirty(); } }),
     tx` Upgrade connections to ECH`));
-  box.appendChild(el('div', { class: 'small muted' }, tx`The router hides the site's name from the network (ECH) where the site can do that, also when the device does not. Unticked, the name goes on as the device sent it. This never changes which sites are intercepted.`));
+  box.appendChild(el('div', { class: 'small muted' }, tx`The router hides the site's name from the network (ECH) where the site can do that, also when the device does not. Unticked, the name goes on as the device sent it. The list of sites to intercept stays the same.`));
   box.appendChild(el('label', { class: 'chk' },
     checkbox({ id: 'mitm-block-refused', checked: !!m.block_refused, onchange: function (e) { m.block_refused = e.target.checked; markDirty(); } }),
     tx` Drop the connections of apps that refuse the certificate`));

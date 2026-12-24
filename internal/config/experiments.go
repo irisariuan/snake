@@ -179,7 +179,7 @@ type MITM struct {
 	// ECHAsSent leaves the name of an intercepted site readable upstream,
 	// as the device sent it. By default the router hides it (Encrypted
 	// Client Hello) where the site publishes a configuration for that. It
-	// says nothing about which sites are intercepted.
+	// says nothing about which sites are on the lists.
 	ECHAsSent bool `json:"ech_as_sent,omitempty"`
 	// ECHOnly limits interception to sites that publish such a
 	// configuration, and always hides their names: a choice from before
