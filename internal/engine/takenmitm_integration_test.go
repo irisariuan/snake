@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/mitm"
 )
@@ -109,6 +110,34 @@ func TestIntegrationTakenMITM(t *testing.T) {
 	}
 	set("not blocked", func(c *config.Config) { c.Policies[0].Domains = nil })
 	opened("not blocked", true)
+
+	// A drop session blocks as before, and the kernel counts what it blocks.
+	block := func(policy int, client string) {
+		t.Helper()
+		e.clearSessions(1)
+		e.clearSessions(2)
+		if err := e.AddSessions(policy, client, []string{"203.0.113.80"}, SessionDrop, "drop[ttl=10m]:x.example", "x.example", match.Opts{Share: []string{"global"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("drop sessions", func(c *config.Config) {
+		for i := range c.Policies {
+			c.Policies[i].Domains = []string{"drop[ttl=10m;share=global]:x.example"}
+		}
+		c.Policies[0].CIDRs = nil
+	})
+	block(1, "192.168.77.2")
+	e.dropAttempts()
+	if got := openSite(name, caFile); got != "ConnectionRefusedError" {
+		t.Errorf("a drop session: %q", got)
+	}
+	if n := len(e.dropAttempts()); n == 0 {
+		t.Error("the blocked attempt was not counted")
+	}
+	block(2, "192.168.77.9")
+	opened("a drop session of another policy's devices", true)
+	e.clearSessions(2)
+	set("no drop sessions", func(c *config.Config) { c.Policies[0].Domains, c.Policies[1].Domains = nil, nil })
 
 	// The daemon is gone: the kernel's way, not opened.
 	e.stopSNI()

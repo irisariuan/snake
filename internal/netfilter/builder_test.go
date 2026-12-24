@@ -1378,14 +1378,17 @@ func TestTakenToProxy(t *testing.T) {
 	if port != 5553 {
 		t.Errorf("port %d", port)
 	}
-	st := []PolicyState{{Policy: c.Policies[0], Clients: []string{"192.168.1.5"}, ActiveTunnel: "wgc1", IPv6Mode: V6Route, Drops: true, TakenPort: port}}
-	opt := Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, PortalPort: 1, PortalIfaces: []string{"br5"}, StrictIfaces: []string{"br5"}, HelperAddr: "192.168.1.9", WANAddrs: []string{"198.51.100.20"}}
+	st := []PolicyState{{Policy: c.Policies[0], Clients: []string{"192.168.1.5"}, ActiveTunnel: "wgc1", IPv6Mode: V6Route, Drops: true, TakenPort: port},
+		{Policy: config.Policy{ID: 4, Enabled: true}, Clients: []string{"192.168.1.6"}, Excluded: []string{"192.168.1.7"}, IPv6Mode: V6Off, DropSessions: true}}
+	opt := Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, PortalPort: 1, PortalIfaces: []string{"br5"}, StrictIfaces: []string{"br5"}, HelperAddr: "192.168.1.9", WANAddrs: []string{"198.51.100.20"},
+		DropPairs: func(id int, v6 bool) []DropPair { return []DropPair{{Src: "-s 192.168.1.6", Addr: "203.0.113.1"}} }}
 	conn := "-m connmark --mark " + hex(c.Settings.ConnMark(3)) + "/" + hex(c.Settings.ConnMarkMask)
 	plan := Build(c.Settings, st, opt)
 	for _, f := range []string{"4", "6"} {
 		nat, filter := plan.Restore[f+"/nat"], plan.Restore[f+"/filter"]
-		helper := ""
+		helper, kept := "", ""
 		if f == "4" {
+			kept = "-A SNAKE_I3 -i br+ -s 192.168.1.6 -j SNAKE_J4\n"
 			helper = "-A SNAKE_I3 -s 192.168.1.9 -j RETURN\n"
 		}
 		at := -1
@@ -1396,6 +1399,7 @@ func TestTakenToProxy(t *testing.T) {
 			helper,
 			"-A SNAKE_I3 -m set --match-set SNK_DOH" + f + " dst -j RETURN\n",
 			"-A SNAKE_I3 -m set --match-set SNK_3_x" + f + " dst -j RETURN\n",
+			kept,
 			"-A SNAKE_I3 -m set ! --match-set SNK_UP" + f + " dst -j RETURN\n",
 			"-A SNAKE_I3 -p tcp -j REDIRECT --to-ports 5553\n",
 		} {
@@ -1404,6 +1408,9 @@ func TestTakenToProxy(t *testing.T) {
 				t.Errorf("IPv%s: %q is missing or out of place in\n%s", f, want, nat)
 			}
 			at = max(at, i)
+		}
+		if f == "4" && !strings.Contains(nat, "-A SNAKE_J4 -s 192.168.1.7 -j RETURN\n-A SNAKE_J4 -s 192.168.1.6 -d 203.0.113.1 -j ACCEPT\n") {
+			t.Errorf("no drop sessions in\n%s", nat)
 		}
 		not := ""
 		if f == "4" {

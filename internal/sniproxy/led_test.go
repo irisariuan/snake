@@ -160,8 +160,6 @@ func TestTaken(t *testing.T) {
 	sets := p.Sets.(*fakeSets)
 	cfg := p.cfg
 	p.Stop()
-	var refused atomic.Bool
-	p.Refused = func(netip.Addr, netip.Addr) bool { return refused.Load() }
 	l, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
@@ -203,18 +201,23 @@ func TestTaken(t *testing.T) {
 	if m := <-marks; m != 0x90000 {
 		t.Errorf("another name: mark %#x", m)
 	}
-	refused.Store(true)
-	if got := send(hello); got != "" || len(marks) != 0 {
-		t.Errorf("blocked: %q", got)
-	}
 	sets.mu.Lock()
 	if len(sets.add) != 0 || p.Stats().Matched != 0 {
 		t.Errorf("learned %v", sets.add)
 	}
 	sets.mu.Unlock()
 	cfg.Taken = nil
-	if err := p.Configure(cfg); err != nil || len(p.TakenPorts()) != 0 {
-		t.Errorf("%v", err)
+	if err := p.Configure(cfg); err != nil {
+		t.Error(err)
+	}
+	if got := send(hello); got != string(hello) { // until the kernel has the new rules
+		t.Errorf("closed too early: %q", got)
+	}
+	if m := <-marks; m != 0x90000 {
+		t.Errorf("ending: mark %#x", m)
+	}
+	if p.Settled(); len(p.TakenPorts()) != 0 {
+		t.Errorf("still served: %v", p.TakenPorts())
 	}
 	if got := send(hello); got == string(hello) {
 		t.Error("still served")

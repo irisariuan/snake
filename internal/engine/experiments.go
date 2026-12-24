@@ -119,7 +119,7 @@ func takenScope(cfg *config.Config, p config.Policy) bool {
 
 // takenPolicies returns these policies for the proxy, and notes the port and the
 // networks in the states. ifaces: the experiment's networks that are up.
-func (e *Engine) takenPolicies(cfg *config.Config, states []netfilter.PolicyState, ifaces []string) []sniproxy.Taken {
+func (e *Engine) takenPolicies(cfg *config.Config, states []netfilter.PolicyState, ifaces []string, errs *[]string) []sniproxy.Taken {
 	sc, _ := mitmScope(cfg)
 	var out []sniproxy.Taken
 	for i := range states {
@@ -128,7 +128,12 @@ func (e *Engine) takenPolicies(cfg *config.Config, states []netfilter.PolicyStat
 		if !takenScope(cfg, st.Policy) || !all && len(ifaces) == 0 {
 			continue
 		}
-		if st.TakenPort = cfg.Settings.InterceptPort(st.Policy.ID); !all {
+		port := cfg.Settings.InterceptPort(st.Policy.ID)
+		if what := cfg.UsesPort(port); what != "" { // never in the way of it
+			*errs = append(*errs, fmt.Sprintf("policy %s: sites are not intercepted: port %d is used by %s", st.Policy.Name, port, what))
+			continue
+		}
+		if st.TakenPort = port; !all {
 			st.TakenIfaces = ifaces
 		}
 		sp := e.wayOf(cfg, *st)

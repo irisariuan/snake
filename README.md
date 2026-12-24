@@ -357,13 +357,16 @@ site on its list, and the experiment is on for it (or for the device's network):
 | The policy's traffic | What happens |
 |---|---|
 | HTTPS (TCP port 443) | all of it passes the proxy, which opens the listed sites and relays the rest untouched, through the policy's tunnel. This takes the router's processor, and counts against the proxy's limit of 4096 connections |
-| QUIC (HTTP/3) | refused, so that programs use HTTPS over TCP |
+| QUIC (UDP port 443) | refused, so that programs use HTTPS over TCP. A VPN app that uses this port needs another one |
 | anything else | as before |
 
-Rules that block an address, the kill switch and the join page hold as before.
+Rules that block an address, the kill switch and the join page hold as before
+for new connections. A block that begins later does not end a connection that
+the proxy already relays.
 IPv6 is intercepted only where the tunnel carries it and the router can
 translate IPv6 addresses. The proxy uses one port for each such policy
-(by default 5550 + the number of the policy). While the daemon is down, the
+(by default 5550 + the number of the policy); if something else uses it, that
+policy's sites stay closed and the status says so. While the daemon is down, the
 connections go into the tunnel unopened.
 
 **The join page.** On such a network, a device that does not trust the
@@ -607,7 +610,7 @@ The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
 the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an
 intercepted name is refused so the device falls back to TCP, but only where
-that TCP connection would reach the proxy: what a policy has claimed, private
+that TCP connection would reach the proxy: what a policy with no sites on its list has claimed, private
 addresses, and port forwards on the router's own address keep their QUIC
 (chain `SNAKE_QUIC`, set `SNK_QR4/6`). QUIC never makes the router look a site
 up. If only sites that publish an ECH configuration are intercepted, QUIC to

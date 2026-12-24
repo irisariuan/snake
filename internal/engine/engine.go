@@ -285,7 +285,6 @@ func New(p Paths, r system.Runner) *Engine {
 	}
 	e.sni.Decided = e.compare.Proxied
 	e.sni.Claimed, e.sni.Leads = e.ledClaimed, e.ledTo
-	e.sni.Refused = func(client, dst netip.Addr) bool { return e.dropsFor(ledPair{client.Unmap(), dst.Unmap()}) }
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
 	e.rtc.OnServer = e.onServer
@@ -995,6 +994,7 @@ func (e *Engine) Apply(reason string) error {
 		}
 		if st.DropSessions {
 			ch.Drop = [2]bool{true, caps.IPv6}
+			ch.Kept = [2]bool{netfilter.Takes(states, false, false), caps.IPv6 && netfilter.Takes(states, true, caps.IPv6NAT)}
 			if st.HoldSessions && sinkPort > 0 {
 				ch.Sink[0] = sinkPort
 				if caps.IPv6 && caps.IPv6NAT {
@@ -1055,6 +1055,7 @@ func (e *Engine) Apply(reason string) error {
 
 	if applied {
 		e.led.settled()
+		e.sni.Settled()
 	}
 
 	// 5. dnsmasq
@@ -1543,7 +1544,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	s := cfg.Settings
 	port = s.SNIProxyPort
 	led := e.ledPolicies(cfg, states)
-	taken := e.takenPolicies(cfg, states, ifaces)
+	taken := e.takenPolicies(cfg, states, ifaces, errs)
 	if quic {
 		queue = s.QUICQueue()
 	}

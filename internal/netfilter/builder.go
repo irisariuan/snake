@@ -1203,8 +1203,23 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// the connection, so all of them go to the proxy, which relays those to
 	// other sites as they are. The port tells it the policy. On IPv6 only what
 	// the tunnel carries: the rest is refused or not the policy's.
+	if Takes(states, v6, opt.IPv6NAT) {
+		for _, st := range states {
+			if !st.Policy.Enabled || !st.DropSessions {
+				continue
+			}
+			nat.chain(KeptChain(st.Policy.ID))
+			var pairs []DropPair
+			if opt.DropPairs != nil {
+				pairs = opt.DropPairs(st.Policy.ID, v6)
+			}
+			for _, r := range KeptRules(st.Excluded, pairs, v6) {
+				nat.add(KeptChain(st.Policy.ID), r)
+			}
+		}
+	}
 	for _, st := range states {
-		if st.TakenPort == 0 || !st.Policy.Enabled || v6 && (!opt.IPv6NAT || st.IPv6Mode != V6Route) {
+		if !st.taken(v6, opt.IPv6NAT) {
 			continue
 		}
 		tc, mine := TakenChain(st.Policy.ID), "-m connmark --mark "+hex(s.ConnMark(st.Policy.ID))+"/"+cmask
@@ -1228,6 +1243,13 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		exempt(nat, tc)
 		refused(tc)
 		notLed(tc, st)
+		for _, o := range states {
+			if o.Policy.Enabled && o.DropSessions {
+				for _, w := range who(o.Clients) {
+					nat.add(tc, append(w, "-j", KeptChain(o.Policy.ID))...)
+				}
+			}
+		}
 		toProxy(tc, st.TakenPort)
 	}
 	sniffs := opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT)
@@ -1580,6 +1602,37 @@ func DropSessionRules(excluded []string, pairs []DropPair, v6 bool) []string {
 		out = append(out, src+"-d "+pr.Addr+" -p tcp -j REJECT --reject-with tcp-reset", src+"-d "+pr.Addr+" -j REJECT --reject-with "+reject)
 	}
 	return out
+}
+
+// KeptRules is the content of a KeptChain: nothing more is done in the nat table
+// with the connections of each pair. The chain is reached for the policy's
+// devices.
+func KeptRules(excluded []string, pairs []DropPair, v6 bool) []string {
+	var out []string
+	for _, c := range excluded {
+		if m, ok := clientMatch(c, v6, true); ok {
+			out = append(out, m+" -j RETURN")
+		}
+	}
+	for _, pr := range pairs {
+		src := ""
+		if pr.Src != "" {
+			src = pr.Src + " "
+		}
+		out = append(out, src+"-d "+pr.Addr+" -j ACCEPT")
+	}
+	return out
+}
+
+// taken reports whether the policy's connections of the family go to TakenPort:
+// on IPv6 only those that its tunnel carries.
+func (st PolicyState) taken(v6, nat6 bool) bool {
+	return st.TakenPort > 0 && st.Policy.Enabled && (!v6 || nat6 && st.IPv6Mode == V6Route)
+}
+
+// Takes reports whether there are such policies, and so KeptChains.
+func Takes(states []PolicyState, v6, nat6 bool) bool {
+	return slices.ContainsFunc(states, func(st PolicyState) bool { return st.taken(v6, nat6) })
 }
 
 // SinkSessionRules is the content of a drop session chain in the nat

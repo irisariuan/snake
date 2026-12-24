@@ -268,7 +268,7 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 		c.Policies[0].Domains = append([]string{"drop[ttl=10m]:new.example.org"}, domains...)
 	})
 	lookup("old.example.org")
-	check("a drop session on the new site", get("old.example.org", caFile), "ConnectionResetError") // by the proxy: the policy has a list
+	check("a drop session on the new site", get("old.example.org", caFile), "ConnectionRefusedError")
 	e.clearSessions(1)
 	set("no drop session", func(c *config.Config) { c.Policies[0].Domains = domains })
 	lookup("old.example.org")

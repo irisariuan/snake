@@ -261,9 +261,6 @@ type Proxy struct {
 	// address where a redirect: rule leads it, and that come here all the same
 	// to be intercepted. They go its way whatever name they say.
 	Claimed func(client, dst netip.Addr) (Policy, bool)
-	// Refused reports whether a device's connections to an address are blocked,
-	// which the kernel no longer tells for those that it sent here (Taken).
-	Refused func(client, dst netip.Addr) bool
 	// Leads returns where a policy's redirect: rule leads a device's
 	// connections to a name, and the resolver for that. mac: the device's
 	// ("": not known).
@@ -356,7 +353,16 @@ func (p *Proxy) Configure(c Config) error {
 	if was := p.pol.Swap(&pols); was != nil && p.MITM != nil && !slices.EqualFunc(*was, pols, takesSame) {
 		p.MITM.EndFakes() // the mitm experiment may be off for some devices now, or another list count
 	}
+	// Those that are gone are served until Settled, or the kernel would send
+	// connections to closed ports.
 	taken := append([]Taken(nil), c.Taken...)
+	if was := p.takenPol.Load(); was != nil {
+		for _, t := range *was {
+			if p.taken[t.Port] != nil && !slices.ContainsFunc(taken, func(n Taken) bool { return n.Port == t.Port }) {
+				taken = append(taken, t)
+			}
+		}
+	}
 	if was := p.takenPol.Swap(&taken); was != nil && p.MITM != nil && !slices.EqualFunc(*was, taken, func(a, b Taken) bool { return takesSame(a.Policy, b.Policy) }) {
 		p.MITM.EndFakes()
 	}
@@ -372,14 +378,27 @@ func (p *Proxy) Configure(c Config) error {
 	}
 	qerr := p.configureQUICLocked(queue, c.MarkMask)
 	family := p.cfg.IPv6 != c.IPv6
-	return errors.Join(p.configureTCPLocked(c, pols), p.configureTakenLocked(c, family), qerr)
+	return errors.Join(p.configureTCPLocked(c, pols), p.configureTakenLocked(taken, c.IPv6, family), qerr)
 }
 
-// configureTakenLocked has a listener for each port of Config.Taken, new ones if
+// Settled is told that the kernel has the rules for the last configuration: the
+// ports of policies that are gone close.
+func (p *Proxy) Settled() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	taken := append([]Taken(nil), p.cfg.Taken...)
+	if was := p.takenPol.Load(); was == nil || len(*was) == len(taken) {
+		return
+	}
+	p.takenPol.Store(&taken)
+	_ = p.configureTakenLocked(taken, p.cfg.IPv6, false)
+}
+
+// configureTakenLocked has a listener for each port, new ones if
 // again.
-func (p *Proxy) configureTakenLocked(c Config, again bool) (failed error) {
+func (p *Proxy) configureTakenLocked(taken []Taken, v6, again bool) (failed error) {
 	want := map[int]bool{}
-	for _, t := range c.Taken {
+	for _, t := range taken {
 		want[t.Port] = true
 	}
 	for port, lns := range p.taken {
@@ -394,7 +413,7 @@ func (p *Proxy) configureTakenLocked(c Config, again bool) (failed error) {
 		if p.taken[port] != nil {
 			continue
 		}
-		lns, err := listen(port, c.IPv6)
+		lns, err := listen(port, v6)
 		if err != nil {
 			failed = errors.Join(failed, err)
 			continue
@@ -484,6 +503,7 @@ func (p *Proxy) closeLocked() {
 // fake: lines may answer end.
 func (p *Proxy) Stop() {
 	_ = p.Configure(Config{})
+	p.Settled()
 	if p.MITM != nil {
 		p.MITM.EndFakes()
 	}
@@ -960,14 +980,13 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 	var d decision
 	if taken != 0 {
 		// The kernel has decided, and its rules for what is blocked by address
-		// come before it sends anything here. Drop sessions change without the
-		// rules that send it.
+		// come before it sends anything here.
 		var pols []Taken
 		if l := p.takenPol.Load(); l != nil {
 			pols = *l
 		}
 		i := slices.IndexFunc(pols, func(t Taken) bool { return t.Port == taken })
-		if i < 0 || p.Refused != nil && p.Refused(client, dst.Addr()) {
+		if i < 0 {
 			p.refused.Add(1)
 			reset(c)
 			return
