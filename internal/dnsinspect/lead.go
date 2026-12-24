@@ -25,8 +25,8 @@ const (
 	// leadLife bounds how long a device keeps such an answer: the rule may be
 	// taken back.
 	leadLife = time.Minute
-	// leadAddrs is how many addresses an answer has at most.
-	leadAddrs = 8
+	// LeadAddrs is how many addresses an answer has at most.
+	LeadAddrs = 8
 
 	typeSVCB  = dnsmessage.Type(64)
 	typeHTTPS = dnsmessage.Type(65)
@@ -152,7 +152,7 @@ func (b *Blocker) lead(client netip.Addr, mac string, h dnsmessage.Header, q dns
 				m.RCode = dnsmessage.RCodeServerFailure
 			}
 			rh := dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, Type: q.Type, TTL: uint32(max(min(ttl, leadLife), time.Second) / time.Second)}
-			for _, a := range addrs[:min(len(addrs), leadAddrs)] {
+			for _, a := range addrs[:min(len(addrs), LeadAddrs)] {
 				if v6 {
 					m.Answers = append(m.Answers, dnsmessage.Resource{Header: rh, Body: &dnsmessage.AAAAResource{AAAA: a.As16()}})
 				} else {

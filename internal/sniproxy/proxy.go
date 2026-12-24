@@ -258,6 +258,13 @@ type Proxy struct {
 	// server name: through policy's tunnel, refused by it (drop), or policy
 	// 0, directly. It must return soon.
 	Decided func(client, dst netip.Addr, name string, policy int, drop bool)
+	// Claimed returns the policy that has claimed a device's connections to an
+	// address where a redirect: rule leads it, and that come here all the same
+	// to be intercepted. They go its way whatever name they say.
+	Claimed func(client, dst netip.Addr) (Policy, bool)
+	// Leads returns where a redirect: rule leads a device's connections to a
+	// name, and the resolver for that. mac: the device's ("": not known).
+	Leads func(client netip.Addr, mac, name string) (to string, dns mitm.DNS, ok bool)
 	// Roots verify the sites asked about ECH (nil: the system's).
 	Roots *x509.CertPool
 
@@ -302,6 +309,9 @@ type Proxy struct {
 
 	v4Mu    sync.Mutex
 	v4Cache map[string]v4CacheEntry
+
+	ledMu sync.Mutex
+	led   map[*net.TCPConn]ledConn // connections being intercepted that a rule leads elsewhere
 
 	active  atomic.Int64
 	conns   atomic.Uint64
@@ -854,6 +864,19 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		client = ra.AddrPort().Addr().Unmap()
 	}
 
+	ended := uint64(0) // from before it is asked whose the connection is
+	if p.MITM != nil {
+		ended = p.MITM.Ended()
+	}
+	claimed := false
+	var d decision
+	if p.Claimed != nil && !late {
+		// Nothing is left to decide or to learn: the kernel's rules did. Asked
+		// at once: they may change while the device is slow to say the name.
+		d.pol, claimed = p.Claimed(client, dst.Addr())
+		d.routed = claimed
+	}
+
 	buf := make([]byte, 0, 4096)
 	var hello sni.Hello
 	_ = c.SetReadDeadline(time.Now().Add(helloTimeout))
@@ -908,7 +931,9 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		dst = netip.AddrPortFrom(a.Unmap(), 443)
 	}
-	d := p.decide(client, dst, hello, "sni proxy", true)
+	if !claimed {
+		d = p.decide(client, dst, hello, "sni proxy", true)
+	}
 	if p.Decided != nil && hello.ServerName != "" && !hello.ECH { // with ECH the name may not be the site's
 		id := 0
 		if d.routed || d.reset {
@@ -940,14 +965,30 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		p.commit(client, dst.Addr(), hello, d, false)
 	case d.routed:
 		mark = d.pol.Mark
-		p.commit(client, dst.Addr(), hello, d, false)
+		if !claimed {
+			p.commit(client, dst.Addr(), hello, d, false)
+		}
 	}
 	pol, ok := d.pol, routed
-	if p.fake(c, client, dst, hello, buf, true) {
+	to, toDNS, led := "", mitm.DNS{}, false
+	if claimed && p.Leads != nil && hello.ServerName != "" {
+		to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
+		if led && p.echKnown(hello.ServerName, dst) != echHides {
+			// Whatever the extension says is made up: the router itself told
+			// the device that this name has no ECH configuration. The server
+			// cannot be asked, it need not have a certificate for the name.
+			hello.ECH = false
+		}
+	}
+	if p.fake(c, client, dst, hello, pol.ID, ended, buf, true) {
 		return // nothing of it is for the site
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	up, err := p.dialSite(ctx, d, hello.ServerName, dst)
+	name := hello.ServerName
+	if claimed {
+		name = "" // its own server is elsewhere: only this address will do
+	}
+	up, err := p.dialSite(ctx, d, name, dst)
 	cancel()
 	if err != nil {
 		who := "WAN"
@@ -955,7 +996,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			who = "policy " + pol.Name
 		}
 		p.fail("%s (%s) via %s: %v", dst, hello.ServerName, who, err)
-		if p.fake(c, client, dst, hello, buf, false) {
+		if p.fake(c, client, dst, hello, pol.ID, ended, buf, false) {
 			return // what fake: lines answer needs no site
 		}
 		reset(c)
@@ -978,11 +1019,10 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		return p.dialer()(ctx, mark, upAddr)
 	}
-	ended := uint64(0)
-	if p.MITM != nil {
-		ended = p.MITM.Ended()
+	want := p.wantsMITM(client, dst, hello, pol.ID)
+	if want && !claimed && p.Leads != nil {
+		to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
 	}
-	want := p.wantsMITM(client, dst, hello)
 	if want && hello.ECH {
 		ech := p.askECH(client, hello.ServerName, dst, mark, redial)
 		if ech == echUnknown && p.MITM.Blocks(client, hello.ServerName) {
@@ -999,14 +1039,29 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		if ok {
 			id = pol.ID
 		}
+		mac := p.neigh.mac(client)
+		dns := p.mitmDNS(pol, ok)
+		if led {
+			if claimed {
+				dns = mitm.DNS{} // as for the lookup: nobody is asked for this name
+			}
+			p.track(c, &ledConn{client, hello.ServerName, to})
+			defer p.track(c, nil)
+			// The rule may have changed since it was asked (dialing takes a
+			// while), when RecheckLeads did not know this connection yet.
+			if now, _, still := p.Leads(client, mac, hello.ServerName); !still || now != to {
+				_ = up.Close()
+				reset(c)
+				return
+			}
+		}
 		// The mitm experiment may take the connection over. If it does
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
-		mac := p.neigh.mac(client)
 		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: mac, Prefix: buf, Name: hello.ServerName,
 			ALPN: hello.ALPN, Ended: ended, Up: up, Redial: redial, Policy: id,
-			Later: func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }, DNS: p.mitmDNS(pol, ok),
-			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
+			Later: func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }, DNS: dns,
+			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), To: to, ToDNS: toDNS})
 		if done {
 			return
 		}
@@ -1029,23 +1084,74 @@ func (p *Proxy) handle(c *net.TCPConn) {
 
 // wantsMITM reports whether a connection is a candidate for the mitm
 // experiment: TLS to port 443 with a server name the experiment covers for
-// this client. With the ECH extension, it is one only if that is made up.
-func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello) bool {
+// this client, or for the policy that took it (0: none). With the ECH
+// extension, it is one only if that is made up.
+func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello, policy int) bool {
 	if p.MITM == nil || hello.ServerName == "" || dst.Port() != 443 {
 		return false
 	}
-	return p.MITM.Wants(client, p.policyIDs(client), hello.ServerName)
+	return p.MITM.Wants(client, p.policiesFor(client, policy), hello.ServerName)
+}
+
+// policiesFor is policyIDs with the policy that took the connection (0: none),
+// which may be one that does not sniff.
+func (p *Proxy) policiesFor(client netip.Addr, policy int) []int {
+	ids := p.policyIDs(client)
+	if policy != 0 && !slices.Contains(ids, policy) {
+		ids = append(ids, policy)
+	}
+	return ids
+}
+
+// ledConn is a connection that is intercepted where a redirect: rule leads it.
+type ledConn struct {
+	client   netip.Addr
+	name, to string
+}
+
+// track notes such a connection until it ends (nil).
+func (p *Proxy) track(c *net.TCPConn, l *ledConn) {
+	p.ledMu.Lock()
+	defer p.ledMu.Unlock()
+	if l == nil {
+		delete(p.led, c)
+		return
+	}
+	if p.led == nil {
+		p.led = map[*net.TCPConn]ledConn{}
+	}
+	p.led[c] = *l
+}
+
+// RecheckLeads ends the connections whose rule leads elsewhere now, or is gone:
+// browsers keep them open for long, and would go on using them.
+func (p *Proxy) RecheckLeads() {
+	p.ledMu.Lock()
+	open := maps.Clone(p.led)
+	p.ledMu.Unlock()
+	known := map[ledConn]bool{} // whether it still counts
+	for c, l := range open {
+		still, ok := known[l]
+		if !ok {
+			to, _, led := p.Leads(l.client, p.neigh.mac(l.client), l.name)
+			still = led && to == l.to
+			known[l] = still
+		}
+		if !still {
+			reset(c)
+		}
+	}
 }
 
 // fakes reports whether fake: lines answer some requests on a connection, and
 // whether they answer all. With the ECH extension they do only once the site
 // has said that its name is not one that hides another: the certificate would
 // otherwise be shown for the wrong site.
-func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello) (some, all bool) {
+func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello, policy int) (some, all bool) {
 	if hello.ServerName == "" || dst.Port() != 443 || hello.ECH && p.echKnown(hello.ServerName, dst) != echOpen {
 		return false, false
 	}
-	return p.MITM.Fakes(client, p.policyIDs(client), hello.ServerName)
+	return p.MITM.Fakes(client, p.policiesFor(client, policy), hello.ServerName)
 }
 
 // fake has the mitm experiment answer a connection without one to the site,
@@ -1053,12 +1159,11 @@ func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello) (s
 // everything. Where only sites with ECH are intercepted, a site that may have
 // none is left alone unless it is not needed at all. false: nothing of the
 // connection was read or answered.
-func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, buf []byte, whole bool) bool {
+func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, policy int, ended uint64, buf []byte, whole bool) bool {
 	if p.MITM == nil {
 		return false
 	}
-	ended := p.MITM.Ended()
-	if some, all := p.fakes(client, dst, hello); !some || !all && (whole || !p.MITM.Plain()) {
+	if some, all := p.fakes(client, dst, hello, policy); !some || !all && (whole || !p.MITM.Plain()) {
 		return false
 	}
 	_, done, _ := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: p.neigh.mac(client), Prefix: buf, Name: hello.ServerName, ALPN: hello.ALPN,
