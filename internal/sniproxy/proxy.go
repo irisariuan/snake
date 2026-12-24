@@ -166,6 +166,11 @@ type Config struct {
 // connection after the proxy has decided where it goes and dialed there.
 type Interceptor interface {
 	Wants(client netip.Addr, policies []int, name string) bool
+	// Fakes: fake: lines answer some of the device's requests to the site, or
+	// all, so that the site is not needed for them.
+	Fakes(client netip.Addr, policies []int, name string) (some, all bool)
+	// Ended is for mitm.Request.Ended.
+	Ended() uint64
 	// NoECH: the site is known to publish no ECH configuration (never asks).
 	NoECH(name string) bool
 	// Blocks: the device refused the certificate for the site, and nothing
@@ -898,6 +903,9 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		p.commit(client, dst.Addr(), hello, d, false)
 	}
 	pol, ok := d.pol, routed
+	if p.fake(c, client, dst, hello, buf, true) {
+		return // nothing of it is for the site
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	up, err := p.dialSite(ctx, d, hello.ServerName, dst)
 	cancel()
@@ -907,6 +915,9 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			who = "policy " + pol.Name
 		}
 		p.fail("%s (%s) via %s: %v", dst, hello.ServerName, who, err)
+		if p.fake(c, client, dst, hello, buf, false) {
+			return // what fake: lines answer needs no site
+		}
 		reset(c)
 		return
 	}
@@ -927,6 +938,10 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		return p.dialer()(ctx, mark, upAddr)
 	}
+	ended := uint64(0)
+	if p.MITM != nil {
+		ended = p.MITM.Ended()
+	}
 	want := p.wantsMITM(client, dst, hello)
 	if want && hello.ECH {
 		ech := p.askECH(client, hello.ServerName, dst, mark, redial)
@@ -944,7 +959,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
 		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName,
-			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok),
+			ALPN: hello.ALPN, Ended: ended, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok),
 			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
 		if done {
 			return
@@ -974,6 +989,33 @@ func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello
 		return false
 	}
 	return p.MITM.Wants(client, p.policyIDs(client), hello.ServerName)
+}
+
+// fakes reports whether fake: lines answer some requests on a connection, and
+// whether they answer all. With the ECH extension they do only once the site
+// has said that its name is not one that hides another: the certificate would
+// otherwise be shown for the wrong site.
+func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello) (some, all bool) {
+	if hello.ServerName == "" || dst.Port() != 443 || hello.ECH && p.echKnown(hello.ServerName, dst) != echOpen {
+		return false, false
+	}
+	return p.MITM.Fakes(client, p.policyIDs(client), hello.ServerName)
+}
+
+// fake has the mitm experiment answer a connection without one to the site,
+// if fake: lines answer something on it, or with whole only if they answer
+// everything. false: nothing of it was read or answered.
+func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, buf []byte, whole bool) bool {
+	if p.MITM == nil {
+		return false
+	}
+	ended := p.MITM.Ended()
+	if some, all := p.fakes(client, dst, hello); !some || whole && !all {
+		return false
+	}
+	_, done, _ := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName, ALPN: hello.ALPN,
+		Ended: ended, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
+	return done
 }
 
 // PoliciesOf lists the policies that sniff and apply to the client.

@@ -382,6 +382,7 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 | `record:example.com`, `record:example.com;text:token` | requests, or what contains the text, are marked in the live viewer |
 | `replace:example.com;text:old;to:new` | changes what the site sends |
 | `remove:example.com;text:old` | takes the text out |
+| `fake[status=404]:example.com/api;body:"not here"` | snake answers, the site gets nothing |
 | `append:example.com;body:text` | adds the text to the end of what the site sends |
 | `header:example.com;set:"User-Agent: Test"` | sets a header of what a device sends (also `add:`, and `delete:Name`) |
 | `replace:example.com;field:user.name;to:Bob` | changes one field of JSON (also with `remove:`, and `append:` with `;value:`) |
@@ -403,6 +404,23 @@ written the new way when the settings are loaded; an older version, also on a
 helper device, reads the quotation marks as part of the text. If you save
 the settings with an older version, check these lines after the next update:
 they then have the quotation marks twice.
+
+`fake:` answers a request itself. Its options are `status=` (200 to 599, else
+200), `type=` (the Content-Type, else found out from the body), `header="Name:
+value"` and `method=` (both as often as you like), `delay=` (one minute at
+most), `vars=true` (`{url}`, `{host}`, `{path}`, `{query}` and `{method}` in the
+body become the request's own), `as=base64` for a body that is no text, and
+`part=` and `regex=` for a `;text:` in front of `;body:`. `drop:` lines and
+content rules that block come first, then the first `fake:` line that fits.
+A site of which every request is answered is not connected to, and one that is
+down is no reason not to answer. But
+
+- the site needs an address: the device does not connect to a name that does
+  not exist;
+- with the ECH extension, which Chrome and Firefox always send, the router
+  first asks the site whether the name hides another one. When it cannot, and
+  has no answer from the last hour, nothing is faked;
+- a helper device needs this version too: an older one lets the site answer.
 
 A command that names a site also opens it. The commands count for every device the experiment is on for and
 come after the content rules of its policy; at most 64 lines can have one.
