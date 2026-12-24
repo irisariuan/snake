@@ -194,3 +194,57 @@ func TestEmptyIsNone(t *testing.T) {
 		t.Errorf("differs at %q", where)
 	}
 }
+
+// The page gets every setting and gives it back, changed or not.
+func TestShowTake(t *testing.T) {
+	var full config.Config
+	n := 0
+	fill(reflect.ValueOf(&full).Elem(), &n)
+	full.Policies[0].Leak.IPv6, full.Policies[0].Leak.WebRTC = config.IPv6Tunnel, config.WebRTCTrack
+	full.Policies[1].Leak.IPv6, full.Policies[1].Leak.WebRTC = config.IPv6Off, config.WebRTCOff
+	full.Policies[1].Leak.DNSViaTunnel = false
+	for name, c := range map[string]*config.Config{"full": &full, "sample": sample(), "default": config.Default()} {
+		s, err := Show(c)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		b, _ := json.Marshal(s)
+		back, err := Take(b)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if where, err := differ(c, back); err != nil || where != "" {
+			t.Errorf("%s: %s is lost (%v)", name, where, err)
+		}
+	}
+
+	s, _ := Show(sample())
+	b, _ := json.Marshal(s)
+	change := func(old, new string) (*config.Config, error) {
+		t.Helper()
+		if !strings.Contains(string(b), old) {
+			t.Fatalf("no %s in %s", old, b)
+		}
+		return Take([]byte(strings.Replace(string(b), old, new, 1)))
+	}
+	// Another tunnel of the firmware, and a policy with little in it.
+	c, err := change(`"tunnels":["wgc1","ovpnc2"]`, `"tunnels":["wgc4"]`)
+	if err != nil || c.Policies[0].Tunnels[0] != "wgc4" {
+		t.Error(err)
+	}
+	c, err = change(`"policies":[`, `"policies":[{"name":"New","enabled":false,"selection":"","leak":{},"mitm":[],"tunnels":["wgc1"]},`)
+	if err != nil || len(c.Policies) != 3 || c.Policies[0].Name != "New" {
+		t.Error(err)
+	}
+	for what, l := range map[string][2]string{
+		"policies[0].action":       {`"policies":[{`, `"policies":[{"action":"block",`},
+		"folders":                  {`"policies":[`, `"folders":[{"name":"x"}],"policies":[`},
+		"nonsense":                 {`"policies":[`, `"nonsense":1,"policies":[`},
+		"policies[0].platform.new": {`"platform":{"client_tag"`, `"platform":{"new":true,"client_tag"`},
+		"is no device":             {`"device:10.8.0.0/24"`, `"name:curl"`},
+	} {
+		if _, err := change(l[0], l[1]); err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}

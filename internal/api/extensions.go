@@ -51,7 +51,7 @@ func (s *Server) putExtension(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old, isNew := r.PathValue("name"), r.URL.Query().Get("new") == "1"
-	s.changeExtensions(w, func(c *config.Config) error {
+	s.changeExtensions(w, r, func(c *config.Config) error {
 		at := -1
 		if !isNew {
 			at = slices.IndexFunc(c.Extensions, func(x config.Extension) bool { return sameExtension(x.Name, old) })
@@ -79,23 +79,23 @@ func (s *Server) putExtension(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteExtension(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	s.changeExtensions(w, func(c *config.Config) error {
+	s.changeExtensions(w, r, func(c *config.Config) error {
 		c.Extensions = slices.DeleteFunc(c.Extensions, func(x config.Extension) bool { return sameExtension(x.Name, name) })
 		return nil
 	})
 }
 
-func (s *Server) changeExtensions(w http.ResponseWriter, change func(*config.Config) error) {
+func (s *Server) changeExtensions(w http.ResponseWriter, r *http.Request, change func(*config.Config) error) {
 	var before string
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
 		before = engine.PoliciesRevision(c)
 		return change(c)
 	})
 	if err != nil {
-		changeErr(w, err, c, map[string]any{"before": before})
+		changeErr(w, r, err, c, map[string]any{"before": before})
 		return
 	}
-	writeJSON(w, map[string]any{"config": withRevision(c), "before": before})
+	writeChanged(w, r, c, map[string]any{"before": before})
 }
 
 // usersOf names a policy, or the list, whose rules ask the extension ("": none

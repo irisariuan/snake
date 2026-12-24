@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -21,11 +22,13 @@ import (
 	"sync"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/importdvr"
 	"github.com/irisariuan/snake/internal/logx"
+	"github.com/irisariuan/snake/internal/settings"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 	"github.com/irisariuan/snake/internal/webui"
@@ -102,7 +105,14 @@ func (s *Server) routes(authed bool) http.Handler {
 	mux := http.NewServeMux()
 	s.clientRoutes(mux)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Status()) })
-	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, withRevision(s.E.Config())) })
+	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
+		v, err := shown(r, s.E.Config())
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, v)
+	})
 	mux.HandleFunc("PUT /api/config", s.putConfig)
 	mux.HandleFunc("GET /api/presets/doh", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, config.DefaultDoHPresets()) })
 	mux.HandleFunc("POST /api/apply", func(w http.ResponseWriter, r *http.Request) {
@@ -424,16 +434,53 @@ func withRevision(c *config.Config) savedConfig {
 	return savedConfig{c, engine.PoliciesRevision(c)}
 }
 
+// savedSettings is savedConfig in the format of the Snake Apps.
+type savedSettings struct {
+	*shared.Config
+	Revision string `json:"revision,omitempty"`
+}
+
+// inAppsFormat: the page wants the configuration, wherever it is in an answer,
+// in the format of the Snake Apps (package settings), and sends it so.
+func inAppsFormat(r *http.Request) bool { return r.URL.Query().Get("format") == "apps" }
+
+// shown is c as the page asked for it.
+func shown(r *http.Request, c *config.Config) (any, error) {
+	if !inAppsFormat(r) {
+		return withRevision(c), nil
+	}
+	s, err := settings.Show(c)
+	if err != nil {
+		return nil, err
+	}
+	return savedSettings{s, engine.PoliciesRevision(c)}, nil
+}
+
+// writeChanged answers a change of the configuration to c. When c cannot be
+// shown the change is still saved: the page then reads the configuration
+// again, and says what is wrong.
+func writeChanged(w http.ResponseWriter, r *http.Request, c *config.Config, more map[string]any) {
+	v := map[string]any{}
+	if s, err := shown(r, c); err == nil {
+		v["config"] = s
+	}
+	maps.Copy(v, more)
+	writeJSON(w, v)
+}
+
 // changeErr answers a change of the configuration that failed. One that was
 // saved and could not be applied has the current configuration too, and
 // more: the page goes on from there.
-func changeErr(w http.ResponseWriter, err error, now *config.Config, more map[string]any) {
+func changeErr(w http.ResponseWriter, r *http.Request, err error, now *config.Config, more map[string]any) {
 	var apply *engine.ApplyError
 	if !errors.As(err, &apply) {
 		writeErr(w, 400, err)
 		return
 	}
-	v := map[string]any{"error": err.Error(), "config": withRevision(now)}
+	v := map[string]any{"error": err.Error()}
+	if s, err := shown(r, now); err == nil {
+		v["config"] = s
+	}
 	maps.Copy(v, more)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(400)
@@ -441,9 +488,8 @@ func changeErr(w http.ResponseWriter, err error, now *config.Config, more map[st
 }
 
 func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
-	c := savedConfig{Config: &config.Config{}}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-	if err := dec.Decode(&c); err != nil {
+	c, err := readConfig(w, r)
+	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -466,10 +512,40 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		changeErr(w, err, now, nil)
+		changeErr(w, r, err, now, nil)
 		return
 	}
-	writeJSON(w, withRevision(now))
+	v, err := shown(r, now)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, v)
+}
+
+// readConfig is the configuration that the page sent.
+func readConfig(w http.ResponseWriter, r *http.Request) (savedConfig, error) {
+	c := savedConfig{Config: &config.Config{}}
+	body := http.MaxBytesReader(w, r.Body, 4<<20)
+	if !inAppsFormat(r) {
+		return c, json.NewDecoder(body).Decode(&c)
+	}
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return c, err
+	}
+	var rev struct {
+		Revision string `json:"revision"`
+	}
+	if err := json.Unmarshal(b, &rev); err != nil {
+		return c, err
+	}
+	c.Revision = rev.Revision
+	if c.Config, err = settings.Take(b, "revision"); err != nil {
+		return c, err
+	}
+	c.MITM.PerPolicy = true // a page that knows this format knows lists per policy
+	return c, nil
 }
 
 func (s *Server) importDVR(w http.ResponseWriter, r *http.Request) {
