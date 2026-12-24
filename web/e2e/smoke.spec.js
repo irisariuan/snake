@@ -808,6 +808,47 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(liveCard.locator('pre')).toHaveCount(0);
   await row.click();
   await expect(liveCard.locator('pre')).toContainText('GET https://a-very-long-subdomain-name.of.some.content-delivery.example.com' + long);
+  // A WebSocket: messages come a few at a time, join the earlier ones, and
+  // the newest is on top. Where the text is scrolled to stays.
+  const began = new Date().toISOString();
+  const talk = (messages, more = {}) => page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent('snake-live-test', { detail }));
+  }, { id: 2, time: began, client: '192.168.1.20', host: 'chat.example', method: 'GET', path: '/live', status: 101, sent: 0, received: 0, proto: 'http/1.1', done: false, ms: 0, websocket: true, msgs_sent: 1, msgs_received: 1, messages: messages.map((m) => ({ time: new Date().toISOString(), size: 5, kind: 'text', ...m })), ...more });
+  await talk([{ n: 1, sent: true, text: 'hello\n'.repeat(60) }, { n: 2, text: 'to you', edited: true }]);
+  await liveCard.locator('tr[data-live="2"]').click();
+  const said = liveCard.locator('pre[data-of="2"]');
+  await expect(said).toContainText('Messages: 1 sent, 1 received, 0 blocked');
+  await expect(said).toContainText(/changed by a rule\s+to you[^]*hello/);
+  await said.evaluate((p) => { p.scrollTop = 200; });
+  await talk([{ n: 2, text: 'to you', edited: true }, { n: 3, kind: 'binary', data: 'AP8q', blocked: true }], { msgs_blocked: 1 });
+  await expect(said).toContainText(/Blocked · Binary data\s+00 ff 2a[^]*to you[^]*hello/);
+  expect((await said.textContent()).split('to you').length).toBe(2);
+  expect(await said.evaluate((p) => p.scrollTop)).toBe(200);
+  // What is selected stays, and a row is the same one while messages come.
+  await said.evaluate((p) => { p.closest('tbody').querySelector('tr').kept = true; getSelection().selectAllChildren(p); });
+  await talk([{ n: 4, text: 'later' }], { msgs_blocked: 1 });
+  await expect(said).not.toContainText('later');
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await expect(said).toContainText('later');
+  expect(await said.evaluate((p) => p.closest('tbody').querySelector('tr').kept)).toBe(true);
+  // An open one stays when many other requests come, with its messages.
+  await page.evaluate(() => {
+    for (let id = 1000; id < 1250; id++) window.dispatchEvent(new CustomEvent('snake-live-test', { detail: { id, time: new Date().toISOString(), client: '192.168.1.20', host: 'busy.example', method: 'GET', path: '/', status: 200, proto: 'h2', done: true, ms: 1 } }));
+  });
+  await expect(liveCard.locator('tr[data-live]')).toHaveCount(200);
+  await expect(said).toContainText('later');
+  // The page holds 8 MB of messages: an open one keeps its own, however many
+  // newer ones that have ended take the room.
+  await page.evaluate(() => {
+    for (let id = 2001; id <= 2009; id++) window.dispatchEvent(new CustomEvent('snake-live-test', { detail: { id, time: new Date().toISOString(), client: '192.168.1.20', host: 'ended.example', method: 'GET', path: '/', status: 101, proto: 'http/1.1', done: true, ms: 1, websocket: true, messages: Array.from({ length: 16 }, (_, i) => ({ n: i + 1, time: new Date().toISOString(), size: 65535, kind: 'text', text: 'x'.repeat(65535) })) } }));
+  });
+  await talk([{ n: 5, text: 'after them' }], { msgs_blocked: 1 });
+  await expect(said).toContainText(/after them[^]*later[^]*to you/);
+  const ended = async (id) => { await liveCard.locator('tr[data-live="' + id + '"]').click(); return (await liveCard.locator('pre[data-of="' + id + '"]').textContent()).length; };
+  expect(await ended(2009)).toBeGreaterThan(1e6);
+  expect(await ended(2001)).toBeLessThan(1000);
+  await talk([], { done: true, msgs_blocked: 1 });
+  await expect(said).toContainText('00 ff 2a');
   expect((await request.get('/api/mitm/live')).status()).toBe(401);
   expect((await request.post('/api/mitm/live/content', { data: { on: true } })).status()).toBe(401);
   await section(page, 'networks');

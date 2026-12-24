@@ -67,6 +67,7 @@ type Proxy struct {
 	Dir string // where the authority's files live
 
 	engine  intercept.Proxy
+	alone   atomic.Uint64 // intercepted without a connection to the site
 	cfg     atomic.Pointer[Config]
 	onTrust atomic.Pointer[func(client netip.Addr)]
 	isFire  func(hello []byte) bool // for tests (nil: isFirefox)
@@ -126,8 +127,12 @@ func (m *Proxy) Configure(c Config) error {
 	c.Domains, c.SiteRules = slices.Clone(c.Domains), slices.Clone(c.SiteRules)
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
 	m.engine.Limit(c.MaxConns)
-	m.cfg.Store(&c)
-	return m.engine.Configure(config.MITM{On: c.Enabled, Domains: c.Domains, SiteRules: c.SiteRules, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, nil)
+	was := m.cfg.Swap(&c)
+	err := m.engine.Configure(config.MITM{On: c.Enabled, Domains: c.Domains, SiteRules: c.SiteRules, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, nil)
+	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
+		m.EndFakes()
+	}
+	return err
 }
 
 // CA returns the authority (nil: none loaded).
@@ -156,15 +161,39 @@ func (m *Proxy) SetCA(ca *CA) { m.engine.SetCA(ca) }
 // ClearBypass forgets which devices refused the certificate.
 func (m *Proxy) ClearBypass() { m.engine.Forget() }
 
-// Wants reports whether a connection from client (a client of the given
-// policies) to name is a candidate for interception. It does no I/O.
-func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
+// onFor reports whether the experiment is on for client, a client of the
+// given policies.
+func (m *Proxy) onFor(client netip.Addr, policies []int) bool {
 	if m == nil {
 		return false
 	}
 	c := m.cfg.Load()
-	if c == nil || !c.Enabled || !(c.Router || slices.ContainsFunc(policies, func(id int) bool { return c.Policies[id] }) ||
-		slices.ContainsFunc(c.Nets, func(n netip.Prefix) bool { return n.Contains(client) })) {
+	return c != nil && c.Enabled && (c.Router || slices.ContainsFunc(policies, func(id int) bool { return c.Policies[id] }) ||
+		slices.ContainsFunc(c.Nets, func(n netip.Prefix) bool { return n.Contains(client) }))
+}
+
+// Fakes reports whether fake: lines answer some requests from client (a
+// client of the given policies) to name, and whether they answer all, so that
+// the site is not needed.
+func (m *Proxy) Fakes(client netip.Addr, policies []int, name string) (some, all bool) {
+	if !m.onFor(client, policies) {
+		return false, false
+	}
+	return m.engine.Fakes(who(client, ""), 0, name)
+}
+
+// Ended is for Request.Ended.
+func (m *Proxy) Ended() uint64 { return m.engine.Ended() }
+
+// EndFakes ends the connections on which fake: lines may answer, once the
+// requests under way are answered. The engine does not know for whom the
+// experiment is on, so whoever changes that calls this afterwards.
+func (m *Proxy) EndFakes() { m.engine.EndFakes() }
+
+// Wants reports whether a connection from client (a client of the given
+// policies) to name is a candidate for interception. It does no I/O.
+func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
+	if !m.onFor(client, policies) {
 		return false
 	}
 	// Which program connects is only seen later: a site that another one
@@ -206,13 +235,18 @@ type Request struct {
 	Prefix     []byte     // what was already read from it (the ClientHello)
 	Name       string     // TLS server name
 	ALPN       []string   // protocols the device offered
-	Up         net.Conn   // connection to the site, nothing sent yet
+	// Ended is Proxy.Ended from before Wants or Fakes was asked about the
+	// connection.
+	Ended uint64
+	// Up is a connection to the site, nothing sent yet. nil: there is none,
+	// and only fake: lines can answer (Fakes).
+	Up net.Conn
 	// Content are the content rules of the policy that takes this
 	// device's connections to this site (nil: none).
 	Content *inspect.Set
 	Dst     netip.Addr // the site's address (learned by a "route" rule)
 	// Redial opens another connection to the site the same way (same
-	// tunnel), for a second handshake.
+	// tunnel), for a second handshake. nil without Up.
 	Redial func(ctx context.Context) (net.Conn, error)
 	// Later is how a new connection of the device to the site goes by the
 	// policies of then, for a request that was held. Policy is the one that
@@ -225,8 +259,8 @@ type Request struct {
 // Intercept tries to take the connection over. done: it did, or refused it,
 // and both connections are closed when it returns. Otherwise up is a
 // connection to the site with nothing sent on it (r.Up, or a new one if r.Up
-// was used up; nil with an error if none could be opened), and the caller
-// relays the device's bytes untouched.
+// was used up; nil with an error if none could be opened, nil without one if
+// there was no r.Up), and the caller relays the device's bytes untouched.
 func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	id := ""
 	if isFirefox(r.Prefix) || m.isFire != nil && m.isFire(r.Prefix) {
@@ -234,10 +268,13 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	q := intercept.Request{App: who(r.ClientAddr, id), Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
-		Up:     r.Up, Redial: r.Redial, Ask: r.DNS.ask,
+		Ended:  r.Ended, Up: r.Up, Redial: r.Redial, Ask: r.DNS.ask,
 		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst) }}
 	if r.Later != nil {
 		q.Later = r.later
+	}
+	if r.Up == nil {
+		q.Began = func() uint64 { m.alone.Add(1); return 0 }
 	}
 	if r.Content != nil {
 		q.Rules = &rules.Set{Rules: r.Content.Rules}
@@ -288,13 +325,14 @@ type Stats struct {
 	CA           *Info    `json:"ca,omitempty"`
 	CAError      string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
 	Active       int64    `json:"active"`
-	Intercepted  uint64   `json:"intercepted"`  // connections terminated and re-originated
-	Plain        uint64   `json:"plain"`        // of intercepted: sent on as ordinary TLS (the site offers no ECH)
-	NoECH        uint64   `json:"no_ech"`       // passed through: the site publishes no ECH configuration
-	UpstreamErr  uint64   `json:"upstream_err"` // passed through: the router's handshake with the site failed or ECH was rejected
-	Busy         uint64   `json:"busy"`         // passed through: connection cap reached
-	Bypassed     uint64   `json:"bypassed"`     // passed through: the device or the site is in Bypass
-	Blocked      uint64   `json:"blocked"`      // dropped: the device refused the certificate earlier (Config.BlockRefused)
+	Intercepted  uint64   `json:"intercepted"`     // connections terminated and re-originated
+	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH)
+	Alone        uint64   `json:"alone,omitempty"` // of intercepted: answered by fake: lines, without a connection to the site
+	NoECH        uint64   `json:"no_ech"`          // passed through: the site publishes no ECH configuration
+	UpstreamErr  uint64   `json:"upstream_err"`    // passed through: the router's handshake with the site failed or ECH was rejected
+	Busy         uint64   `json:"busy"`            // passed through: connection cap reached
+	Bypassed     uint64   `json:"bypassed"`        // passed through: the device or the site is in Bypass
+	Blocked      uint64   `json:"blocked"`         // dropped: the device refused the certificate earlier (Config.BlockRefused)
 	BlockRefused bool     `json:"block_refused,omitempty"`
 	ECHRetried   uint64   `json:"ech_retried"`  // handshakes repeated with the site's fresh ECH configuration
 	ClientErr    uint64   `json:"client_err"`   // handshakes devices did not finish: they refused the router's certificate
@@ -322,8 +360,9 @@ const (
 
 // Stats returns a snapshot.
 func (m *Proxy) Stats() Stats {
+	alone := m.alone.Load()
 	e := m.engine.Status()
-	s := Stats{Enabled: e.On, CA: e.CA, CAError: e.Problem, Active: e.Active, Intercepted: e.Intercepted, Plain: e.Intercepted - min(e.Hidden, e.Intercepted),
+	s := Stats{Enabled: e.On, CA: e.CA, CAError: e.Problem, Active: e.Active, Intercepted: e.Intercepted, Alone: alone, Plain: e.Intercepted - min(e.Hidden+alone, e.Intercepted),
 		NoECH: e.NoECH, UpstreamErr: e.SiteErr, Busy: e.Busy, Bypassed: e.Passed, Blocked: e.Refused, ECHRetried: e.ECHRetried, ClientErr: e.Denied,
 		QUICDropped: e.QUICDropped, LastError: e.LastError, LastErrorAt: e.LastErrorAt}
 	if e.On && e.CA == nil && s.CAError == "" {
