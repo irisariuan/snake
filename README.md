@@ -425,10 +425,18 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
 
 Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
-`in=` is `upload` or `download`, `part=` is `url`, `headers` or `body`,
-`regex=true` takes the text as a regular expression, and `method=POST` or
-`status=404` (also `4xx`, `400-499`) limits a line to such requests or
-answers.
+`in=` is `upload` or `download`, `part=` is `url`, `headers`, `body` or
+`message`, `regex=true` takes the text as a regular expression, and
+`method=POST` or `status=404` (also `4xx`, `400-499`) limits a line to such
+requests or answers.
+
+`part=message` is for the messages of a WebSocket (chats, live prices), if
+they are text: `replace[part=message]:example.com;text:old;to:new`. A blocked
+message is left out and the connection goes on. `drop:` and `record:` with a
+text also look in messages when `part=` is left out; `replace:`, `remove:`
+and `append:` change messages only with `part=message`, and `header:`,
+`slow:` and `fake:` do not work on them. A command sees the first 256 KB of
+a message, and it cannot read what a service compresses or encrypts itself.
 
 A value with a space, a colon, a semicolon or a quotation mark in it goes in
 `""` or `''`: `replace:example.com;text:old;to:"new text"`. Without them the
@@ -518,8 +526,9 @@ rule with a regular expression that blocks or replaces delays the newest
 4 KB of a live stream; replace breaks whatever verifies its content
 (scripts with integrity hashes, signed downloads, app updates, request
 signatures); a match of a regular expression longer than 4 KB that lies
-across two chunks can be missed; WebSocket frames and other protocols
-after an upgrade are not matched; the site sees Go's HTTP/2 behaviour,
+across two chunks can be missed; a policy's rules do not look in the messages
+of a WebSocket (command lines do), and other protocols after an upgrade are
+not matched; the site sees Go's HTTP/2 behaviour,
 not the browser's.
 
 **Apps that refuse the certificate.** A device that does not accept the
@@ -552,8 +561,9 @@ router. `mitm.keep_private_relay` leaves the relay alone.
 
 **Live viewer.** The Interception tab shows the intercepted requests as
 they happen (device, site, request, status, sizes, matching rules), with
-filters. "Show content" also keeps headers and the first 64 KB of text
-bodies. Everything is in the router's memory only (the last 200
+filters. "Show content" also keeps headers, the first 64 KB of text
+bodies, and the messages of a WebSocket both ways: the newest 100 of a
+connection, of a binary one the first 64 bytes as numbers. Everything is in the router's memory only (the last 200
 requests, and at most 4 MB of content, the oldest going first). Content is
 dropped when the option is turned off, and 10 minutes after the last viewer
 closed; turning interception off drops the requests too.
