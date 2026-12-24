@@ -653,6 +653,24 @@ func TestUpdatesWithoutTheAPI(t *testing.T) {
 	}
 }
 
+// A refusal that is not about a limit is got around too, and a kept
+// release without its files does not stop an install.
+func TestUpdatesWhenTheAPIIsBlocked(t *testing.T) {
+	api := 0
+	srv := limitedGitHub(t, &api, nil, "blocked")
+	bin := filepath.Join(t.TempDir(), "snake")
+	fakeBin(t, bin, "v2.0.0-exp.9")
+	u := &Updater{Bin: bin, Current: "v2.0.0-exp.9", Repo: func() string { return "o/r" }, APIBase: srv.URL, WebBase: srv.URL}
+	u.rels, u.relsRepo = []release{{TagName: "v2.0.0-exp.10", Prerelease: true}}, "o/r"
+	if v, err := u.Install(context.Background()); err != nil || v != "v2.0.0-exp.10" {
+		t.Fatalf("install: %q %v", v, err)
+	}
+	u = &Updater{Current: "v1.2.0", Repo: func() string { return "o/r" }, APIBase: srv.URL, WebBase: srv.URL + "/none"}
+	if _, err := u.Check(context.Background()); err == nil || !strings.Contains(err.Error(), "GitHub returned 403 Forbidden") {
+		t.Errorf("error: %v", err)
+	}
+}
+
 func TestLimitWait(t *testing.T) {
 	// The router's clock does not matter, only GitHub's.
 	date := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -668,7 +686,7 @@ func TestLimitWait(t *testing.T) {
 		{403, map[string]string{"Retry-After": "999999999999"}, "", time.Hour},
 		{403, map[string]string{"X-RateLimit-Remaining": "7", "X-RateLimit-Reset": reset}, "You have exceeded a secondary rate limit", time.Minute},
 		{429, nil, "", time.Minute},
-		{403, map[string]string{"X-RateLimit-Remaining": "7", "X-RateLimit-Reset": reset}, "blocked", 0},
+		{403, map[string]string{"X-RateLimit-Remaining": "7", "X-RateLimit-Reset": reset}, "blocked", time.Minute},
 		{500, map[string]string{"Retry-After": "120"}, "", 0},
 	} {
 		r := &http.Response{StatusCode: c.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(c.body))}
@@ -676,8 +694,8 @@ func TestLimitWait(t *testing.T) {
 		for k, v := range c.header {
 			r.Header.Set(k, v)
 		}
-		if got := limitWait(r); got != c.want {
-			t.Errorf("%+v: %v", c, got)
+		if got, limit := limitWait(r); got != c.want || limit != (c.want > 0 && c.body != "blocked") {
+			t.Errorf("%+v: %v %v", c, got, limit)
 		}
 	}
 }

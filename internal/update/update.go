@@ -372,7 +372,7 @@ func (u *Updater) get(ctx context.Context, repo, path string, v any, notFound st
 	wait := time.Until(u.limited)
 	u.imu.Unlock()
 	if wait > 0 {
-		return limitError{wait}
+		return limitError{wait: wait}
 	}
 	base := u.APIBase
 	if base == "" {
@@ -392,11 +392,15 @@ func (u *Updater) get(ctx context.Context, repo, path string, v any, notFound st
 	if resp.StatusCode == http.StatusNotFound {
 		return errors.New(notFound)
 	}
-	if wait := limitWait(resp); wait > 0 {
+	if wait, limit := limitWait(resp); wait > 0 {
+		err := limitError{wait: wait}
+		if !limit {
+			err.status = resp.Status
+		}
 		u.imu.Lock()
 		u.limited = time.Now().Add(wait)
 		u.imu.Unlock()
-		return limitError{wait}
+		return err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub returned %s", resp.Status)
@@ -405,10 +409,17 @@ func (u *Updater) get(ctx context.Context, repo, path string, v any, notFound st
 }
 
 // limitError: GitHub's API answers no more questions from this network for
-// a while. The network's other devices count too.
-type limitError struct{ wait time.Duration }
+// a while. The network's other devices count too. status is set when it
+// refused without speaking of a limit (a filter on the way, for example).
+type limitError struct {
+	wait   time.Duration
+	status string
+}
 
 func (e limitError) Error() string {
+	if e.status != "" {
+		return "GitHub returned " + e.status
+	}
 	return fmt.Sprintf("GitHub answers no more questions from this network for now. Try again in %d min.", int((e.wait+time.Minute-1)/time.Minute))
 }
 
@@ -418,13 +429,13 @@ func isLimit(err error) bool {
 }
 
 // limitWait returns how long GitHub's API must not be asked after this
-// answer; 0 when it is not about a limit. See "Exceeding the rate limit",
+// answer (0: it did not refuse), and whether that is about a limit. See "Exceeding the rate limit",
 // https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
-func limitWait(resp *http.Response) time.Duration {
+func limitWait(resp *http.Response) (wait time.Duration, limit bool) {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
-		return 0
+		return 0, false
 	}
-	var wait time.Duration
+	limit = true
 	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
 		wait = time.Duration(min(max(s, 0), 3600)) * time.Second
 	} else if at, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && resp.Header.Get("X-RateLimit-Remaining") == "0" {
@@ -436,11 +447,9 @@ func limitWait(resp *http.Response) time.Duration {
 		wait = time.Unix(at, 0).Sub(now)
 	} else if resp.StatusCode == http.StatusForbidden {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		if !strings.Contains(strings.ToLower(string(b)), "rate limit") {
-			return 0
-		}
+		limit = strings.Contains(strings.ToLower(string(b)), "rate limit")
 	}
-	return min(max(wait, time.Minute), time.Hour)
+	return min(max(wait, time.Minute), time.Hour), limit
 }
 
 // While the API refuses, releases are found without it: the web page of
@@ -533,6 +542,7 @@ func (u *Updater) newestExpTag(ctx context.Context) (*release, error) {
 
 // releasesByTag lists the releases by their tags. The newest tags of each
 // channel are left out while they have no files: a build that still runs.
+// Older tags are not asked about; installing one without files is refused.
 func (u *Updater) releasesByTag(ctx context.Context) ([]release, error) {
 	tags, err := u.tags(ctx)
 	if err != nil {
@@ -593,7 +603,8 @@ func (u *Updater) published(ctx context.Context, tag string) (bool, error) {
 func (u *Updater) byTag(tag string) *release {
 	kept, _ := u.kept(u.repo())
 	for i := range kept {
-		if kept[i].TagName == tag {
+		// Without its files it may have been read while they were replaced.
+		if bin, sums := kept[i].assets(); kept[i].TagName == tag && bin != "" && sums != "" {
 			return &kept[i]
 		}
 	}
