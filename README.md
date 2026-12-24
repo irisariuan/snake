@@ -383,9 +383,17 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 
 Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
 `in=` is `upload` or `download`, `part=` is `url`, `headers` or `body`,
-`regex=true` takes the text as a regular expression. The text goes on to
-the end of the line, a `#` in it included. A command that names a site also
-opens it. The commands count for every device the experiment is on for and
+`regex=true` takes the text as a regular expression.
+
+A value with a space, a colon, a semicolon or a quotation mark in it goes in
+`""` or `''`: `replace:example.com;text:old;to:"new text"`. Without them the
+line is refused. A backslash takes away the meaning of the character behind
+it (`\"`, `\\`), and `\n`, `\r` and `\t` are a new line, a return and a tab; a
+regular expression keeps its backslashes. Lines saved by an older version are
+written the new way when the settings are loaded; an older version, also on a
+helper device, reads the quotation marks as part of the text.
+
+A command that names a site also opens it. The commands count for every device the experiment is on for and
 come after the content rules of its policy; at most 64 lines can have one.
 
 In the settings file, a list of plain names, `*` and `!name` is in
