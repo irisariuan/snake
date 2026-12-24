@@ -44,7 +44,7 @@ func names(p follow.Policies) (out []string) {
 // A device learns only of the policies for it, and of the lists they use.
 func TestFollowPolicies(t *testing.T) {
 	c := followConfig()
-	got := followPolicies(c, followMAC, followIP)
+	got := followPolicies(c, followMAC, followIP, true)
 	if n := names(got); !slices.Equal(n, []string{"All", "Mine"}) || got.Others != 2 {
 		t.Fatalf("policies %q, %d others", n, got.Others)
 	}
@@ -60,16 +60,16 @@ func TestFollowPolicies(t *testing.T) {
 	}
 	// By address where the MAC address is not known, never by a MAC that
 	// is not known either.
-	if n := names(followPolicies(c, "", netip.MustParseAddr("10.0.0.9"))); !slices.Equal(n, []string{"All", "Not me"}) {
+	if n := names(followPolicies(c, "", netip.MustParseAddr("10.0.0.9"), true)); !slices.Equal(n, []string{"All", "Not me"}) {
 		t.Errorf("unknown device: %q", n)
 	}
 	c.Policies[1].Devices = []string{"10.0.0.9"}
-	if n := names(followPolicies(c, "", netip.MustParseAddr("::ffff:10.0.0.9"))); !slices.Equal(n, []string{"All", "Others", "Not me"}) {
+	if n := names(followPolicies(c, "", netip.MustParseAddr("::ffff:10.0.0.9"), true)); !slices.Equal(n, []string{"All", "Others", "Not me"}) {
 		t.Errorf("by address: %q", n)
 	}
 	// The group a policy names is the device's.
 	c.Policies[1].Devices = []string{"group:kids"}
-	if n := names(followPolicies(c, followMAC, followIP)); !slices.Contains(n, "Others") {
+	if n := names(followPolicies(c, followMAC, followIP, true)); !slices.Contains(n, "Others") {
 		t.Errorf("by group: %q", n)
 	}
 }
@@ -204,22 +204,100 @@ func TestSetConfigFrom(t *testing.T) {
 	}
 }
 
-// Devices do not get rules that need the router's scripts, and keep them when
-// they change the policy.
-func TestFollowWithoutExtensions(t *testing.T) {
+// Devices get the code that the rules of their policies name. An older one sees
+// the policies without these rules, and keeps them when it changes a policy.
+func TestFollowExtensions(t *testing.T) {
 	c := config.Default()
+	c.Extensions = []config.Extension{{Name: "X", Code: "1"}, {Name: "other", Code: "2"}}
 	c.Policies = []config.Policy{
 		{ID: 1, Name: "a", Enabled: true, Domains: []string{"a.example", "extension:x"}},
 		{ID: 2, Name: "b", Enabled: true, Domains: []string{"Extension[onfail=block]:x"}},
+		{ID: 3, Name: "c", Enabled: true, Devices: []string{"192.168.1.9"}, Domains: []string{"extension:other"}},
 	}
-	got := followPolicies(c, "", netip.MustParseAddr("192.168.1.2"))
+	got := followPolicies(c, "", netip.MustParseAddr("192.168.1.2"), true)
+	if off := followPolicies(c, "", netip.MustParseAddr("192.168.1.2"), false); len(off.Extensions) != 0 || len(off.Whole().Policies) != 1 || !slices.Equal(off.Policies[0].Domains, []string{"a.example"}) {
+		t.Errorf("this router asks none: %+v", off)
+	}
+	// What a device reads that does not know of them.
 	if len(got.Policies) != 1 || !slices.Equal(got.Policies[0].Domains, []string{"a.example"}) {
 		t.Fatalf("%+v", got.Policies)
 	}
-	next := got.Policies[0]
-	next.Domains = []string{"b.example"}
-	editPolicy(&c.Policies[0], follow.Edit{Base: got.Policies[0], New: next})
-	if !slices.Equal(c.Policies[0].Domains, []string{"b.example", "extension:x"}) {
-		t.Errorf("%q", c.Policies[0].Domains)
+	whole := got.Whole()
+	if len(whole.Policies) != 2 || !slices.Equal(whole.Policies[0].Domains, c.Policies[0].Domains) || len(got.Extensions) != 1 || got.Extensions[0].Code != "1" {
+		t.Errorf("%+v", whole)
+	}
+	for _, x := range []struct {
+		what        string
+		base        follow.Policy
+		sites, want []string
+	}{
+		{"an older device", got.Policies[0], []string{"b.example"}, []string{"b.example", "extension:x"}},
+		{"an older device, nothing of the rules", got.Policies[0], []string{"a.example"}, []string{"a.example", "extension:x"}},
+		{"a newer one", whole.Policies[0], []string{"extension:x", "b.example"}, []string{"extension:x", "b.example"}},
+		{"a newer one, without the script", whole.Policies[0], []string{"b.example"}, []string{"b.example"}},
+	} {
+		p, next := c.Policies[0], x.base
+		next.Domains = x.sites
+		editPolicy(&p, follow.Edit{Base: x.base, New: next})
+		if !slices.Equal(p.Domains, x.want) {
+			t.Errorf("%s: %q, want %q", x.what, p.Domains, x.want)
+		}
+	}
+}
+
+// A device that changes a policy names only extensions that it has.
+func TestEditFollowedExtensions(t *testing.T) {
+	defer func(v string) { Version = v }(Version)
+	Version = "v2.1.0-exp.1" // a release has no flag for it
+	e := followEngine(t)
+	c := e.Config()
+	c.Extensions = []config.Extension{{Name: "X", Code: "function connection() { return true; }"}, {Name: "Secret", Code: "function connection() { return true; }"}}
+	c.Policies[0].Domains = append(c.Policies[0].Domains, "extension:x")
+	c.Policies[1].Domains = append(c.Policies[1].Domains, "extension:secret")
+	c.Experiments = map[string]config.FlagScope{config.FlagDecide: {Router: true}}
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	seen := e.FollowPolicies(followMAC, followIP)
+	if len(seen.Extensions) != 1 || seen.Extensions[0].Name != "X" {
+		t.Fatalf("extensions: %+v", seen.Extensions)
+	}
+	for _, x := range []struct {
+		what  string
+		old   bool // the device does not know of extensions
+		sites []string
+		says  string // "": it is done
+	}{
+		{"another's", false, []string{"site.example", "extension:Secret"}, "unknown extension"},
+		{"another's, in several lines", false, []string{"site.example", "# c\nextension:Secret"}, "unknown extension"},
+		{"another's, broken within", false, []string{"extension:\nSecret"}, "unknown extension"},
+		{"another's, broken before the colon", false, []string{"extension\n:Secret"}, "unknown extension"},
+		{"with a carriage return", false, []string{"extension:\rSecret"}, "unknown extension"},
+		{"several lines", false, []string{"site.example", "if:(a.example);\nthen:drop:b.example", "extension:x"}, ""},
+		{"none there is", false, []string{"extension:none"}, "unknown extension"},
+		{"one it has, as another rule", false, []string{"site.example", "extension:X;is:video"}, ""},
+		{"an older device", true, []string{"new.example"}, ""},
+	} {
+		base := followPolicy(e.Config(), e.Config().Policies[0])
+		if x.old {
+			base = base.WithoutExtensions()
+		}
+		n := base
+		n.Domains = x.sites
+		err := e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil })
+		if x.says == "" && err != nil || x.says != "" && (err == nil || !strings.Contains(err.Error(), x.says)) {
+			t.Errorf("%s: %v, want %q", x.what, err, x.says)
+		}
+	}
+	if d := e.Config().Policies[0].Domains; !slices.Equal(d, []string{"new.example", "extension:X;is:video"}) {
+		t.Errorf("%q", d)
+	}
+	c = e.Config()
+	c.Experiments = nil
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if off := e.FollowPolicies(followMAC, followIP); len(off.Extensions) != 0 || off.Order != nil {
+		t.Errorf("without the experiment: %+v", off)
 	}
 }

@@ -494,7 +494,7 @@
   "It stops this message.": "它會阻止此訊息。",
   "It was sent. The answer is at the top of the list.": "已傳送。回應位於列表頂端。",
   "Items": "項目",
-  "Its Snake App then uses the policies that apply to it as a profile, also away from home. It learns their sites and options and the names of their tunnels, never the tunnels' keys. Allow it only if it shows the same code: {0}": "允許後，它的 Snake App 會把適用於它的策略作為一個方案使用，離開家時也一樣。它會得知這些策略的網站和選項以及所用通道的名稱，但絕不會得到通道的金鑰。僅當它顯示相同的代碼時才允許：{0}",
+  "Its Snake App then uses the policies that apply to it as a profile, also away from home. It learns their sites and options, the names of their tunnels and the code of the extensions that they use, never the tunnels' keys. Allow it only if it shows the same code: {0}": "允許後，它的 Snake App 會把適用於它的策略作為一個方案使用，離開家時也一樣。它會得知這些策略的網站和選項、所用通道的名稱以及所用擴充功能的程式碼，但絕不會得到通道的金鑰。僅當它顯示相同的代碼時才允許：{0}",
   "Its answer": "它的回應",
   "Its code changed since you allowed it on this router. Read what is new before you allow it again.": "您在此路由器上允許之後，它的程式碼有了更改。再次允許之前，請閱讀新內容。",
   "JSON field with IP": "IP 的 JSON 欄位",
