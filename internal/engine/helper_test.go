@@ -39,7 +39,7 @@ func TestHelperForwardAndFallback(t *testing.T) {
 		}
 	}
 	cfg := config.Default()
-	cfg.MITM.Domains = []string{"*"}
+	cfg.MITM.Domains, cfg.MITM.ECHAsSent = []string{"*"}, true
 	cfg.MITM.Helper = config.MITMHelper{Addr: "192.168.50.9", Token: strings.Repeat("0123456789abcdef", 2)}
 	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Networks: []string{"br0", "br52"}}}
 
@@ -47,6 +47,13 @@ func TestHelperForwardAndFallback(t *testing.T) {
 	if addr != "192.168.50.9" || port != config.DefaultHelperPort || len(ifaces) != 1 || ifaces[0] != "br52" {
 		t.Fatalf("forwarding %q %d %v", addr, port, ifaces)
 	}
+	// It has only the list for connections that no policy takes.
+	cfg.MITM.Domains, cfg.Policies = nil, []config.Policy{{ID: 1, Enabled: true, MITM: []string{"*"}}}
+	if a, _, _ := e.configureHelper(cfg, 5340, []string{"br0", "br52"}, nil); a != "" {
+		t.Fatal("the helper is used for the policies' lists")
+	}
+	cfg.MITM.Domains, cfg.Policies = []string{"*"}, nil
+	e.configureHelper(cfg, 5340, []string{"br0", "br52"}, nil)
 	in := e.helperInfo()
 	if !in.Configured || in.Alive || len(in.Skipped) != 1 || in.Skipped[0] != "br0" {
 		t.Fatalf("state %+v", in)
@@ -169,7 +176,7 @@ func TestHelperForwardAndFallback(t *testing.T) {
 	if _, err := mitm.ParseCA(b.CACert, b.CAKey); err != nil {
 		t.Errorf("the bundle's authority: %v", err)
 	}
-	if len(b.Domains) != 1 || b.Domains[0] != "*" || !b.Plain || b.MaxConns != 256 || len(b.Nets) != 1 || b.Nets[0] != netip.MustParsePrefix("192.168.52.0/24") {
+	if len(b.Domains) != 1 || b.Domains[0] != "*" || !b.Plain || !b.ECHAsSent || b.MaxConns != 256 || len(b.Nets) != 1 || b.Nets[0] != netip.MustParsePrefix("192.168.52.0/24") {
 		t.Errorf("bundle %+v", b)
 	}
 	if len(b.Neighbors) != 1 || b.Neighbors[netip.MustParseAddr("192.168.52.20")] != "aa:bb:cc:00:00:02" {

@@ -191,15 +191,28 @@ func WaitForDevice(listen, name string, addrs []string, add AddDevice) (*Waiting
 
 // Status is the current state.
 func (w *Waiting) Status() PairStatus {
-	st := w.Waiting.Status()
-	out := PairStatus{ID: st.ID, State: st.State, Enter: colorIconsOf(st.Enter), OlderRefused: st.OlderRefused, OlderAgain: st.OlderAgain, Icons: IconsOf(st.Icons),
-		From: st.From, Device: st.Device, Error: st.Error, Addresses: st.Addresses, QR: w.qr, Nearby: st.Nearby, Until: st.Until}
-	if st.Older != nil {
-		out.Older = &OlderDevice{From: st.Older.From, Icons: IconsOf(st.Older.Icons)}
-	}
+	out := shown(w.Waiting.Status(), w.qr)
 	w.mu.Lock()
 	out.Pin = w.pin
 	w.mu.Unlock()
+	return out
+}
+
+// ShownPairing is the state of a wait with its pictures.
+func ShownPairing(st snakeypair.Status) PairStatus {
+	qr := ""
+	if st.QR != "" && st.State == PairWaiting {
+		qr, _ = QRSVG(st.QR)
+	}
+	return shown(st, qr)
+}
+
+func shown(st snakeypair.Status, qr string) PairStatus {
+	out := PairStatus{ID: st.ID, State: st.State, Enter: colorIconsOf(st.Enter), OlderRefused: st.OlderRefused, OlderAgain: st.OlderAgain, Icons: IconsOf(st.Icons),
+		From: st.From, Device: st.Device, Error: st.Error, Addresses: st.Addresses, QR: qr, Nearby: st.Nearby, Until: st.Until}
+	if st.Older != nil {
+		out.Older = &OlderDevice{From: st.Older.From, Icons: IconsOf(st.Older.Icons)}
+	}
 	return out
 }
 

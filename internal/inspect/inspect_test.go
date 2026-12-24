@@ -49,7 +49,7 @@ func begin(set *Set, hub *Hub, client, dst netip.Addr, host, proto string) *Exch
 	if set != nil {
 		o.Rules = set.Rules
 	}
-	set.Describe(&o, client, dst)
+	set.Describe(&o, client, "", dst)
 	return inspect.Begin(o)
 }
 

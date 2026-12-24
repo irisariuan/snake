@@ -108,7 +108,9 @@ func (e *Engine) configureHelper(cfg *config.Config, sniPort int, sniIfaces []st
 	h := &e.helper
 	_, mitmOn := mitmScope(cfg)
 	addr, err := netip.ParseAddr(hc.Addr)
-	if !mitmOn || !hc.On() || err != nil || sniPort == 0 || len(sniIfaces) == 0 || (!e.DryRun && !e.isDaemon()) {
+	// The helper does not know which policy takes a connection: it has the
+	// list for those that none takes only.
+	if !mitmOn || !cfg.MITM.Intercepts() || !hc.On() || err != nil || sniPort == 0 || len(sniIfaces) == 0 || (!e.DryRun && !e.isDaemon()) {
 		h.mu.Lock()
 		was := h.on
 		h.on, h.ifaces, h.skipped, h.nets, h.content, h.alive = false, nil, nil, nil, nil, false
@@ -353,6 +355,7 @@ func (e *Engine) HelperBundle(hl helper.Health) (helper.Bundle, error) {
 		return b, errors.New("the router has no certificate authority yet")
 	}
 	b.CACert, b.CAKey = cert, key
+	b.ECHAsSent = cfg.MITM.ECHAsSent
 	b.SiteRules, b.QuotedSites = cfg.MITM.SiteRules, true
 	b.Domains, b.MaxConns, b.Plain, b.BlockRefused = cfg.MITM.Domains, cfg.MITM.Max(), !cfg.MITM.ECHOnly, cfg.MITM.BlockRefused
 	if lan := e.lanAddr(); lan != "" {

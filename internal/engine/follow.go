@@ -110,7 +110,7 @@ func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 			WebRTC: p.Leak.WebRTC != config.WebRTCOff, BlockIPv6: p.Leak.IPv6 == config.IPv6Block,
 		},
 		Whole:   len(p.Devices) > 0 && !cfg.Expand(p).HasDestinations(),
-		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent(),
+		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM) > 0,
 	}
 	for _, id := range p.Tunnels {
 		f.Tunnels = append(f.Tunnels, follow.Tunnel{ID: id, Name: shownTunnel(cfg, id)})

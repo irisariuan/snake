@@ -1,9 +1,9 @@
 package engine
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -48,7 +48,8 @@ type ExperimentsInfo struct {
 	Compare      *compare.Stats    `json:"compare,omitempty"` // while it is on
 	Decide       *decide.Stats     `json:"decide,omitempty"`  // while it is on
 	// CanDecide: this router's kernel has what the decide experiment needs.
-	CanDecide bool `json:"can_decide"`
+	CanDecide bool        `json:"can_decide"`
+	Manage    *ManageInfo `json:"manage,omitempty"` // while it is on
 }
 
 // Networks lists the router's client networks.
@@ -71,6 +72,7 @@ func (e *Engine) Experiments() ExperimentsInfo {
 	}
 	in.Compare = e.compare.Stats()
 	in.Decide = e.decider.Stats()
+	in.Manage = e.Manage()
 	e.mu.Lock()
 	in.CanDecide = e.caps.canDecide()
 	e.mu.Unlock()
@@ -81,10 +83,10 @@ func (e *Engine) Experiments() ExperimentsInfo {
 func (e *Engine) MITM() *mitm.Proxy { return e.mitm }
 
 // mitmScope returns the mitm experiment's flag if it is in use: on
-// somewhere, with domains to intercept.
+// somewhere, with sites to intercept.
 func mitmScope(cfg *config.Config) (config.FlagScope, bool) {
 	sc := cfg.Experiment(config.FlagMITM, Experimental())
-	return sc, sc.Any() && cfg.MITM.Intercepts()
+	return sc, sc.Any() && cfg.Intercepts()
 }
 
 // mitmIfaces are the networks whose HTTPS must reach the SNI proxy for
@@ -116,10 +118,15 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 	sc, on := mitmScope(cfg)
 	c := mitm.Config{Enabled: on}
 	if c.Enabled {
-		c.Domains = slices.Clone(cfg.MITM.Domains)
-		c.SiteRules = slices.Clone(cfg.MITM.SiteRules)
+		c.Sites = cfg.MITM.SiteLines()
+		c.Lists = map[int][]string{}
+		for _, p := range cfg.Policies {
+			if p.Enabled && len(p.MITM) > 0 {
+				c.Lists[p.ID] = p.MITM
+			}
+		}
 		c.MaxConns = cfg.MITM.Max()
-		c.Plain = !cfg.MITM.ECHOnly
+		c.Plain, c.AsSent = !cfg.MITM.ECHOnly, cfg.MITM.ECHAsSent
 		c.BlockRefused = cfg.MITM.BlockRefused
 		c.Router = sc.Router
 		c.Policies = map[int]bool{}
@@ -127,6 +134,11 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 			c.Policies[id] = true
 		}
 		c.Nets = fwnet.Prefixes(sc.Networks, live)
+		for _, p := range cfg.Policies {
+			if rs := e.redirectsOf(p); p.Enabled && len(rs) > 0 {
+				c.Redirects = append(c.Redirects, fmt.Sprintf("%d %q", p.ID, rs))
+			}
+		}
 	}
 	// An error (no authority could be created) is kept in the proxy's
 	// stats; nothing is intercepted then.

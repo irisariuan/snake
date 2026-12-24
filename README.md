@@ -248,6 +248,33 @@ they mean without it:
 | A policy routes what a later policy blocks | blocked | routed |
 | A policy for devices has only `!` rules | it routes nothing | it takes all but those sites |
 
+### Experiment `manage`: manage the router from the Snake Apps
+
+The router appears on the *Computers* page of the Snake App, next to the
+computers it manages. It is the same code as on a computer (`shared/control`
+in snake-core).
+
+```
+Snake App ── paired once by 5 icons, then known by its key ──► router, TCP 7446
+             (TLS 1.3, both sides check each other's key)      main network only
+```
+
+| A paired device can | It cannot |
+|---|---|
+| see the policies and how their connections go now | read or change any other setting |
+| see the tunnels, whether they work and their traffic | see visited sites, devices or keys |
+| turn a policy on or off, for the whole home | say who else may manage the router |
+
+To add a device, turn the experiment on and save, press *Pair a device* there
+and enter the five icons in the Snake App (Computers, add a computer). Remove
+it in the same place: it is refused from then on, also on an open connection.
+The list is in `control.json` beside the configuration, with the router's key.
+
+The port is bound to the main network's bridge, so guest networks, VPN clients
+and the internet do not reach it. Pairing uses the port of the snakey server's
+pairing (TCP 7445), so only one of the two waits at a time. Turning the
+experiment off closes the port and keeps the list.
+
 ### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
 
 A device that sends the site name in clear (plain SNI) cannot be given
@@ -266,7 +293,8 @@ A connection is intercepted only when all of this holds; otherwise it is
 relayed untouched, exactly as without the experiment:
 
 - the experiment is on for the client and the list of intercepted sites
-  has the server name (*Interception rules* below). `*` alone covers every
+  that counts for the connection has the server name (*Interception rules*
+  below). `*` alone covers every
   site. A line starting with `!` (`!mybank.example`) is never intercepted,
   and wins over every other line. With `*`, every app that pins certificates and every device
   without the authority fails one connection per site before it is passed
@@ -281,16 +309,10 @@ relayed untouched, exactly as without the experiment:
 - the device does not hide the name itself with ECH already. (The made-up
   ECH extension that Chrome and Firefox send to every site without ECH does
   not count: see *Encrypted Client Hello* under the SNI proxy);
-- with `mitm.ech_only` on: the site publishes an ECH configuration in its
-  HTTPS DNS record (asked through the policy's resolver and tunnel for
-  routed connections, otherwise the router's resolver). By default every
-  listed site is intercepted: the router uses ECH upstream where the
-  site offers it and ordinary TLS where it does not, in which case the
-  network beyond the router sees the site's name exactly as it would
-  have from the device, and the interception only serves content rules
-  and the live viewer;
+- with `mitm.ech_only` on: the site publishes an ECH configuration. This
+  is a choice from older versions; the page only offers to take it back;
 - the router's own handshake with the site succeeded (TLS 1.3 with ECH
-  accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
+  accepted, or ordinary TLS 1.2 or later for a site without ECH, or with *Upgrade connections to ECH* off) with a
   certificate valid for the name under the firmware's CA bundle. This
   happens before the device gets any answer. If it fails (bad
   certificate), the device's connection is relayed untouched and the
@@ -320,13 +342,39 @@ relayed untouched, exactly as without the experiment:
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
 
+**Upgrade connections to ECH** (on by default, off with
+`mitm.ech_as_sent`). The router asks for the site's ECH configuration in its
+HTTPS DNS record, through the policy's resolver and tunnel for routed
+connections, otherwise through its own resolver.
+
+| The site | Switch on | Switch off |
+|---|---|---|
+| publishes ECH | its name is hidden from the network beyond the router (exceptions below) | its name goes out as the device sent it |
+| does not | its name goes out as the device sent it | the same |
+
+With the switch on, the name is still readable in some cases:
+
+- the router's lookup of the ECH configuration failed (for 30 seconds);
+- the router first asks the site whether a browser's ECH extension is a made-up
+  one (about once an hour for each site and address);
+- the site refuses ECH and sends no new configuration: the router then connects
+  without it;
+- the ECH connection fails, for example because a network blocks ECH: the site
+  is then left alone for a while, like any other that fails, and its name goes
+  out as the device sends it;
+- the router's resolver is not an encrypted one: the lookup shows the name.
+
+The switch says nothing about which sites are on the lists. With `mitm.ech_only` it
+counts as on. A helper of an older version always hides the names.
+
 **A dedicated network.** The simplest setup: create a network (guest /
 IoT / VLAN) in the firmware, switch the experiment on for that network
 only, and list the domains. Devices that join it get interception for the
 listed domains; everything else they do is relayed untouched, and devices
 on every other network behave exactly as before. A connection one of your
 policies already routes by address (its destination is in the policy's
-sets) does not pass the proxy and is not intercepted. If the experiment
+sets) does not pass the proxy and is not intercepted, except to a site that a
+`redirect:` rule leads elsewhere (*Redirect rules* below). If the experiment
 cannot work (no authority, flag off), the network is not redirected.
 
 **The join page.** On such a network, a device that does not trust the
@@ -441,14 +489,33 @@ router tries to reach it first, for up to 10 seconds. But
   unless every request of it is answered;
 - a helper device needs this version too: an older one lets the site answer.
 
-A command that names a site also opens it. The commands count for every device the experiment is on for and
-come after the content rules of its policy; at most 64 lines can have one.
+A command that names a site also opens it. The commands come after the
+content rules of the policy; at most 64 lines of a list can have one.
 
-In the settings file, a list of plain names, `*` and `!name` is in
-`mitm.domains`, as before. Any other list is in `mitm.site_rules`, whole,
-and `mitm.domains` is empty: a version from before these rules (also on a
-helper device) then intercepts nothing rather than other sites. A router
-that goes back to such a version loses the list at its next save.
+**One list per policy.** Each policy has its own list (policy editor,
+*MITM*, or `mitm` in the policy), and it counts only for the connections
+that this policy takes. The policy's own rules never open anything.
+
+| The connection | List that counts |
+|---|---|
+| a policy takes it | that policy's `mitm` |
+| no policy takes it (it goes out via WAN) | *Intercepted sites, no policy* under Policies: `mitm.domains` and `mitm.site_rules` |
+
+Before there were lists per policy, that last list was for every
+connection. When such settings are loaded, each policy whose connections
+could be intercepted until then (it sorts HTTPS by server name) gets the lines for the sites
+it can take, those with `!` and the commands. The list itself stays as it
+is. No site is opened that was not before. `mitm.per_policy` in the file
+says that this is done; a file edited by hand needs it next to a list, or
+the lines are shared again with the policies that have none. An older
+version ignores the lists of the policies, uses the last one for every
+connection, and drops the others at its next save.
+
+In the settings file, the list for no policy is in `mitm.domains` if it
+has only plain names, `*` and `!name`. Any other is in `mitm.site_rules`,
+whole, and `mitm.domains` is empty: a version from before these rules (also
+on a helper device) then intercepts nothing rather than other sites. A
+router that goes back to such a version loses the list at its next save.
 
 **Content rules.** A policy can carry content rules for the HTTPS the
 experiment intercepts from its devices (policy editor, or `content` in the
@@ -546,6 +613,24 @@ connections that are open and whose requests are read: they end when their
 site is no longer on the list. One that is only passed on as bytes ends when
 such a line now applies to it, and otherwise stays until it closes. A
 policy's content rules count for new connections.
+
+While content is kept, requests can be used:
+
+- **Pause requests** to the sites you name (`example.com`, `*` for all): each
+  waits until you send it, change it or stop it. It goes on by itself after 5
+  minutes, or soon after no viewer is open. A paused request stays at its site,
+  and ends when a `redirect:` rule that led it changes.
+  A body goes as it is when it is compressed, binary or above 256 KB.
+- **Send again**, changed or not: only to the site it was made for, from the
+  router, the way the device's own request would go now. A policy that blocks
+  the site also blocks this. Content rules do not change it.
+  A site that a `redirect:` rule leads elsewhere is refused, and so is a request
+  that such a rule led, also when the rule is gone.
+- **Copy as cURL** and **Save as HAR**. A HAR file leaves out cookies and login
+  headers unless you ask for them; bodies stay as they are.
+
+Requests that a helper device handles can be exported, not paused or sent
+again.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
@@ -671,6 +756,9 @@ Limits:
   translation): put the helper on the main network and the intercepted
   devices on another one. Such networks stay with the router's proxy.
 - IPv4 only; IPv6 connections of those networks stay with the router.
+- The helper opens the sites of *Intercepted sites, no policy* only, also
+  for connections that a policy would take. While that list has no site,
+  the helper is not used and the router's proxy goes by the policies' lists.
 - The original destination is lost on the way, so the helper finds the
   site by the connection's server name, through the router's DNS. A
   connection without a server name is refused on the helper.
@@ -1179,7 +1267,26 @@ One rule per line:
     an `if:` rule while its condition holds), and a `drop:` rule about the new
     site blocks it too.
   * The device still says the old name, so a secure site needs a certificate
-    for the old name on the new server.
+    for the old name on the new server, unless the old name is on the policy's
+    list of intercepted sites and interception is on for the device or the policy. The
+    device then gets the router's own certificate, with nothing more to set up:
+
+    ```
+    device ── old.example.com ──► router ── new.example.com ──► new server
+              router's certificate          its own certificate, always checked,
+                                            through the policy's tunnel
+    ```
+
+    The new server is first asked as the old name; if it cannot prove to be
+    that, it is asked as the new one, and the names in requests, redirects and
+    cookies are changed on the way. It gets what the browser keeps for the old
+    name (cookies, sign-ins), so lead only to servers you trust. The policy need
+    not have `sniff_sni`. This is done on the router, also with a helper device,
+    for port 443 and internet addresses. A device may have to look the name up
+    again first (up to a minute). When the rule changes, the open connections to
+    the site end. Devices get only the IPv4 addresses of the new site, if it has
+    any: the router tells devices apart by their address, and those for IPv6
+    change.
   * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
     given only while the policy carries IPv6. On a router without a raw table
     for IPv6, lookups sent over IPv6 are not redirected.
@@ -1991,6 +2098,7 @@ LAN client ──► mangle PREROUTING -i br+/wgs+/tun2+ ─► SNAKE
             ─► nat POSTROUTING SNAKE_NAT: MASQUERADE marked traffic out of tunnels
 filter FORWARD SNAKE_FWD: DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
 nat PREROUTING SNAKE_DNS: port-53 REDIRECT; TCP 443 → SNAKE_SNI: unclaimed → REDIRECT to the SNI proxy
+                 TCP 443 of device + address in SNK_<id>_m4/6 (redirect: rule, intercepted) → SNAKE_LED → SNI proxy
 filter FORWARD SNAKE_QUIC: QUIC to intercepted names (SNK_QR), unclaimed → REJECT, the device falls back to TCP
 raw PREROUTING SNAKE_RAW: new UDP 443 flows (not in SNK_QF) → NFQUEUE → QUIC server name → policy set
 raw PREROUTING SNAKE_RDNS: new connections of matchreversedns=1 policies (UDP not in SNK_RF) → NFQUEUE → reverse DNS name → device session

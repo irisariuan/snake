@@ -196,6 +196,67 @@ test('The policy editor edits content rules', async ({ page }) => {
   await expect(again.getByLabel('Sites')).toHaveValue('www.example.com/helloworld, !www.example.com/helloworld/private');
 });
 
+// Every policy has its own sites to intercept, and so have the connections
+// that no policy takes.
+test('A policy and the rest have their own sites to intercept', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  let card = page.locator('#mitm-card');
+  await expect(card.locator('summary')).toContainText('none');
+  await card.locator('summary').click();
+  await page.locator('#pol-mitm-rules').fill('session:a.example');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(card).toBeVisible(); // refused
+  await expect(card.locator('.redit-issue')).toHaveCount(1);
+  await page.locator('#pol-mitm-rules').fill('films.example\n!bank.example\n\nrecord:*;text:x');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.locator('#snake table').first()).toContainText('MITM: 1 listed, 1 excluded');
+  await page.locator('#mitm-rest summary').click();
+  await page.locator('#mitm-domains').fill('*');
+  await go(page, 'Interception');
+  await expect(page.locator('#mitm-overview')).toContainText('every site');
+  await section(page, 'sites');
+  const row = page.locator('#mitm-lists tr').nth(1);
+  await expect(row).toContainText('1 listed, 1 excluded');
+  await row.getByRole('button', { name: 'Edit' }).click();
+  card = page.locator('#mitm-card');
+  await expect(card.locator('#pol-mitm-rules')).toHaveValue('films.example\n!bank.example\nrecord:*;text:x');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/config'));
+  await page.route('**/api/config', (route) => (route.request().method() === 'PUT' ? route.fulfill({ json: {} }) : route.continue()));
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  const sent = (await put).postDataJSON();
+  expect(sent.policies[0].mitm).toEqual(['films.example', '!bank.example', 'record:*;text:x']);
+  expect(sent.mitm).toMatchObject({ domains: [], site_rules: ['*'], quoted_sites: true, per_policy: true });
+});
+
+// Settings from before the switch for ECH: only sites with ECH until the
+// person says otherwise.
+test('An earlier choice to intercept only sites with ECH can be taken back', async ({ page }) => {
+  await page.route('**/api/config', async (route) => {
+    if (route.request().method() === 'PUT') return route.fulfill({ json: {} });
+    const r = await route.fetch();
+    const j = await r.json();
+    j.mitm = { ...j.mitm, ech_only: true };
+    await route.fulfill({ response: r, json: j });
+  });
+  await open(page);
+  await go(page, 'Interception');
+  await section(page, 'sites');
+  await expect(page.locator('#mitm-ech')).toBeChecked();
+  await expect(page.locator('#mitm-ech')).toBeDisabled();
+  await page.locator('#mitm-ech-only').getByRole('button').click();
+  await expect(page.locator('#mitm-ech-only')).toHaveCount(0);
+  await page.locator('#mitm-ech').uncheck();
+  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/config'));
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  const m = (await put).postDataJSON().mitm;
+  expect(m.ech_as_sent).toBe(true);
+  expect(m.ech_only).toBeUndefined();
+});
+
 // A policy can be offered to the snake app on devices: turning it on gives
 // the policy a free tag, saved with the configuration.
 test('A policy can be offered to the snake app on devices', async ({ page }) => {
@@ -323,7 +384,7 @@ test('Save & apply keeps an open policy editor and its rule text', async ({ page
   await page.getByRole('button', { name: 'Update policy' }).click();
   await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
   await edit.click();
-  const rules = page.locator('#snake textarea.redit-ta');
+  const rules = page.locator('#snake textarea.redit-ta >> nth=0');
   await rules.fill('typed-but-not-updated.example');
   await page.getByRole('button', { name: 'Save & apply' }).click();
   await expect(page.locator('#snake .toast')).toContainText('Finish the policy you are editing first');
@@ -338,7 +399,7 @@ test('The rule editor suggests rule words, options and their values', async ({ p
   await open(page);
   await go(page, 'Policies');
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
-  const rules = page.locator('#snake textarea.redit-ta');
+  const rules = page.locator('#snake textarea.redit-ta >> nth=0');
   const list = page.locator('#snake .sg-pop');
   const words = async () => { await expect(list).toBeVisible(); return list.locator('.sg-text').allTextContents(); };
   await rules.fill('example.com\n');
@@ -745,6 +806,43 @@ test('Settings shows where the apps\' engine decides otherwise', async ({ page }
   await expect(box.locator('details')).toContainText("the device's lookup was not seen");
 });
 
+test('Settings pairs a device that manages the router, and removes it', async ({ page }) => {
+  const now = new Date().toISOString(), icons = [0, 1, 2, 3, 4].map((i) => ({ n: i, name: 'Icon' + i, color: i, svg: '<svg viewBox="0 0 32 32"></svg>' }));
+  const manage = { on: true, port: 7446, controllers: [], status: { on: true, running: true } };
+  let wait = null, rest = null;
+  await page.route('**/api/experiments', async (route) => {
+    rest = rest || await (await route.fetch()).json();
+    await route.fulfill({ json: { ...rest, manage } });
+  });
+  await page.route('**/api/manage/pair', (route) => {
+    wait = { id: 'w1', state: 'waiting', enter: icons, addresses: ['192.168.50.1:7445'], nearby: true, until: Date.now() + 600000,
+      qr: '<svg viewBox="0 0 8 8"></svg>' };
+    return route.fulfill({ json: wait });
+  });
+  await page.route('**/api/manage/pair/*', (route) => route.fulfill({ json: wait }));
+  await page.route('**/api/manage/devices/*', (route) => {
+    expect(decodeURIComponent(route.request().url())).toContain("/devices/Ann's Phone");
+    manage.controllers = [];
+    return route.fulfill({ json: { ok: true } });
+  });
+  await open(page);
+  await go(page, 'Settings');
+  await section(page, 'experiments');
+  const box = page.locator('[data-flag=manage] #manage');
+  await expect(box).toContainText('None yet.');
+  await box.getByRole('button', { name: 'Pair a device' }).click();
+  await expect(box.getByRole('img', { name: /^Icons: Icon0, Icon1/ })).toBeVisible();
+  await expect(box).toContainText('192.168.50.1:7445');
+  await expect(box.getByRole('button', { name: 'Pair a device' })).toHaveCount(0);
+  manage.controllers = [{ name: "Ann's Phone", pin: 'x', added: now }];
+  wait = { id: 'w1', state: 'done', device: "Ann's Phone", nearby: true };
+  await expect(box).toContainText("Paired: Ann's Phone can manage this router now.");
+  await box.getByRole('button', { name: 'Remove' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click();
+  await expect(box).toContainText('None yet.');
+  await expect(box).not.toContainText('Paired:');
+});
+
 test('Settings shows the experiments, their scopes and the certificate authority', async ({ page, request }) => {
   await open(page);
   await go(page, 'Settings');
@@ -762,8 +860,10 @@ test('Settings shows the experiments, their scopes and the certificate authority
   card = page.locator('#snake .subbody');
   await expect(card.locator('#mitm-overview')).toContainText('the whole router');
   await section(page, 'sites');
-  await expect(card.locator('#mitm-domains')).toBeVisible();
+  await expect(card.locator('#mitm-lists')).toContainText('No policy');
   await expect(card.locator('#mitm-relay')).toBeChecked();
+  await expect(card.locator('#mitm-ech')).toBeChecked();
+  await expect(card.locator('#mitm-ech-only')).toHaveCount(0);
   // Dropping what refuses the certificate is a choice, off by default.
   await expect(card.locator('#mitm-block-refused')).not.toBeChecked();
   await card.locator('#mitm-block-refused').check();
@@ -855,6 +955,78 @@ test('Settings shows the experiments, their scopes and the certificate authority
   // The join page is on unless turned off, and forgetting its devices needs the token.
   await expect(card.locator('#mitm-portal')).toBeChecked();
   expect((await request.post('/api/mitm/portal/forget')).status()).toBe(401);
+});
+
+test('requests in the live viewer are paused, changed, sent again and saved', async ({ page }) => {
+  const problems = watch(page);
+  await open(page);
+  await tab(page, 'Interception').click();
+  await section(page, 'live');
+  const live = page.locator('#live');
+  await expect(live.locator('#live-pause')).toContainText('you can pause requests');
+  await live.locator('#live-content').click();
+  await page.locator('dialog').getByRole('button', { name: 'Show content' }).click();
+  await live.locator('#live-toggle').click();
+  await live.getByLabel('Sites to pause').fill('example.com, *.example.org');
+  await live.getByRole('button', { name: 'Pause requests' }).click();
+  await expect(live.locator('#live-pause')).toContainText('Requests to example.com');
+  // What was typed comes back.
+  await live.getByRole('button', { name: 'Stop pausing' }).click();
+  await expect(live.getByLabel('Sites to pause')).toHaveValue('example.com, *.example.org');
+  await live.getByRole('button', { name: 'Pause requests' }).click();
+
+  const event = (more) => page.evaluate((e) => window.dispatchEvent(new CustomEvent('snake-live-test', { detail: e })), {
+    id: 7, time: new Date().toISOString(), client: '192.168.1.20', host: 'example.com', method: 'POST', path: '/login', proto: 'h2', req_headers: ['accept: */*'], held: 'waiting', ...more });
+  const draft = { method: 'POST', url: 'https://example.com/login', headers: ['accept: */*', 'x-a: 1'], body: '\n{"a":1}', from: 7 };
+  const calls = [];
+  await page.route(/\/api\/mitm\/(live\/7\/|send|har)/, async (route) => {
+    const u = new URL(route.request().url());
+    if (u.pathname.endsWith('/request')) return route.fulfill({ json: draft });
+    if (u.pathname.endsWith('/curl')) return route.fulfill({ json: { text: "curl 'https://example.com/login'", loses: false } });
+    if (u.pathname.endsWith('/har')) { calls.push(u.pathname + u.search); return route.fulfill({ json: { log: { version: '1.2', entries: [] } } }); }
+    calls.push([u.pathname, route.request().postDataJSON()]);
+    return route.fulfill({ json: { id: 8 } });
+  });
+  await event({});
+  await expect(live.locator('#live-pause')).toContainText('1 request waits for you.');
+  const row = live.locator('tr[data-live="7"]');
+  await expect(row).toContainText('waits for you');
+  await row.click();
+  await expect(live.getByRole('button', { name: 'Stop it' })).toBeVisible();
+  // Other requests arrive: the button stays the same one, with its focus.
+  await live.getByRole('button', { name: 'Change and send' }).focus();
+  await event({ id: 9, held: '', done: true, status: 200, path: '/other' });
+  await expect(live.getByRole('button', { name: 'Change and send' })).toBeFocused();
+  if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/paused.png' });
+  await live.getByRole('button', { name: 'Change and send' }).click();
+  const box = page.locator('dialog');
+  await expect(box.getByLabel('Address')).toHaveValue('https://example.com/login');
+  await box.getByLabel('Headers').fill('accept: */*\n\nx-a: 2');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/edit.png' });
+  await box.getByRole('button', { name: 'Send' }).click();
+  await expect(live.getByRole('button', { name: 'Stop it' })).toHaveCount(0);
+  expect(calls.pop()).toEqual(['/api/mitm/live/7/go', { draft: { ...draft, headers: ['accept: */*', 'x-a: 2'] } }]);
+  await event({ held: 'changed', done: true, status: 200, ms: 3 });
+  await expect(live.locator('pre')).toContainText('You changed this request before it was sent.');
+  await live.getByRole('button', { name: 'Send again' }).click();
+  await box.getByRole('button', { name: 'Send' }).click();
+  await expect(live).toContainText('It was sent. The answer is at the top of the list.');
+  expect(calls.pop()).toEqual(['/api/mitm/send', draft]);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await live.getByRole('button', { name: 'Copy as cURL' }).click();
+  await expect(live).toContainText('Copied. The command can hold passwords');
+  await live.getByRole('button', { name: 'Save as HAR' }).click();
+  await box.getByText('With cookies and logins').click();
+  const file = page.waitForEvent('download');
+  await box.getByRole('button', { name: 'Save' }).click();
+  expect((await file).suggestedFilename()).toBe('Snake.har');
+  expect(calls.pop()).toBe('/api/mitm/har?id=7&logins=1');
+  if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/done.png' });
+  await live.getByRole('button', { name: 'Stop pausing' }).click();
+  await live.locator('#live-toggle').click();
+  await live.locator('#live-content').click();
+  await expect(live.locator('#live-pause')).toContainText('you can pause requests');
+  expect(problems).toEqual([]);
 });
 
 test('A network of the interception experiment can require the certificate', async ({ page }) => {
@@ -1595,7 +1767,7 @@ test('What is typed while a rule list is tidied or saved is kept', async ({ page
   await open(page);
   await go(page, 'Rule lists');
   await page.getByRole('button', { name: '+ New list' }).click();
-  const ta = page.locator('#snake textarea.redit-ta'), status = page.locator('#snake .redit-status');
+  const ta = page.locator('#snake textarea.redit-ta >> nth=0'), status = page.locator('#snake .redit-status');
   // Types at the end while the daemon's answer to what act() asks is held.
   const typeDuring = async (url, act, text) => {
     let arrived, release, first = true;

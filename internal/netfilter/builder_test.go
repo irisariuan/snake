@@ -1325,3 +1325,45 @@ func TestDecideQueue(t *testing.T) {
 		}
 	}
 }
+
+// HTTPS that a redirect: rule leads elsewhere and that is intercepted goes to
+// the proxy although its policy claimed it, but not what another one claimed.
+func TestLedToProxy(t *testing.T) {
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 3, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"redirect:a.example;to:b.example"}, Leak: config.Leak{IPv6: "block", WebRTC: "off"}}}
+	c.Settings.LANInterfaces = "br0"
+	st := []PolicyState{{Policy: c.Policies[0], ActiveTunnel: "wgc1", IPv6Mode: V6Route, Redirects: true, Led: true}}
+	opt := Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, PortalPort: 1, PortalIfaces: []string{"br5"}, StrictIfaces: []string{"br5"}, WANAddrs: []string{"198.51.100.20"}}
+	conn := hex(c.Settings.ConnMark(3)) + "/" + hex(c.Settings.ConnMarkMask)
+	plan := Build(c.Settings, st, opt)
+	for _, f := range []string{"4", "6"} {
+		s := plan.Restore[f+"/nat"] + plan.Restore[f+"/filter"]
+		at := -1
+		for _, want := range []string{
+			"-A SNAKE_DNS -i br0 -p tcp --dport 443 -m connmark --mark " + conn + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
+			"-A SNAKE_DNS -i br0 -p tcp --dport 443 -m connmark --mark 0/" + hex(c.Settings.ConnMarkMask) + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
+			"-A SNAKE_LED -i br5 -m set ! --match-set SNK_PK" + f + " src",
+			"-A SNAKE_LED -m set --match-set SNK_DOH" + f + " dst -j RETURN\n",
+			"-A SNAKE_LED -m set ! --match-set SNK_UP" + f + " dst -j RETURN\n",
+			"-A SNAKE_LED -p tcp -j REDIRECT --to-ports 5340\n",
+		} {
+			i := strings.Index(s, want)
+			if i <= at {
+				t.Errorf("IPv%s: %q is missing or out of place", f, want)
+			}
+			at = i
+		}
+		for _, want := range []string{"-A SNAKE_IN -i br0 -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT\n", "-A SNAKE_FWD -i br0 -p udp --dport 443 -m set --match-set SNK_3_m" + f + " src,dst,dst -m set --match-set SNK_UP" + f + " dst -j REJECT"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("IPv%s: no %q in\n%s", f, want, s)
+			}
+		}
+		if strings.Contains(s, "SNAKE_SNI") {
+			t.Errorf("IPv%s: other connections go to the proxy too", f)
+		}
+	}
+	opt.SNIPort = 0
+	if s := Build(c.Settings, st, opt).Restore["4/nat"]; strings.Contains(s, "SNAKE_LED") {
+		t.Error("rules without the proxy")
+	}
+}

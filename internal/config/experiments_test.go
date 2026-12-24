@@ -134,7 +134,7 @@ func TestMITMWildcardAndExclusions(t *testing.T) {
 	if covers([]string{"shop.example"}, "other.test") || covers([]string{"!a.example"}, "b.example") {
 		t.Error("unlisted names covered")
 	}
-	if (MITM{Domains: []string{"!a.example"}}).Intercepts() || (MITM{SiteRules: []string{"# why", "", "!~a"}}).Intercepts() || !(MITM{Domains: []string{"!a.example", "*"}}).Intercepts() || !(MITM{SiteRules: []string{"~a"}}).Intercepts() {
+	if opensSites([]string{"!a.example"}) || opensSites([]string{"# why", "", "!~a"}) || !opensSites([]string{"!a.example", "*"}) || !opensSites([]string{"~a"}) {
 		t.Error("Intercepts")
 	}
 	// Other wildcard shapes are refused rather than guessed at.
@@ -317,7 +317,7 @@ func TestMITMSiteRules(t *testing.T) {
 		}
 	}
 	c.MITM.SiteRules = []string{"drop:*;text:x", "!a.example"}
-	if err := c.Validate(); err != nil || c.MITM.Intercepts() {
+	if err := c.Validate(); err != nil || c.Intercepts() {
 		t.Errorf("a list that opens nothing: %v", err)
 	}
 	c.MITM.SiteRules = []string{`drop[app="name:x"]:a.example`}

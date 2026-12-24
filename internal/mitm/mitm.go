@@ -1,7 +1,7 @@
 // Package mitm is the "mitm" experiment: for chosen domains the router
 // terminates a client's TLS connection with a certificate from its own
 // authority and opens its own TLS connection to the site, with Encrypted
-// Client Hello (ECH) where the site offers it, so the site name does not
+// Client Hello (ECH) where the site offers it (unless AsSent), so the site name does not
 // appear in clear between the router and the site.
 //
 // The engine is the client apps' (snake-core, shared/intercept): it says when
@@ -44,14 +44,18 @@ import (
 // Config is the proxy's desired state.
 type Config struct {
 	Enabled bool
-	Domains []string // config.MITM.Domains: names, "*" and "!name" exclusions
-	// SiteRules is config.MITM.SiteRules: the list in the rule format.
-	SiteRules []string
-	MaxConns  int // intercepted connections at once
+	// Sites are the rules (config.MITM.SiteLines) for connections that no
+	// policy takes, Lists those of the policies (config.Policy.MITM), by id.
+	Sites    []string
+	Lists    map[int][]string
+	MaxConns int // intercepted connections at once
 	// Plain also intercepts sites that offer no ECH: the router's
 	// connection to them is ordinary TLS, with the server name visible
 	// as it was from the device.
 	Plain bool
+	// AsSent does not hide the names of sites that offer ECH either, if
+	// Plain (config.MITM.ECHAsSent).
+	AsSent bool
 	// BlockRefused drops, for as long as it would otherwise be passed
 	// through, the connections of a device to a site whose certificate
 	// from the router it refused.
@@ -59,6 +63,9 @@ type Config struct {
 	Router       bool           // on for every client the SNI proxy sees
 	Policies     map[int]bool   // on for these policies' clients
 	Nets         []netip.Prefix // on for clients with an address in these networks
+	// Redirects are the policies' redirect: rules (Request.To). When they
+	// change, what was noted about sites that failed is forgotten.
+	Redirects []string
 }
 
 // Proxy intercepts connections handed over by the SNI proxy. It is made by
@@ -124,11 +131,17 @@ func (m *Proxy) Configure(c Config) error {
 	if was := m.cfg.Load(); was != nil && reflect.DeepEqual(*was, c) && (m.CA() != nil || !c.Enabled) {
 		return nil
 	}
-	c.Domains, c.SiteRules = slices.Clone(c.Domains), slices.Clone(c.SiteRules)
+	lists := maps.Clone(c.Lists)
+	if lists == nil {
+		lists = map[int][]string{}
+	}
+	lists[0] = slices.Clone(c.Sites)
+	c.Sites, c.Lists = lists[0], maps.Clone(c.Lists)
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
+	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
 	was := m.cfg.Swap(&c)
-	err := m.engine.Configure(config.MITM{On: c.Enabled, Domains: c.Domains, SiteRules: c.SiteRules, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, nil)
+	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, ECHAsSent: c.AsSent, BlockRefused: c.BlockRefused}, lists)
 	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
 		m.EndFakes()
 	}
@@ -173,13 +186,13 @@ func (m *Proxy) onFor(client netip.Addr, policies []int) bool {
 }
 
 // Fakes reports whether fake: lines answer some requests from client (a
-// client of the given policies) to name, and whether they answer all, so that
-// the site is not needed.
-func (m *Proxy) Fakes(client netip.Addr, policies []int, name string) (some, all bool) {
+// client of the given policies) to name, on a connection that the policy taker
+// takes (0: none), and whether they answer all, so that the site is not needed.
+func (m *Proxy) Fakes(client netip.Addr, policies []int, taker int, name string) (some, all bool) {
 	if !m.onFor(client, policies) {
 		return false, false
 	}
-	return m.engine.Fakes(who(client, ""), 0, name)
+	return m.engine.Fakes(who(client, ""), taker, name)
 }
 
 // Ended is for Request.Ended.
@@ -191,8 +204,9 @@ func (m *Proxy) Ended() uint64 { return m.engine.Ended() }
 func (m *Proxy) EndFakes() { m.engine.EndFakes() }
 
 // Wants reports whether a connection from client (a client of the given
-// policies) to name is a candidate for interception. It does no I/O.
-func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
+// policies), taken by the policy taker (0: by none), to name is a candidate for
+// interception. It does no I/O.
+func (m *Proxy) Wants(client netip.Addr, policies []int, taker int, name string) bool {
 	if !m.onFor(client, policies) {
 		return false
 	}
@@ -200,10 +214,10 @@ func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
 	// could not be given is no way around for a Firefox that is blocked. (The
 	// other may then be refused too where it is not known whether it hides
 	// the name, for as long as the site fails.)
-	if fox := who(client, firefox); m.engine.Blocks(fox, name) && m.engine.Wants(fox, 0, name) {
+	if fox := who(client, firefox); m.engine.Blocks(fox, name) && m.engine.Wants(fox, taker, name) {
 		return true
 	}
-	return m.engine.Wants(who(client, ""), 0, name)
+	return m.engine.Wants(who(client, ""), taker, name)
 }
 
 // Blocks reports whether the device, or its Firefox, refused the certificate
@@ -237,8 +251,10 @@ func (m *Proxy) NoteQUICDrop() { m.engine.NoteQUICDrop() }
 type Request struct {
 	Client     net.Conn   // the device's connection
 	ClientAddr netip.Addr // its address
+	MAC        string     // and its hardware address ("": not known)
 	Prefix     []byte     // what was already read from it (the ClientHello)
 	Name       string     // TLS server name
+	Policy     int        // the policy that takes the connection (0: none)
 	ALPN       []string   // protocols the device offered
 	// Ended is Proxy.Ended from before Wants or Fakes was asked about the
 	// connection.
@@ -253,7 +269,19 @@ type Request struct {
 	// Redial opens another connection to the site the same way (same
 	// tunnel), for a second handshake. nil without Up.
 	Redial func(ctx context.Context) (net.Conn, error)
-	DNS    DNS
+	// Later is how a new connection of the device to the site goes by the
+	// policies of then, for a request that was held. Taker is the one that
+	// this connection goes by (0: none).
+	Later func() (Route, error)
+	Taker int
+	DNS   DNS // without Dial: nobody is asked about Name
+	// To is where a redirect: rule leads this device's connections to Name (a
+	// name or an address), and ToDNS the resolver that is asked about it. If
+	// the site cannot prove to be Name, it is asked for as To. "": no rule.
+	To    string
+	ToDNS DNS
+	// Elsewhere: Dst is the address of To, not of Name.
+	Elsewhere bool
 }
 
 // Intercept tries to take the connection over. done: it did, or refused it,
@@ -266,12 +294,25 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if isFirefox(r.Prefix) || m.isFire != nil && m.isFire(r.Prefix) {
 		id = firefox
 	}
-	q := intercept.Request{App: who(r.ClientAddr, id), Name: r.Name, ALPN: r.ALPN,
+	q := intercept.Request{App: who(r.ClientAddr, id), Policy: r.Policy, Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
-		Ended:  r.Ended, Up: r.Up, Redial: r.Redial, Ask: r.DNS.ask,
-		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.Dst) }}
+		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
+		Exchange: func(o *inspect.Options) {
+			if r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst); r.Elsewhere {
+				o.Way = elsewhere{}
+			}
+		}}
+	if r.Later != nil {
+		q.Later = r.later
+	}
 	if r.Up == nil {
 		q.Began = func() uint64 { m.alone.Add(1); return 0 }
+	}
+	if r.DNS.Dial != nil {
+		q.Ask = r.DNS.ask
+	}
+	if r.To != "" {
+		q.To, q.AskTo = r.To, r.ToDNS.ask
 	}
 	if r.Content != nil {
 		q.Rules = &rules.Set{Rules: r.Content.Rules}
@@ -323,7 +364,7 @@ type Stats struct {
 	CAError      string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
 	Active       int64    `json:"active"`
 	Intercepted  uint64   `json:"intercepted"`     // connections terminated and re-originated
-	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH)
+	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH, or AsSent)
 	Alone        uint64   `json:"alone,omitempty"` // of intercepted: answered by fake: lines, without a connection to the site
 	NoECH        uint64   `json:"no_ech"`          // passed through: the site publishes no ECH configuration
 	UpstreamErr  uint64   `json:"upstream_err"`    // passed through: the router's handshake with the site failed or ECH was rejected

@@ -194,7 +194,7 @@ func newFront(t *testing.T, m *Proxy, s *site, ech []byte) *front {
 				}
 				client := netip.MustParseAddr("192.168.50.10")
 				done := false
-				if m.Wants(client, []int{1}, secretName) {
+				if m.Wants(client, []int{1}, 0, secretName) {
 					up, done, err = m.Intercept(Request{Client: c, ClientAddr: client, Prefix: hello, Name: secretName, ALPN: f.alpn, Up: up, Redial: dial, DNS: f.dns(t)})
 				}
 				f.mu.Lock()
@@ -262,7 +262,7 @@ func (f *front) intercepted() []bool {
 func newProxy(t *testing.T, s *site) *Proxy {
 	t.Helper()
 	m := New(t.TempDir(), s.roots)
-	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true}); err != nil {
+	if err := m.Configure(Config{Enabled: true, Sites: []string{"*.example"}, Router: true}); err != nil {
 		t.Fatal(err)
 	}
 	return m
@@ -325,7 +325,7 @@ func TestInterceptWithECH(t *testing.T) {
 		t.Fatalf("key file: %v %v", fi, err)
 	}
 	m2 := New(m.Dir, nil)
-	if err := m2.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true}); err != nil {
+	if err := m2.Configure(Config{Enabled: true, Sites: []string{"*.example"}, Router: true}); err != nil {
 		t.Fatal(err)
 	}
 	if m2.CA().Info().Fingerprint != m.CA().Info().Fingerprint {
@@ -360,7 +360,7 @@ func TestNoECHPassesThrough(t *testing.T) {
 func TestPlainInterceptsWithoutECH(t *testing.T) {
 	s := newSite(t) // no ECH keys
 	m := newProxy(t, s)
-	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true}); err != nil {
+	if err := m.Configure(Config{Enabled: true, Sites: []string{"*.example"}, Router: true, Plain: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !m.Plain() {
@@ -385,6 +385,26 @@ func TestPlainInterceptsWithoutECH(t *testing.T) {
 	}
 }
 
+// Names are hidden where a site can do that, unless they are to go as sent. If
+// only sites with ECH are intercepted, they are always hidden.
+func TestNameAsSent(t *testing.T) {
+	for _, c := range []struct{ plain, asSent, hidden bool }{{true, false, true}, {true, true, false}, {false, true, true}} {
+		key := echKey(t, 1, publicName)
+		s := newSite(t, key)
+		m := newProxy(t, s)
+		if err := m.Configure(Config{Enabled: true, Sites: []string{"*.example"}, Router: true, Plain: c.plain, AsSent: c.asSent}); err != nil {
+			t.Fatal(err)
+		}
+		issuer, _, _, err := device(t, newFront(t, m, s, configList(key)), deviceRoots(m))
+		if err != nil || !strings.HasPrefix(issuer, "snake router CA") {
+			t.Fatalf("%+v: not intercepted: %q %v", c, issuer, err)
+		}
+		if st := s.states(); len(st) != 1 || st[0].ECHAccepted != c.hidden || st[0].ServerName != secretName {
+			t.Errorf("%+v: the site saw %+v", c, st)
+		}
+	}
+}
+
 // A device that does not trust the authority fails once, then its
 // connections to that name pass through.
 func TestRefusingDeviceIsBypassed(t *testing.T) {
@@ -400,10 +420,10 @@ func TestRefusingDeviceIsBypassed(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	client := netip.MustParseAddr("192.168.50.10")
-	if m.Wants(client, nil, secretName) {
+	if m.Wants(client, nil, 0, secretName) {
 		t.Fatal("still intercepting for a device that refused the certificate")
 	}
-	if !m.Wants(netip.MustParseAddr("192.168.50.11"), nil, secretName) || !m.Wants(client, nil, "other.example") {
+	if !m.Wants(netip.MustParseAddr("192.168.50.11"), nil, 0, secretName) || !m.Wants(client, nil, 0, "other.example") {
 		t.Fatal("the bypass must cover one device and one name only")
 	}
 	issuer, echo, _, err := device(t, f, s.roots)
@@ -416,7 +436,7 @@ func TestRefusingDeviceIsBypassed(t *testing.T) {
 		t.Fatalf("stats %+v", st)
 	}
 	m.ClearBypass()
-	if !m.Wants(client, nil, secretName) {
+	if !m.Wants(client, nil, 0, secretName) {
 		t.Fatal("clearing the bypass did not bring interception back")
 	}
 }
@@ -444,7 +464,7 @@ func TestRefusingDeviceIsBlocked(t *testing.T) {
 	}
 	client := netip.MustParseAddr("192.168.50.10")
 	// Still taken (so QUIC to the name stays dropped too), and dropped.
-	if !m.Wants(client, nil, secretName) {
+	if !m.Wants(client, nil, 0, secretName) {
 		t.Fatal("a blocked device's connections must still be taken, to be dropped")
 	}
 	for i := 0; i < 2; i++ {
@@ -461,7 +481,7 @@ func TestRefusingDeviceIsBlocked(t *testing.T) {
 	if err := m.Configure(c); err != nil {
 		t.Fatal(err)
 	}
-	if m.Wants(client, nil, secretName) {
+	if m.Wants(client, nil, 0, secretName) {
 		t.Fatal("without the option the device passes through")
 	}
 	if issuer, echo, _, err := device(t, f, s.roots); err != nil || issuer != "public web CA" || echo != "HELLO" {
@@ -508,7 +528,7 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 		is := new(atomic.Bool)
 		is.Store(true)
 		m.isFire = func([]byte) bool { return is.Load() }
-		if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true, BlockRefused: block}); err != nil {
+		if err := m.Configure(Config{Enabled: true, Sites: []string{"*.example"}, Router: true, Plain: true, BlockRefused: block}); err != nil {
 			t.Fatal(err)
 		}
 		return m, newFront(t, m, s, nil), s, is
@@ -554,7 +574,7 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 		}
 		waitStats(t, m, "dropped", func(st Stats) bool { return one(st) && st.Bypass[0].Dropped && st.Blocked == uint64(i) })
 	}
-	if !m.NoECH(secretName) || !m.Wants(client, nil, secretName) || !m.Blocks(client, secretName) {
+	if !m.NoECH(secretName) || !m.Wants(client, nil, 0, secretName) || !m.Blocks(client, secretName) {
 		t.Fatal("QUIC is a way around")
 	}
 	if m.Blocks(netip.MustParseAddr("192.168.50.11"), secretName) || m.Blocks(client, "other.example") {
@@ -569,7 +589,7 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 		t.Fatalf("another program: %q, %v", iss, err)
 	}
 	is.Store(true)
-	if !m.Wants(client, nil, secretName) {
+	if !m.Wants(client, nil, 0, secretName) {
 		t.Fatal("QUIC is a way around")
 	}
 	if iss, err := useFirefox(t, f, s.roots); err == nil {
@@ -586,7 +606,7 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 func TestSiteFails(t *testing.T) {
 	s := newSite(t)
 	m := New(t.TempDir(), x509.NewCertPool()) // the router trusts nobody
-	c := Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true, BlockRefused: true, MaxConns: 1}
+	c := Config{Enabled: true, Sites: []string{"*.example"}, Router: true, Plain: true, BlockRefused: true, MaxConns: 1}
 	if err := m.Configure(c); err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +652,7 @@ func TestSiteFails(t *testing.T) {
 // nothing, and a changed list in the same slice is seen.
 func TestConfigureAgain(t *testing.T) {
 	m := New(t.TempDir(), nil)
-	c := Config{Enabled: true, Router: true, Domains: []string{"a.example"}, Policies: map[int]bool{}}
+	c := Config{Enabled: true, Router: true, Sites: []string{"a.example"}, Policies: map[int]bool{}}
 	for range 2 {
 		if err := m.Configure(c); err != nil {
 			t.Fatal(err)
@@ -643,8 +663,8 @@ func TestConfigureAgain(t *testing.T) {
 		t.Fatal("configured again")
 	}
 	a := netip.MustParseAddr("192.168.52.7")
-	c.Domains[0] = "b.example"
-	if _ = m.Configure(c); m.Wants(a, nil, "a.example") || !m.Wants(a, nil, "b.example") {
+	c.Sites[0] = "b.example"
+	if _ = m.Configure(c); m.Wants(a, nil, 0, "a.example") || !m.Wants(a, nil, 0, "b.example") {
 		t.Fatal("the change was not seen")
 	}
 
@@ -686,36 +706,36 @@ func TestWantsScope(t *testing.T) {
 	m := newProxy(t, s)
 	a := netip.MustParseAddr("192.168.52.7")
 	set := func(c Config) {
-		c.Enabled, c.Domains = true, []string{"example.com"}
+		c.Enabled, c.Sites = true, []string{"example.com"}
 		if err := m.Configure(c); err != nil {
 			t.Fatal(err)
 		}
 	}
 	set(Config{})
-	if m.Wants(a, []int{1}, "www.example.com") {
+	if m.Wants(a, []int{1}, 0, "www.example.com") {
 		t.Fatal("on with no scope")
 	}
 	set(Config{Policies: map[int]bool{2: true}})
-	if m.Wants(a, []int{1}, "www.example.com") || !m.Wants(a, []int{1, 2}, "www.example.com") {
+	if m.Wants(a, []int{1}, 0, "www.example.com") || !m.Wants(a, []int{1, 2}, 0, "www.example.com") {
 		t.Fatal("policy scope")
 	}
 	set(Config{Nets: []netip.Prefix{netip.MustParsePrefix("192.168.52.0/24")}})
-	if !m.Wants(a, nil, "example.com") || m.Wants(netip.MustParseAddr("192.168.50.7"), nil, "example.com") {
+	if !m.Wants(a, nil, 0, "example.com") || m.Wants(netip.MustParseAddr("192.168.50.7"), nil, 0, "example.com") {
 		t.Fatal("network scope")
 	}
 	set(Config{Router: true})
-	if m.Wants(a, nil, "notexample.com") || m.Wants(a, nil, "") || !m.Wants(a, nil, "a.b.example.com") {
+	if m.Wants(a, nil, 0, "notexample.com") || m.Wants(a, nil, 0, "") || !m.Wants(a, nil, 0, "a.b.example.com") {
 		t.Fatal("domain matching")
 	}
 	// A router whose clock is not set issues nothing.
 	m.CA().Now = func() time.Time { return time.Date(2018, 5, 5, 0, 0, 0, 0, time.UTC) }
-	if m.Wants(a, nil, "example.com") || m.Stats().CAError == "" {
+	if m.Wants(a, nil, 0, "example.com") || m.Stats().CAError == "" {
 		t.Fatal("intercepting with an unset clock")
 	}
 	if _, err := CreateCA(t.TempDir(), time.Date(2018, 5, 5, 0, 0, 0, 0, time.UTC)); err == nil {
 		t.Fatal("created an authority with an unset clock")
 	}
-	if err := m.Configure(Config{}); err != nil || m.Wants(a, nil, "example.com") {
+	if err := m.Configure(Config{}); err != nil || m.Wants(a, nil, 0, "example.com") {
 		t.Fatal("off")
 	}
 }
@@ -783,11 +803,11 @@ func dnsAnswer(t *testing.T, q []byte, recs ...dnsmessage.HTTPSResource) []byte 
 func TestWantsWildcardAndExclusion(t *testing.T) {
 	s := newSite(t)
 	m := newProxy(t, s)
-	if err := m.Configure(Config{Enabled: true, Router: true, Domains: []string{"*", "!bank.example"}}); err != nil {
+	if err := m.Configure(Config{Enabled: true, Router: true, Sites: []string{"*", "!bank.example"}}); err != nil {
 		t.Fatal(err)
 	}
 	a := netip.MustParseAddr("192.168.52.7")
-	if !m.Wants(a, nil, "anything.test") || m.Wants(a, nil, "bank.example") || m.Wants(a, nil, "www.bank.example") {
+	if !m.Wants(a, nil, 0, "anything.test") || m.Wants(a, nil, 0, "bank.example") || m.Wants(a, nil, 0, "www.bank.example") {
 		t.Fatal("wildcard with an exclusion")
 	}
 }
@@ -902,5 +922,39 @@ func TestHasPublicName(t *testing.T) {
 		if got, err := hasPublicName(list[:i], "d.example"); !got || err == nil {
 			t.Fatalf("cut at %d: %v %v", i, got, err)
 		}
+	}
+}
+
+// Each policy's list is for the connections it takes, and the one for the rest
+// is for no other.
+func TestListPerPolicy(t *testing.T) {
+	m := New(t.TempDir(), nil)
+	c := Config{Enabled: true, Router: true, Plain: true, Sites: []string{"rest.example"}, Lists: map[int][]string{2: {"two.example", "!no.two.example"}}}
+	if err := m.Configure(c); err != nil {
+		t.Fatal(err)
+	}
+	a := netip.MustParseAddr("192.168.50.9")
+	for _, w := range []struct {
+		taker int
+		name  string
+		want  bool
+	}{{0, "rest.example", true}, {0, "two.example", false}, {2, "two.example", true}, {2, "no.two.example", false}, {2, "rest.example", false}, {3, "rest.example", false}, {3, "two.example", false}} {
+		if got := m.Wants(a, nil, w.taker, w.name); got != w.want {
+			t.Errorf("policy %d, %s: %v", w.taker, w.name, got)
+		}
+	}
+	c.Lists[2] = []string{"fake:two.example;body:x"}
+	if err := m.Configure(c); err != nil {
+		t.Fatal(err)
+	}
+	if some, all := m.Fakes(a, nil, 2, "two.example"); !some || !all {
+		t.Error("the policy's list does not answer")
+	}
+	if some, _ := m.Fakes(a, nil, 0, "two.example"); some {
+		t.Error("the policy's list answers for no policy")
+	}
+	c.Lists = map[int][]string{3: {"two.example"}}
+	if err := m.Configure(c); err != nil || m.Wants(a, nil, 2, "two.example") || !m.Wants(a, nil, 3, "two.example") {
+		t.Errorf("after a change: %v", err)
 	}
 }

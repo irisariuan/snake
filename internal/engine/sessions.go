@@ -529,6 +529,7 @@ func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 	if e.DryRun || e.Disabled() {
 		return nil
 	}
+	e.unlead()
 	// One writer at a time, from reading the sessions to loading the
 	// chains: two concurrent writers could load the older reading last
 	// and drop a session added in between.

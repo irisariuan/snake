@@ -18,6 +18,7 @@ const (
 	KindDropNet = "z" // drop:asn: and drop:cidr: ranges (connections rejected)
 	KindHold    = "h" // like KindDrop, for drop: rules that pretend (connections opened and left unanswered)
 	KindHoldNet = "k" // like KindDropNet, for drop: rules that pretend
+	KindLed     = "m" // HTTPS that a redirect: rule leads to another site and that is intercepted (hash:ip,port,ip: device, port 443, address)
 )
 
 // SetPrefix is shared by every ipset snake owns.
@@ -173,6 +174,7 @@ const (
 	ChainMSS     = "SNAKE_MSS"
 	ChainDNS     = "SNAKE_DNS"
 	ChainSNI     = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
+	ChainLed     = "SNAKE_LED"    // nat: HTTPS that a redirect: rule leads elsewhere and that is intercepted -> SNI proxy
 	ChainPortal  = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page
 	ChainStrict  = "SNAKE_STRICT" // filter: networks that require the certificate: nothing for devices that have not passed
 	ChainQUIC    = "SNAKE_QUIC"   // filter: QUIC whose TCP twin would be intercepted: refused unless claimed
@@ -192,6 +194,12 @@ const (
 	chainPolicy  = "SNAKE_P"
 	chainMark    = "SNAKE_M"
 )
+
+// LedTimeout is how long (seconds) a device's connections to an address that a
+// redirect: rule gave it go to the SNI proxy, after its last lookup. It is well
+// above the minute for which the device may keep the address: some programs keep
+// it for as long as they run.
+const LedTimeout = 6 * 3600
 
 // PolicyChain is the per-policy match chain.
 func PolicyChain(id int) string { return fmt.Sprintf("%s%d", chainPolicy, id) }

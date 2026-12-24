@@ -157,6 +157,8 @@ type Bundle struct {
 	QuotedSites bool `json:"quoted_sites,omitempty"`
 	MaxConns    int  `json:"max_conns"`
 	Plain       bool `json:"plain"`
+	// ECHAsSent as in config.MITM. An older helper hides the names.
+	ECHAsSent bool `json:"ech_as_sent,omitempty"`
 	// BlockRefused: drop what a device that refused the certificate
 	// sends to that site.
 	BlockRefused bool `json:"block_refused,omitempty"`
