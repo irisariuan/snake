@@ -319,6 +319,19 @@ func UpgradeSites(lines []string) []string {
 	return lines
 }
 
+// ErrOldSites is the error for a list from before values had quotation marks,
+// sent by a page that was open during the update.
+var ErrOldSites = errors.New("the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again")
+
+// CheckQuoted refuses lines that mean something else now, when nothing says
+// that they were written the new way.
+func (m MITM) CheckQuoted() error {
+	if !m.QuotedSites && !slices.Equal(UpgradeSites(m.SiteRules), m.SiteRules) {
+		return ErrOldSites
+	}
+	return nil
+}
+
 // Sites is the list of intercepted sites, ready for use.
 func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
 

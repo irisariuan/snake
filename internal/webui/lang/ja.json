@@ -1971,6 +1971,7 @@
   "the last connection (the default)": "最後の接続（デフォルト）",
   "the last lookup; without one, no effect": "最後の検索（なければ無効）",
   "the list needs a name (@name ...)": "リストには名前が必要です（@name ...）",
+  "the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again": "傍受するサイトのリストは、このページの古いバージョンのものです。ページを再読み込みしてから、もう一度変更して保存してください",
   "the list was not changed: its line {0} has a mistake: {1}": "リストは変更されませんでした。{0} 行目に誤りがあります：{1}",
   "the list was not changed: the download has no rules": "リストは変更されませんでした。ダウンロードした内容にルールがありません",
   "the list's name": "リストの名前",

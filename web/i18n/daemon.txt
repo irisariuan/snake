@@ -861,6 +861,7 @@ write straight quotation marks, "like these"
 write \\ for a backslash: only \n, \r and \t mean something else
 nothing is behind the last backslash: write \\ for a backslash, and put a value that ends with a space in ""
 put the value in "": a # behind a space begins a comment
+the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again
 nothing goes behind the value: options go in brackets behind the command, and a value with ; in it goes in ""
 a site is opened or left out as a whole: a path counts only with something to do, as in drop:example.com/shop
 unknown option "{0}" (in, part, regex, app)

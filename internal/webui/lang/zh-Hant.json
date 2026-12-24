@@ -1971,6 +1971,7 @@
   "the last connection (the default)": "最後一次連線（預設）",
   "the last lookup; without one, no effect": "最後一次查詢（沒有則無效）",
   "the list needs a name (@name ...)": "列表需要名稱（@name ...）",
+  "the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again": "擷取的網站清單來自此頁面的舊版本：請重新載入頁面，然後再次修改並儲存",
   "the list was not changed: its line {0} has a mistake: {1}": "列表沒有變更：它的第 {0} 行有錯誤：{1}",
   "the list was not changed: the download has no rules": "列表沒有變更：下載的內容裡沒有規則",
   "the list's name": "清單的名稱",

@@ -348,3 +348,19 @@ func TestLoadQuotesSavedValues(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckQuoted(t *testing.T) {
+	for _, c := range []struct {
+		m    MITM
+		want error
+	}{
+		{MITM{SiteRules: []string{"~a", "drop:a.example;text:x"}}, nil},
+		{MITM{SiteRules: []string{`drop:a.example;text:"x"`}}, ErrOldSites},
+		{MITM{SiteRules: []string{"drop:a.example;text:a b"}}, ErrOldSites},
+		{MITM{SiteRules: []string{`drop:a.example;text:"a b"`}, QuotedSites: true}, nil},
+	} {
+		if err := c.m.CheckQuoted(); err != c.want {
+			t.Errorf("%+v: %v", c.m, err)
+		}
+	}
+}

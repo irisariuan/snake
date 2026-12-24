@@ -1971,6 +1971,7 @@
   "the last connection (the default)": "마지막 연결(기본값)",
   "the last lookup; without one, no effect": "마지막 조회(없으면 효과 없음)",
   "the list needs a name (@name ...)": "목록에 이름이 필요함(@name ...)",
+  "the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again": "가로챌 사이트 목록이 이 페이지의 이전 버전에서 온 것입니다. 페이지를 새로 고친 다음 다시 변경하고 저장하세요",
   "the list was not changed: its line {0} has a mistake: {1}": "목록이 변경되지 않았습니다. {0}번째 줄에 오류가 있음: {1}",
   "the list was not changed: the download has no rules": "목록이 변경되지 않았습니다. 다운로드한 내용에 규칙이 없습니다",
   "the list's name": "목록의 이름",

@@ -391,7 +391,9 @@ line is refused. A backslash takes away the meaning of the character behind
 it (`\"`, `\\`), and `\n`, `\r` and `\t` are a new line, a return and a tab; a
 regular expression keeps its backslashes. Lines saved by an older version are
 written the new way when the settings are loaded; an older version, also on a
-helper device, reads the quotation marks as part of the text.
+helper device, reads the quotation marks as part of the text. If you save
+the settings with an older version, check these lines after the next update:
+they then have the quotation marks twice.
 
 A command that names a site also opens it. The commands count for every device the experiment is on for and
 come after the content rules of its policy; at most 64 lines can have one.

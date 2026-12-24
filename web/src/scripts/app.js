@@ -3056,6 +3056,7 @@ function mitmSites(x) {
     onChange: function (v) {
       m.domains = [];
       m.site_rules = v.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+      m.quoted_sites = true; // else the daemon takes them for lines of an older page
       mitmTyped = { text: v, list: m.site_rules.join('\n') };
       markDirty();
     } });
