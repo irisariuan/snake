@@ -715,21 +715,29 @@ func (p *Policy) blockBrowserRules() {
 	}
 	var out []string
 	for _, d := range p.Domains {
-		line := match.StripComment(d)
-		r, err := match.Parse(line)
-		if !match.BrowserRedirect(line) || err != nil {
+		r, err := match.Parse(d)
+		if err != nil || !r.Browser {
 			out = append(out, d)
 			continue
 		}
-		from, to, _ := match.CutRedirect(line)
+		from, to, _ := match.CutRedirect(r.Raw)
 		switch {
 		case r.Kind == match.CIDR:
 			out = append(out, "drop:cidr:"+r.Value)
 			p.CIDRs = append(p.CIDRs, r.Value)
-		case match.MustCompile([]string{from}).MatchAny(to).Matched: // to one of its own
-			out = append(out, "drop[blockDNS=true]:and:("+from+", not:="+to+")", from)
 		default:
-			out = append(out, "drop[blockDNS=true]:"+from, from)
+			drop := "drop[blockDNS=true]:" + from
+			if match.MustCompile([]string{from}).MatchAny(to).Matched { // to one of its own
+				name := from
+				if re, ok := strings.CutPrefix(from, "re:"); ok {
+					name = "/" + re + "/" // as an expression has it
+				}
+				// An address is not in an expression, nor in what is asked for.
+				if but := "drop[blockDNS=true]:and:(" + name + ", not:=" + to + ")"; len(compileErrs([]string{but})) == 0 {
+					drop = but
+				}
+			}
+			out = append(out, drop, from)
 		}
 	}
 	p.Domains = out

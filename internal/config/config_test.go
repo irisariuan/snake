@@ -734,6 +734,13 @@ func TestRedirectRules(t *testing.T) {
 			t.Errorf("%s: the other site is blocked: %q", from, p.Domains)
 		}
 	}
+	for d, blocked := range map[string]string{`redirect[mode=browser]:re:^(ads|www)\.b\.example$;to:www.b.example`: "ads.b.example", "redirect[mode=browser]:**;to:192.0.2.10": "a.example",
+		"redirect[mode=browser]:/./;to:192.0.2.10 # why": "a.example"} {
+		p := rc.Expand(Policy{Devices: []string{"192.168.1.5"}, Domains: []string{d}})
+		if s := p.DomainRules(); !s.MatchAny(blocked).Drop || s.MatchAny("www.b.example").Drop && strings.Contains(d, "www") {
+			t.Errorf("%s: %q", d, p.Domains)
+		}
+	}
 	c.Policies[0].Domains = []string{"a.example"}
 	c.RuleLists = []RuleList{{Name: "far", Domains: []string{"redirect:bank.example;to:evil.example"}}}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "a list cannot redirect") {
