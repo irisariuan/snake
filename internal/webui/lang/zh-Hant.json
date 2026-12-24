@@ -1089,7 +1089,7 @@
   "check every {0} s, failover after {1} failed probes, fail-back {2}": "每 {0} 秒檢查一次，探測失敗 {1} 次後切換，切回 {2}",
   "conditional rule (else: and finally: optional): if: names are routed for everyone. While a device has a live connection to an address of the if: names, its lookups of then: names get then:'s action, otherwise else: names get else:'s; finally: names get finally:'s action either way (the branch wins for a name in both)": "條件規則（else: 和 finally: 可選）：if: 的名稱對所有裝置都會路由。當裝置與 if: 名稱的位址有活動連線時，它對 then: 名稱的查詢執行 then: 的動作，否則對 else: 名稱執行 else: 的動作；finally: 名稱始終執行 finally: 的動作（同時出現在兩者中的名稱以分支為準）",
   "confirmed by GitHub": "已由 GitHub 確認",
-  "connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there": "連接到另一台伺服器而不是網站自己的伺服器：該策略的裝置查詢前面的網站時，會得到 to: 後面網站的位址。App 仍使用舊名稱，因此安全網站在那裡需要有該名稱的憑證",
+  "connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there, unless the old name is on the list of intercepted sites: the device then gets the router's certificate": "連接到另一台伺服器而不是網站自己的伺服器：該策略的裝置查詢前面的網站時，會得到 to: 後面網站的位址。App 仍使用舊名稱，因此安全網站在那裡需要有該名稱的憑證；如果舊名稱在擷取網站清單中則不需要：裝置會得到路由器的憑證",
   "connected": "已連線",
   "connected, {0}{1}": "已連線，{0}{1}",
   "connecting": "正在連線",

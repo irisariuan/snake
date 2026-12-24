@@ -60,8 +60,9 @@ func trimLines(lines []string) (out []string) {
 
 // shareSites gives the policies their part of the list from before they had
 // lists of their own, once. No site is opened for it that was not: until then
-// the experiment got only the connections that the SNI proxy routed by name,
-// so only policies that do so get lines. The list itself stays, for the
+// the experiment got only the connections that the SNI proxy routed by name and
+// those to sites that a redirect: rule leads elsewhere, so only policies with
+// such get lines. The list itself stays, for the
 // connections that no policy takes.
 func (c *Config) shareSites() {
 	if !c.MITM.PerPolicy {
@@ -81,9 +82,6 @@ func (c *Config) shareSites() {
 // can take, and with them all that leave a site out or do something.
 func (c *Config) linesFor(p Policy, lines []string) (out []string) {
 	p = c.Expand(p)
-	if !p.Sniffs() {
-		return nil
-	}
 	names, above := map[string]bool{}, map[string]bool{} // the policy's names, and those they are below of
 	every := false                                       // it takes sites that cannot be told by a name
 	for _, d := range p.Domains {
@@ -91,6 +89,10 @@ func (c *Config) linesFor(p Policy, lines []string) (out []string) {
 			continue
 		}
 		r, err := match.Parse(d)
+		// The sites of a redirect: rule reach the experiment all the same.
+		if !p.Sniffs() && (err != nil || r.To == "" || r.Kind == match.CIDR) {
+			continue
+		}
 		switch n := plainName(r); {
 		case err != nil:
 			every = true

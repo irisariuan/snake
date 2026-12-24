@@ -71,6 +71,13 @@ func TestShareSites(t *testing.T) {
 	if o, err := Load(path); err != nil || strings.Join(o.Policies[0].MITM, " ") != "* !bank.test" {
 		t.Errorf("%+v %v", o, err)
 	}
+	// Without a proxy by name, only sites that a rule leads elsewhere count.
+	if err := os.WriteFile(path, []byte(`{"mitm":{"domains":["old.test","other.test"]},"policies":[{"id":1,"domains":["other.test","redirect:old.test;to:new.test"]},{"id":2,"domains":["other.test"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := Load(path); err != nil || strings.Join(o.Policies[0].MITM, " ") != "old.test" || o.Policies[1].MITM != nil {
+		t.Errorf("%+v %v", o, err)
+	}
 	// A list that opens nothing is shared with nobody, and says nothing when
 	// it is empty.
 	c.MITM = MITM{Domains: []string{"!films.test"}}

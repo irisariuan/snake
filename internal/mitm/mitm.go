@@ -63,6 +63,9 @@ type Config struct {
 	Router       bool           // on for every client the SNI proxy sees
 	Policies     map[int]bool   // on for these policies' clients
 	Nets         []netip.Prefix // on for clients with an address in these networks
+	// Redirects are the policies' redirect: rules (Request.To). When they
+	// change, what was noted about sites that failed is forgotten.
+	Redirects []string
 }
 
 // Proxy intercepts connections handed over by the SNI proxy. It is made by
@@ -135,6 +138,7 @@ func (m *Proxy) Configure(c Config) error {
 	lists[0] = slices.Clone(c.Sites)
 	c.Sites, c.Lists = lists[0], maps.Clone(c.Lists)
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
+	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
 	was := m.cfg.Swap(&c)
 	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, ECHAsSent: c.AsSent, BlockRefused: c.BlockRefused}, lists)
@@ -258,7 +262,12 @@ type Request struct {
 	// Redial opens another connection to the site the same way (same
 	// tunnel), for a second handshake. nil without Up.
 	Redial func(ctx context.Context) (net.Conn, error)
-	DNS    DNS
+	DNS    DNS // without Dial: nobody is asked about Name
+	// To is where a redirect: rule leads this device's connections to Name (a
+	// name or an address), and ToDNS the resolver that is asked about it. If
+	// the site cannot prove to be Name, it is asked for as To. "": no rule.
+	To    string
+	ToDNS DNS
 }
 
 // Intercept tries to take the connection over. done: it did, or refused it,
@@ -273,10 +282,16 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	q := intercept.Request{App: who(r.ClientAddr, id), Policy: r.Policy, Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
-		Ended:  r.Ended, Up: r.Up, Redial: r.Redial, Ask: r.DNS.ask,
+		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
 		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.Dst) }}
 	if r.Up == nil {
 		q.Began = func() uint64 { m.alone.Add(1); return 0 }
+	}
+	if r.DNS.Dial != nil {
+		q.Ask = r.DNS.ask
+	}
+	if r.To != "" {
+		q.To, q.AskTo = r.To, r.ToDNS.ask
 	}
 	if r.Content != nil {
 		q.Rules = &rules.Set{Rules: r.Content.Rules}
