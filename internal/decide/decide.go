@@ -21,6 +21,7 @@
 package decide
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -131,8 +132,8 @@ type Decider struct {
 	routed, left, blocked atomic.Uint64
 
 	amu    sync.Mutex
-	asking map[netip.Addr]int // connections that wait for an extension, by device
-	waits  int                // all of them
+	asking map[string]int // connections that wait for an extension, by device
+	waits  int            // all of them
 
 	mu    sync.Mutex
 	on    bool
@@ -167,6 +168,10 @@ func (d *Decider) InForce() *Config { return d.cfg.Load() }
 // Pause leaves connections to the firewall's rules until Configure, but for
 // those that extensions could be asked about: they wait.
 func (d *Decider) Pause() { d.cfg.Store(nil) }
+
+// AsksNobody: the settings that change now, or could not be put in force, have
+// no extensions, so no connection waits for them during this Pause.
+func (d *Decider) AsksNobody() { d.last.Store(d.cfg.Load()) }
 
 // Stop closes the queue and forgets everything.
 func (d *Decider) Stop() {
@@ -288,6 +293,9 @@ type flow struct {
 	port   uint16
 	udp    bool
 }
+
+// device tells the devices apart: one has several IPv6 addresses.
+func (f flow) device() string { return cmp.Or(f.mac, f.client.String()) }
 
 // way is how a connection goes on.
 type way struct {
@@ -445,8 +453,10 @@ func (p *Policy) or(other *Policy, g Guard) way {
 }
 
 // names are all that an address was looked up by after since, the latest first,
-// as an extension gets to know them.
+// as an extension gets to know them: without the lookups that the policy leaves
+// out, which may be another device's, unless it leaves out all of them.
 func (p *Policy) names(known []lookup, since time.Time) (all []string) {
+	var out []string
 	for _, l := range slices.Backward(known) {
 		if l.at.Before(since) {
 			continue
@@ -455,11 +465,18 @@ func (p *Policy) names(known []lookup, since time.Time) (all []string) {
 		if p.QuestionOnly {
 			names = names[:1]
 		}
+		to := &all
+		if p.Scripts != nil && ruleset.Match(p.ID, []*ruleset.Rules{p.Scripts}, ruleset.Flow{Names: names, NoSteps: true}).What == ruleset.Leave {
+			to = &out
+		}
 		for _, n := range names {
-			if !slices.Contains(all, n) {
-				all = append(all, n)
+			if !slices.Contains(*to, n) {
+				*to = append(*to, n)
 			}
 		}
+	}
+	if len(all) == 0 {
+		return out
 	}
 	return all
 }
@@ -496,7 +513,7 @@ func (d *Decider) decide(raw []byte, mac string, mark uint32) (v verdict) {
 		if c = d.last.Load(); c == nil || !c.asks(f) {
 			return verdict{own: true}
 		}
-		if !d.enter(f.client) {
+		if !d.enter(f) {
 			return verdict{drop: true}
 		}
 		return verdict{ask: func() verdict { return d.wait(f, mark) }}
@@ -508,7 +525,7 @@ func (d *Decider) decide(raw []byte, mac string, mark uint32) (v verdict) {
 	if !w.asks {
 		return d.verdict(c, w, mark)
 	}
-	if !d.enter(f.client) {
+	if !d.enter(f) {
 		none := *c
 		none.Ask = nil
 		return d.verdict(c, d.policy(c, f, none.asker(f)), mark)
@@ -517,21 +534,23 @@ func (d *Decider) decide(raw []byte, mac string, mark uint32) (v verdict) {
 }
 
 // enter counts a connection that waits, unless there are too many.
-func (d *Decider) enter(client netip.Addr) bool {
+func (d *Decider) enter(f flow) bool {
+	client := f.device()
 	d.amu.Lock()
 	defer d.amu.Unlock()
 	if d.waits >= asksMax || d.asking[client] >= asksEach {
 		return false
 	}
 	if d.asking == nil {
-		d.asking = map[netip.Addr]int{}
+		d.asking = map[string]int{}
 	}
 	d.waits++
 	d.asking[client]++
 	return true
 }
 
-func (d *Decider) leave(client netip.Addr) {
+func (d *Decider) leave(f flow) {
+	client := f.device()
 	d.amu.Lock()
 	defer d.amu.Unlock()
 	d.waits--
@@ -553,7 +572,7 @@ func flowOf(raw []byte, mac string) (f flow, ok bool) {
 // wait asks the extensions about f, by the settings in force once they answered:
 // before, a mark may mean something else.
 func (d *Decider) wait(f flow, mark uint32) (v verdict) {
-	defer d.leave(f.client)
+	defer d.leave(f)
 	defer caught(&v, verdict{drop: true})
 	for until := time.Now().Add(changes); time.Now().Before(until); {
 		c := d.cfg.Load()

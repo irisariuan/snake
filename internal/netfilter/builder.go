@@ -665,6 +665,16 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
+	asksExtensions := func(st PolicyState) bool {
+		return st.Policy.Enabled && st.Policy.AsksExtensions() && opt.decide(v6) && !(v6 && st.IPv6Mode == V6Off)
+	}
+	// Before a policy can take what the kernel forgot (filled in below).
+	if opt.DecideUDP && slices.ContainsFunc(states, asksExtensions) {
+		mangle.chain(ChainAgain)
+		mangle.add(ChainMain, "-p udp ! --dport 53 -m set --match-set", DecideFlowSet(v6), "src,src,dst -j", ChainAgain)
+		mangle.add(ChainMain, "-p tcp ! --syn -j", ChainAgain)
+	}
+
 	for _, st := range states {
 		p := st.Policy
 		if !p.Enabled {
@@ -995,7 +1005,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		if p.Sniffs() {
 			addScope("sni", st)
 		}
-		if p.AsksExtensions() && opt.decide(v6) && !(v6 && st.IPv6Mode == V6Off) {
+		if asksExtensions(st) {
 			addScope("ext", st)
 		}
 	}
@@ -1431,11 +1441,13 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		for _, lan := range lans {
 			raw.add(ChainRaw, "-i", lan, "-j", ChainCore)
 		}
-		// Only the first packet of a TCP connection is queued. When the kernel
-		// forgot one of the devices that extensions are asked for (a policy's
-		// are forgotten when its tunnel changes), its next packet belongs to
-		// no policy, and would go out directly: the program has to connect
-		// again. (Not between the networks here.)
+		// Only the first packet of a TCP connection is queued, and a UDP flow
+		// that had a reply skips the queue for longer than the kernel remembers
+		// it. When the kernel forgot a connection of the devices that extensions
+		// are asked for (a policy's are forgotten when its tunnel changes), its
+		// next packet would go out directly, or by a later policy. Over TCP the
+		// program has to connect again, of a UDP flow this packet is lost and
+		// the next one is queued. Not between the networks here.
 		if scopes["ext"] != nil || len(guarded["ext"]) > 0 {
 			filter.chain(ChainAgain)
 			filter.add(ChainAgain, "-d", strings.Join(private, ","), "-j RETURN")
@@ -1443,16 +1455,17 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				filter.add(ChainAgain, "-o", lan, "-j RETURN")
 			}
 			filter.add(ChainAgain, "-p tcp -j REJECT --reject-with tcp-reset")
-			begins := [][]string{{"-p tcp ! --syn -m conntrack --ctstate NEW -m connmark --mark 0/" + cmask, "-j", ChainAgain}}
+			forgotten := "-m connmark --mark 0/" + cmask // without the sets: unless a later policy takes it
 			if opt.DecideUDP {
-				// A UDP flow that had a reply skips the queue for longer than the
-				// kernel remembers it. The packet after this one is queued.
-				cf := DecideFlowSet(v6)
-				filter.add(ChainAgain, "-p udp -j SET --del-set", cf, "src,src,dst")
-				filter.add(ChainAgain, "-p udp -j DROP")
-				begins = append(begins, []string{"-p udp -m conntrack --ctstate NEW -m connmark --mark 0/" + cmask, "-m set --match-set", cf, "src,src,dst -j", ChainAgain})
+				ag := AgainSet(v6)
+				raw.add(ChainCore, "-p udp ! --dport 53 -m set --match-set", ag, "dst,dst,src -j NFQUEUE --queue-num", q, "--queue-bypass")
+				forgotten = "-m set --match-set " + ag + " dst,dst,src"
+				// An app's choice has its mark by now.
+				mangle.add(ChainAgain, "-m mark ! --mark 0/"+mask, "-m mark --mark 0/"+qdir, "-j RETURN")
+				mangle.add(ChainAgain, "-p udp -m set --match-set", ag, "dst,dst,src -j RETURN")
+				emit(mangle, ChainAgain, "ext", "ext", rules(mangle, []string{"-j SET --add-set", ag, "dst,dst,src --exist"}, []string{"-p udp -j DROP"}))
 			}
-			emit(filter, ChainFwd, "ext", "ext", rules(filter, begins...))
+			emit(filter, ChainFwd, "ext", "ext", rules(filter, []string{"-p tcp ! --syn -m conntrack --ctstate NEW", forgotten, "-j", ChainAgain}))
 		}
 	}
 

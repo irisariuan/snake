@@ -218,3 +218,38 @@ func TestAfter(t *testing.T) {
 		t.Error("without extensions the other queue decides")
 	}
 }
+
+// A name that the policy leaves out, looked up for another site at the same
+// address, does not keep the script from being asked.
+func TestExtensionAndLeftOutName(t *testing.T) {
+	rules := []string{"!b.example # not this", "extension:stop"}
+	p := pol(1, rules, nil)
+	p.Scripts = ruleset.Compile("", rules, nil, nil, nil)
+	d, got := asked(map[string]ruleset.Says{"stop": {Block: true}}, p)
+	d.lookedUp("203.0.113.9", "a.example")
+	d.lookedUp("203.0.113.9", "b.example")
+	d.lookedUp("203.0.113.8", "b.example")
+	if g := d.goes(t, "203.0.113.9"); g != blocked || len(*got) != 1 || !slices.Equal((*got)[0].Names, []string{"a.example"}) {
+		t.Errorf("went %d, asked about %+v", g, *got)
+	}
+	if g := d.goes(t, "203.0.113.8"); g != 0 || len(*got) != 1 {
+		t.Errorf("left out, and went %d", g)
+	}
+}
+
+// The new settings have no scripts, and cannot be put in force.
+func TestExtensionGone(t *testing.T) {
+	d, _ := asked(nil, pol(1, []string{"extension:x"}, nil))
+	d.Pause()
+	v := d.decide(syn("203.0.113.9"), "", 0)
+	if v.ask == nil {
+		t.Fatal("it does not wait for the new settings")
+	}
+	d.AsksNobody()
+	if v := v.ask(); !v.own {
+		t.Errorf("%+v", v)
+	}
+	if v := d.decide(syn("203.0.113.9"), "", 0); !v.own {
+		t.Errorf("%+v", v)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -338,8 +339,8 @@ print("got", n)`
 		_ = x.Wait()
 	}
 	again("forgotten, still no", "got 2\n", func() { _ = exec.Command("conntrack", "-F").Run() })
-	again("forgotten, now yes", "got 0\n", func() {
-		code := "function connection(c) { return true }"
+	script := func(code string) {
+		t.Helper()
 		c.Extensions = []config.Extension{{Name: "pick", Code: code}}
 		if err := e.SetConfig(c); err != nil {
 			t.Fatal(err)
@@ -347,8 +348,53 @@ print("got", n)`
 		if err := e.Extensions().Allow("pick", &code); err != nil {
 			t.Fatal(err)
 		}
+	}
+	const no, yes, block = "function connection(c) { return false }", "function connection(c) { return true }", "function connection(c) { return 'block' }"
+	forgotten := func(what, now string) {
+		t.Helper()
+		script(no)
+		again(what, "got 0\n", func() {
+			script(now)
+			_ = exec.Command("conntrack", "-F").Run()
+		})
 		_ = exec.Command("conntrack", "-F").Run()
-	})
+	}
+	forgotten("forgotten, now yes", yes)
+	// Nor does a later policy take it, whose tunnel is down.
+	cidrs := c.Policies[3].CIDRs
+	c.Policies[3].CIDRs = []string{"203.0.113.81/32"}
+	forgotten("forgotten, now yes, and another policy has the address", yes)
+	forgotten("forgotten, now block, and another policy has the address", block)
+	c.Policies[3].CIDRs = cidrs
+
+	// Two flows of one socket to two ports of a server, the first one busy.
+	script(no)
+	ports, _ := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", `
+import socket, time
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(0.02)
+got = {7: 0, 443: 0}
+for i in range(100):
+    c.sendto(b"a", ("203.0.113.81", 7))
+    if i >= 20 and i % 10 == 0: c.sendto(b"b", ("203.0.113.81", 443))
+    until = time.time() + 0.02
+    while time.time() < until:
+        try: got[c.recvfrom(9)[1][1]] += 1
+        except OSError: pass
+print("fine" if got[7] > 95 and got[443] >= 7 else got)`).CombinedOutput()
+	if string(ports) != "fine\n" {
+		t.Errorf("two flows of one socket: %s", ports)
+	}
+
+	// The script's rule goes while a set fails: nothing waits for it.
+	with, scripts := c.Policies[0].Domains, c.Extensions
+	c.Policies[0].Domains, c.Extensions = with[:2], nil
+	c.Policies[3].CIDRs = append(slices.Clone(cidrs), "0.0.0.0/0")
+	if err := e.SetConfig(c); err == nil {
+		t.Error("ipset took 0.0.0.0/0")
+	}
+	check("the script's rule is gone and a set failed", "snakeb", "203.0.113.81", 0, true, 0)
+	c.Policies[0].Domains, c.Extensions, c.Policies[3].CIDRs = with, scripts, cidrs
+
 	// Also when a set of another policy cannot be written.
 	pick("yes, once more", "true", true, false, pols[0].ID)
 	c.Policies[3].CIDRs = append(c.Policies[3].CIDRs, "0.0.0.0/0")

@@ -32,6 +32,7 @@ type comparedRules struct {
 	asns           []int
 	ranges         []*ruleset.Prefixes // of the network numbers when compiled
 	rules          *ruleset.Rules
+	scripts        *ruleset.Rules // the extension: rules and what is left out; nil: not made yet
 }
 
 type comparedASN struct {
@@ -65,6 +66,9 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		return
 	}
 	asks := decides && slices.ContainsFunc(states, func(st netfilter.PolicyState) bool { return st.Policy.AsksExtensions() })
+	if decides && !asks {
+		e.decider.AsksNobody()
+	}
 	if !ok && !asks {
 		return // still paused
 	}
@@ -108,7 +112,12 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		c.Policies = append(c.Policies, cp)
 		var scripts *ruleset.Rules
 		if p.AsksExtensions() && cp.Rules != nil {
-			scripts = ruleset.Compile("", slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) && !strings.HasPrefix(strings.TrimSpace(r), "!") }), nil, nil, nil)
+			r := e.comparing.rules[p.ID]
+			if r.scripts == nil {
+				r.scripts = ruleset.Compile("", slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) && !strings.HasPrefix(strings.TrimSpace(r), "!") }), nil, nil, nil)
+				e.comparing.rules[p.ID] = r
+			}
+			scripts = r.scripts
 		}
 		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Devices: d, Rules: cp.Rules, Scripts: scripts, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
 			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: ordered || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st), Guard: guardOf(st)})
@@ -161,13 +170,15 @@ func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicySt
 		if v6 && !(caps.IPv6 && caps.Raw6) {
 			continue
 		}
-		sp := netfilter.SetSpec{Name: netfilter.DecideFlowSet(v6), Type: "hash:ip,port,ip", V6: v6, Timeout: netfilter.QUICFlowTimeout, MaxElem: 65536}
-		if err := ips.Ensure(sp); err != nil {
-			logx.Debugf("the decide experiment reads TCP only: %v", err) // a kernel without this set type
-			udp = false
-			break
+		for _, sp := range []netfilter.SetSpec{{Name: netfilter.DecideFlowSet(v6), Timeout: netfilter.QUICFlowTimeout}, {Name: netfilter.AgainSet(v6), Timeout: netfilter.AgainTimeout}} {
+			sp.Type, sp.V6, sp.MaxElem = "hash:ip,port,ip", v6, 65536
+			if err := ips.Ensure(sp); err != nil {
+				logx.Debugf("the decide experiment reads TCP only: %v", err) // a kernel without this set type
+				udp = false
+				break
+			}
+			want[sp.Name] = true
 		}
-		want[sp.Name] = true
 	}
 	queue = cfg.Settings.DecideQueue()
 	if !e.DryRun && e.isDaemon() {
