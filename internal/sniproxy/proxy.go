@@ -40,8 +40,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -171,6 +173,8 @@ type Interceptor interface {
 	Fakes(client netip.Addr, policies []int, name string) (some, all bool)
 	// Ended is for mitm.Request.Ended.
 	Ended() uint64
+	// EndFakes ends the connections on which fake: lines may answer.
+	EndFakes()
 	// NoECH: the site is known to publish no ECH configuration (never asks).
 	NoECH(name string) bool
 	// Blocks: the device refused the certificate for the site, and nothing
@@ -323,7 +327,9 @@ func (p *Proxy) Configure(c Config) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	pols := append([]Policy(nil), c.Policies...)
-	p.pol.Store(&pols)
+	if was := p.pol.Swap(&pols); was != nil && p.MITM != nil && !slices.EqualFunc(*was, pols, sameClients) {
+		p.MITM.EndFakes() // the mitm experiment may be off for some devices now
+	}
 	content := append([]Policy(nil), c.Content...)
 	p.content.Store(&content)
 	hold := c.Hold
@@ -336,6 +342,13 @@ func (p *Proxy) Configure(c Config) error {
 	}
 	qerr := p.configureQUICLocked(queue, c.MarkMask)
 	return errors.Join(p.configureTCPLocked(c, pols), qerr)
+}
+
+// sameClients reports whether two policies are the same one, for the same
+// devices.
+func sameClients(a, b Policy) bool {
+	return a.ID == b.ID && maps.Equal(a.MACs, b.MACs) && slices.Equal(a.Nets, b.Nets) &&
+		maps.Equal(a.ExcludeMACs, b.ExcludeMACs) && slices.Equal(a.ExcludeNets, b.ExcludeNets)
 }
 
 func (p *Proxy) configureTCPLocked(c Config, pols []Policy) error {
@@ -1004,13 +1017,15 @@ func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello) (s
 
 // fake has the mitm experiment answer a connection without one to the site,
 // if fake: lines answer something on it, or with whole only if they answer
-// everything. false: nothing of it was read or answered.
+// everything. Where only sites with ECH are intercepted, a site that may have
+// none is left alone unless it is not needed at all. false: nothing of the
+// connection was read or answered.
 func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, buf []byte, whole bool) bool {
 	if p.MITM == nil {
 		return false
 	}
 	ended := p.MITM.Ended()
-	if some, all := p.fakes(client, dst, hello); !some || whole && !all {
+	if some, all := p.fakes(client, dst, hello); !some || !all && (whole || !p.MITM.Plain()) {
 		return false
 	}
 	_, done, _ := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName, ALPN: hello.ALPN,

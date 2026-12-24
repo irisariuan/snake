@@ -301,7 +301,10 @@ relayed untouched, exactly as without the experiment:
   with ordinary TLS (with `mitm.ech_only`: relayed untouched). A site
   that fails is not tried again for each connection: the device's
   connections to it pass through for five minutes (30 seconds if it could
-  not be reached, a day if it asks for a client certificate);
+  not be reached, a day if it asks for a client certificate). Sites with
+  `fake:` lines (below) are different: what those lines answer is answered
+  without the site, under the router's certificate, and other requests then
+  get an error page;
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
@@ -413,13 +416,16 @@ body become the request's own), `as=base64` for a body that is no text, and
 `part=` and `regex=` for a `;text:` in front of `;body:`. `drop:` lines and
 content rules that block come first, then the first `fake:` line that fits.
 A site of which every request is answered is not connected to, and one that is
-down is no reason not to answer. But
+down is no reason not to answer; where only some requests are answered, the
+router tries to reach it first, for up to 10 seconds. But
 
 - the site needs an address: the device does not connect to a name that does
   not exist;
 - with the ECH extension, which Chrome and Firefox always send, the router
   first asks the site whether the name hides another one. When it cannot, and
   has no answer from the last hour, nothing is faked;
+- with `mitm.ech_only`, a site without ECH is left alone unless every request
+  of it is answered;
 - a helper device needs this version too: an older one lets the site answer.
 
 A command that names a site also opens it. The commands count for every device the experiment is on for and

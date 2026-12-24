@@ -67,6 +67,7 @@ type Proxy struct {
 	Dir string // where the authority's files live
 
 	engine  intercept.Proxy
+	alone   atomic.Uint64 // intercepted without a connection to the site
 	cfg     atomic.Pointer[Config]
 	onTrust atomic.Pointer[func(client netip.Addr)]
 	isFire  func(hello []byte) bool // for tests (nil: isFirefox)
@@ -128,9 +129,7 @@ func (m *Proxy) Configure(c Config) error {
 	was := m.cfg.Swap(&c)
 	err := m.engine.Configure(config.MITM{On: c.Enabled, Domains: c.Domains, SiteRules: c.SiteRules, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, nil)
 	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
-		// The engine does not know for whom it is on: a device it is off for
-		// now gets no more answers from fake: lines on an open connection.
-		m.engine.EndFakes()
+		m.EndFakes()
 	}
 	return err
 }
@@ -184,6 +183,11 @@ func (m *Proxy) Fakes(client netip.Addr, policies []int, name string) (some, all
 
 // Ended is for Request.Ended.
 func (m *Proxy) Ended() uint64 { return m.engine.Ended() }
+
+// EndFakes ends the connections on which fake: lines may answer, once the
+// requests under way are answered. The engine does not know for whom the
+// experiment is on, so whoever changes that calls this afterwards.
+func (m *Proxy) EndFakes() { m.engine.EndFakes() }
 
 // Wants reports whether a connection from client (a client of the given
 // policies) to name is a candidate for interception. It does no I/O.
@@ -259,6 +263,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
 		Ended:  r.Ended, Up: r.Up, Redial: r.Redial, Ask: r.DNS.ask,
 		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.Dst) }}
+	if r.Up == nil {
+		q.Began = func() uint64 { m.alone.Add(1); return 0 }
+	}
 	if r.Content != nil {
 		q.Rules = &rules.Set{Rules: r.Content.Rules}
 	}
@@ -342,8 +349,9 @@ const (
 
 // Stats returns a snapshot.
 func (m *Proxy) Stats() Stats {
+	alone := m.alone.Load()
 	e := m.engine.Status()
-	s := Stats{Enabled: e.On, CA: e.CA, CAError: e.Problem, Active: e.Active, Intercepted: e.Intercepted, Plain: e.Intercepted - min(e.Hidden, e.Intercepted),
+	s := Stats{Enabled: e.On, CA: e.CA, CAError: e.Problem, Active: e.Active, Intercepted: e.Intercepted, Plain: e.Intercepted - min(e.Hidden+alone, e.Intercepted),
 		NoECH: e.NoECH, UpstreamErr: e.SiteErr, Busy: e.Busy, Bypassed: e.Passed, Blocked: e.Refused, ECHRetried: e.ECHRetried, ClientErr: e.Denied,
 		QUICDropped: e.QUICDropped, LastError: e.LastError, LastErrorAt: e.LastErrorAt}
 	if e.On && e.CA == nil && s.CAError == "" {

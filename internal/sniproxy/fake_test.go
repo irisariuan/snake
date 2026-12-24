@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni"
 	"github.com/irisariuan/snake-core/shared/sni/snitest"
 
@@ -51,11 +52,16 @@ func newFakeHarness(t *testing.T, lines ...string) *fakeHarness {
 			return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
 		},
 	}
-	if err := h.p.Configure(Config{KeepRunning: true}); err != nil {
+	if err := h.p.Configure(Config{KeepRunning: true, Policies: []Policy{h.policy("127.0.0.0/8")}}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.p.Stop)
 	return h
+}
+
+// policy is one for the devices of a network that takes no site.
+func (h *fakeHarness) policy(network string) Policy {
+	return Policy{ID: 3, Set: match.MustCompile([]string{"other.example"}), Nets: []netip.Prefix{netip.MustParsePrefix(network)}}
 }
 
 func (h *fakeHarness) configure(t *testing.T) {
@@ -100,6 +106,9 @@ func TestFakeWholeSite(t *testing.T) {
 		if n := h.dials.Load(); n != 0 {
 			t.Errorf("%v: %d connections to the site", protos, n)
 		}
+		if st := h.m.Stats(); st.Intercepted != 1 || st.Plain != 0 {
+			t.Errorf("%v: %+v", protos, st)
+		}
 	}
 }
 
@@ -127,25 +136,40 @@ func TestFakeSomeOfSite(t *testing.T) {
 // A device that the experiment is off for now gets the site again, also where
 // it keeps its connection.
 func TestFakeEnds(t *testing.T) {
-	h := newFakeHarness(t, `fake:www.example.com;body:fake`)
-	c := h.client(t)
-	if _, body := get(t, c, "https://www.example.com/"); body != "fake" {
-		t.Fatalf("%q", body)
-	}
-	h.conf.Nets = []netip.Prefix{netip.MustParsePrefix("192.168.52.0/24")}
-	h.configure(t)
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		r, err := c.Get("https://www.example.com/")
-		if err != nil { // the site's own certificate, which this device does not know
-			break
+	for what, change := range map[string]func(h *fakeHarness) error{
+		"another network": func(h *fakeHarness) error {
+			h.conf.Nets = []netip.Prefix{netip.MustParsePrefix("192.168.52.0/24")}
+			return h.m.Configure(h.conf)
+		},
+		"left the policy": func(h *fakeHarness) error {
+			return h.p.Configure(Config{KeepRunning: true, Policies: []Policy{h.policy("192.168.52.0/24")}})
+		},
+	} {
+		h := newFakeHarness(t, `fake:www.example.com;body:fake`)
+		if what == "left the policy" {
+			h.conf.Nets, h.conf.Policies = nil, map[int]bool{3: true}
+			h.configure(t)
 		}
-		r.Body.Close()
-		if time.Now().After(end) {
-			t.Fatal("still answered after the network was taken out")
+		c := h.client(t)
+		if _, body := get(t, c, "https://www.example.com/"); body != "fake" {
+			t.Fatalf("%s: %q", what, body)
 		}
-	}
-	if h.dials.Load() == 0 {
-		t.Error("the site was not asked")
+		if err := change(h); err != nil {
+			t.Fatal(err)
+		}
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			r, err := c.Get("https://www.example.com/")
+			if err != nil { // the site's own certificate, which this device does not know
+				break
+			}
+			r.Body.Close()
+			if time.Now().After(end) {
+				t.Fatalf("%s: still answered", what)
+			}
+		}
+		if h.dials.Load() == 0 {
+			t.Errorf("%s: the site was not asked", what)
+		}
 	}
 }
 
@@ -161,8 +185,50 @@ func TestFakeWaitsForECHAnswer(t *testing.T) {
 			h.p.echAnswers.kept = map[echSite]echKept{{name, dst}: {ech, time.Now().Add(time.Hour)}}
 		}
 		got := sendTo(t, h.p, snitest.Hello(snitest.Name(name), echExt))
-		if (h.dials.Load() == 0) != want {
+		if (h.dials.Load() == 0) != want || (len(got) > 0) != want {
 			t.Errorf("answer %d: %d connections to the site, the device got %d bytes", ech, h.dials.Load(), len(got))
+		}
+	}
+}
+
+// A device that refused the certificate and is blocked for it does not get to
+// the site; without the block it does, untouched.
+func TestFakeRefused(t *testing.T) {
+	for _, block := range []bool{true, false} {
+		h := newFakeHarness(t, `fake:www.example.com;body:x`)
+		h.conf.BlockRefused = block
+		h.configure(t)
+		dial := func() {
+			c, err := tls.Dial("tcp", h.p.Addr(), &tls.Config{ServerName: "www.example.com", RootCAs: x509.NewCertPool()})
+			if err == nil {
+				c.Close()
+				t.Fatal("the certificate was accepted")
+			}
+		}
+		dial()
+		for end := time.Now().Add(5 * time.Second); len(h.m.Stats().Bypass) == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the refusal was not noted")
+			}
+		}
+		dial()
+		if got := h.dials.Load() > 0; got == block {
+			t.Errorf("blocked %v: got to the site %v", block, got)
+		}
+	}
+}
+
+// Where only sites with ECH are intercepted, a dial that fails is no reason to
+// show the router's certificate for a site that is otherwise left alone.
+func TestFakeECHOnly(t *testing.T) {
+	for line, want := range map[string]bool{`fake:www.example.com/api;body:x`: false, `fake:www.example.com;body:x`: true} {
+		h := newFakeHarness(t, line)
+		h.conf.Plain = false
+		h.configure(t)
+		h.down.Store(true)
+		got := sendTo(t, h.p, snitest.Hello(snitest.Name("www.example.com")))
+		if (len(got) > 0) != want {
+			t.Errorf("%s: the device got %d bytes", line, len(got))
 		}
 	}
 }
