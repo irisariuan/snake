@@ -21,7 +21,7 @@ import (
 func TestLedFamilies(t *testing.T) {
 	e, rec := lookupEngine(t)
 	e.daemon = true
-	if err := e.mitm.Configure(mitm.Config{Enabled: true, Domains: []string{"old.example"}, MaxConns: 9, Plain: true, Policies: map[int]bool{1: true}}); err != nil {
+	if err := e.mitm.Configure(mitm.Config{Enabled: true, Lists: map[int][]string{1: {"old.example"}}, MaxConns: 9, Plain: true, Policies: map[int]bool{1: true}}); err != nil {
 		t.Fatal(err)
 	}
 	e.neighbors = func() ([]sniproxy.Neighbor, error) {
@@ -86,7 +86,7 @@ func TestLedFamilies(t *testing.T) {
 func TestLedWantsByNetwork(t *testing.T) {
 	e, _ := lookupEngine(t)
 	e.daemon = true
-	if err := e.mitm.Configure(mitm.Config{Enabled: true, Domains: []string{"old.example"}, MaxConns: 9, Plain: true, Nets: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}}); err != nil {
+	if err := e.mitm.Configure(mitm.Config{Enabled: true, Lists: map[int][]string{1: {"old.example"}}, MaxConns: 9, Plain: true, Nets: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}}); err != nil {
 		t.Fatal(err)
 	}
 	e.neighbors = func() ([]sniproxy.Neighbor, error) {

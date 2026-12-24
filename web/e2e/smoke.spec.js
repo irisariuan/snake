@@ -196,6 +196,42 @@ test('The policy editor edits content rules', async ({ page }) => {
   await expect(again.getByLabel('Sites')).toHaveValue('www.example.com/helloworld, !www.example.com/helloworld/private');
 });
 
+// Every policy has its own sites to intercept, and so have the connections
+// that no policy takes.
+test('A policy and the rest have their own sites to intercept', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  let card = page.locator('#mitm-card');
+  await expect(card.locator('summary')).toContainText('none');
+  await card.locator('summary').click();
+  await page.locator('#pol-mitm-rules').fill('session:a.example');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(card).toBeVisible(); // refused
+  await expect(card.locator('.redit-issue')).toHaveCount(1);
+  await page.locator('#pol-mitm-rules').fill('films.example\n!bank.example\n\nrecord:*;text:x');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.locator('#snake table').first()).toContainText('MITM: 1 listed, 1 excluded');
+  await page.locator('#mitm-rest summary').click();
+  await page.locator('#mitm-domains').fill('*');
+  await go(page, 'Interception');
+  await expect(page.locator('#mitm-overview')).toContainText('every site');
+  await section(page, 'sites');
+  const row = page.locator('#mitm-lists tr').nth(1);
+  await expect(row).toContainText('1 listed, 1 excluded');
+  await row.getByRole('button', { name: 'Edit' }).click();
+  card = page.locator('#mitm-card');
+  await expect(card.locator('#pol-mitm-rules')).toHaveValue('films.example\n!bank.example\nrecord:*;text:x');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/config'));
+  await page.route('**/api/config', (route) => (route.request().method() === 'PUT' ? route.fulfill({ json: {} }) : route.continue()));
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  const sent = (await put).postDataJSON();
+  expect(sent.policies[0].mitm).toEqual(['films.example', '!bank.example', 'record:*;text:x']);
+  expect(sent.mitm).toMatchObject({ domains: [], site_rules: ['*'], quoted_sites: true, per_policy: true });
+});
+
 // A policy can be offered to the snake app on devices: turning it on gives
 // the policy a free tag, saved with the configuration.
 test('A policy can be offered to the snake app on devices', async ({ page }) => {
@@ -323,7 +359,7 @@ test('Save & apply keeps an open policy editor and its rule text', async ({ page
   await page.getByRole('button', { name: 'Update policy' }).click();
   await expect(page.getByRole('button', { name: 'Save & apply' })).toBeVisible();
   await edit.click();
-  const rules = page.locator('#snake textarea.redit-ta');
+  const rules = page.locator('#snake textarea.redit-ta >> nth=0');
   await rules.fill('typed-but-not-updated.example');
   await page.getByRole('button', { name: 'Save & apply' }).click();
   await expect(page.locator('#snake .toast')).toContainText('Finish the policy you are editing first');
@@ -338,7 +374,7 @@ test('The rule editor suggests rule words, options and their values', async ({ p
   await open(page);
   await go(page, 'Policies');
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
-  const rules = page.locator('#snake textarea.redit-ta');
+  const rules = page.locator('#snake textarea.redit-ta >> nth=0');
   const list = page.locator('#snake .sg-pop');
   const words = async () => { await expect(list).toBeVisible(); return list.locator('.sg-text').allTextContents(); };
   await rules.fill('example.com\n');
@@ -762,7 +798,7 @@ test('Settings shows the experiments, their scopes and the certificate authority
   card = page.locator('#snake .subbody');
   await expect(card.locator('#mitm-overview')).toContainText('the whole router');
   await section(page, 'sites');
-  await expect(card.locator('#mitm-domains')).toBeVisible();
+  await expect(card.locator('#mitm-lists')).toContainText('No policy');
   await expect(card.locator('#mitm-relay')).toBeChecked();
   // Dropping what refuses the certificate is a choice, off by default.
   await expect(card.locator('#mitm-block-refused')).not.toBeChecked();
@@ -1595,7 +1631,7 @@ test('What is typed while a rule list is tidied or saved is kept', async ({ page
   await open(page);
   await go(page, 'Rule lists');
   await page.getByRole('button', { name: '+ New list' }).click();
-  const ta = page.locator('#snake textarea.redit-ta'), status = page.locator('#snake .redit-status');
+  const ta = page.locator('#snake textarea.redit-ta >> nth=0'), status = page.locator('#snake .redit-status');
   // Types at the end while the daemon's answer to what act() asks is held.
   const typeDuring = async (url, act, text) => {
     let arrived, release, first = true;

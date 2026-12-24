@@ -186,7 +186,7 @@ func TestUIHarness(t *testing.T) {
 	})
 	// The mitm experiment's authority exists (a dry-run engine never
 	// creates it), so the page shows its fingerprint and downloads.
-	if err := e.MITM().Configure(mitm.Config{Enabled: true, Domains: []string{"example.com"}, Router: true}); err != nil {
+	if err := e.MITM().Configure(mitm.Config{Enabled: true, Sites: []string{"example.com"}, Router: true}); err != nil {
 		t.Fatal(err)
 	}
 	_ = e.MITM().Configure(mitm.Config{})

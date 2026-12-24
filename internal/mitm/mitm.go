@@ -44,10 +44,11 @@ import (
 // Config is the proxy's desired state.
 type Config struct {
 	Enabled bool
-	Domains []string // config.MITM.Domains: names, "*" and "!name" exclusions
-	// SiteRules is config.MITM.SiteRules: the list in the rule format.
-	SiteRules []string
-	MaxConns  int // intercepted connections at once
+	// Sites are the rules (config.MITM.SiteLines) for connections that no
+	// policy takes, Lists those of the policies (config.Policy.MITM), by id.
+	Sites    []string
+	Lists    map[int][]string
+	MaxConns int // intercepted connections at once
 	// Plain also intercepts sites that offer no ECH: the router's
 	// connection to them is ordinary TLS, with the server name visible
 	// as it was from the device.
@@ -83,8 +84,6 @@ func New(dir string, roots *x509.CertPool) *Proxy {
 	e := &m.engine
 	e.Roots = roots
 	e.ManyPrograms = true // the router tells devices apart, not programs
-	// The list and the redirect: rules are both set on this router.
-	e.LeadAll = true
 	e.Load = func() (*CA, error) { return LoadCA(dir) }
 	e.Create = func(now time.Time) (*CA, error) {
 		ca, err := CreateCA(dir, now)
@@ -129,12 +128,17 @@ func (m *Proxy) Configure(c Config) error {
 	if was := m.cfg.Load(); was != nil && reflect.DeepEqual(*was, c) && (m.CA() != nil || !c.Enabled) {
 		return nil
 	}
-	c.Domains, c.SiteRules = slices.Clone(c.Domains), slices.Clone(c.SiteRules)
+	lists := maps.Clone(c.Lists)
+	if lists == nil {
+		lists = map[int][]string{}
+	}
+	lists[0] = slices.Clone(c.Sites)
+	c.Sites, c.Lists = lists[0], maps.Clone(c.Lists)
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
 	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
 	was := m.cfg.Swap(&c)
-	err := m.engine.Configure(config.MITM{On: c.Enabled, Domains: c.Domains, SiteRules: c.SiteRules, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, nil)
+	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, lists)
 	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
 		m.EndFakes()
 	}
@@ -179,13 +183,13 @@ func (m *Proxy) onFor(client netip.Addr, policies []int) bool {
 }
 
 // Fakes reports whether fake: lines answer some requests from client (a
-// client of the given policies) to name, and whether they answer all, so that
-// the site is not needed.
-func (m *Proxy) Fakes(client netip.Addr, policies []int, name string) (some, all bool) {
+// client of the given policies) to name, on a connection that the policy taker
+// takes (0: none), and whether they answer all, so that the site is not needed.
+func (m *Proxy) Fakes(client netip.Addr, policies []int, taker int, name string) (some, all bool) {
 	if !m.onFor(client, policies) {
 		return false, false
 	}
-	return m.engine.Fakes(who(client, ""), 0, name)
+	return m.engine.Fakes(who(client, ""), taker, name)
 }
 
 // Ended is for Request.Ended.
@@ -197,8 +201,9 @@ func (m *Proxy) Ended() uint64 { return m.engine.Ended() }
 func (m *Proxy) EndFakes() { m.engine.EndFakes() }
 
 // Wants reports whether a connection from client (a client of the given
-// policies) to name is a candidate for interception. It does no I/O.
-func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
+// policies), taken by the policy taker (0: by none), to name is a candidate for
+// interception. It does no I/O.
+func (m *Proxy) Wants(client netip.Addr, policies []int, taker int, name string) bool {
 	if !m.onFor(client, policies) {
 		return false
 	}
@@ -206,10 +211,10 @@ func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
 	// could not be given is no way around for a Firefox that is blocked. (The
 	// other may then be refused too where it is not known whether it hides
 	// the name, for as long as the site fails.)
-	if fox := who(client, firefox); m.engine.Blocks(fox, name) && m.engine.Wants(fox, 0, name) {
+	if fox := who(client, firefox); m.engine.Blocks(fox, name) && m.engine.Wants(fox, taker, name) {
 		return true
 	}
-	return m.engine.Wants(who(client, ""), 0, name)
+	return m.engine.Wants(who(client, ""), taker, name)
 }
 
 // Blocks reports whether the device, or its Firefox, refused the certificate
@@ -239,6 +244,7 @@ type Request struct {
 	ClientAddr netip.Addr // its address
 	Prefix     []byte     // what was already read from it (the ClientHello)
 	Name       string     // TLS server name
+	Policy     int        // the policy that takes the connection (0: none)
 	ALPN       []string   // protocols the device offered
 	// Ended is Proxy.Ended from before Wants or Fakes was asked about the
 	// connection.
@@ -271,7 +277,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if isFirefox(r.Prefix) || m.isFire != nil && m.isFire(r.Prefix) {
 		id = firefox
 	}
-	q := intercept.Request{App: who(r.ClientAddr, id), Name: r.Name, ALPN: r.ALPN,
+	q := intercept.Request{App: who(r.ClientAddr, id), Policy: r.Policy, Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
 		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
 		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.Dst) }}

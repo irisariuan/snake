@@ -178,7 +178,7 @@ except socket.timeout: print("no answer")
 	// QUIC, the policy's rule applies; nothing may leave by WAN.
 	if _, err := e.UpdateConfig(func(c *config.Config) error {
 		c.Policies = append(c.Policies, config.Policy{Name: "by name", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true,
-			Devices: []string{"192.168.77.2"}, Domains: []string{"www.example.com"}, Leak: config.Leak{IPv6: "off", WebRTC: "off", SniffSNI: true}},
+			Devices: []string{"192.168.77.2"}, Domains: []string{"www.example.com"}, MITM: []string{"www.example.com"}, Leak: config.Leak{IPv6: "off", WebRTC: "off", SniffSNI: true}},
 			config.Policy{Name: "others", Enabled: true, Tunnels: []string{"wgc1"}, Devices: []string{"192.168.77.9"}, Domains: []string{"drop:ads.example"}, Leak: leak})
 		c.Normalize()
 		return nil

@@ -206,6 +206,10 @@ type Policy struct {
 	// first one with a rule for the site takes the connection, and its
 	// rules apply top to bottom.
 	Content []ContentRule `json:"content,omitempty"`
+	// MITM are the sites the mitm experiment opens of the connections this
+	// policy takes: lines as in MITM.SiteRules. The policy's own rules open
+	// none.
+	MITM []string `json:"mitm,omitempty"`
 	// ClientTag lets the snake app on a device choose this policy for
 	// connections it picks itself (by application, for instance): the app
 	// sets this DSCP value on the first packet of such a connection, or
@@ -1768,6 +1772,7 @@ func Load(path string) (*Config, error) {
 	if !c.MITM.QuotedSites && len(c.MITM.SiteRules) > 0 {
 		c.MITM.SiteRules, c.MITM.QuotedSites = UpgradeSites(c.MITM.SiteRules), true
 	}
+	c.shareSites()
 	c.ApplyDefaults()
 	return c, nil
 }
