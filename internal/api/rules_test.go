@@ -211,3 +211,42 @@ func TestFakeSites(t *testing.T) {
 		t.Errorf("saved: %+v %v", c.MITM, err)
 	}
 }
+
+// Nothing on the router asks extensions, so a rule for one is refused wherever
+// it could be saved.
+func TestExtensionRules(t *testing.T) {
+	for _, c := range []struct {
+		text    string
+		convert bool
+		lines   []int // with an error
+		domains []string
+	}{
+		{"a.example\nextension:guard # mine\nextension[x]:\n!extension:y", false, []int{2, 3, 4}, []string{"a.example"}},
+		{"\ufeffextension:guard\na.example", false, []int{1}, []string{"a.example"}},
+		{"a.example\n ! Extension: uBlock\nextension:guard", true, []int{3}, []string{"a.example"}},
+	} {
+		res := ParseRules(c.text, c.convert)
+		var lines []int
+		for _, e := range res.Errors {
+			lines = append(lines, e.Line)
+			if e.Message != config.ErrExtension {
+				t.Errorf("%q: %+v", c.text, e)
+			}
+		}
+		if !slices.Equal(lines, c.lines) || !slices.Equal(res.File.Domains, c.domains) {
+			t.Errorf("%q: %+v", c.text, res)
+		}
+		if _, err := SaveList(config.Default(), "", "@name x\n"+c.text, c.convert); err == nil {
+			t.Errorf("%q: saved", c.text)
+		}
+	}
+	// In a group the group's own error is enough.
+	if res := ParseRules("drop:or:(a.com,\nextension:guard)", false); len(res.Errors) != 1 {
+		t.Errorf("%+v", res.Errors)
+	}
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Domains: []string{"a.example", "extension[x]:guard"}}}
+	if err := c.Validate(); err == nil || strings.Count(err.Error(), "extension[x]") != 1 || !strings.Contains(err.Error(), config.ErrExtension) {
+		t.Error(err)
+	}
+}

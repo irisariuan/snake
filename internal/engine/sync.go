@@ -57,7 +57,7 @@ func syncChoose(cfg *config.Config, p config.Policy, cur string, fresh bool, sin
 			})
 		}
 	}
-	t, _ := choose(only, cur, "", fresh, since, st, cfg.Settings, now)
+	t, _ := chooseTunnel(only, cur, "", fresh, since, st, cfg.Settings, now)
 	return t
 }
 

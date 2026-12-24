@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/florianl/go-nfqueue/v2 v2.1.0
-	github.com/irisariuan/snake-core/shared v0.0.0-20261224180507-e3e18968f12f
+	github.com/irisariuan/snake-core/shared v0.0.0-20261224181655-bd7dbc2440dd
 	github.com/irisariuan/snakey-protocol v0.8.0
 	github.com/klauspost/compress v1.21.0
 	github.com/mdlayher/netlink v1.11.2
