@@ -324,6 +324,10 @@ func TestBounds(t *testing.T) {
 		}
 		answer1(c, phone, netip.AddrFrom4([4]byte{9, byte(i >> 16), byte(i >> 8), byte(i)}).String(), "x.example")
 	}
+	c.Scan(strings.NewReader(""))
+	if len(c.names) > maxNamed || len(c.names) < maxNamed/2 {
+		t.Errorf("%d addresses kept", len(c.names))
+	}
 	for range 2 * maxPending {
 		answer1(c, phone, "9.9.9.9", "x.example")
 	}
@@ -332,10 +336,6 @@ func TestBounds(t *testing.T) {
 	}
 	if len(c.in.answers) > maxPending || len(c.in.proxied) > maxProxied {
 		t.Errorf("%d answers and %d connections wait", len(c.in.answers), len(c.in.proxied))
-	}
-	c.Scan(strings.NewReader(""))
-	if len(c.names) > maxNamed || len(c.names) < maxNamed/2 {
-		t.Errorf("%d addresses kept", len(c.names))
 	}
 }
 
