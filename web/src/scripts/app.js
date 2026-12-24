@@ -3348,14 +3348,26 @@ function liveMessages(old, news) {
   return all.slice(i);
 }
 function liveSize(m) { return (m.text || '').length + (m.data || '').length; }
-// All together they get 8 MB of the page; the oldest connections lose theirs.
-function liveRoom() {
-  var size = 0;
-  for (var i = live.events.length - 1; i >= 0; i--) {
-    var e = live.events[i];
-    if (e.messages) size += e.messages.reduce(function (n, m) { return n + liveSize(m); }, 0);
-    if (size > 8 << 20) delete e.messages;
-  }
+// All together they get 8 MB of the page. The oldest connections lose theirs,
+// those that are still open last, and never the one that just got more.
+function liveRoom(ev) {
+  var size = 0, of = live.events.filter(function (e) { return e.messages; }).map(function (e) {
+    var n = e.messages.reduce(function (n, m) { return n + liveSize(m); }, 0);
+    size += n;
+    return { e: e, size: n };
+  });
+  if (size <= 8 << 20) return;
+  of.sort(function (x, y) { return liveTalks(x.e) - liveTalks(y.e); }).forEach(function (o) {
+    if (size <= 8 << 20 || o.e === ev) return;
+    size -= o.size;
+    liveWithout(o.e, ['messages']);
+  });
+}
+// A copy, so that an opened row is drawn again.
+function liveWithout(e, keys) {
+  var out = Object.assign({}, e);
+  keys.forEach(function (k) { delete out[k]; });
+  live.events[live.events.indexOf(e)] = live.byID[e.id] = out;
 }
 function liveHex(data) {
   var s = atob(data), out = [];
@@ -3394,7 +3406,7 @@ function liveAdd(ev) {
     }
   }
   live.byID[ev.id] = ev;
-  if (ev.websocket) liveRoom();
+  if (ev.websocket) liveRoom(ev);
 }
 function liveTalks(e) { return e.websocket && !e.done; }
 // Tests feed the viewer an event without a stream.
@@ -3421,7 +3433,7 @@ function liveDraw(fresh) {
     var w = keep[e.id] = live.rows[e.id] || { tr: liveRow(e.id) };
     if (w.ev !== e) liveCells(w.tr, e);
     want.push(w.tr);
-    if (live.open[e.id]) { liveMore(w, e); want.push(w.more); } else w.more = null;
+    if (live.open[e.id]) { liveMore(w, e); want.push(w.more); } else w.more = w.pre = w.shown = null;
     w.ev = e;
   });
   live.rows = keep;
@@ -3477,11 +3489,7 @@ function liveSelected(node) {
   return !!s && !s.isCollapsed && s.rangeCount > 0 && s.getRangeAt(0).intersectsNode(node);
 }
 function liveDropContent() {
-  live.events = live.events.map(function (e) {
-    var out = Object.assign({}, e);
-    ['messages', 'req_headers', 'req_body', 'resp_headers', 'resp_body'].forEach(function (k) { delete out[k]; });
-    return live.byID[e.id] = out;
-  });
+  live.events.slice().forEach(function (e) { liveWithout(e, ['messages', 'req_headers', 'req_body', 'resp_headers', 'resp_body']); });
 }
 function liveButtons() {
   var b = document.getElementById('live-toggle');

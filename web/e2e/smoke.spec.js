@@ -837,6 +837,16 @@ test('Settings shows the experiments, their scopes and the certificate authority
   });
   await expect(liveCard.locator('tr[data-live]')).toHaveCount(200);
   await expect(said).toContainText('later');
+  // The page holds 8 MB of messages: an open one keeps its own, however many
+  // newer ones that have ended take the room.
+  await page.evaluate(() => {
+    for (let id = 2001; id <= 2009; id++) window.dispatchEvent(new CustomEvent('snake-live-test', { detail: { id, time: new Date().toISOString(), client: '192.168.1.20', host: 'ended.example', method: 'GET', path: '/', status: 101, proto: 'http/1.1', done: true, ms: 1, websocket: true, messages: Array.from({ length: 16 }, (_, i) => ({ n: i + 1, time: new Date().toISOString(), size: 65535, kind: 'text', text: 'x'.repeat(65535) })) } }));
+  });
+  await talk([{ n: 5, text: 'after them' }], { msgs_blocked: 1 });
+  await expect(said).toContainText(/after them[^]*later[^]*to you/);
+  const ended = async (id) => { await liveCard.locator('tr[data-live="' + id + '"]').click(); return (await liveCard.locator('pre[data-of="' + id + '"]').textContent()).length; };
+  expect(await ended(2009)).toBeGreaterThan(1e6);
+  expect(await ended(2001)).toBeLessThan(1000);
   await talk([], { done: true, msgs_blocked: 1 });
   await expect(said).toContainText('00 ff 2a');
   expect((await request.get('/api/mitm/live')).status()).toBe(401);
