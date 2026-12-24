@@ -3029,7 +3029,7 @@ function mitmOverview(x) {
       el('span', null, tx`Of those: ECH upstream / ordinary TLS`), el('span', null, String((st.intercepted || 0) - (st.plain || 0)) + ' / ' + String(st.plain || 0)),
       el('span', null, tx`Passed through: no ECH at the site`), el('span', null, String(st.no_ech || 0)),
       el('span', null, tx`Passed through: site handshake failed`), el('span', null, String(st.upstream_err || 0)),
-      el('span', null, tx`Passed through: device refused earlier`), el('span', null, String(st.bypassed || 0)),
+      el('span', null, tx`Passed through: device refused or site failed earlier`), el('span', null, String(st.bypassed || 0)),
       (m.block_refused || st.blocked) ? el('span', null, tx`Dropped: device refused earlier`) : null, (m.block_refused || st.blocked) ? el('span', { id: 'mitm-blocked' }, String(st.blocked || 0)) : null,
       el('span', null, tx`Passed through: connection cap`), el('span', null, String(st.busy || 0)),
       el('span', null, tx`Devices that refused the certificate`), el('span', null, String(st.client_err || 0)),

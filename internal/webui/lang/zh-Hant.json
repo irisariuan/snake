@@ -640,7 +640,7 @@
   "Pairing token (at least 32 characters; the same on the helper)": "配對權杖（至少 32 個字元；與輔助裝置上的相同）",
   "Pairing…": "正在配對…",
   "Passed through: connection cap": "直接放行：達到連線上限",
-  "Passed through: device refused earlier": "直接放行：裝置之前拒絕過",
+  "Passed through: device refused or site failed earlier": "直接放行：裝置先前拒絕或網站先前失敗",
   "Passed through: no ECH at the site": "直接放行：網站不支援 ECH",
   "Passed through: site handshake failed": "直接放行：與網站握手失敗",
   "Passes": "通行證",

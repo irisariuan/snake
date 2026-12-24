@@ -107,7 +107,7 @@ func exchange(ctx context.Context, d DNS, network string, q []byte) ([]byte, err
 //
 // Only an answer from a server with a valid certificate for the name
 // counts; otherwise an error is returned. dial opens a connection to the
-// site and is called at most twice. roots: see Proxy.Roots.
+// site and is called at most twice. roots: see New.
 func HidesName(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, roots *x509.CertPool) (bool, error) {
 	if strings.Contains(name, "_") {
 		return false, nil // not a host name: clients ignore configurations with such a public_name

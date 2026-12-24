@@ -520,7 +520,7 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 	if _, err := useFirefox(t, f, s.roots); err == nil {
 		t.Fatal("accepted")
 	}
-	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != "*" || st.Bypass[0].Client != "192.168.50.10" || st.Bypass[0].Reason != firefoxUnknown || st.ClientErr != 1 {
+	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != "*" || st.Bypass[0].Client != "192.168.50.10 (Firefox)" || st.Bypass[0].Reason != firefoxUnknown || st.ClientErr != 1 {
 		t.Fatalf("%+v", st)
 	}
 	if iss, err := useFirefox(t, f, s.roots); err != nil || iss != "public web CA" {
@@ -547,7 +547,7 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 
 	// Blocked instead: nothing gets through, also where nobody has looked
 	// which program it is.
-	m, f, s, _ = start(true)
+	m, f, s, is = start(true)
 	for i := range 2 {
 		if iss, err := useFirefox(t, f, s.roots); err == nil {
 			t.Fatalf("reached the site: %q", iss)
@@ -560,6 +560,28 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 	if m.Blocks(netip.MustParseAddr("192.168.50.11"), secretName) || m.Blocks(client, "other.example") {
 		t.Fatal("another device or site is blocked")
 	}
+	// Another program could not be given the site: it is let through, the
+	// Firefox is not.
+	roots := m.engine.Roots
+	m.engine.Roots = x509.NewCertPool()
+	is.Store(false)
+	if iss, err := useFirefox(t, f, s.roots); err != nil || iss != "public web CA" {
+		t.Fatalf("another program: %q, %v", iss, err)
+	}
+	is.Store(true)
+	if !m.Wants(client, nil, secretName) {
+		t.Fatal("QUIC is a way around")
+	}
+	if iss, err := useFirefox(t, f, s.roots); err == nil {
+		t.Fatalf("reached the site: %q", iss)
+	}
+	if _, err := m.Certificate(client, nil, secretName); err != nil {
+		t.Fatalf("a page of the router's own: %v", err)
+	}
+	if _, err := m.Certificate(client, nil, "other.test"); err == nil {
+		t.Fatal("a certificate for a site that is not listed")
+	}
+	m.engine.Roots = roots
 	if iss, err := useFirefox(t, f, deviceRoots(m)); err != nil || !strings.HasPrefix(iss, "snake router CA") {
 		t.Fatalf("still blocked: %q, %v", iss, err)
 	}

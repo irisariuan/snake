@@ -640,7 +640,7 @@
   "Pairing token (at least 32 characters; the same on the helper)": "페어링 토큰(최소 32자, 도우미와 동일)",
   "Pairing…": "페어링 중…",
   "Passed through: connection cap": "그대로 통과: 연결 한도 도달",
-  "Passed through: device refused earlier": "그대로 통과: 이전에 기기가 거부함",
+  "Passed through: device refused or site failed earlier": "그대로 통과: 이전에 기기가 거부했거나 사이트가 실패함",
   "Passed through: no ECH at the site": "그대로 통과: 사이트에 ECH 없음",
   "Passed through: site handshake failed": "그대로 통과: 사이트와 핸드셰이크 실패",
   "Passes": "패스",

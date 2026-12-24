@@ -640,7 +640,7 @@
   "Pairing token (at least 32 characters; the same on the helper)": "ペアリングトークン（32 文字以上。ヘルパー側と同じもの）",
   "Pairing…": "ペアリング中…",
   "Passed through: connection cap": "そのまま通過：接続数の上限",
-  "Passed through: device refused earlier": "そのまま通過：デバイスが以前に拒否",
+  "Passed through: device refused or site failed earlier": "そのまま通過：以前にデバイスが拒否、またはサイトが失敗",
   "Passed through: no ECH at the site": "そのまま通過：サイトに ECH なし",
   "Passed through: site handshake failed": "そのまま通過：サイトとのハンドシェイク失敗",
   "Passes": "パス",

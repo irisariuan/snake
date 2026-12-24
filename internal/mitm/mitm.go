@@ -22,7 +22,9 @@ package mitm
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"maps"
 	"net"
@@ -158,17 +160,42 @@ func (m *Proxy) ClearBypass() { m.engine.Forget() }
 // Wants reports whether a connection from client (a client of the given
 // policies) to name is a candidate for interception. It does no I/O.
 func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
+	if !m.on(client, policies) {
+		return false
+	}
+	// Which program connects is only seen later: a site that another one
+	// could not be given is no way around for a Firefox that is blocked.
+	if fox := who(client, firefox); m.engine.Blocks(fox, name) && m.engine.Wants(fox, 0, name) {
+		return true
+	}
+	return m.engine.Wants(who(client, ""), 0, name)
+}
+
+// on reports whether the experiment is on for a client.
+func (m *Proxy) on(client netip.Addr, policies []int) bool {
 	if m == nil {
 		return false
 	}
 	c := m.cfg.Load()
-	if c == nil || !c.Enabled {
-		return false
-	}
-	return (c.Router || slices.ContainsFunc(policies, func(id int) bool { return c.Policies[id] }) ||
-		slices.ContainsFunc(c.Nets, func(n netip.Prefix) bool { return n.Contains(client) })) &&
-		m.engine.Wants(who(client, ""), 0, name)
+	return c != nil && c.Enabled && (c.Router || slices.ContainsFunc(policies, func(id int) bool { return c.Policies[id] }) ||
+		slices.ContainsFunc(c.Nets, func(n netip.Prefix) bool { return n.Contains(client) }))
 }
+
+// Certificate is one for a site that the router answers itself (a
+// redirect[mode=browser]: rule), if the site is intercepted for the client.
+// How the site itself did lately does not matter: it is not asked.
+func (m *Proxy) Certificate(client netip.Addr, policies []int, name string) (*tls.Certificate, error) {
+	if !m.on(client, policies) {
+		return nil, errNotTaken
+	}
+	c, err := m.engine.Certificate(0, name)
+	if err != nil {
+		err = errNotTaken
+	}
+	return c, err
+}
+
+var errNotTaken = errors.New("HTTPS interception does not take this site for this device: only http:// pages can be sent on")
 
 // Blocks reports whether the device, or its Firefox, refused the certificate
 // for the site and its connections there are to be blocked for that. Where it
@@ -321,8 +348,11 @@ func (m *Proxy) Stats() Stats {
 		if r, ok := reasons[p.Reason]; ok {
 			b.Reason = r
 		}
-		if p.App.ID == firefox && p.Reason == intercept.ReasonUnknown {
-			b.Reason = firefoxUnknown
+		if p.App.ID == firefox {
+			b.Client += " (Firefox)"
+			if p.Reason == intercept.ReasonUnknown {
+				b.Reason = firefoxUnknown
+			}
 		}
 		s.Bypass = append(s.Bypass, b)
 	}

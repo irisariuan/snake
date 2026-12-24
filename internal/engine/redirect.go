@@ -211,11 +211,7 @@ func (e *Engine) sendTo(device netip.Addr, name string, dst netip.Addr) (string,
 // sendCert is sender.Server.Certificate: only for a site and a device that
 // the mitm experiment is on for, which have the authority's certificate.
 func (e *Engine) sendCert(device netip.Addr, name string) (*tls.Certificate, error) {
-	ca := e.mitm.CA()
-	if ca == nil || !e.mitm.Wants(device, e.sni.PoliciesOf(device), name) {
-		return nil, errors.New("HTTPS interception does not take this site for this device: only http:// pages can be sent on")
-	}
-	return ca.Leaf(name)
+	return e.mitm.Certificate(device, e.sni.PoliciesOf(device), name)
 }
 
 // sendTest is TestDomain for a site that browsers are sent away from.
