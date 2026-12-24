@@ -2,20 +2,24 @@ package engine
 
 import (
 	"hash/maphash"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/dnsinspect"
+	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
-// comparing is what the compare experiment keeps between applies (held under
-// applyMu): compiling long rule lists takes a while on a router.
+// comparing is what the compare and decide experiments keep between applies
+// (held under applyMu): compiling long rule lists takes a while on a router.
 type comparing struct {
 	rules map[int]comparedRules
 	asns  map[int]comparedASN
@@ -35,15 +39,25 @@ type comparedASN struct {
 
 var compareSeed = maphash.MakeSeed()
 
-// configureCompare gives the compare experiment what this apply put in force,
-// or turns it off. It runs after the firewall rules are in, or failed to go in
-// (ok false): then nothing is compared, as it is not known which are in force.
-func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyState, wan []string, ok bool) {
+// configureCompare gives the compare and decide experiments what this apply put
+// in force, or turns them off. It runs after the firewall rules are in, or
+// failed to go in (ok false): then nothing is compared or decided, as it is not
+// known which are in force. Without all their sets (setsOK false) the rules do
+// less than they say, so nothing is decided by what they say.
+func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyState, wan []string, ok, setsOK bool) {
 	if e.DryRun || !e.isDaemon() {
 		return
 	}
-	if !cfg.Experiment(config.FlagCompare, Experimental()).Router {
-		e.stopCompare()
+	compares, decides := cfg.Experiment(config.FlagCompare, Experimental()).Router, e.decides
+	if !compares {
+		e.compare.Configure(nil)
+	}
+	if !decides {
+		e.decider.Stop()
+	}
+	if !compares && !decides {
+		e.dns.SetNote(nil)
+		e.comparing = comparing{}
 		return
 	}
 	if !ok {
@@ -64,6 +78,9 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	}
 	was := e.comparing
 	e.comparing = comparing{rules: map[int]comparedRules{}, asns: map[int]comparedASN{}}
+	dc := &decide.Config{Mask: cfg.Settings.RouteMask(),
+		// Half, as the inspector renews an entry of a set only that often.
+		Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second / 2}
 	for _, st := range states {
 		p := st.Policy
 		cp := compare.Policy{ID: p.ID, Name: p.Name, Whole: len(st.Clients) > 0, QuestionOnly: p.IgnoreCNAME,
@@ -79,15 +96,106 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 			cp.Rules = e.comparedRules(was, p)
 		}
 		c.Policies = append(c.Policies, cp)
+		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Devices: d, Rules: cp.Rules, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
+			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: cp.Remembers || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st)})
 	}
-	e.compare.Configure(c)
-	e.dns.SetNote(e.compare.Answer)
+	if compares {
+		e.compare.Configure(c)
+	}
+	if decides && setsOK {
+		e.decider.Configure(dc)
+	}
+	e.dns.SetNote(func(client netip.Addr, names []string, addrs []net.IP) {
+		if compares {
+			e.compare.Answer(client, names, addrs)
+		}
+		if decides {
+			e.decider.Answer(names, addrs)
+		}
+	})
 }
 
-// stopCompare turns the comparison off and forgets what it counted.
+// canDecide: the kernel has what the decide experiment needs. (Without netlink
+// each question to a set would start a program while connections wait.)
+func (c Caps) canDecide() bool { return c.NFQueue && c.Raw && c.IPSetNetlink }
+
+// configureDecide opens the decide experiment's queue, before the firewall
+// rules send connections to it. It returns the queue (0: none), and whether UDP
+// too. Sets it needs are added to want.
+func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicyState, caps Caps, ips netfilter.IPSet, want map[string]bool, errs *[]string) (queue int, udp bool) {
+	e.decides = false
+	if len(states) == 0 || !cfg.Experiment(config.FlagDecide, Experimental()).Router {
+		return 0, false
+	}
+	if !caps.canDecide() {
+		return 0, false // the page says so
+	}
+	udp = true
+	for _, v6 := range []bool{false, true} {
+		if v6 && !(caps.IPv6 && caps.Raw6) {
+			continue
+		}
+		sp := netfilter.SetSpec{Name: netfilter.DecideFlowSet(v6), Type: "hash:ip,port,ip", V6: v6, Timeout: netfilter.QUICFlowTimeout, MaxElem: 65536}
+		if err := ips.Ensure(sp); err != nil {
+			logx.Debugf("the decide experiment reads TCP only: %v", err) // a kernel without this set type
+			udp = false
+			break
+		}
+		want[sp.Name] = true
+	}
+	queue = cfg.Settings.DecideQueue()
+	if !e.DryRun && e.isDaemon() {
+		if err := e.decider.Start(uint16(queue)); err != nil {
+			*errs = append(*errs, err.Error())
+			return 0, false
+		}
+	}
+	e.decides = true
+	// Also for one-shot applies (firewall hooks), as for blockdns=1.
+	return queue, udp
+}
+
+// holds is decide.Policy.Holds: what the firewall gives the policy besides its
+// rules: sessions and servers learned from calls, and what is in its sets. They
+// may hold addresses learned before the experiment was turned on, and those a
+// rule such as !203.0.113.1 leaves out for snake-core only.
+func (e *Engine) holds(st netfilter.PolicyState) func(client, dst netip.Addr, udp bool) bool {
+	id := st.Policy.ID
+	return func(client, dst netip.Addr, udp bool) bool {
+		addr := dst.String()
+		if st.WebRTCMode != netfilter.RTCOff {
+			if udp && st.WebRTCMode == netfilter.RTCPorts || e.sessionState(id, client.String(), []string{addr}) != "" {
+				return true
+			}
+			if p, ok := e.serverRoute(addr); ok && p == id && udp {
+				return true
+			}
+		}
+		p := st.Policy
+		return p.HasDomains() && e.ipset().Test(netfilter.SetName(id, netfilter.KindDomain, dst.Is6()), addr) ||
+			len(p.ASNs)+len(p.CIDRs) > 0 && e.ipset().Test(netfilter.SetName(id, netfilter.KindNet, dst.Is6()), addr)
+	}
+}
+
+// sharesSessions: the policy has sessions for more than the device that caused
+// them. They can outlast their rule.
+func (e *Engine) sharesSessions(id int) bool {
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, se := range s.m {
+		if k.Policy == id && len(se.Share) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// stopCompare turns both experiments off and forgets what they counted.
 func (e *Engine) stopCompare() {
 	e.dns.SetNote(nil)
 	e.compare.Configure(nil)
+	e.decider.Stop()
 	e.comparing = comparing{}
 }
 

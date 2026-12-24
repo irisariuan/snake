@@ -33,6 +33,9 @@ const (
 	// FlagCompare compares the router's decisions with snake-core's
 	// (package compare).
 	FlagCompare = "compare"
+	// FlagDecide lets snake-core choose the policy of new connections
+	// (package decide).
+	FlagDecide = "decide"
 )
 
 // Flags is the registry of experiments this build knows.
@@ -54,6 +57,16 @@ var Flags = []Flag{
 			"The connection always goes the router's way. This prepares one engine for the router and the apps.",
 		Risk: "It uses more memory and a little processor time, most with long rule lists. " +
 			"The list of differences names visited sites, not devices. It is only kept in memory and is gone when you turn this off or the router restarts.",
+		RouterOnly: true,
+	},
+	{
+		Name:  FlagDecide,
+		Title: "Let the apps' engine choose the tunnel",
+		Description: "For each new connection, the engine of the Snake Apps goes through your rules and picks the policy. " +
+			"The router still carries the traffic. What the engine routes nowhere goes by the router's own rules, and so does everything when Snake is not running. " +
+			"Blocking and rules that remember (session:, if:, route:, drop[...]:) stay with the router.",
+		Risk: "It has not been tried on many routers. A mistake can send a site into the wrong tunnel. " +
+			"Each new connection waits a moment for the answer, longer with long rule lists.",
 		RouterOnly: true,
 	},
 }

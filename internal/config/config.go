@@ -1066,6 +1066,10 @@ func (s Settings) DNSBlockQueue() int { return s.QueueBase + 254 }
 // rules with matchreversedns=1, below DNSBlockQueue.
 func (s Settings) ReverseDNSQueue() int { return s.QueueBase + 253 }
 
+// DecideQueue is the NFQUEUE number new connections are read on for the decide
+// experiment, below ReverseDNSQueue.
+func (s Settings) DecideQueue() int { return s.QueueBase + 252 }
+
 // MaxPolicyID is the largest policy id allowed.
 func (s Settings) MaxPolicyID() int {
 	max := int(s.MaxMarkValue()) - len(TunnelNames)

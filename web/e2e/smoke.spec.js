@@ -729,11 +729,13 @@ test('Settings shows where the apps\' engine decides otherwise', async ({ page }
     j.compare = { since: now, same: 40, differ: 2, no_name: 3, sessions: 0, calls: 0, apps: 0, ech: 0, skipped: 0, diffs: [
       { site: 'cdn.example.com', router: 'Streaming', core: '', shared: true, count: 1, last: now },
       { site: 'ads.example.com', router: '', core: 'Streaming', core_drop: true, rule: 'drop:ads.example.com', count: 1, last: now }] };
+    j.decide = { since: now, routed: 12, left: 30 };
     await route.fulfill({ response: r, json: j });
   });
   await open(page);
   await go(page, 'Settings');
   await section(page, 'experiments');
+  await expect(page.locator('[data-flag=decide] #decide')).toContainText('12 of 42');
   const flag = page.locator('[data-flag=compare]');
   await expect(flag.getByRole('checkbox')).toHaveCount(1); // the whole router or nothing
   const box = flag.locator('#compare');

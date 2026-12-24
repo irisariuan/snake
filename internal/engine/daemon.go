@@ -127,6 +127,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.dns.Stop()
 	e.dnsBlock.Stop()
 	e.reverse.Stop()
+	e.decider.Stop()
 	e.fwd.Stop()
 	e.sks.Stop()
 	e.sk.StopAll()
@@ -737,6 +738,7 @@ func (e *Engine) FlushLearned(id int) {
 			e.dns.Forget(set, nil)
 		}
 	}
+	e.decider.Forget(nil)
 	e.event("", "flush", "flushed learned addresses of policy %d", id)
 	go e.PreResolve()
 }

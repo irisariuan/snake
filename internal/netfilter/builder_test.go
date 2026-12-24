@@ -1293,3 +1293,59 @@ func TestLeadRules(t *testing.T) {
 		t.Error("no chain")
 	}
 }
+
+// The decide experiment: new connections are queued after all other queues,
+// and its marks count for new connections only.
+func TestDecideQueue(t *testing.T) {
+	c, st := states(t)
+	st[1].WebRTCMode = RTCQueue
+	st[1].Excluded = []string{"192.168.1.9"}
+	st[1].Policy.ClientTag = 9
+	opt := Options{IPv6: true, Raw: true, Raw6: true, ClientFlows: true, DecideQueue: 4452, DecideUDP: true, ReverseDNSQueue: 4453, WANAddrs: []string{"203.0.113.5"}}
+	st[1].ReverseDNS = true
+	plan := Build(c.Settings, st, opt)
+	r4, m4 := plan.Restore["4/raw"], plan.Restore["4/mangle"]
+	id := st[1].Policy.ID
+	mustContain(t, r4,
+		"-A SNAKE_RAW -i br+ -j SNAKE_CORE",
+		"-A SNAKE_CORE -d 203.0.113.5 -j RETURN",
+		"-A SNAKE_CORE -m dscp --dscp 9 -j RETURN",
+		"-A SNAKE_CORE -m set --match-set "+SetName(id, KindFlow, false)+" src,src,dst -j RETURN",
+		"-A SNAKE_CORE -p tcp --syn ! --dport 53 -j NFQUEUE --queue-num 4452 --queue-bypass",
+		"-A SNAKE_CORE -p udp ! --dport 53 -m set ! --match-set SNK_CF4 src,src,dst -j NFQUEUE --queue-num 4452 --queue-bypass")
+	order := func(s string, parts ...string) {
+		t.Helper()
+		last := -1
+		for _, p := range parts {
+			i := strings.Index(s, p)
+			if i <= last {
+				t.Errorf("%q is missing or too early in:\n%s", p, s)
+			}
+			last = i
+		}
+	}
+	order(r4, "-A SNAKE_RAW -j SNAKE_X", "-A SNAKE_RAW -i br+ -j SNAKE_CORE")
+	order(r4, "-A SNAKE_CORE -d 0.0.0.0/8,10.0.0.0/8", "-A SNAKE_CORE -m dscp", "-A SNAKE_CORE -p tcp")
+	order(m4, "--ctstate ESTABLISHED -m set ! --match-set SNK_CF4 src,src,dst -j SNAKE_CORE",
+		"-A SNAKE -m connmark --mark", "-g SNAKE_COLD", "-j SNAKE_CNEW", "-g SNAKE_SAVE", "-A SNAKE -j SNAKE_TAG")
+	mustContain(t, m4,
+		"-A SNAKE_COLD -m mark --mark "+hex(c.Settings.PolicyMark(id))+"/"+hex(c.Settings.RouteMask())+" -j MARK --set-xmark 0/"+hex(c.Settings.MarkMask),
+		"-A SNAKE_CNEW -j "+GuardChain(id, "rtc"),
+		"-A "+GuardChain(id, "rtc")+" -s 192.168.1.9 -j RETURN")
+	mustContain(t, plan.Restore["6/raw"], "--match-set SNK_CF6 src,src,dst -j NFQUEUE --queue-num 4452 --queue-bypass")
+
+	opt.DecideUDP = false
+	plan = Build(c.Settings, st, opt)
+	if s := plan.Restore["4/raw"] + plan.Restore["4/mangle"]; strings.Contains(s, "SNK_CF4") || !strings.Contains(s, "--queue-num 4452") {
+		t.Errorf("TCP only:\n%s", s)
+	}
+	opt.DecideQueue = 0
+	plan = Build(c.Settings, st, opt)
+	for _, x := range []string{"4/raw", "4/mangle", "6/raw", "6/mangle"} {
+		for _, ch := range []string{ChainCore, ChainCoreNew, ChainCoreOld, GuardChain(id, "rtc")} {
+			if strings.Contains(plan.Restore[x], ch) {
+				t.Errorf("%s has %s with the experiment off", x, ch)
+			}
+		}
+	}
+}

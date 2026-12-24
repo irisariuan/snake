@@ -9,6 +9,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
@@ -44,6 +45,9 @@ type ExperimentsInfo struct {
 	Helper       *HelperInfo       `json:"helper,omitempty"`
 	Content      *inspect.Counters `json:"content,omitempty"`
 	Compare      *compare.Stats    `json:"compare,omitempty"` // while it is on
+	Decide       *decide.Stats     `json:"decide,omitempty"`  // while it is on
+	// CanDecide: this router's kernel has what the decide experiment needs.
+	CanDecide bool `json:"can_decide"`
 }
 
 // Networks lists the router's client networks.
@@ -65,6 +69,10 @@ func (e *Engine) Experiments() ExperimentsInfo {
 		in.Content = &cs
 	}
 	in.Compare = e.compare.Stats()
+	in.Decide = e.decider.Stats()
+	e.mu.Lock()
+	in.CanDecide = e.caps.canDecide()
+	e.mu.Unlock()
 	return in
 }
 
