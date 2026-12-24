@@ -69,7 +69,6 @@ func (e *Engine) Disable(reason string) error {
 		e.fwd.Stop()
 		e.sni.Stop() // its redirect went with the rules above
 		e.sink.Stop()
-		e.sender.Stop()
 		e.stopCompare()
 	}
 	ips := e.ipset()

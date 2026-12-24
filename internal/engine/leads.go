@@ -45,7 +45,6 @@ type leadFor struct {
 
 // leadsApplied is what the lead chains in the kernel hold.
 type leadsApplied struct {
-	port  int
 	rules map[leadChain]string
 	at    time.Time
 }
@@ -64,12 +63,12 @@ type leadChain struct {
 
 var leadTables = []string{"4/nat", "4/filter", "6/nat", "6/filter"}
 
-func leadText(table string, id int, leads []netfilter.Lead, port int) string {
+func leadText(table string, id int, leads []netfilter.Lead) string {
 	var b strings.Builder
 	name, v6 := netfilter.LeadChain(id), table[0] == '6'
 	rules := netfilter.LeadRejects(leads, v6)
 	if strings.HasSuffix(table, "nat") {
-		rules = netfilter.LeadRules(leads, v6, port)
+		rules = netfilter.LeadRules(leads, v6)
 	}
 	fmt.Fprintf(&b, ":%s - [0:0]\n", name)
 	for _, r := range rules {
@@ -78,12 +77,12 @@ func leadText(table string, id int, leads []netfilter.Lead, port int) string {
 	return b.String()
 }
 
-func leadsIn(plan netfilter.Plan, states []netfilter.PolicyState, port int) leadsApplied {
-	l := leadsApplied{port: port, rules: map[leadChain]string{}, at: time.Now()}
+func leadsIn(plan netfilter.Plan, states []netfilter.PolicyState) leadsApplied {
+	l := leadsApplied{rules: map[leadChain]string{}, at: time.Now()}
 	for _, t := range leadTables {
 		for _, st := range states {
 			if id := st.Policy.ID; len(st.Leads) > 0 && strings.Contains(plan.Restore[t], ":"+netfilter.LeadChain(id)+" ") {
-				l.rules[leadChain{t, id}] = leadText(t, id, st.Leads, port)
+				l.rules[leadChain{t, id}] = leadText(t, id, st.Leads)
 			}
 		}
 	}
@@ -112,7 +111,7 @@ func (e *Engine) leads(policy int, set *match.Set) []netfilter.Lead {
 		if r.Kind != match.CIDR || err != nil {
 			continue
 		}
-		l := netfilter.Lead{From: from, Browser: r.Browser}
+		l := netfilter.Lead{From: from}
 		if a, err := netip.ParseAddr(r.To); err == nil {
 			l.To = a
 		} else {
@@ -178,7 +177,7 @@ func (e *Engine) refreshLeads() (again bool) {
 			continue
 		}
 		for _, r := range e.domainSet(p).Redirects {
-			if r.Kind != match.CIDR || r.Browser {
+			if r.Kind != match.CIDR {
 				continue
 			}
 			if _, err := netip.ParseAddr(r.To); err == nil {
@@ -266,7 +265,7 @@ func (e *Engine) writeLeads(all bool) error {
 				if !ok || !p.Enabled {
 					continue
 				}
-				if s := leadText(t, p.ID, leads[p.ID], e.leadIn.port); all || s != was {
+				if s := leadText(t, p.ID, leads[p.ID]); all || s != was {
 					b.WriteString(s)
 					now[k] = s
 				}
@@ -299,12 +298,11 @@ func (e *Engine) flushLeads(was, now *config.Config) {
 	}
 	type lead struct {
 		from, to string
-		browser  bool
 	}
 	of := func(p config.Policy) []lead {
 		var out []lead
 		for _, r := range p.RedirectNets() {
-			out = append(out, lead{r.Value, r.To, r.Browser})
+			out = append(out, lead{r.Value, r.To})
 		}
 		return out
 	}
@@ -371,8 +369,6 @@ func (e *Engine) leadNote(p config.Policy, a netip.Addr) (string, netip.Addr) {
 		switch {
 		case !l.From.Contains(a):
 			continue
-		case l.Browser:
-			return fmt.Sprintf("redirect[mode=browser]: rule: web requests to this address are answered with the page's address at %s, and everything else to it is refused", r.To), netip.Addr{}
 		case !l.To.IsValid():
 			return fmt.Sprintf("redirect: rule: the address of %s is not known (yet), so connections to this address are refused", r.To), netip.Addr{}
 		}

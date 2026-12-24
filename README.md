@@ -1115,16 +1115,9 @@ One rule per line:
   * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
     given only while the policy carries IPv6. On a router without a raw table
     for IPv6, lookups sent over IPv6 are not redirected.
-  * `redirect[mode=browser]:old.example.com;to:new.example.com` sends the
-    browser itself on to the same page of the other site, so the address bar
-    changes. The lookup is answered with 198.19.0.1, where the router answers
-    web requests with "the page is there" (307) and refuses everything else;
-    nothing of it leaves the router. `http://` pages work as they are.
-    `https://` ones need [HTTPS interception](#experiment-mitm-tls-interception-with-encrypted-client-hello-upstream) on for the device,
-    with the old site in its list; without it the browser shows an error. The
-    port after the drop sink's (5342) is used for this. The browser then looks
-    the new site up itself, and that goes the way your other rules say: add a
-    rule for the new site too if it is to take the tunnel.
+  * `redirect[mode=connect]:` is the same rule. `mode=browser`, which sent the
+    browser itself to the other site, is gone. A rule that still has it is kept
+    and blocks its site, also the lookup of the name; the editor says so.
   * `redirect:203.0.113.7;to:192.0.2.10` starts from an address or a range
     (`203.0.113.0/24`) and leads to an address or a site. The policy takes the
     connections to it as if they were in its IP ranges, and the firewall then
@@ -1132,9 +1125,7 @@ One rule per line:
     kill switch. A site behind `to:` is looked up again about every minute (only
     every 15 minutes, or not at all once its address is known, while the policy's
     tunnel is disconnected because nothing uses it); while its
-    address is not known, the connections are refused. With `[mode=browser]`
-    web requests get the new address of the page and everything else is refused
-    (the new site must then be at another address). Both must be internet
+    address is not known, the connections are refused. Both must be internet
     addresses, of the same kind (IPv4 or IPv6), and IPv6 needs a policy that
     carries it: while IPv6 is *off* there, or no tunnel is up and the kill switch
     is off, IPv6 connections go to the old address directly. The firewall sees no
