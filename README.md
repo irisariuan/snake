@@ -298,14 +298,21 @@ relayed untouched, exactly as without the experiment:
   for a certificate it could not verify. If the site answers an ECH
   rejection with a fresh configuration, the handshake is repeated once
   with it; if it turns ECH down altogether, the connection is made again
-  with ordinary TLS (with `mitm.ech_only`: relayed untouched);
+  with ordinary TLS (with `mitm.ech_only`: relayed untouched). A site
+  that fails is not tried again for each connection: the device's
+  connections to it pass through for five minutes (30 seconds if it could
+  not be reached, a day if it asks for a client certificate). With
+  `mitm.block_refused` that holds only for connections to the same
+  address that offer the same protocols (ALPN) as the one that failed, so
+  that one program does not open the site to the others, and QUIC to it
+  stays refused;
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
   name pass through. A Firefox that does not know the authority is left
-  alone at every site after the first. Apps that complete the handshake and hang up at once
-  three times in a row are treated the same way. Settings lists these
-  pairs and can clear them;
+  alone at every site after the first. Apps that hang up without a word
+  during the handshake or right after it, three times in a row, are treated
+  the same way. Settings lists these pairs and can clear them;
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
 
@@ -464,8 +471,12 @@ own) fails that one connection, and its connections to that site then
 pass through untouched for 24 hours: they work, but content rules and
 the live viewer do not see them. With `mitm.block_refused` ("Drop the
 connections of apps that refuse the certificate" under Sites) they are
-dropped for those 24 hours instead, QUIC included, so nothing on the
-listed sites leaves a device unread. That breaks every pinning app
+dropped for those 24 hours instead, QUIC included, so no such app
+reaches a listed site unread. What still passes unread: a site that
+could not be verified or reached, or asks for a client certificate (see
+the conditions above for how long), connections above `mitm.max_conns`,
+those of which the router could not find out whether they hide the site's
+name, and with `mitm.ech_only` sites without ECH. The option breaks every pinning app
 (banking, app stores, system updates, much of Apple's and Google's own
 services) and every device without the authority; exclude what you still
 need with `!name`. "Try them again" on the Overview lifts the block until
@@ -487,7 +498,13 @@ filters. "Show content" also keeps headers and the first 64 KB of text
 bodies. Everything is in the router's memory only (the last 200
 requests, and at most 4 MB of content, the oldest going first). Content is
 dropped when the option is turned off, and 10 minutes after the last viewer
-closed.
+closed; turning interception off drops the requests too.
+
+A changed list of sites, with its command lines, also counts for
+connections that are open and whose requests are read: they end when their
+site is no longer on the list. One that is only passed on as bytes ends when
+such a line now applies to it, and otherwise stays until it closes. A
+policy's content rules count for new connections.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
@@ -2087,7 +2104,7 @@ older `go` downloads it) and, for the web UI, Node.js 22.
 Code that the router and the Snake client apps both need is in the Go module
 [`shared`](https://github.com/irisariuan/snake-core/tree/main/shared) of the
 `snake-core` repository: rule matching, the rule file format, WireGuard
-configuration files, reading server names, content rules and the common half
+configuration files, reading server names, content rules and the engine
 of HTTPS interception. `go.mod` pins one commit of it; after a change there,
 run `go get github.com/irisariuan/snake-core/shared@<commit>`. Everything else
 is in `internal/`.

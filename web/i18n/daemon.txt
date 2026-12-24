@@ -54,6 +54,7 @@ IPv6 protection off: IPv6 traffic may leak
 IPv6 routed through tunnel
 Kernel route
 Kernel route unknown
+does not know the router's certificate
 krait: {0}
 krait has no valid room
 krait key: {0}
@@ -87,6 +88,7 @@ Sent through tunnel {0}
 Stubby on {0}
 TCP port {0} (Boa): {1}
 TCP port {0} (Cobra): {1}
+refused the router's certificate
 the answer is to another question
 the DNS server must be an IP address, not "{0}"
 the file does not match {0}: it is damaged, changed, or from another version
@@ -100,10 +102,13 @@ the meeting point answered {0}
 the meeting point is a URL like https://meet.example.com
 the meeting point's URL must start with https://
 the new binary does not run on this router: {0}
+the router could not reach the site
+the router could not verify the site
 the server did not answer at the meeting point: it may have lost its connection
 the server did not answer in time
 the server is not at the meeting point: it is off, offline, or uses another one
 the server said no: it does not know this device, one of the two clocks is wrong, or it is busy
+the site asks for a client certificate
 the upload was cut off: {0}
 the way to the server is gone
 this code is for managing a computer, not for connecting through a server
@@ -226,6 +231,8 @@ while none is
 while one of the if: sites is open
 who else the rule holds for
 {0} has not published a version {1}: the file is not from there
+{0}: looking up whether its name can be hidden: {1}
+{0}: {1} did not accept the certificate: {2}
 {0}: {1}[...]: matchreversedns= is for route actions
 blocked by a content rule
 blocked by a drop rule ({0}): devices of that policy cannot connect
@@ -484,7 +491,6 @@ probe target "{0}" must be host:port
 protocol "{0}": want tcp or udp
 queue
 quic has no address
-refused the router's certificate: {0}
 regex must be written /.../
 release {0} has no {1} asset
 release {0} is a draft
@@ -720,14 +726,12 @@ ws has no URL
 {0} must be at most 2147483 seconds
 {0} must be policy, always or never
 {0} refers to the file "{1}": paste its contents inline as <{2}>...</{3}>
-{0} refused the certificate for {1}: {2}; {3} for {4}
 {0} route/drop rules match: a device's lookup applies them top to bottom, so for an address the last one wins
 {0} through its tunnel
 {0} tunnel id "{1}" invalid
 {0} was added, but went away before it got the invite: give it the invite by hand, or remove it and pair again
 {0}: "{1}" is not a hostname
 {0}: "{1}" is not an IP address or CIDR
-{0}: handshake with the site: {1}; passing through
 {0}: needs an action: route[options]:EXPR or drop[options]:EXPR
 {0}: no valid address
 {0}: rule "{1}": the route:...;if:... form was replaced; write it as: {2}
