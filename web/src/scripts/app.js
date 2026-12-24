@@ -3086,7 +3086,7 @@ function mitmSites(x) {
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-domains' }, tx`Intercepted sites (one rule per line, as in a policy; * = every site; ! in front = never)`),
     ed.el,
     more(tx`The rules for names work as in a policy: example.com with its subdomains, =example.com alone, *.example.com, ~word, a regular expression. Addresses, network numbers and rules that redirect or remember cannot be used: a site is opened by its name.`),
-    more(tx`A command in front says what to do with the site's traffic, for every device: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers or body, regex=true. These come after the content rules of the policies.`),
+    more(tx`A command in front says what to do with the site's traffic, for every device: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers, body or message (of a WebSocket), regex=true. These come after the content rules of the policies.`),
     more(tx`More commands: append:example.com;body:text adds to the end of what the site sends, header:example.com;set:"User-Agent: Test" changes a header of what a device sends (add: and delete: work too), and slow[delay=2s;speed=50KB]:example.com slows a site down. In JSON, replace:example.com;field:user.name;to:Bob changes one field. method=POST or status=404 in the brackets limits a line to such requests or answers.`),
     more(tx`Answer requests yourself: fake:example.com/api;body:'{"ok":true}' gives everything below that path your own answer, and the site gets nothing of it. In the brackets go status=404, type=text/html, header="X-Test: 1", method=POST, delay=2s, vars=true ({path} and others in the body stand for the request's own) and as=base64 (for pictures and other files). With ;text: in front of ;body: it is only for requests that contain the text. drop: lines and the content rules that block come first, then the first fake: line that fits.`),
     more(tx`The site itself still needs an address, or the device never connects. When the site is down, a browser that sends the Encrypted Client Hello extension (Chrome and Firefox do) gets your answers only if the site worked within the last hour. If only sites that publish Encrypted Client Hello are intercepted, a site without it, or one that is down, is left alone, unless your lines answer every request to it.`),
@@ -3325,7 +3325,7 @@ function viewExperiments() {
 // ---------- live viewer ----------
 // The viewer keeps its own state and updates its own table: events can
 // arrive many times a second, and the page must not be redrawn for each.
-var live = { on: false, ctl: null, events: [], byID: {}, open: {}, filter: { device: '', site: '', matched: false }, content: false, body: null, note: null };
+var live = { on: false, ctl: null, events: [], byID: {}, open: {}, filter: { device: '', site: '', matched: false }, content: false, body: null, note: null, rows: {}, soon: 0 };
 function liveStop() {
   if (live.ctl) { try { live.ctl.abort(); } catch (e) {} }
   live.ctl = null; live.on = false;
@@ -3350,7 +3350,7 @@ function liveStart() {
             try { liveAdd(JSON.parse(ln.slice(6))); } catch (e) {}
           });
         }
-        liveDraw();
+        liveSoon();
         return pump();
       });
     }
@@ -3361,14 +3361,75 @@ function liveStart() {
     liveButtons();
   });
 }
+// Of a WebSocket only the messages that are new come: they join the ones here.
+function liveMessages(old, news) {
+  var last = old.length ? old[old.length - 1].n : 0, size = 0;
+  var all = old.concat(news.filter(function (m) { return m.n > last; })), i = all.length;
+  while (i > 0 && all.length - i < 500 && size < 1 << 20) size += liveSize(all[--i]);
+  return all.slice(i);
+}
+function liveSize(m) { return (m.text || '').length + (m.data || '').length; }
+// All together they get 8 MB of the page. The oldest connections lose theirs,
+// those that are still open last, and never the one that just got more.
+function liveRoom(ev) {
+  var size = 0, of = live.events.filter(function (e) { return e.messages; }).map(function (e) {
+    var n = e.messages.reduce(function (n, m) { return n + liveSize(m); }, 0);
+    size += n;
+    return { e: e, size: n };
+  });
+  if (size <= 8 << 20) return;
+  of.sort(function (x, y) { return liveTalks(x.e) - liveTalks(y.e); }).forEach(function (o) {
+    if (size <= 8 << 20 || o.e === ev) return;
+    size -= o.size;
+    liveWithout(o.e, ['messages']);
+  });
+}
+// A copy, so that an opened row is drawn again.
+function liveWithout(e, keys) {
+  var out = Object.assign({}, e);
+  keys.forEach(function (k) { delete out[k]; });
+  live.events[live.events.indexOf(e)] = live.byID[e.id] = out;
+}
+function liveHex(data) {
+  var s = atob(data), out = [];
+  for (var i = 0; i < s.length && i < 64; i++) out.push(('0' + s.charCodeAt(i).toString(16)).slice(-2));
+  return out.join(' ') + (s.length > 64 ? ' …' : '');
+}
+// The newest first: what comes shows without scrolling.
+var TALK = 100;
+function liveTalk(e) {
+  return e.messages.slice(-TALK).reverse().map(function (m) {
+    var head = [new Date(m.time).toLocaleTimeString() + ' ' + (m.sent ? '↑' : '↓'), fmtBytes(m.size)];
+    if (m.blocked) head.push(tx`Blocked`);
+    if (m.edited) head.push(tx`changed by a rule`);
+    if (m.cut) head.push(tx`only the start`);
+    if (m.kind === 'close') head = [head[0], tx`Closed the connection`, m.code ? String(m.code) : ''].filter(Boolean);
+    if (m.kind === 'binary') head.push(tx`Binary data`);
+    var text = m.kind === 'binary' ? liveHex(m.data || '') : m.text || '';
+    return head.join(' · ') + (text ? '\n' + text : '');
+  }).join('\n\n');
+}
 function liveAdd(ev) {
-  if (live.byID[ev.id]) { var i = live.events.indexOf(live.byID[ev.id]); if (i >= 0) live.events[i] = ev; }
+  var old = live.byID[ev.id];
+  // The same ID with another time is another request: the router started again.
+  if (ev.websocket) ev.messages = liveMessages(old && old.time === ev.time && old.messages || [], ev.messages || []);
+  if (old) { var i = live.events.indexOf(old); if (i >= 0) live.events[i] = ev; }
   else {
     live.events.push(ev);
-    if (live.events.length > 200) { var old = live.events.shift(); delete live.byID[old.id]; delete live.open[old.id]; }
+    if (live.events.length > 200) {
+      // Not a WebSocket that is open: its messages do not come again. The
+      // router does the same, while those are at most half of the list.
+      var open = live.events.filter(liveTalks).length;
+      var gone = open > 100 ? live.events.findIndex(liveTalks) : live.events.findIndex(function (e) { return !liveTalks(e); });
+      gone = live.events.splice(gone, 1)[0];
+      delete live.byID[gone.id]; delete live.open[gone.id];
+      if (gone === ev) return;
+    }
   }
   live.byID[ev.id] = ev;
+  if (ev.websocket) liveRoom(ev);
 }
+function liveTalks(e) { return e.websocket && !e.done; }
 // Tests feed the viewer an event without a stream.
 window.addEventListener('snake-live-test', function (e) { liveAdd(e.detail); liveDraw(); });
 function liveShown() {
@@ -3377,35 +3438,79 @@ function liveShown() {
     return (!dev || e.client.toLowerCase().indexOf(dev) >= 0) && (!site || e.host.toLowerCase().indexOf(site) >= 0) && (!f.matched || (e.matches || []).length);
   });
 }
-function liveDraw() {
-  if (!live.body || !document.body.contains(live.body)) return;
-  live.body.textContent = '';
-  var rows = liveShown().slice().reverse();
-  if (!rows.length) { live.body.appendChild(el('tr', null, el('td', { colspan: '7', class: 'muted small' }, live.on ? tx`Waiting for intercepted requests…` : tx`Not watching.`))); return; }
+// What the stream brings is drawn a few times a second: a WebSocket can have
+// many messages in one.
+function liveSoon() {
+  if (!live.soon) live.soon = setTimeout(function () { liveDraw(); }, 250);
+}
+// Rows that stay are not built or moved again: a click on one and selected
+// text would be lost.
+function liveDraw(fresh) {
+  clearTimeout(live.soon); live.soon = 0;
+  if (!live.body || !fresh && !document.body.contains(live.body)) return;
+  var rows = liveShown().slice().reverse(), want = [], keep = {};
+  if (!rows.length) want.push(el('tr', null, el('td', { colspan: '7', class: 'muted small' }, live.on ? tx`Waiting for intercepted requests…` : tx`Not watching.`)));
   rows.forEach(function (e) {
-    var m = (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')'; }).join(', ');
-    var tr = el('tr', { 'data-live': String(e.id), class: 'tw:cursor-pointer', onclick: function () { live.open[e.id] = !live.open[e.id]; liveDraw(); } },
-      el('td', { class: 'small' }, new Date(e.time).toLocaleTimeString()),
-      el('td', { class: 'small' }, e.client),
-      el('td', { class: 'small live-cut', title: e.host }, e.host),
-      el('td', { class: 'small live-cut', title: e.method + ' https://' + e.host + e.path }, e.method + ' ' + e.path),
-      el('td', { class: 'small' }, e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'),
-      el('td', { class: 'small', title: tx`sent ${e.sent || 0} bytes, received ${e.received || 0} bytes` }, '↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0)),
-      el('td', { class: 'small live-cut', title: m }, m));
-    live.body.appendChild(tr);
-    if (live.open[e.id]) {
-      var parts = [e.method + ' https://' + e.host + e.path];
-      if (m) parts.push(tx`Matches: ${m}`);
-      if (e.error) parts.push(tx`Error: ${e.error}`);
-      parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : tx`in progress`) + (e.edited ? tx`, rewritten` : ''));
-      if ((e.req_headers || []).length) parts.push(tx`— Request headers —\n${e.req_headers.join('\n')}`);
-      if (e.req_body) parts.push(tx`— Request body —\n${e.req_body}`);
-      if ((e.resp_headers || []).length) parts.push(tx`— Response headers —\n${e.resp_headers.join('\n')}`);
-      if (e.resp_body) parts.push(tx`— Response body (first 64 KB, text only) —\n${e.resp_body}`);
-      if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
-      live.body.appendChild(el('tr', null, el('td', { colspan: '7' }, el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto' }, parts.join('\n\n')))));
-    }
+    var w = keep[e.id] = live.rows[e.id] || { tr: liveRow(e.id) };
+    if (w.ev !== e) liveCells(w.tr, e);
+    want.push(w.tr);
+    if (live.open[e.id]) { liveMore(w, e); want.push(w.more); } else w.more = w.pre = w.shown = null;
+    w.ev = e;
   });
+  live.rows = keep;
+  var stay = new Set(want), at;
+  [].slice.call(live.body.childNodes).forEach(function (n) { if (!stay.has(n)) n.remove(); });
+  at = live.body.firstChild;
+  want.forEach(function (n) { if (n === at) at = at.nextSibling; else live.body.insertBefore(n, at); });
+}
+function liveMatches(e) {
+  return (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')'; }).join(', ');
+}
+function liveRow(id) {
+  return el('tr', { 'data-live': String(id), class: 'tw:cursor-pointer', onclick: function () { live.open[id] = !live.open[id]; liveDraw(); } },
+    ['', '', ' live-cut', ' live-cut', '', '', ' live-cut'].map(function (c) { return el('td', { class: 'small' + c }); }));
+}
+function liveCells(tr, e) {
+  var m = liveMatches(e);
+  [[new Date(e.time).toLocaleTimeString()], [e.client], [e.host, e.host], [e.method + ' ' + e.path, e.method + ' https://' + e.host + e.path],
+    [e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'],
+    ['↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0), tx`sent ${e.sent || 0} bytes, received ${e.received || 0} bytes`], [m, m],
+  ].forEach(function (c, i) {
+    var td = tr.children[i];
+    if (td.textContent !== c[0]) td.textContent = c[0];
+    if (c[1] !== undefined && td.title !== c[1]) td.title = c[1];
+  });
+}
+// liveMore fills the opened row of a request.
+function liveMore(w, e) {
+  var m = liveMatches(e);
+  if (w.more && w.shown === e) return;
+  if (!w.more) {
+    w.pre = el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto', 'data-of': String(e.id) });
+    w.more = el('tr', null, el('td', { colspan: '7' }, w.pre));
+  } else if (liveSelected(w.pre)) { liveSoon(); return; } // what is being copied stays
+  w.shown = e;
+  var parts = [e.method + ' https://' + e.host + e.path];
+  if (m) parts.push(tx`Matches: ${m}`);
+  if (e.error) parts.push(tx`Error: ${e.error}`);
+  if (e.websocket) parts.push(tx`Messages: ${e.msgs_sent || 0} sent, ${e.msgs_received || 0} received, ${e.msgs_blocked || 0} blocked`);
+  parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : tx`in progress`) + (e.edited ? tx`, rewritten` : ''));
+  if ((e.messages || []).length) parts.push(tx`— Messages, the newest first —\n${liveTalk(e)}`);
+  if ((e.messages || []).length > TALK) parts.push(tx`Only the newest ${TALK} messages are shown.`);
+  if ((e.req_headers || []).length) parts.push(tx`— Request headers —\n${e.req_headers.join('\n')}`);
+  if (e.req_body) parts.push(tx`— Request body —\n${e.req_body}`);
+  if ((e.resp_headers || []).length) parts.push(tx`— Response headers —\n${e.resp_headers.join('\n')}`);
+  if (e.resp_body) parts.push(tx`— Response body (first 64 KB, text only) —\n${e.resp_body}`);
+  if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
+  var text = parts.join('\n\n'), at = w.pre.scrollTop;
+  if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; }
+}
+function liveSelected(node) {
+  var s = window.getSelection();
+  return !!s && !s.isCollapsed && s.rangeCount > 0 && s.getRangeAt(0).intersectsNode(node);
+}
+function liveDropContent() {
+  live.events.slice().forEach(function (e) { liveWithout(e, ['messages', 'req_headers', 'req_body', 'resp_headers', 'resp_body']); });
 }
 function liveButtons() {
   var b = document.getElementById('live-toggle');
@@ -3427,7 +3532,10 @@ function viewLive(x) {
       el('label', { class: 'chk' }, checkbox({ checked: live.filter.matched, onchange: function (e) { live.filter.matched = e.target.checked; liveDraw(); } }), tx` Matches only`),
       el('label', { class: 'chk' }, checkbox({ id: 'live-content', checked: live.content, onchange: function (e) {
         var box = e.target, on = box.checked;
-        function send() { api('POST', '/api/mitm/live/content', { on: on }).then(function () { live.content = on; }).catch(function (err) { toast(err.message); box.checked = !on; }); }
+        function send() { api('POST', '/api/mitm/live/content', { on: on }).then(function () {
+          live.content = on;
+          if (!on) { liveDropContent(); liveDraw(); }
+        }).catch(function (err) { toast(err.message); box.checked = !on; }); }
         if (!on) { send(); return; }
         confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
           .then(function (ok) { if (ok) send(); else box.checked = false; });
@@ -3438,7 +3546,7 @@ function viewLive(x) {
       el('colgroup', null, ['78px', '118px', '22%', '', '84px', '136px', '18%'].map(function (w) { return el('col', w ? { style: 'width:' + w } : null); })),
       el('thead', null, el('tr', null, [tx`Time`, tx`Device`, tx`Site`, tx`Request`, tx`Status`, tx`Size`, tx`Matches`].map(function (h) { return el('th', { class: 'small tw:text-left' }, h); }))),
       live.body)));
-  liveDraw();
+  liveDraw(true); // the page is not there yet
   return box;
 }
 

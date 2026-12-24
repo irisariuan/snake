@@ -813,7 +813,9 @@ apps that do not accept the certificate still reach the site: drop: in a policy 
 {0}= needs a value
 {0}= stands there twice
 in must be upload or download, not "{0}"
-part must be url, headers or body, not "{0}"
+part must be url, headers, body or message, not "{0}"
+part must be body or message here
+part=message is for WebSockets, whose status is always 101: leave status= out
 regex must be true or false, not "{0}"
 the text to look for is longer than {0} characters
 the regular expression: {0}
@@ -824,6 +826,8 @@ take a text out
 the text to put there instead
 which way: upload or download
 where to look: url, headers or body
+where to look: url, headers, body or message
+the messages of a WebSocket, if they are text
 the text is a regular expression
 only for this app
 what the device sends
@@ -860,7 +864,7 @@ write the text to add, as in append:example.com;body:text
 write the field, as in replace:example.com;field:user.name;to:Bob
 say what to add, as in append:example.com;field:user.tags;value:new
 say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:
-part= and regex= do not go with a field
+regex= does not go with a field
 $ is the whole document: name a field of it
 write the header with its value, as in header:example.com;set:"User-Agent: Test"
 write only the name of the header, as in header:example.com;delete:Cookie
