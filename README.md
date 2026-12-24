@@ -391,7 +391,8 @@ come after the content rules of its policy; at most 64 lines can have one.
 In the settings file, a list of plain names, `*` and `!name` is in
 `mitm.domains`, as before. Any other list is in `mitm.site_rules`, whole,
 and `mitm.domains` is empty: a version from before these rules (also on a
-helper device) then intercepts nothing rather than other sites.
+helper device) then intercepts nothing rather than other sites. A router
+that goes back to such a version loses the list at its next save.
 
 **Content rules.** A policy can carry content rules for the HTTPS the
 experiment intercepts from its devices (policy editor, or `content` in the

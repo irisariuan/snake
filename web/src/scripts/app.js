@@ -1286,8 +1286,9 @@ function hlLine(line) {
 }
 // hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;text:VALUE.
 function hlSite(line) {
-  var m = /^(\s*)(!?\s*)((?:drop|record|replace|remove)\s*(?:\[.*?\]\s*:(?!$)|:))(.*?)(?:(;\s*text\s*:)(.*))?$/i.exec(line);
+  var m = /^(\s*)(!\s*)?((?:drop|record|replace|remove)\s*(?:\[.*?\]\s*:(?!$)|:))(.*?)(?:(;\s*text\s*:)(.*))?$/i.exec(line);
   if (!m) return hlLine(line);
+  m[2] = m[2] || '';
   var key = m[5] || '', text = m[6] || '', to = /^replace/i.test(m[3]) ? /^(.*?)(;\s*to\s*:)(.*)$/i.exec(text) : null;
   if (/ #/.test(m[4])) { key = text = ''; m[4] = line.slice(m[1].length + m[2].length + m[3].length); to = null; }
   return esc(m[1]) + span('neg', m[2]) + span(/^drop/i.test(m[3]) ? 'drop' : 'sess', m[3]) + hlLine(m[4]) + span('kw', key) +
@@ -3012,7 +3013,7 @@ function mitmOverview(x) {
   var m = state.cfg.mitm, st = x.mitm || {}, po = x.portal || {};
   var sc = flagScope('mitm');
   var where = [sc.router ? tx`the whole router` : '', sc.policies.length ? sc.policies.length + (sc.policies.length === 1 ? ' policy' : ' policies') : '', sc.networks.length ? sc.networks.length + (sc.networks.length === 1 ? ' network' : ' networks') : ''].filter(Boolean).join(', ');
-  var sites = mitmList(m).map(function (d) { return d.trim(); }).filter(function (d) { return d && d.charAt(0) !== '#'; });
+  var sites = mitmList(m).map(function (d) { return d.trim(); }).filter(function (d) { return d && d.charAt(0) !== '#' && !/^(drop|record|replace|remove)\s*(\[.*?\]\s*)?:\s*\*\*?\s*([\/;#]|$)/i.test(d); }); // a command for * opens none
   var every = sites.some(function (d) { return /^\*\*?(\s+#.*)?$/.test(d); });
   var nsites = sites.filter(function (d) { return d.charAt(0) !== '!'; }).length;
   var box = el('div', { class: 'card', id: 'mitm-overview' },
