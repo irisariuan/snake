@@ -721,6 +721,28 @@ test('Settings keeps experimental builds apart and never suggests one', async ({
   await expect(page.getByRole('button', { name: 'Install experimental v1.1.1-exp.2' })).toBeVisible();
 });
 
+test('Settings shows where the apps\' engine decides otherwise', async ({ page }) => {
+  await page.route('**/api/experiments', async (route) => {
+    const r = await route.fetch();
+    const j = await r.json();
+    const now = new Date().toISOString();
+    j.compare = { since: now, same: 40, differ: 2, no_name: 3, sessions: 0, calls: 0, apps: 0, ech: 0, skipped: 0, diffs: [
+      { site: 'cdn.example.com', router: 'Streaming', core: '', shared: true, count: 1, last: now },
+      { site: 'ads.example.com', router: '', core: 'Streaming', core_drop: true, rule: 'drop:ads.example.com', count: 1, last: now }] };
+    await route.fulfill({ response: r, json: j });
+  });
+  await open(page);
+  await go(page, 'Settings');
+  await section(page, 'experiments');
+  const flag = page.locator('[data-flag=compare]');
+  await expect(flag.getByRole('checkbox')).toHaveCount(1); // the whole router or nothing
+  const box = flag.locator('#compare');
+  await expect(box).toContainText('Both agree: 40 of 42');
+  await expect(box.getByRole('row', { name: /ads\.example\.com/ })).toContainText('blocked by Streaming');
+  await expect(box.getByRole('row', { name: /cdn\.example\.com/ })).toContainText('another name');
+  await expect(box.locator('details')).toContainText("the device's lookup was not seen");
+});
+
 test('Settings shows the experiments, their scopes and the certificate authority', async ({ page, request }) => {
   await open(page);
   await go(page, 'Settings');

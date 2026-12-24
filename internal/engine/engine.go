@@ -22,6 +22,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/asn"
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -199,6 +200,8 @@ type Engine struct {
 	helperHealth func(context.Context, helper.Key, string) (helper.Health, error) // tests replace it
 	routerBench  float64                                                          // this router's interception throughput, MB/s (guarded by mu)
 	asnCache     *asn.Cache
+	compare      compare.Comparer // the compare experiment
+	comparing    comparing
 	active       map[int]string
 	cands        map[int][]Candidate
 	activeSince  map[int]time.Time // when the active tunnel was chosen
@@ -274,6 +277,7 @@ func New(p Paths, r system.Runner) *Engine {
 		}
 		e.Kick() // check its health now, not at the next interval
 	}
+	e.sni.Decided = e.compare.Proxied
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
 	e.rtc.OnServer = e.onServer
@@ -827,6 +831,8 @@ func (e *Engine) Apply(reason string) error {
 	states := e.states(cfg, caps)
 	keptFlows(states, ips)
 
+	e.compare.Pause() // until configureCompare
+
 	// 1. ipsets
 	specs := setSpecs(cfg, states, caps.IPv6)
 	want := map[string]bool{}
@@ -999,11 +1005,14 @@ func (e *Engine) Apply(reason string) error {
 	if e.quicRefuse6.Load() && (!refuses6 || !nf.RefusesQUIC(true)) {
 		e.quicRefuse6.Store(false)
 	}
+	wan := e.noteWAN(e.wanAddrs())
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.noteWAN(e.wanAddrs()), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, SenderPort: senderPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, SenderPort: senderPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
+	applied := true
 	if err := nf.Apply(plan); err != nil {
+		applied = false
 		errs = append(errs, err.Error())
 		e.leadIn = leadsApplied{}
 		e.quicRefuse4.Store(false)
@@ -1105,6 +1114,8 @@ func (e *Engine) Apply(reason string) error {
 	e.retry.note(e.lastError, e.lastApply)
 	e.mu.Unlock()
 	e.kickLeads() // the policies' DNS is ready
+	// Last, as compiling its rules takes a while.
+	e.configureCompare(cfg, states, wan, applied)
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))
 		return fmt.Errorf("%s", strings.Join(errs, " | "))

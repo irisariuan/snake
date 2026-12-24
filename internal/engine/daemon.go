@@ -108,6 +108,7 @@ func (e *Engine) Run(ctx context.Context) error {
 			case <-sessT.C:
 				if !e.Disabled() {
 					e.refreshSessionsNow()
+					e.compareNow()
 				}
 			}
 		}

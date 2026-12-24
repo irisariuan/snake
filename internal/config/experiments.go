@@ -23,10 +23,17 @@ type Flag struct {
 	// Stable is the release the experiment became part of ("2.0.0");
 	// empty while only experimental builds run it.
 	Stable string `json:"stable,omitempty"`
+	// RouterOnly: it is on for the whole router or off.
+	RouterOnly bool `json:"router_only,omitempty"`
 }
 
 // Flag names.
-const FlagMITM = "mitm"
+const (
+	FlagMITM = "mitm"
+	// FlagCompare compares the router's decisions with snake-core's
+	// (package compare).
+	FlagCompare = "compare"
+)
 
 // Flags is the registry of experiments this build knows.
 var Flags = []Flag{
@@ -39,6 +46,15 @@ var Flags = []Flag{
 			"Sites that are not listed pass through untouched.",
 		Risk: "The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. " +
 			"Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.",
+	},
+	{
+		Name:  FlagCompare,
+		Title: "Compare decisions with the apps' engine",
+		Description: "For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. " +
+			"The connection always goes the router's way. This prepares one engine for the router and the apps.",
+		Risk: "It uses more memory and a little processor time, most with long rule lists. " +
+			"The list of differences names visited sites, not devices. It is only kept in memory and is gone when you turn this off or the router restarts.",
+		RouterOnly: true,
 	},
 }
 
