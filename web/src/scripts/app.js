@@ -1283,15 +1283,32 @@ function hlLine(line) {
   }
   return out + span('com', cm[1]);
 }
-// hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;text:VALUE.
+// hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;key:VALUE.
+var QUOTED = '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'';
+var SITE_OPTION = new RegExp('^(?:=\\s*(?:' + QUOTED + ')|\\\\.|[^\\]])');
+// siteHead is a command with its options and the colon; '' if there is none.
+function siteHead(t) {
+  var m = /^(?:drop|record|replace|remove|append|header|slow|fake)\s*([:[])/i.exec(t), n = m ? m[0].length : 0, o;
+  if (!m || m[1] === ':') return t.slice(0, n);
+  while ((o = SITE_OPTION.exec(t.slice(n)))) n += o[0].length;
+  o = /^\]\s*:/.exec(t.slice(n));
+  return o ? t.slice(0, n + o[0].length) : '';
+}
+// A value ends at a semicolon or a comment, but not in quotation marks.
+var SITE_VALUE = new RegExp('^\\s*(?:' + QUOTED + ')?(?:\\\\.|(?! #)[^;\\\\])*');
 function hlSite(line) {
-  var m = /^(\s*)(!\s*)?((?:drop|record|replace|remove)\s*(?:\[.*?\]\s*:(?!$)|:))(.*?)(?:(;\s*text\s*:)(.*))?$/i.exec(line);
-  if (!m) return hlLine(line);
-  m[2] = m[2] || '';
-  var key = m[5] || '', text = m[6] || '', to = /^replace/i.test(m[3]) ? /^(.*?)(;\s*to\s*:)(.*)$/i.exec(text) : null;
-  if (/ #/.test(m[4])) { key = text = ''; m[4] = line.slice(m[1].length + m[2].length + m[3].length); to = null; }
-  return esc(m[1]) + span('neg', m[2]) + span(/^drop/i.test(m[3]) ? 'drop' : 'sess', m[3]) + hlLine(m[4]) + span('kw', key) +
-    (to ? span('str', to[1]) + span('kw', to[2]) + span('str', to[3]) : span('str', text));
+  var m = /^(\s*)(!\s*)?/.exec(line), rest = line.slice(m[0].length), head = siteHead(rest);
+  if (!head) return hlLine(line);
+  rest = rest.slice(head.length);
+  var site = /^(?:(?! #)[^;])*/.exec(rest)[0], out = '', k, v;
+  rest = rest.slice(site.length);
+  while ((k = /^;\s*(?:text|to|field|value|body|set|add|delete)\s*:/i.exec(rest))) {
+    v = SITE_VALUE.exec(rest = rest.slice(k[0].length))[0];
+    out += span('kw', k[0]) + span('str', v);
+    rest = rest.slice(v.length);
+  }
+  return esc(m[1]) + span('neg', m[2] || '') + span(/^drop/i.test(head) ? 'drop' : 'sess', head) + hlLine(site) + out +
+    (/^ #/.test(rest) ? span('com', rest) : esc(rest));
 }
 function splitComment(t) { var i = t.indexOf(' #'); return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i)]; }
 
@@ -3062,6 +3079,7 @@ function mitmSites(x) {
     ed.el,
     more(tx`The rules for names work as in a policy: example.com with its subdomains, =example.com alone, *.example.com, ~word, a regular expression. Addresses, network numbers and rules that redirect or remember cannot be used: a site is opened by its name.`),
     more(tx`A command in front says what to do with the site's traffic, for every device: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers or body, regex=true. These come after the content rules of the policies.`),
+    more(tx`More commands: append:example.com;body:text adds to the end of what the site sends, header:example.com;set:"User-Agent: Test" changes a header of what a device sends (add: and delete: work too), and slow[delay=2s;speed=50KB]:example.com slows a site down. In JSON, replace:example.com;field:user.name;to:Bob changes one field. method=POST or status=404 in the brackets limits a line to such requests or answers.`),
     more(tx`For a network ticked under Networks and certificate, all of its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A line with only * covers every site; a line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites. A connection is taken only if the device is not already using ECH itself; see the option below for sites that do not publish ECH.`)));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
     numberInput({ id: 'mitm-max-conns', min: 0, max: 4096, value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));

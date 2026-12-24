@@ -395,3 +395,36 @@ func TestRelaySiteActions(t *testing.T) {
 		}
 	}
 }
+
+// The commands of the list that do more than look for a text.
+func TestRelayEditLines(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprintf(w, `{"user":{"name":"Al"},"agent":%q}`, r.UserAgent()); err != nil {
+			return
+		}
+	})
+	for _, proto := range []string{"h2", "http/1.1"} {
+		c := relayFixture(t, proto, nil, nil, site, `header:site.test;set:"User-Agent: Test"`, "replace:site.test;field:user.name;to:Bob",
+			`append:*;body:"\n"`, "drop[method=DELETE]:site.test", "slow[delay=100ms]:site.test/slow")
+		for path, wait := range map[string]time.Duration{"/": 0, "/slow": 100 * time.Millisecond} {
+			begun := time.Now()
+			resp, err := c.Get("https://site.test" + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if want := `{"user":{"name":"Bob"},"agent":"Test"}` + "\n"; err != nil || string(b) != want || time.Since(begun) < wait {
+				t.Errorf("%s %s: %q %v", proto, path, b, err)
+			}
+		}
+		req, _ := http.NewRequest("DELETE", "https://site.test/", nil)
+		if resp, err := c.Do(req); err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Errorf("%s: DELETE: %s", proto, resp.Status)
+			}
+		}
+	}
+}
