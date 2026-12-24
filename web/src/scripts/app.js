@@ -3333,7 +3333,32 @@ function liveStart() {
     liveButtons();
   });
 }
+// Of a WebSocket only the messages that are new come: they join the ones here.
+function liveMessages(old, news) {
+  var last = old.length ? old[old.length - 1].n : 0, size = 0;
+  var all = old.concat(news.filter(function (m) { return m.n > last; })), i = all.length;
+  while (i > 0 && all.length - i < 500 && size < 1 << 20) { i--; size += (all[i].text || '').length + (all[i].data || '').length; }
+  return all.slice(i);
+}
+function liveHex(data) {
+  var s = atob(data), out = [];
+  for (var i = 0; i < s.length && i < 64; i++) out.push(('0' + s.charCodeAt(i).toString(16)).slice(-2));
+  return out.join(' ') + (s.length > 64 ? ' …' : '');
+}
+// The newest first: what comes shows without scrolling.
+function liveTalk(e) {
+  return e.messages.slice(-100).reverse().map(function (m) {
+    var head = [new Date(m.time).toLocaleTimeString() + ' ' + (m.sent ? '↑' : '↓'), fmtBytes(m.size)];
+    if (m.blocked) head.push(tx`Blocked`);
+    if (m.edited) head.push(tx`changed by a rule`);
+    if (m.kind === 'close') head = [head[0], tx`Closed the connection`, m.code ? String(m.code) : ''].filter(Boolean);
+    if (m.kind === 'binary') head.push(tx`Binary data`);
+    var text = m.kind === 'binary' ? liveHex(m.data || '') : m.text || '';
+    return head.join(' · ') + (text ? '\n' + text : '');
+  }).join('\n\n');
+}
 function liveAdd(ev) {
+  if (ev.websocket) ev.messages = liveMessages((live.byID[ev.id] || {}).messages || [], ev.messages || []);
   if (live.byID[ev.id]) { var i = live.events.indexOf(live.byID[ev.id]); if (i >= 0) live.events[i] = ev; }
   else {
     live.events.push(ev);
@@ -3351,6 +3376,8 @@ function liveShown() {
 }
 function liveDraw() {
   if (!live.body || !document.body.contains(live.body)) return;
+  var at = {}; // where the open ones are scrolled to
+  live.body.querySelectorAll('pre').forEach(function (p) { at[p.dataset.of] = p.scrollTop; });
   live.body.textContent = '';
   var rows = liveShown().slice().reverse();
   if (!rows.length) { live.body.appendChild(el('tr', null, el('td', { colspan: '7', class: 'muted small' }, live.on ? tx`Waiting for intercepted requests…` : tx`Not watching.`))); return; }
@@ -3369,13 +3396,17 @@ function liveDraw() {
       var parts = [e.method + ' https://' + e.host + e.path];
       if (m) parts.push(tx`Matches: ${m}`);
       if (e.error) parts.push(tx`Error: ${e.error}`);
+      if (e.websocket) parts.push(tx`Messages: ${e.msgs_sent || 0} sent, ${e.msgs_received || 0} received, ${e.msgs_blocked || 0} blocked`);
       parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : tx`in progress`) + (e.edited ? tx`, rewritten` : ''));
+      if ((e.messages || []).length) parts.push(tx`— Messages, the newest first —\n${liveTalk(e)}`);
       if ((e.req_headers || []).length) parts.push(tx`— Request headers —\n${e.req_headers.join('\n')}`);
       if (e.req_body) parts.push(tx`— Request body —\n${e.req_body}`);
       if ((e.resp_headers || []).length) parts.push(tx`— Response headers —\n${e.resp_headers.join('\n')}`);
       if (e.resp_body) parts.push(tx`— Response body (first 64 KB, text only) —\n${e.resp_body}`);
       if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
-      live.body.appendChild(el('tr', null, el('td', { colspan: '7' }, el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto' }, parts.join('\n\n')))));
+      var pre = el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto', 'data-of': String(e.id) }, parts.join('\n\n'));
+      live.body.appendChild(el('tr', null, el('td', { colspan: '7' }, pre)));
+      pre.scrollTop = at[e.id] || 0;
     }
   });
 }
@@ -3399,7 +3430,10 @@ function viewLive(x) {
       el('label', { class: 'chk' }, checkbox({ checked: live.filter.matched, onchange: function (e) { live.filter.matched = e.target.checked; liveDraw(); } }), tx` Matches only`),
       el('label', { class: 'chk' }, checkbox({ id: 'live-content', checked: live.content, onchange: function (e) {
         var box = e.target, on = box.checked;
-        function send() { api('POST', '/api/mitm/live/content', { on: on }).then(function () { live.content = on; }).catch(function (err) { toast(err.message); box.checked = !on; }); }
+        function send() { api('POST', '/api/mitm/live/content', { on: on }).then(function () {
+          live.content = on;
+          if (!on) { live.events.forEach(function (e) { delete e.messages; }); liveDraw(); }
+        }).catch(function (err) { toast(err.message); box.checked = !on; }); }
         if (!on) { send(); return; }
         confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
           .then(function (ok) { if (ok) send(); else box.checked = false; });

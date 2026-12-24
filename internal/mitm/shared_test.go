@@ -106,8 +106,8 @@ func TestCutOffAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Hub = &inspect.Hub{}
-	cancel := m.Hub.Subscribe().Close // relayed as HTTP
-	defer cancel()
+	viewer := m.Hub.Subscribe() // relayed as HTTP, though the client does not say what it speaks
+	defer viewer.Close()
 	m.ech.Put(secretName, nil, time.Hour, time.Now())
 	f := newFront(t, m, &site{ln: ln, roots: s.roots}, secretName)
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: deviceRoots(m)},
@@ -120,6 +120,9 @@ func TestCutOffAnswer(t *testing.T) {
 	defer resp.Body.Close()
 	if b, err := io.ReadAll(resp.Body); string(b) != "half" || err == nil {
 		t.Errorf("the device got %q, %v", b, err)
+	}
+	if evs := viewer.Events(); len(evs) != 1 || evs[0].Host != secretName || evs[0].Status != 200 {
+		t.Errorf("the viewer saw %+v", evs)
 	}
 }
 

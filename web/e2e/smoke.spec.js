@@ -808,6 +808,23 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(liveCard.locator('pre')).toHaveCount(0);
   await row.click();
   await expect(liveCard.locator('pre')).toContainText('GET https://a-very-long-subdomain-name.of.some.content-delivery.example.com' + long);
+  // A WebSocket: messages come a few at a time, join the earlier ones, and
+  // the newest is on top. Where the text is scrolled to stays.
+  const talk = (messages, more = {}) => page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent('snake-live-test', { detail }));
+  }, { id: 2, time: new Date().toISOString(), client: '192.168.1.20', host: 'chat.example', method: 'GET', path: '/live', status: 101, sent: 0, received: 0, proto: 'http/1.1', done: false, ms: 0, websocket: true, msgs_sent: 1, msgs_received: 1, messages: messages.map((m) => ({ time: new Date().toISOString(), size: 5, kind: 'text', ...m })), ...more });
+  await talk([{ n: 1, sent: true, text: 'hello\n'.repeat(60) }, { n: 2, text: 'to you', edited: true }]);
+  await liveCard.locator('tr[data-live="2"]').click();
+  const said = liveCard.locator('pre[data-of="2"]');
+  await expect(said).toContainText('Messages: 1 sent, 1 received, 0 blocked');
+  await expect(said).toContainText(/changed by a rule\s+to you[^]*hello/);
+  await said.evaluate((p) => { p.scrollTop = 200; });
+  await talk([{ n: 2, text: 'to you', edited: true }, { n: 3, kind: 'binary', data: 'AP8q', blocked: true }], { msgs_blocked: 1 });
+  await expect(said).toContainText(/Blocked · Binary data\s+00 ff 2a[^]*to you[^]*hello/);
+  expect((await said.textContent()).split('to you').length).toBe(2);
+  expect(await said.evaluate((p) => p.scrollTop)).toBe(200);
+  await talk([], { done: true, msgs_blocked: 1 });
+  await expect(said).toContainText('00 ff 2a');
   expect((await request.get('/api/mitm/live')).status()).toBe(401);
   expect((await request.post('/api/mitm/live/content', { data: { on: true } })).status()).toBe(401);
   await section(page, 'networks');

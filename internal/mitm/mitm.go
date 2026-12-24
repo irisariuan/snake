@@ -580,10 +580,23 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	var fromDev int64
 	var left bool // the device ended it: the site may also end one nobody used
 	rules := r.Content.With(c.sites.Actions, r.Name)
-	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, rules, m.Hub) {
-		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, rules, m.Hub)
+	proto := site.ConnectionState().NegotiatedProtocol
+	var client, server shared.AppConn = dev, site
+	said := false
+	if proto == "" && len(r.ALPN) == 0 {
+		// Nobody said, as many programs do not for a WebSocket.
+		var is bool
+		if client, server, is, said = shared.Sniff(dev, site, nil); is {
+			proto = "http/1.1"
+		}
+	}
+	if useHTTP(proto, rules, m.Hub) {
+		fromDev, left = relayHTTP(client, site, proto, r.Name, r.ClientAddr, r.Dst, rules, m.Hub)
 	} else {
-		fromDev, left = shared.Relay(dev, site, nil)
+		fromDev, left = shared.Relay(client, server, nil)
+	}
+	if said && fromDev == 0 {
+		fromDev = 1 // also when no request came of it
 	}
 	switch {
 	case fromDev > 0:
