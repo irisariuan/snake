@@ -124,6 +124,9 @@ type Policy struct {
 	// DNSForwarder returns the host:port of the policy's local DoT/DoH
 	// forwarder when encrypted tunnel DNS is active ("" if none).
 	DNSForwarder func() string
+	// Claims (Config.Kernel) reports whether the policy's rules in the kernel
+	// take a client's connection to dst, or block it.
+	Claims func(client, dst netip.Addr) (takes, blocks bool)
 }
 
 // ECH modes (config.ECHDrop, ... ; repeated to keep the package standalone).
@@ -160,6 +163,9 @@ type Config struct {
 	// their clients (ID, MACs, Nets, ExcludeMACs, ExcludeNets, Content):
 	// every such policy, sniffing or not.
 	Content []Policy
+	// Kernel are the policies that the kernel routes by, in order, for Again:
+	// ID, Name, Mark, their clients, what they do with IPv6 and DNS, and Claims.
+	Kernel []Policy
 }
 
 // Interceptor is the mitm experiment (package mitm): it may take over a
@@ -266,6 +272,8 @@ type Proxy struct {
 	pol       atomic.Pointer[[]Policy]
 	// content: Config.Content.
 	content atomic.Pointer[[]Policy]
+	// kernel: Config.Kernel.
+	kernel atomic.Pointer[[]Policy]
 	// hold: Config.Hold; held counts the connections handed to it.
 	hold atomic.Pointer[func(*net.TCPConn)]
 	held atomic.Uint64
@@ -321,6 +329,8 @@ func (p *Proxy) Configure(c Config) error {
 	p.pol.Store(&pols)
 	content := append([]Policy(nil), c.Content...)
 	p.content.Store(&content)
+	kernel := append([]Policy(nil), c.Kernel...)
+	p.kernel.Store(&kernel)
 	hold := c.Hold
 	p.hold.Store(&hold)
 	refuse := c.RefuseQUIC

@@ -12,7 +12,13 @@ type (
 	Event    = inspect.Event
 	Exchange = inspect.Exchange
 	Viewer   = inspect.Viewer
+	Draft    = inspect.Draft
+	Answer   = inspect.Answer
+	Options  = inspect.Options
 )
+
+// ErrGone: an event is no longer kept.
+var ErrGone = inspect.ErrGone
 
 // NewHub returns the hub of a program that intercepts. The page also shows
 // the requests to sites with rules from before it was opened.
@@ -37,7 +43,7 @@ func Stats(h *Hub) Counters {
 // Begin starts an exchange of a device with a site at dst. set may be nil
 // (viewer only); hub may be nil.
 func Begin(set *Set, hub *Hub, client, dst netip.Addr, host, proto string) *Exchange {
-	o := inspect.Options{Hub: hub, Client: client.Unmap().String(), Host: host, Proto: proto, Decoder: decoder, AllEncodings: true}
+	o := Options{Hub: hub, Client: client.Unmap().String(), Host: host, Dst: dst.Unmap().String(), Proto: proto, Decoder: Decoder, AllEncodings: true}
 	if set != nil {
 		o.Rules, o.Policy = set.Rules, set.PolicyName
 		if set.Learn != nil && dst.IsValid() {

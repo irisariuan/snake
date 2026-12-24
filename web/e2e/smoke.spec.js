@@ -816,6 +816,78 @@ test('Settings shows the experiments, their scopes and the certificate authority
   expect((await request.post('/api/mitm/portal/forget')).status()).toBe(401);
 });
 
+test('requests in the live viewer are paused, changed, sent again and saved', async ({ page }) => {
+  const problems = watch(page);
+  await open(page);
+  await tab(page, 'Interception').click();
+  await section(page, 'live');
+  const live = page.locator('#live');
+  await expect(live.locator('#live-pause')).toContainText('you can pause requests');
+  await live.locator('#live-content').click();
+  await page.locator('dialog').getByRole('button', { name: 'Show content' }).click();
+  await live.locator('#live-toggle').click();
+  await live.getByLabel('Sites to pause').fill('example.com, *.example.org');
+  await live.getByRole('button', { name: 'Pause requests' }).click();
+  await expect(live.locator('#live-pause')).toContainText('Requests to example.com');
+  // What was typed comes back.
+  await live.getByRole('button', { name: 'Stop pausing' }).click();
+  await expect(live.getByLabel('Sites to pause')).toHaveValue('example.com, *.example.org');
+  await live.getByRole('button', { name: 'Pause requests' }).click();
+
+  const event = (more) => page.evaluate((e) => window.dispatchEvent(new CustomEvent('snake-live-test', { detail: e })), {
+    id: 7, time: new Date().toISOString(), client: '192.168.1.20', host: 'example.com', method: 'POST', path: '/login', proto: 'h2', req_headers: ['accept: */*'], held: 'waiting', ...more });
+  const draft = { method: 'POST', url: 'https://example.com/login', headers: ['accept: */*', 'x-a: 1'], body: '\n{"a":1}', from: 7 };
+  const calls = [];
+  await page.route(/\/api\/mitm\/(live\/7\/|send|har)/, async (route) => {
+    const u = new URL(route.request().url());
+    if (u.pathname.endsWith('/request')) return route.fulfill({ json: draft });
+    if (u.pathname.endsWith('/curl')) return route.fulfill({ json: { text: "curl 'https://example.com/login'", loses: false } });
+    if (u.pathname.endsWith('/har')) { calls.push(u.pathname + u.search); return route.fulfill({ json: { log: { version: '1.2', entries: [] } } }); }
+    calls.push([u.pathname, route.request().postDataJSON()]);
+    return route.fulfill({ json: { id: 8 } });
+  });
+  await event({});
+  await expect(live.locator('#live-pause')).toContainText('1 request waits for you.');
+  const row = live.locator('tr[data-live="7"]');
+  await expect(row).toContainText('waits for you');
+  await row.click();
+  await expect(live.getByRole('button', { name: 'Stop it' })).toBeVisible();
+  // Other requests arrive: the button stays the same one, with its focus.
+  await live.getByRole('button', { name: 'Change and send' }).focus();
+  await event({ id: 9, held: '', done: true, status: 200, path: '/other' });
+  await expect(live.getByRole('button', { name: 'Change and send' })).toBeFocused();
+  if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/paused.png' });
+  await live.getByRole('button', { name: 'Change and send' }).click();
+  const box = page.locator('dialog');
+  await expect(box.getByLabel('Address')).toHaveValue('https://example.com/login');
+  await box.getByLabel('Headers').fill('accept: */*\n\nx-a: 2');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/edit.png' });
+  await box.getByRole('button', { name: 'Send' }).click();
+  await expect(live.getByRole('button', { name: 'Stop it' })).toHaveCount(0);
+  expect(calls.pop()).toEqual(['/api/mitm/live/7/go', { draft: { ...draft, headers: ['accept: */*', 'x-a: 2'] } }]);
+  await event({ held: 'changed', done: true, status: 200, ms: 3 });
+  await expect(live.locator('pre')).toContainText('You changed this request before it was sent.');
+  await live.getByRole('button', { name: 'Send again' }).click();
+  await box.getByRole('button', { name: 'Send' }).click();
+  await expect(live).toContainText('It was sent. The answer is at the top of the list.');
+  expect(calls.pop()).toEqual(['/api/mitm/send', draft]);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await live.getByRole('button', { name: 'Copy as cURL' }).click();
+  await expect(live).toContainText('Copied. The command can hold passwords');
+  await live.getByRole('button', { name: 'Save as HAR' }).click();
+  await box.getByText('With cookies and logins').click();
+  const file = page.waitForEvent('download');
+  await box.getByRole('button', { name: 'Save' }).click();
+  expect((await file).suggestedFilename()).toBe('Snake.har');
+  expect(calls.pop()).toBe('/api/mitm/har?id=7&logins=1');
+  if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/done.png' });
+  await live.getByRole('button', { name: 'Stop pausing' }).click();
+  await live.locator('#live-toggle').click();
+  await live.locator('#live-content').click();
+  await expect(live.locator('#live-pause')).toContainText('you can pause requests');
+  expect(problems).toEqual([]);
+});
+
 test('A network of the interception experiment can require the certificate', async ({ page }) => {
   // The harness router has no extra networks: add one to what the API reports.
   await page.route('**/api/experiments', async (route) => {

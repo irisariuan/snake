@@ -70,7 +70,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 					shared.Relay(dev, up, nil)
 					return
 				}
-				relayHTTP(dev, up, proto, "site.test", netip.MustParseAddr("192.168.52.9"), netip.MustParseAddr("203.0.113.5"), set, hub)
+				relayHTTP(dev, up, proto, "site.test", netip.MustParseAddr("192.168.52.9"), netip.MustParseAddr("203.0.113.5"), set, hub, nil)
 			}()
 		}
 	}()

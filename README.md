@@ -479,6 +479,21 @@ requests, and at most 4 MB of content, the oldest going first). Content is
 dropped when the option is turned off, and 10 minutes after the last viewer
 closed.
 
+While content is kept, requests can be used:
+
+- **Pause requests** to the sites you name (`example.com`, `*` for all): each
+  waits until you send it, change it or stop it. It goes on by itself after 5
+  minutes, or soon after no viewer is open. A paused request stays at its site.
+  A body goes as it is when it is compressed, binary or above 256 KB.
+- **Send again**, changed or not: only to the site it was made for, from the
+  router, the way the device's own request would go now. A policy that blocks
+  the site also blocks this. Content rules do not change it.
+- **Copy as cURL** and **Save as HAR**. A HAR file leaves out cookies and login
+  headers unless you ask for them; bodies stay as they are.
+
+Requests that a helper device handles can be exported, not paused or sent
+again.
+
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
 the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an

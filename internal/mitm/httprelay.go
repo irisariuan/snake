@@ -1,6 +1,7 @@
 package mitm
 
 import (
+	"context"
 	"crypto/tls"
 	"net/netip"
 
@@ -23,8 +24,9 @@ func useHTTP(proto string, set *inspect.Set, hub *inspect.Hub) bool {
 // relayHTTP serves the device's connection as HTTP until it ends and returns
 // how many requests the device sent, and whether it was the device that ended
 // it. The TLS of site runs on a
-// shared.Watched.
-func relayHTTP(dev, site *tls.Conn, proto, host string, client, dst netip.Addr, set *inspect.Set, hub *inspect.Hub) (sent int64, left bool) {
-	return (&shared.HTTP{App: dev, Site: site, Proto: proto, Host: host, Blocked: blockedText,
+// shared.Watched. reopen opens another connection to the site, for a request
+// that a viewer paused until this one had ended.
+func relayHTTP(dev, site *tls.Conn, proto, host string, client, dst netip.Addr, set *inspect.Set, hub *inspect.Hub, reopen func(context.Context) (*tls.Conn, error)) (sent int64, left bool) {
+	return (&shared.HTTP{App: dev, Site: site, Proto: proto, Host: host, Blocked: blockedText, Reopen: reopen,
 		Exchange: func() shared.Exchange { return inspect.Begin(set, hub, client, dst, host, proto) }}).Relay()
 }
