@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/rulefile"
 	"github.com/irisariuan/snake-core/shared/sitelist"
@@ -111,6 +112,9 @@ func parseSites(text, name string) map[string]any {
 			}
 			if l.Action != nil {
 				k = l.Action.Rules[0].Action
+				if k == content.Block {
+					k = "drop" // as the line says it
+				}
 			}
 			kinds[k]++
 			if l.Warning != "" {

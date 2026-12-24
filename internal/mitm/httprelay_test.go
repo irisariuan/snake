@@ -378,7 +378,7 @@ func TestRelaySiteActions(t *testing.T) {
 	})
 	policy := []config.ContentRule{{Direction: "download", Where: "body", Pattern: "text", Action: "replace", Replace: "word"}}
 	for _, rules := range [][]config.ContentRule{nil, policy} {
-		c := relayFixture(t, "h2", rules, inspect.NewHub(), site, "site:site.test/ads;block", "site:mode:global;replace:old;to:new", "site:other.test;block", "site[app=name:x]:site.test;block")
+		c := relayFixture(t, "h2", rules, inspect.NewHub(), site, "drop:site.test/ads", "replace:*;text:old;to:new", "drop:other.test", "drop[app=name:x]:site.test")
 		for path, want := range map[string]string{"/page": "/page: the new text", "/ads/1": ""} {
 			resp, err := c.Get("https://site.test" + path)
 			if err != nil {

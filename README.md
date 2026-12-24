@@ -366,27 +366,27 @@ daemon stops, the block stops within 15 seconds. It needs the join page
 
 **Interception rules.** The list of intercepted sites has one rule per
 line. A line names a site, as in a policy (`example.com` with its
-subdomains, `=example.com`, `*.example.com`, `~word`, `/regex/`), and can
-say what to do with its traffic:
+subdomains, `=example.com`, `*.example.com`, `~word`, `/regex/`). A
+command in front says what to do with its traffic, in the shape of the
+other rules: `COMMAND[options]:SITE;part:VALUE`.
 
 | Line | What happens |
 |---|---|
-| `example.com`, `site:example.com` | the site is opened |
+| `example.com` | the site is opened |
 | `!~bank` | never opened, whatever other lines say |
-| `site:example.com/ads;block` | every request below that path is refused |
-| `site:example.com;block:text` | requests and answers that contain the text are refused |
-| `site:example.com;record:text` | matches are marked in the live viewer |
-| `site:example.com;replace:old;to:new` | changes what the site sends |
-| `site:example.com;remove:text` | takes the text out |
-| `site:mode:global;…` | the same on every site that other lines open; opens none itself |
+| `drop:example.com/ads` | every request below that path is blocked |
+| `drop:example.com;text:secret` | requests and answers that contain the text are blocked |
+| `record:example.com`, `record:example.com;text:token` | requests, or what contains the text, are marked in the live viewer |
+| `replace:example.com;text:old;to:new` | changes what the site sends |
+| `remove:example.com;text:old` | takes the text out |
+| `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
 
-Options go in brackets: `site[in=upload;part=headers]:example.com;block:x`.
+Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
 `in=` is `upload` or `download`, `part=` is `url`, `headers` or `body`,
-`regex=true` takes the text as a regular expression, `path=/shop` limits a
-line to a path. The text goes on to the end of the line, a `#` in it
-included. A line that names a site also opens it. These actions count for
-every device the experiment is on for and come after the content rules of
-its policy; at most 64 lines can have one.
+`regex=true` takes the text as a regular expression. The text goes on to
+the end of the line, a `#` in it included. A command that names a site also
+opens it. The commands count for every device the experiment is on for and
+come after the content rules of its policy; at most 64 lines can have one.
 
 In the settings file, a list of plain names, `*` and `!name` is in
 `mitm.domains`, as before. Any other list is in `mitm.site_rules`, whole,

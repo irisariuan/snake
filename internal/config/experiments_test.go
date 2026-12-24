@@ -314,17 +314,17 @@ func TestMITMSiteRules(t *testing.T) {
 			t.Errorf("%s: want %v", name, want)
 		}
 	}
-	c.MITM.SiteRules = []string{"site:mode:global;block:x", "!a.example"}
+	c.MITM.SiteRules = []string{"drop:*;text:x", "!a.example"}
 	if err := c.Validate(); err != nil || c.MITM.Intercepts() {
 		t.Errorf("a list that opens nothing: %v", err)
 	}
-	c.MITM.SiteRules = []string{"site[app=name:x]:a.example;block"}
+	c.MITM.SiteRules = []string{"drop[app=name:x]:a.example"}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), ErrSiteApp.Error()) {
 		t.Errorf("app= was taken: %v", err)
 	}
-	c.MITM.SiteRules = []string{"~shop", "drop:a.example"}
+	c.MITM.SiteRules = []string{"~shop", "session:a.example"}
 	c.Normalize()
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "mitm.site_rules") {
-		t.Errorf("drop: was taken: %v", err)
+		t.Errorf("session: was taken: %v", err)
 	}
 }

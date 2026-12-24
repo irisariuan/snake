@@ -1284,16 +1284,14 @@ function hlLine(line) {
   }
   return out + span('com', cm[1]);
 }
-// hlSite is hlLine for the list of intercepted sites: site[options]:WHERE;ACTION.
+// hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;text:VALUE.
 function hlSite(line) {
-  var m = /^(\s*)(!?\s*)(site\s*\[.*?\]\s*:(?!$)|site\s*:|)(.*?)(?:(;\s*(?:block|record|replace|remove)\s*(?::|(?=\s#|\s*$)))(.*))?$/i.exec(line);
-  if (/^\s*#/.test(line) || (!m[3] && !m[5])) return hlLine(line);
-  var act = m[5] || '', text = m[6] || '', to = /replace\s*:$/i.test(act) ? /^(.*?)(;\s*to\s*:)(.*)$/i.exec(text) : null;
-  if (/ #/.test(m[4])) { act = text = ''; m[4] = line.slice(m[1].length + m[2].length + m[3].length); to = null; }
-  return esc(m[1]) + span('neg', m[2]) + span('kw', m[3]) +
-    (/^\s*mode\s*:/i.test(m[4]) ? span('kw', m[4]) : hlLine(m[4])) +
-    span(/block/i.test(act) ? 'drop' : 'sess', act) +
-    (!/:$/.test(act) ? span('com', text) : to ? span('str', to[1]) + span('sess', to[2]) + span('str', to[3]) : span('str', text));
+  var m = /^(\s*)(!?\s*)((?:drop|record|replace|remove)\s*(?:\[.*?\]\s*:(?!$)|:))(.*?)(?:(;\s*text\s*:)(.*))?$/i.exec(line);
+  if (!m) return hlLine(line);
+  var key = m[5] || '', text = m[6] || '', to = /^replace/i.test(m[3]) ? /^(.*?)(;\s*to\s*:)(.*)$/i.exec(text) : null;
+  if (/ #/.test(m[4])) { key = text = ''; m[4] = line.slice(m[1].length + m[2].length + m[3].length); to = null; }
+  return esc(m[1]) + span('neg', m[2]) + span(/^drop/i.test(m[3]) ? 'drop' : 'sess', m[3]) + hlLine(m[4]) + span('kw', key) +
+    (to ? span('str', to[1]) + span('kw', to[2]) + span('str', to[3]) : span('str', text));
 }
 function splitComment(t) { var i = t.indexOf(' #'); return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i)]; }
 
@@ -3053,7 +3051,7 @@ function mitmSites(x) {
   var m = state.cfg.mitm;
   var box = el('div', { class: 'card', id: 'mitm-settings' }, el('b', null, tx`Intercepted sites`));
   var list = mitmList(m).join('\n');
-  var ed = ruleEditor({ sites: true, id: 'mitm-domains', height: 200, placeholder: 'example.com\n!~bank\nsite:shop.example/ads;block', value: mitmTyped.list === list ? mitmTyped.text : list,
+  var ed = ruleEditor({ sites: true, id: 'mitm-domains', height: 200, placeholder: 'example.com\n!~bank\ndrop:shop.example/ads', value: mitmTyped.list === list ? mitmTyped.text : list,
     onChange: function (v) {
       m.domains = [];
       m.site_rules = v.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
@@ -3063,7 +3061,7 @@ function mitmSites(x) {
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-domains' }, tx`Intercepted sites (one rule per line, as in a policy; * = every site; ! in front = never)`),
     ed.el,
     more(tx`The rules for names work as in a policy: example.com with its subdomains, =example.com alone, *.example.com, ~word, a regular expression. Addresses, network numbers and rules that redirect or remember cannot be used: a site is opened by its name.`),
-    more(tx`A line can also say what to do with the site's traffic, for every device: site:example.com/ads;block refuses everything below a path, ;block:text what contains a text, ;record:text marks it in the live viewer, ;replace:old;to:new and ;remove:text change what the site sends. site:mode:global; in front does it on every site that other lines open, and opens none itself. Options go in brackets, as in site[in=upload;part=headers]:example.com;block:text: in= upload or download, part= url, headers or body, regex=true, path=/shop. These come after the content rules of the policies.`),
+    more(tx`A command in front says what to do with the site's traffic, for every device: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers or body, regex=true. These come after the content rules of the policies.`),
     more(tx`For a network ticked under Networks and certificate, all of its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A line with only * covers every site; a line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites. A connection is taken only if the device is not already using ECH itself; see the option below for sites that do not publish ECH.`)));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
     numberInput({ id: 'mitm-max-conns', min: 0, max: 4096, value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));

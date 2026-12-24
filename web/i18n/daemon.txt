@@ -808,32 +808,14 @@ this matches only names without a dot: write ~ and a word for every name that co
 mitm.site_rules: "{0}": {1}
 mitm.site_rules: more than {0} sites
 mitm.site_rules: more than {0} rules with a pattern
-write what to do behind the site, such as site:example.com;block: rules that redirect or depend on other sites go in a policy
-write options as in site[in=upload;part=body]:example.com;block:text
-options need something to do, as in site[in=upload]:example.com;block:text
-say what to do on every opened site, as in site:mode:global;block:text
 a site behind ! is never opened, so nothing can be done with its traffic
-write ! in front of the line, as in !site:example.com
-mode: takes only global, in place of the site: site:mode:global;block:text
-write a site, as in site:example.com;block:text
-write the text to look for, as in site:example.com;block:text
-say what to put in its place, as in site:example.com;replace:old;to:new, or write remove:old
-behind a site and a semicolon goes block, record, replace or remove, as in site:example.com;block:text
-what to do stands behind a semicolon, as in site:example.com;block:text
-nothing can follow block or record without a text: write a second action on its own line
 a path starts with /, has no spaces, and * only at its end
-the path stands there twice
-a path ends before ? and #: to look for what is behind them, write site[part=url]:example.com;block:text
 the regular expression matches the empty text
 part=url goes with in=upload: an answer has no address
-in=, part= and regex= need a text to look for, as in site[in=upload]:example.com;block:text
 the text goes on to the end of the line, with the # in it
-all of this is the text: options go in brackets behind site, and a second action on its own line
 the port makes no difference: it can be left out
-a site is opened or left out as a whole: a path counts only in front of ;block, ;record, ;replace or ;remove
 the site is opened for every app: app= only says for which app something is done
 apps that do not accept the certificate still reach the site: drop: in a policy blocks it for all
-unknown option "{0}" (in, part, regex, path, app)
 {0}= needs a value
 {0}= stands there twice
 in must be upload or download, not "{0}"
@@ -843,28 +825,41 @@ the text to look for is longer than {0} characters
 the regular expression: {0}
 more than {0} rules that do something with the traffic
 more than {0} rules with a pattern
-open a site, and say what to do with its traffic
-with options, such as in=upload
-for every site that other lines open
-refuse every request that Snake can open
-refuse what contains a text
-mark every request in the live traffic
-mark what contains a text in the live traffic
 put another text in place of one
 take a text out
 the text to put there instead
 which way: upload or download
 where to look: url, headers or body
 the text is a regular expression
-only below this path
 only for this app
 what the device sends
 what the site answers
 the address of the request
 the headers, as name: value
 the contents, if they are text
-this opens very many sites, also those of banks and mail: leave some out with ! in front, such as !bank.example; all of this is the text: options go in brackets behind site, and a second action on its own line
-the port makes no difference: it can be left out; all of this is the text: options go in brackets behind site, and a second action on its own line
-this matches only names without a dot: write ~ and a word for every name that contains it; all of this is the text: options go in brackets behind site, and a second action on its own line
 the router does not know which app a connection is from: app= works only in the Snake apps
 mitm.site_rules: {0}
+block every request to a site, or what contains a text
+mark a site's requests in the live traffic
+only what contains this text
+every site that other lines open
+rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace: and remove:
+write a name behind the *, as in *.example.com
+write options as in drop[in=upload;part=body]:example.com;text:secret
+write ! in front of the line, as in !example.com
+write a site, as in drop:example.com, or * for every site that is opened
+write the text to look for, as in drop:example.com;text:secret
+say what to put in its place, as in replace:example.com;text:old;to:new, or use remove:
+behind the site goes ;text: with the text to look for, as in drop:example.com;text:secret
+behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new
+say in front what to do, as in drop:example.com;text:secret
+a site stands alone, or behind drop:, record:, replace: or remove:, as in drop:example.com
+this is not a whole site name: write one such as block.example, or =block for a device with that name
+a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1
+in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret
+all of this is the text: options go in brackets behind the command, and a second command on its own line
+a site is opened or left out as a whole: a path counts only with something to do, as in drop:example.com/shop
+unknown option "{0}" (in, part, regex, app)
+this opens very many sites, also those of banks and mail: leave some out with ! in front, such as !bank.example; all of this is the text: options go in brackets behind the command, and a second command on its own line
+the port makes no difference: it can be left out; all of this is the text: options go in brackets behind the command, and a second command on its own line
+this matches only names without a dot: write ~ and a word for every name that contains it; all of this is the text: options go in brackets behind the command, and a second command on its own line

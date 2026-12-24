@@ -186,11 +186,11 @@ func TestSuggestions(t *testing.T) {
 }
 
 func TestParseSites(t *testing.T) {
-	r := parseSites("a.example\n!~bank\nsite:b.example/ads;block\nsite[app=name:x]:a.example;block\ndrop:a.example\n*", "www.a.example")
+	r := parseSites("a.example\n!~bank\ndrop:b.example/ads\ndrop[app=name:x]:a.example\nsession:a.example\n*", "www.a.example")
 	if n := len(r["errors"].([]rulefile.Issue)); n != 2 {
 		t.Errorf("%+v", r["errors"])
 	}
-	if n := len(r["warnings"].([]rulefile.Issue)); n != 1 || r["kinds"].(map[string]int)["block"] != 1 || !r["result"].(match.Result).Matched {
+	if n := len(r["warnings"].([]rulefile.Issue)); n != 1 || r["kinds"].(map[string]int)["drop"] != 1 || !r["result"].(match.Result).Matched {
 		t.Errorf("%+v", r)
 	}
 }
