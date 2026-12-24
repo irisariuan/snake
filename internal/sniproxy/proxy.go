@@ -126,6 +126,13 @@ type Policy struct {
 	// DNSForwarder returns the host:port of the policy's local DoT/DoH
 	// forwarder when encrypted tunnel DNS is active ("" if none).
 	DNSForwarder func() string
+	// Claims (Config.Kernel) reports whether the policy's rules in the kernel
+	// take a client's HTTPS connection to dst, or block it. An error: that is
+	// not known, or it does not go there.
+	Claims func(client, dst netip.Addr) (takes, blocks bool, err error)
+	// Leads (Config.Kernel) are the addresses from which what the policy
+	// takes is led elsewhere.
+	Leads []netip.Prefix
 }
 
 // ECH modes (config.ECHDrop, ... ; repeated to keep the package standalone).
@@ -166,6 +173,10 @@ type Config struct {
 	// to the policy, each on a port of its own: there is nothing to decide, only
 	// to intercept. One whose port cannot be had is not served (TakenPorts).
 	Taken []Taken
+	// Kernel are all policies that connections go by, in order, for Again:
+	// ID, Name, Mark, Set, Route, Leads, their clients, what they do with IPv6 and
+	// DNS, and Claims.
+	Kernel []Policy
 }
 
 // Taken is a policy with its port.
@@ -295,6 +306,8 @@ type Proxy struct {
 	takenPol  atomic.Pointer[[]Taken] // Config.Taken
 	// content: Config.Content.
 	content atomic.Pointer[[]Policy]
+	// kernel: Config.Kernel.
+	kernel atomic.Pointer[[]Policy]
 	// hold: Config.Hold; held counts the connections handed to it.
 	hold atomic.Pointer[func(*net.TCPConn)]
 	held atomic.Uint64
@@ -311,7 +324,7 @@ type Proxy struct {
 	v4Cache map[string]v4CacheEntry
 
 	ledMu sync.Mutex
-	led   map[*net.TCPConn]ledConn // connections being intercepted that a rule leads elsewhere
+	led   map[*net.TCPConn]*ledConn // connections being intercepted that a rule leads elsewhere
 
 	active  atomic.Int64
 	conns   atomic.Uint64
@@ -368,6 +381,8 @@ func (p *Proxy) Configure(c Config) error {
 	}
 	content := append([]Policy(nil), c.Content...)
 	p.content.Store(&content)
+	kernel := append([]Policy(nil), c.Kernel...)
+	p.kernel.Store(&kernel)
 	hold := c.Hold
 	p.hold.Store(&hold)
 	refuse := c.RefuseQUIC
@@ -662,10 +677,16 @@ func (p *Proxy) contentFor(client netip.Addr, name string) *inspect.Set {
 // applicableIn lists, in order, the policies of pols that apply to the
 // client.
 func (p *Proxy) applicableIn(pols *[]Policy, client netip.Addr) []Policy {
+	return p.applicableTo(pols, client, "")
+}
+
+// applicableTo is applicableIn for a device whose hardware address may be
+// known already ("": it is not).
+func (p *Proxy) applicableTo(pols *[]Policy, client netip.Addr, known string) []Policy {
 	if pols == nil {
 		return nil
 	}
-	mac, looked := "", false
+	mac, looked := known, known != ""
 	lookup := func() string {
 		if !looked {
 			mac, looked = p.neigh.mac(client), true
@@ -1163,16 +1184,39 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		want = ech == echOpen
 	}
 	if want {
+		id := 0
+		if ok {
+			id = pol.ID
+		}
+		mac := p.neigh.mac(client)
 		dns := p.mitmDNS(pol, ok)
+		again := func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }
 		if led {
+			l := &ledConn{lead: lead{client, mac, hello.ServerName, to}, sites: []net.Conn{up}}
+			p.track(c, l)
+			defer func() { p.track(c, nil); l.end() }()
+			open := redial
+			redial = func(ctx context.Context) (net.Conn, error) { return l.site(open(ctx)) }
+			again = func() (mitm.Route, error) { return p.ledAgain(l, dst, claimed) }
 			if claimed {
 				dns = mitm.DNS{} // as for the lookup: nobody is asked for this name
+			} else {
+				l.dns = dns
+				dns.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+					now := l.resolver()
+					return now.Dial(ctx, network, now.Server)
+				}
 			}
-			p.track(c, &ledConn{client, hello.ServerName, to})
-			defer p.track(c, nil)
+			toDNS.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				_, now, dns, still := p.Leads(client, mac, hello.ServerName) // a request may have waited
+				if !still || now != to {
+					return nil, errLeadGone
+				}
+				return dns.Dial(ctx, network, dns.Server)
+			}
 			// The rule may have changed since it was asked (dialing takes a
 			// while), when RecheckLeads did not know this connection yet.
-			if _, now, _, still := p.Leads(client, p.neigh.mac(client), hello.ServerName); !still || now != to {
+			if _, now, _, still := p.Leads(client, mac, hello.ServerName); !still || now != to {
 				_ = up.Close()
 				reset(c)
 				return
@@ -1181,9 +1225,10 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		// The mitm experiment may take the connection over. If it does
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
-		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName, Policy: list,
-			ALPN: hello.ALPN, Ended: ended, Up: up, Redial: redial, DNS: dns,
-			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), To: to, ToDNS: toDNS})
+		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: mac, Prefix: buf, Name: hello.ServerName, Policy: list,
+			ALPN: hello.ALPN, Ended: ended, Up: up, Redial: redial, Taker: id,
+			Later: again, DNS: dns, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), Elsewhere: d.leader != 0,
+			To: to, ToDNS: toDNS})
 		if done {
 			return
 		}
@@ -1232,10 +1277,61 @@ func (p *Proxy) policiesFor(client netip.Addr, d decision) []int {
 	return ids
 }
 
+// lead is where a redirect: rule leads a device's connections to a name.
+type lead struct {
+	client        netip.Addr
+	mac, name, to string // mac: what the device had then, it may be asleep by now
+}
+
 // ledConn is a connection that is intercepted where a redirect: rule leads it.
 type ledConn struct {
-	client   netip.Addr
-	name, to string
+	lead
+	mu    sync.Mutex
+	over  bool       // the rule leads elsewhere now, or the device's connection has ended
+	sites []net.Conn // all that were opened to the site for it
+	dns   mitm.DNS   // who is asked about name, for one that is not claimed
+}
+
+var errLeadGone = errors.New("the redirect: rule for this site has changed")
+
+// site notes a connection to the site. It is closed at once if the rule does
+// not count any more.
+func (l *ledConn) site(c net.Conn, err error) (net.Conn, error) {
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.over {
+		_ = c.Close()
+		return nil, errLeadGone
+	}
+	l.sites = append(l.sites, c)
+	return c, nil
+}
+
+// end closes the connections to the site: a request may be waiting that does
+// not notice when only the device's ends.
+func (l *ledConn) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.over = true
+	for _, c := range l.sites {
+		_ = c.Close()
+	}
+	l.sites = nil
+}
+
+func (l *ledConn) resolver() mitm.DNS {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.dns
+}
+
+func (l *ledConn) ended() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.over
 }
 
 // track notes such a connection until it ends (nil).
@@ -1247,9 +1343,9 @@ func (p *Proxy) track(c *net.TCPConn, l *ledConn) {
 		return
 	}
 	if p.led == nil {
-		p.led = map[*net.TCPConn]ledConn{}
+		p.led = map[*net.TCPConn]*ledConn{}
 	}
-	p.led[c] = *l
+	p.led[c] = l
 }
 
 // RecheckLeads ends the connections whose rule leads elsewhere now, or is gone:
@@ -1258,15 +1354,16 @@ func (p *Proxy) RecheckLeads() {
 	p.ledMu.Lock()
 	open := maps.Clone(p.led)
 	p.ledMu.Unlock()
-	known := map[ledConn]bool{} // whether it still counts
+	known := map[lead]bool{} // whether it still counts
 	for c, l := range open {
-		still, ok := known[l]
+		still, ok := known[l.lead]
 		if !ok {
-			_, to, _, led := p.Leads(l.client, p.neigh.mac(l.client), l.name)
+			_, to, _, led := p.Leads(l.client, l.mac, l.name)
 			still = led && to == l.to
-			known[l] = still
+			known[l.lead] = still
 		}
 		if !still {
+			l.end()
 			reset(c)
 		}
 	}
@@ -1302,8 +1399,8 @@ func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sn
 	if !some || !all && (whole || !p.MITM.Plain()) {
 		return false
 	}
-	_, done, _ := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName, Policy: list, ALPN: hello.ALPN,
-		Ended: ended, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
+	_, done, _ := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: p.neigh.mac(client), Prefix: buf, Name: hello.ServerName, Policy: list, ALPN: hello.ALPN,
+		Ended: ended, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), Elsewhere: d.leader != 0})
 	return done
 }
 

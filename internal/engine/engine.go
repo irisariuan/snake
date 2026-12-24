@@ -126,6 +126,7 @@ type Engine struct {
 
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates
+	manage      manage         // devices that manage the router (manage.go)
 	cfgMu       sync.Mutex     // serialises read-modify-write config updates
 	pair        pairing        // pairing by matching icons (snakey_pair.go)
 	cfg         *config.Config // as stored (rule lists referenced by name)
@@ -808,6 +809,9 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 func (e *Engine) Apply(reason string) error {
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
+	if cfg := e.runtime(); cfg != nil {
+		e.configureManage(cfg) // also while snake is disabled
+	}
 	if e.Disabled() {
 		logx.Infof("apply (%s) skipped: snake is disabled", reason)
 		return nil
@@ -1575,7 +1579,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
 		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0 || len(led) > 0 || len(taken) > 0, Taken: taken, Hold: e.sink.Hold,
-		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC})
+		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC, Kernel: e.kernelPolicies(cfg, states)})
 	e.mu.Lock()
 	e.sniErr = ""
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/sni"
 	"github.com/irisariuan/snake/internal/mitm"
 )
 
@@ -38,7 +39,7 @@ func TestClaimed(t *testing.T) {
 	f.mu.Lock()
 	r, asked := f.reqs[0], append(f.asked[0], f.takers...)
 	f.mu.Unlock()
-	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || r.Policy != 8 || fmt.Sprint(asked[1:]) != "[9 8 8]" {
+	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || r.Policy != 8 || r.Taker != 9 || fmt.Sprint(asked[1:]) != "[9 8 8]" {
 		t.Errorf("mark %#x, policies %v, %+v", m, asked, r)
 	}
 	// The list is that of the policy whose rule it is, which may be another one
@@ -128,7 +129,7 @@ func TestRecheckLeads(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, _ := ln.Accept()
-		p.track(s.(*net.TCPConn), &ledConn{netip.MustParseAddr("127.0.0.1"), "old.example.org", to.Load().(string)})
+		p.track(s.(*net.TCPConn), &ledConn{lead: lead{netip.MustParseAddr("127.0.0.1"), "", "old.example.org", to.Load().(string)}})
 		t.Cleanup(func() { c.Close(); s.Close() })
 		return c
 	}
@@ -221,5 +222,18 @@ func TestTaken(t *testing.T) {
 	}
 	if got := send(hello); got == string(hello) {
 		t.Error("still served")
+	}
+}
+
+// What a fake: line answers did not go to the place that the rule leads to, but
+// is noted with its address: it is not sent again there either.
+func TestFakeWhereLed(t *testing.T) {
+	f := &fakeMITM{fakes: true} // those of policy 2
+	p := &Proxy{MITM: f}
+	for _, leader := range []int{0, 2} {
+		p.fake(nil, netip.MustParseAddr("192.168.50.9"), netip.MustParseAddrPort("203.0.113.9:443"), sni.Hello{ServerName: "old.example.org"}, decision{pol: Policy{ID: 2}, routed: true, leader: leader}, 0, nil, true)
+		if r := f.reqs[len(f.reqs)-1]; r.Elsewhere != (leader != 0) {
+			t.Errorf("leader %d: %+v", leader, r)
+		}
 	}
 }

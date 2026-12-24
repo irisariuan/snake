@@ -40,6 +40,8 @@ const (
 	// FlagDecide lets snake-core choose the policy of new connections
 	// (package decide).
 	FlagDecide = "decide"
+	// FlagManage lets paired devices manage the router (engine/manage.go).
+	FlagManage = "manage"
 )
 
 // Flags is the registry of experiments this build knows.
@@ -71,6 +73,15 @@ var Flags = []Flag{
 			"Blocking and rules that remember (session:, if:, route:, drop[...]:) stay with the router.",
 		Risk: "It has not been tried on many routers. A mistake can send a site into the wrong tunnel. " +
 			"Each new connection waits a moment for the answer, longer with long rule lists.",
+		RouterOnly: true,
+	},
+	{
+		Name:  FlagManage,
+		Title: "Manage the router from the Snake Apps",
+		Description: "Devices you pair here find the router on the Computers page of the Snake App: they see its policies and tunnels and turn policies on and off. " +
+			"It works on the main home network only. Everything else is still set on this page.",
+		Risk: "Every paired device can turn policies off, also those that block, for the whole home. " +
+			"The router listens on TCP port 7446 of the main network while this is on.",
 		RouterOnly: true,
 	},
 }

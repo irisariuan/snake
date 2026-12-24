@@ -1,8 +1,11 @@
 ! and drop: cannot be combined; write !name to exempt a name from drop rules
 ! and session: cannot be combined; write !name to exempt a name
 ! is for domain lists; to leave something out, use an exclusion list
+"{0}" is a rule: only names of sites can be paused
+"{0}" is not a header: write Name: value
 "{0}" is not a kind of record Snake can ask for
 "{0}" has no topic: use a URL like https://ntfy.sh/my-topic
+"{0}" is not a method, such as GET or POST
 "{0}" is not a release version (vX.Y.Z)
 "{0}" is not an IP address
 "{0}" must be the http(s) URL of an ntfy topic, or "{1}"
@@ -14,11 +17,17 @@
 10 minutes
 <{0}> is not closed
 a message that is not what it should be
+a name and password do not go in the address: use an Authorization header
+a paused request can only go to the site it was made for
+a redirect: rule led this request elsewhere, so it cannot be sent again
+the redirect: rule for this site has changed
+a request can only be sent again to the site it was made for
 a STUN server is host:port, not "{0}"
 another file is being uploaded
 AS{0} refresh failed, using cache: {1}
 Address "{0}" invalid
 AllowedIPs "{0}" invalid
+at most {0} sites can be paused
 bad meeting point URL: {0}
 Boa already uses TCP port {0}: give Cobra another port
 Boa has no path
@@ -47,11 +56,13 @@ GitHub has not confirmed this file
 GitHub answers no more questions from this network for now. Try again in {0} min.
 GitHub returned {0}
 HTTPS the domain sets miss is routed by TLS server name (SNI proxy {0}); {1}; {2}
+id must be the number of a request
 IPv6 HTTPS over TCP is not sniffed (no ip6tables NAT): devices using encrypted DNS over IPv6 bypass the domain rules
 IPv6 blocked by policy and connection has no TLS server name
 IPv6 blocked for policy traffic
 IPv6 protection off: IPv6 traffic may leak
 IPv6 routed through tunnel
+it cannot be told now which policy this site goes by: try again
 Kernel route
 Kernel route unknown
 does not know the router's certificate
@@ -67,6 +78,7 @@ meeting point: {0}
 MTU "{0}" invalid (1280-9000)
 Main network
 Mamba port {0} is outside 1..65535
+name at least one site to pause
 Network on {0}
 no answer from the server
 no answer in time
@@ -86,10 +98,18 @@ Sent by the router itself, without a policy mark
 Sent over TLS to {0}
 Sent through tunnel {0}
 Stubby on {0}
+switch "Show content" on first
 TCP port {0} (Boa): {1}
 TCP port {0} (Cobra): {1}
+the address cannot be read
+the address has to begin with https:// and name a site
+the address of the site is not known
+the address of this request is too long to be kept whole
+the answer could not be read
 refused the router's certificate
 the answer is to another question
+the body of this request goes as it is and cannot be changed
+the contents of this request were not kept: switch "Show content" on before the request is made
 the DNS server must be an IP address, not "{0}"
 the file does not match {0}: it is damaged, changed, or from another version
 the file does not say which Snake release it is: releases made before uploads existed cannot be uploaded
@@ -98,10 +118,18 @@ the file is not the {0} that {1} published as {2}: it is damaged or was changed
 the file names two versions
 the file says it is {0}, but runs as {1}
 the file was not compared with a checksum: add the release's {0} file
+the header {0} cannot be set: Snake sets it itself
+the helper made this request, and only it knows the way: requests of a device on its network cannot be sent again
 the meeting point answered {0}
 the meeting point is a URL like https://meet.example.com
 the meeting point's URL must start with https://
+the name of the site cannot be read
+the name of this site cannot be hidden, and Snake is set not to send it in clear
 the new binary does not run on this router: {0}
+the policy "{0}" blocks this site
+the policy "{0}" redirects this address
+your policies lead this site another way now: send the request again
+the request this was made from is no longer known: open it again
 the router could not reach the site
 the router could not verify the site
 the server did not answer at the meeting point: it may have lost its connection
@@ -110,13 +138,17 @@ the server is not at the meeting point: it is off, offline, or uses another one
 the server said no: it does not know this device, one of the two clocks is wrong, or it is busy
 the site asks for a client certificate
 the upload was cut off: {0}
+the value of the header {0} has characters that cannot be sent
 the way to the server is gone
 this code is for managing a computer, not for connecting through a server
 this device has no network
 this file is for another processor: this router needs {0}
+this is a DNS server that Snake blocks (DoH)
+this is no longer kept
 this is not a name DNS can look up
 this is not a Snake release file (choose {0})
 this is not the {0} file of a release: it has no checksum for {1}
+this request is no longer waiting
 this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router
 Compare decisions with the apps' engine
 For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. The connection always goes the router's way. This prepares one engine for the router and the apps.
@@ -124,7 +156,24 @@ It uses more memory and a little processor time, most with long rule lists. The 
 Let the apps' engine choose the tunnel
 For each new connection, the engine of the Snake Apps goes through your rules and picks the policy. The router still carries the traffic. What the engine routes nowhere goes by the router's own rules, and so does everything when Snake is not running. Blocking and rules that remember (session:, if:, route:, drop[...]:) stay with the router.
 It has not been tried on many routers. A mistake can send a site into the wrong tunnel. Each new connection waits a moment for the answer, longer with long rule lists.
+Manage the router from the Snake Apps
+Devices you pair here find the router on the Computers page of the Snake App: they see its policies and tunnels and turn policies on and off. It works on the main home network only. Everything else is still set on this page.
+Every paired device can turn policies off, also those that block, for the whole home. The router listens on TCP port 7446 of the main network while this is on.
+turn the experiment on and save first
+the snakey server is waiting for a device: stop that first
+the router is waiting for a device that will manage it: stop that first
+a device that manages the router turned the policy on
+a device that manages the router turned the policy off
+managing this router was switched off
+the network changed: start again
+the device went away before it got the invite: nothing was added
+could not add the device: {0}
+let devices manage this router first
+port {0} is where devices pair: choose another
+no pairing in progress: start again
+the file with the devices that may manage this router could not be read ({0}): fix or remove it and restart Snake
 TLS handshake with {0}: {1}
+TLS interception is off
 TLS interception with Encrypted Client Hello upstream
 The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.
 The router's WAN DNS servers
