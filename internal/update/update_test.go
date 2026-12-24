@@ -584,9 +584,11 @@ func limitedGitHub(t *testing.T, api *int, header map[string]string, body string
 			w.WriteHeader(403)
 			_, _ = w.Write([]byte(body))
 		case p == "/o/r.git/info/refs" && r.URL.Query().Get("service") == "git-upload-pack":
-			for _, ref := range []string{"heads/v3.0.0", "tags/v2.0.0-exp.9", "tags/v2.0.0-exp.10", "tags/v2.0.0-exp.10^{}", "tags/v9.0.0-exp.1", "tags/v9.0.0", "tags/v1.3.0", "tags/v1.4.0-rc1", "tags/other"} {
+			for _, ref := range []string{"heads/v3.0.0", "tags/v2.0.0-exp.9", "tags/v2.0.0-exp.10", "tags/v2.0.0-exp.10^{}", "tags/v9.0.0-exp.1", "tags/v9.0.0", "tags/v1.3.0", "tags/v1.3.1", "tags/v1.4.0-rc1", "tags/other"} {
 				_, _ = fmt.Fprintf(w, "0045%040d refs/%s\n", 1, ref)
 			}
+		case p == "/o/r/releases/latest": // v1.3.1 was withdrawn
+			http.Redirect(w, r, "/o/r/releases/tag/v1.3.0", http.StatusFound)
 		case isFile && strings.HasPrefix(p, "/o/r/releases/download/") && !strings.HasPrefix(tag, "v9"):
 			bin := []byte("#!/bin/sh\necho snake " + tag + "\n")
 			if file == Asset() {
@@ -621,10 +623,10 @@ func TestUpdatesWithoutTheAPI(t *testing.T) {
 		t.Fatalf("check: %+v %v", in, err)
 	}
 	rels, err := u.Releases(ctx)
-	if err != nil || len(rels) != 6 || rels[2].Version != "v2.0.0-exp.10" || !rels[2].Experimental || !rels[2].Installable {
+	if err != nil || len(rels) != 5 || rels[0].Version != "v2.0.0-exp.10" || !rels[0].Experimental || !rels[0].Installable {
 		t.Fatalf("releases: %+v %v", rels, err)
 	}
-	if b, _ := json.Marshal(rels[2]); strings.Contains(string(b), "published") {
+	if b, _ := json.Marshal(rels[0]); strings.Contains(string(b), "published") {
 		t.Errorf("a date that is not known is sent: %s", b)
 	}
 	if _, err := u.InstallVersion(ctx, "v9.0.0-exp.1"); err == nil || !strings.Contains(err.Error(), "not found") {
@@ -680,8 +682,34 @@ func TestLimitWait(t *testing.T) {
 	}
 }
 
-// On the experimental channel one list answers the check, the page's list
-// and the install.
+// Many builds without a release are no reason to leave the experimental
+// channel.
+func TestManyUnpublishedBuildsKeepTheChannel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/o/r.git/info/refs":
+			_, _ = w.Write([]byte("x refs/tags/v2.1.0\nx refs/tags/v2.1.0-exp.30\n"))
+			for i := 1; i <= 7; i++ {
+				_, _ = fmt.Fprintf(w, "x refs/tags/v2.2.0-exp.%d\n", i)
+			}
+		case "/o/r/releases/latest":
+			http.Redirect(w, r, "/o/r/releases/tag/v2.1.0", http.StatusFound)
+		default:
+			if strings.HasPrefix(r.URL.Path, "/repos/") {
+				w.WriteHeader(429)
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	u := &Updater{Current: "v2.1.0-exp.30", Repo: func() string { return "o/r" }, APIBase: srv.URL, WebBase: srv.URL}
+	if in, err := u.Check(context.Background()); !isLimit(err) || in.Available {
+		t.Fatalf("%+v %v", in, err)
+	}
+}
+
+// On the experimental channel one list answers the check and the page.
 func TestOneListServesTheWholeUpdate(t *testing.T) {
 	var hits []string
 	srv := channelServer(t, &hits)
@@ -693,7 +721,7 @@ func TestOneListServesTheWholeUpdate(t *testing.T) {
 	if _, err := u.Releases(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(hits) != 1 {
+	if strings.Join(hits, " ") != "/repos/o/r/releases/latest /repos/o/r/releases" {
 		t.Errorf("asked %v", hits)
 	}
 }
