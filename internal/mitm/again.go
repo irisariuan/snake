@@ -53,16 +53,18 @@ func (c *counted) Close() error {
 
 // later opens another connection to the site for a request that was held
 // until the first one had ended. Meanwhile the policies may have changed.
-func (r Request) later(ctx context.Context) (net.Conn, error) {
+// The site is asked about on the way of the new connection.
+func (r Request) later(ctx context.Context) (net.Conn, intercept.Ask, error) {
 	way, err := r.Later()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if way.Policy != r.Policy {
 		way.Done()
-		return nil, errOtherWay
+		return nil, nil, errOtherWay
 	}
-	return way.open(ctx)
+	c, err := way.open(ctx)
+	return c, way.DNS.ask, err
 }
 
 // Send sends a request in the name of the device that made the one it was

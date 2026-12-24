@@ -142,7 +142,7 @@ func TestLater(t *testing.T) {
 			return c, failed
 		}}, nil
 	}}
-	c, err := r.later(t.Context())
+	c, _, err := r.later(t.Context())
 	if err != nil || dials != 1 || open != 1 {
 		t.Fatalf("%v, %d dials, %d counted", err, dials, open)
 	}
@@ -152,15 +152,15 @@ func TestLater(t *testing.T) {
 		t.Errorf("%d counted", open)
 	}
 	policy = 0
-	if _, err := r.later(t.Context()); !errors.Is(err, errOtherWay) || dials != 1 {
+	if _, _, err := r.later(t.Context()); !errors.Is(err, errOtherWay) || dials != 1 {
 		t.Errorf("another way: %v, %d dials", err, dials)
 	}
 	policy, failed = 7, errors.New("no route")
-	if _, err := r.later(t.Context()); !errors.Is(err, failed) {
+	if _, _, err := r.later(t.Context()); !errors.Is(err, failed) {
 		t.Error(err)
 	}
 	no = errors.New("blocked")
-	if _, err := r.later(t.Context()); !errors.Is(err, no) || dials != 2 {
+	if _, _, err := r.later(t.Context()); !errors.Is(err, no) || dials != 2 {
 		t.Errorf("blocked: %v, %d dials", err, dials)
 	}
 	if open != 0 {
