@@ -36,6 +36,7 @@ type fakeMITM struct {
 	plain  bool // sites without ECH are intercepted too
 	mu     sync.Mutex
 	want   map[string]bool
+	lists  map[int]string // instead of want: the site of each policy's list
 	asked  [][]int
 	takers []int
 	reqs   []mitm.Request
@@ -50,6 +51,9 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, taker int, name stri
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked, f.takers = append(f.asked, policies), append(f.takers, taker)
+	if f.lists != nil {
+		return f.lists[taker] == name
+	}
 	return f.want[name]
 }
 func (f *fakeMITM) NoECH(string) bool              { return f.noECH }

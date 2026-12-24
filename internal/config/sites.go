@@ -61,11 +61,12 @@ func trimLines(lines []string) (out []string) {
 // shareSites gives the policies their part of the list from before they had
 // lists of their own, once. No site is opened for it that was not: until then
 // the experiment got only the connections that the SNI proxy routed by name,
-// so only policies that do so and take nothing by address get lines. The list
-// itself stays, for the connections that no policy takes.
+// so only policies that do so get lines. The list itself stays, for the
+// connections that no policy takes.
 func (c *Config) shareSites() {
 	if !c.MITM.PerPolicy {
-		if lines := c.MITM.SiteLines(); opensSites(lines) {
+		m := MITM{Domains: mapStr(c.MITM.Domains, normalizeMITMDomain), SiteRules: c.MITM.SiteRules}
+		if lines := m.SiteLines(); opensSites(lines) {
 			for i := range c.Policies {
 				if p := &c.Policies[i]; len(p.MITM) == 0 {
 					p.MITM = c.linesFor(*p, lines)
@@ -80,11 +81,11 @@ func (c *Config) shareSites() {
 // can take, and with them all that leave a site out or do something.
 func (c *Config) linesFor(p Policy, lines []string) (out []string) {
 	p = c.Expand(p)
-	if !p.Sniffs() || len(p.ASNs)+len(p.CIDRs) > 0 || p.ClientTag != 0 {
+	if !p.Sniffs() {
 		return nil
 	}
-	var names []string
-	every := false // it takes sites that cannot be told by a name
+	names, above := map[string]bool{}, map[string]bool{} // the policy's names, and those they are below of
+	every := false                                       // it takes sites that cannot be told by a name
 	for _, d := range p.Domains {
 		if match.StripComment(d) == "" {
 			continue
@@ -97,7 +98,9 @@ func (c *Config) linesFor(p Policy, lines []string) (out []string) {
 		case n == "":
 			every = true
 		default:
-			names = append(names, n)
+			for names[n] = true; n != ""; _, n, _ = strings.Cut(n, ".") {
+				above[n] = true
+			}
 		}
 	}
 	opens := false
@@ -109,9 +112,10 @@ func (c *Config) linesFor(p Policy, lines []string) (out []string) {
 		here := false // it opens a site that the policy takes
 		if !l.Pattern.Negate && (l.Action == nil || !l.Action.Global) {
 			n := plainName(l.Pattern)
-			here = every || n == "" && len(names) > 0 || slices.ContainsFunc(names, func(m string) bool {
-				return m == n || strings.HasSuffix(m, "."+n) || strings.HasSuffix(n, "."+m)
-			})
+			here = every || n == "" && len(names) > 0 || above[n]
+			for ; n != "" && !here; _, n, _ = strings.Cut(n, ".") {
+				here = names[n]
+			}
 		}
 		if here || l.Pattern.Negate || l.Action != nil {
 			out = append(out, line)

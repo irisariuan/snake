@@ -417,8 +417,7 @@ that this policy takes. The policy's own rules never open anything.
 
 Before there were lists per policy, that last list was for every
 connection. When such settings are loaded, each policy whose connections
-could be intercepted until then (it sorts HTTPS by server name and has no
-address ranges, network numbers or app tag) gets the lines for the sites
+could be intercepted until then (it sorts HTTPS by server name) gets the lines for the sites
 it can take, those with `!` and the commands. The list itself stays as it
 is. No site is opened that was not before. `mitm.per_policy` in the file
 says that this is done; a file edited by hand needs it next to a list, or

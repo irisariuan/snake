@@ -613,6 +613,11 @@ type decision struct {
 	// dropKernel: a refused connection's destination is in the policy's
 	// drop set (or a drop session started), so the router rejects it.
 	dropKernel bool
+	// unsure: an ech: route policy took the connection and it is not known
+	// whether its ECH is made up. If it is, the policy byName would have
+	// taken it (0: none).
+	unsure bool
+	byName int
 }
 
 // taker is the policy that takes the connection (0: none, it goes via WAN).
@@ -674,6 +679,8 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 				// Not past the rule for its name (a tunnel that is down
 				// must hold it): as the rule says, for this connection only.
 				d.pol, d.res, d.echAll, ok, outcome = pol, res, true, true, echMadeUp
+			case answer == echUnknown && outcome == echRouteAll:
+				d.unsure, d.byName = true, pol.ID
 			}
 		}
 		switch outcome {
@@ -935,7 +942,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		return p.dialer()(ctx, mark, upAddr)
 	}
-	want := p.wantsMITM(client, dst, hello, d)
+	list, want := p.wantsMITM(client, dst, hello, d)
 	if want && hello.ECH {
 		ech := p.askECH(client, hello.ServerName, dst, mark, redial)
 		if ech == echUnknown && p.MITM.Blocks(client, hello.ServerName) {
@@ -951,7 +958,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		// The mitm experiment may take the connection over. If it does
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
-		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName, Policy: d.taker(),
+		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName, Policy: list,
 			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok),
 			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
 		if done {
@@ -977,11 +984,15 @@ func (p *Proxy) handle(c *net.TCPConn) {
 // wantsMITM reports whether a connection is a candidate for the mitm
 // experiment: TLS to port 443 with a server name the experiment covers for
 // this client. With the ECH extension, it is one only if that is made up.
-func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello, d decision) bool {
+func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello, d decision) (list int, want bool) {
 	if p.MITM == nil || hello.ServerName == "" || dst.Port() != 443 {
-		return false
+		return 0, false
 	}
-	return p.MITM.Wants(client, p.policyIDs(client), d.taker(), hello.ServerName)
+	ids := p.policyIDs(client)
+	if p.MITM.Wants(client, ids, d.taker(), hello.ServerName) {
+		return d.taker(), true
+	}
+	return d.byName, d.unsure && p.MITM.Wants(client, ids, d.byName, hello.ServerName)
 }
 
 // PoliciesOf lists the policies that sniff and apply to the client.

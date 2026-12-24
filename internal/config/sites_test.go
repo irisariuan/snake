@@ -25,7 +25,7 @@ func TestShareSites(t *testing.T) {
 	p("films", true, nil, "films.test", "!shop.test", "# bank.test", "drop:bank.test")
 	p("other", true, nil, "other.test")
 	p("not by name", false, nil, "films.test")
-	p("address", true, func(q *Policy) { q.CIDRs = []string{"203.0.113.0/24"} }, "films.test")
+	p("address", true, func(q *Policy) { q.CIDRs = []string{"203.0.113.0/24"} }, "films.test", "!shop.test")
 	p("tag", true, func(q *Policy) { q.ClientTag = 3 }, "films.test")
 	p("word", true, func(q *Policy) { q.Enabled = false }, "~film")
 	p("list", true, func(q *Policy) { q.Lists = []string{"L"} }, "www.bank.test")
@@ -41,7 +41,7 @@ func TestShareSites(t *testing.T) {
 		t.Fatal(err)
 	}
 	films, all := "films.test !shop.test record:*;text:x drop:films.test/ads", strings.Join(list, " ")
-	want := []string{films, "", "", "", "", all, all, "own.test"}
+	want := []string{films, "", "", films, films, all, all, "own.test"}
 	for range 2 {
 		if c, err = Load(path); err != nil {
 			t.Fatal(err)
@@ -63,6 +63,13 @@ func TestShareSites(t *testing.T) {
 		if err := Save(path, c); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// What the old field took for a name with all below it still is one.
+	if err := os.WriteFile(path, []byte(`{"mitm":{"domains":["*","!*.Bank.test"]},"policies":[{"id":1,"domains":["www.bank.test"],"leak":{"sniff_sni":true}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := Load(path); err != nil || strings.Join(o.Policies[0].MITM, " ") != "* !bank.test" {
+		t.Errorf("%+v %v", o, err)
 	}
 	// A list that opens nothing is shared with nobody, and says nothing when
 	// it is empty.

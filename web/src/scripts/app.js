@@ -1984,7 +1984,7 @@ function viewEditor(b) {
   var sitesEd = siteRules({ id: 'pol-mitm-rules', text: ed.sites != null ? ed.sites : p.mitm.join('\n'), onChange: function (text, list) { ed.sites = text; p.mitm = list; } });
   var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return sitesSummary(p.mitm); }, [
     el('div', { class: 'small muted tw:mb-1.5' }, tx`The router opens the HTTPS traffic of these sites, of the connections that this policy takes. The policy's own rules open nothing. The experiment has to be on for the devices (Interception tab), and they have to trust the router's certificate.`),
-    more(tx`Only connections that the router sorts by site name can be opened: those of a network ticked in the Interception tab, or with "Route HTTPS by TLS server name (SNI proxy)" on. Once a site's address is known to belong to this policy, its connections go straight into the tunnel and stay closed.`),
+    more(tx`Only connections that the router sorts by site name can be opened, so this policy needs domain rules and "Route HTTPS by TLS server name (SNI proxy)" on. Once a site's address is known to belong to this policy, its connections go straight into the tunnel and stay closed.`),
     sitesEd.el]);
   sitesCard.id = 'mitm-card';
   b.appendChild(sitesCard);
@@ -3146,6 +3146,7 @@ function mitmHelper(x) {
   var box = el('div', { class: 'card', id: 'mitm-helper' },
     el('div', null, el('b', null, tx`Helper device`), ' ', !hi.configured ? badge(tx`not in use`) : hi.alive ? badge(tx`intercepting`, 'ok') : badge(tx`router intercepts`, 'warn')));
   box.appendChild(more(tx`Interception is the heaviest work Snake does. A second machine on the LAN (for example a Raspberry Pi) can do it instead: the router keeps one connection to the helper open and, while the helper sends its beat on it, forwards the HTTPS of the networks ticked under Networks and certificate there. When that connection closes, or stays silent for a second, the router's own proxy takes the next connections again, and the helper gets them back after 3 seconds of steady beats. Only networks are forwarded, not "Whole router" or policies, and not the network the helper itself is on (put the helper on the main network and the intercepted devices on another one). IPv4 only. Connections without a server name cannot be forwarded to a site by the helper and are refused there. The helper receives the certificate authority's private key from the router, sealed with the pairing token, and keeps it in memory only: whoever controls the helper can read everything that is intercepted.`));
+  box.appendChild(el('div', { class: 'small muted' }, tx`The helper opens only the sites under Policies → Intercepted sites, no policy, for every connection it gets. It does not know the lists of the policies, nor their lines with !.`));
   function set(k, v) { if (v === '' || v === 0) delete hc[k]; else hc[k] = v; markDirty(); }
   box.appendChild(el('div', { class: 'cols' },
     el('div', null, el('label', { class: 'f', for: 'helper-addr' }, tx`Helper's address (private IPv4, fixed)`),
