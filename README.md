@@ -354,9 +354,8 @@ connections, otherwise through its own resolver.
 
 With the switch on, the name is still readable in some cases:
 
-- the router's lookup of the ECH configuration failed (for 30 seconds);
-- the router first asks the site whether a browser's ECH extension is a made-up
-  one (about once an hour for each site and address);
+- the router's lookup of the ECH configuration failed (it tries again after 30
+  seconds) and none of the last day is known;
 - the site refuses ECH and sends no new configuration: the router then connects
   without it;
 - the ECH connection fails, for example because a network blocks ECH: the site
