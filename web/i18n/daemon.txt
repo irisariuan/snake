@@ -335,6 +335,7 @@ geo response has no "{0}" field
 group name "{0}" invalid
 group {0}: {1}
 hardcoded DNS (port 53) redirected to router
+Firefox on this device does not know the router's certificate
 hung up right after the handshake several times (certificate pinning?)
 id {0} out of range 1-{1}
 if: and route: rules are compiled with the rule list (if:...;then:...)
