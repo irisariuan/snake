@@ -26,7 +26,7 @@ import (
 	"github.com/irisariuan/snake/internal/config"
 )
 
-// ErrLost: what was read back is not what was written.
+// ErrLost: the file does not hold the same settings as the router's own.
 var ErrLost = errors.New("not the same settings")
 
 const (

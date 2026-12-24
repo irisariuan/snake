@@ -113,8 +113,8 @@ func (e *Engine) writeSettings() (cannot, err error) {
 }
 
 // readSettings returns the settings of the other file in place of c, those of
-// config.json, where the person wants that and both files hold the same. What is not saved
-// (MigratedMarkMask) is only in c.
+// config.json, where the person wants that and both files hold the same. What
+// is not saved (MigratedMarkMask) is only in c.
 func (e *Engine) readSettings(c *config.Config) *config.Config {
 	if !c.Experiment(config.FlagSettings, Experimental()).Router {
 		return c
