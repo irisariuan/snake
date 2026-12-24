@@ -107,7 +107,7 @@ func (l *ledPairs) sync(pols []ledPolicy, flush func(id int) error) (failed erro
 
 // settled is told when the kernel has the new rules. It forgets the policies
 // that are gone, and ends the pairs of those whose set could not be emptied:
-// the new rules no longer take the old devices for theirs.
+// the new rules do not use it (syncLed).
 func (l *ledPairs) settled() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -248,9 +248,11 @@ func (e *Engine) ledKey(st netfilter.PolicyState) string {
 	return fmt.Sprintf("%q %q %q", st.Clients, st.Excluded, e.redirectsOf(st.Policy))
 }
 
-// syncLed has the pairs follow the policies.
-func (e *Engine) syncLed(pols []ledPolicy) error {
-	return e.led.sync(pols, func(id int) error {
+// syncLed has the pairs follow the policies. A policy whose set could not be
+// emptied loses its Led: the kernel sends its connections through its tunnel,
+// not intercepted, until an apply has emptied the set.
+func (e *Engine) syncLed(pols []ledPolicy, states []netfilter.PolicyState) error {
+	err := e.led.sync(pols, func(id int) error {
 		defer e.mitm.EndFakes() // open ones may be of a device that is not the policy's now
 		err := e.ipset().Flush(netfilter.SetName(id, netfilter.KindLed, false))
 		if e.Caps().IPv6 {
@@ -258,6 +260,19 @@ func (e *Engine) syncLed(pols []ledPolicy) error {
 		}
 		return err
 	})
+	if err != nil {
+		for i, st := range states {
+			states[i].Led = st.Led && !e.led.stale(st.Policy.ID)
+		}
+	}
+	return err
+}
+
+// stale reports whether the policy's set could not be emptied.
+func (l *ledPairs) stale(id int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.pols, func(p ledPolicy) bool { return p.ID == id && p.key == "" })
 }
 
 // ledSources returns the addresses that a device which asked from an address

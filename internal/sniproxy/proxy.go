@@ -843,6 +843,10 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		client = ra.AddrPort().Addr().Unmap()
 	}
 
+	ended := uint64(0) // from before it is asked whose the connection is
+	if p.MITM != nil {
+		ended = p.MITM.Ended()
+	}
 	claimed := false
 	var d decision
 	if p.Claimed != nil && !late {
@@ -955,7 +959,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			hello.ECH = false
 		}
 	}
-	if p.fake(c, client, dst, hello, pol.ID, buf, true) {
+	if p.fake(c, client, dst, hello, pol.ID, ended, buf, true) {
 		return // nothing of it is for the site
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
@@ -971,7 +975,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			who = "policy " + pol.Name
 		}
 		p.fail("%s (%s) via %s: %v", dst, hello.ServerName, who, err)
-		if p.fake(c, client, dst, hello, pol.ID, buf, false) {
+		if p.fake(c, client, dst, hello, pol.ID, ended, buf, false) {
 			return // what fake: lines answer needs no site
 		}
 		reset(c)
@@ -993,10 +997,6 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			return p.dialV4(ctx, p.dialer(), d, hello.ServerName, dst.Port())
 		}
 		return p.dialer()(ctx, mark, upAddr)
-	}
-	ended := uint64(0)
-	if p.MITM != nil {
-		ended = p.MITM.Ended()
 	}
 	want := p.wantsMITM(client, dst, hello, pol.ID)
 	if want && !claimed && p.Leads != nil {
@@ -1021,6 +1021,13 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			}
 			p.track(c, &ledConn{client, hello.ServerName, to})
 			defer p.track(c, nil)
+			// The rule may have changed since it was asked (dialing takes a
+			// while), when RecheckLeads did not know this connection yet.
+			if now, _, still := p.Leads(client, p.neigh.mac(client), hello.ServerName); !still || now != to {
+				_ = up.Close()
+				reset(c)
+				return
+			}
 		}
 		// The mitm experiment may take the connection over. If it does
 		// not, it hands back a connection to the site with nothing sent
@@ -1125,11 +1132,10 @@ func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello, po
 // everything. Where only sites with ECH are intercepted, a site that may have
 // none is left alone unless it is not needed at all. false: nothing of the
 // connection was read or answered.
-func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, policy int, buf []byte, whole bool) bool {
+func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, policy int, ended uint64, buf []byte, whole bool) bool {
 	if p.MITM == nil {
 		return false
 	}
-	ended := p.MITM.Ended()
 	if some, all := p.fakes(client, dst, hello, policy); !some || !all && (whole || !p.MITM.Plain()) {
 		return false
 	}

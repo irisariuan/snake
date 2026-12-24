@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
@@ -28,7 +29,7 @@ func TestLedFamilies(t *testing.T) {
 			{IP: netip.MustParseAddr("fe80::5"), MAC: "a"}, {IP: netip.MustParseAddr("2001:db8::6"), MAC: "b"}}, nil
 	}
 	st := netfilter.PolicyState{Policy: e.cfg.Policies[0], ActiveTunnel: "wgc1", IPv6Mode: netfilter.V6Route, Led: true}
-	e.syncLed(e.ledPolicies(e.cfg, []netfilter.PolicyState{st}))
+	e.syncLed(e.ledPolicies(e.cfg, []netfilter.PolicyState{st}), nil)
 	e.dns.SetRules([]dnsinspect.Rules{{ID: 1, Set: e.domainSet(st.Policy), Set4: "SNK_1_d4", Set6: "SNK_1_d6"}})
 	const v4, v6 = "203.0.113.1", "2001:db8:1::1"
 	for _, c := range []struct {
@@ -110,7 +111,7 @@ func TestLedPairs(t *testing.T) {
 	left := func() time.Duration { return e.led.m[k][1].Sub(now) }
 	sync := func(sts ...netfilter.PolicyState) {
 		rec.Commands = nil
-		e.syncLed(e.ledPolicies(e.cfg, sts))
+		e.syncLed(e.ledPolicies(e.cfg, sts), sts)
 	}
 	note := func(sts netfilter.PolicyState) {
 		e.newLeader(e.cfg, sts).noteLed([]netip.Addr{k.client}, []netip.Addr{k.dst})
@@ -159,8 +160,15 @@ func TestLedPairs(t *testing.T) {
 	e.led.m = map[ledPair]map[int]time.Time{k: e.led.m[k]}
 	rec.Fail = nil
 	rec.Fail = map[string]bool{"ipset flush": true}
-	if e.syncLed(e.ledPolicies(e.cfg, []netfilter.PolicyState{other})) == nil || left() < time.Hour {
+	// The device is still the policy's, another one is new: its connections must
+	// not come to the proxy, which does not know them any more.
+	states := []netfilter.PolicyState{st, {Policy: config.Policy{ID: 2}, Led: true}}
+	states[0].Clients = []string{"192.168.1.5", "192.168.1.6"}
+	if e.syncLed(e.ledPolicies(e.cfg, states), states) == nil || left() < time.Hour {
 		t.Error("the failure is not told, or the pair ended before the new rules")
+	}
+	if states[0].Led || !states[1].Led {
+		t.Errorf("the new rules use the set: %v, those of another policy: %v", states[0].Led, states[1].Led)
 	}
 	before := maps.Clone(e.led.m[k])
 	if e.led.settled(); left() > ledGrace+time.Second {

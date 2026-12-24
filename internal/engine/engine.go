@@ -1529,8 +1529,8 @@ func splitClients(clients []string) (map[string]bool, []netip.Prefix) {
 
 // configureSNI starts, updates or stops the SNI proxy and its QUIC queue
 // (when quic) and returns the port the rules may redirect to and the queue
-// they may send QUIC to (0: none). When nothing can be intercepted, the states
-// lose their Led.
+// they may send QUIC to (0: none). The states lose their Led where nothing can
+// be intercepted.
 //
 // ifaces are the networks whose HTTPS is redirected to the proxy as a
 // whole, for the mitm experiment (nil: none, or the experiment cannot
@@ -1560,7 +1560,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 		ifaces, led = nil, nil // nothing would be intercepted: do not redirect whole networks for it
 		noLed(states)
 	}
-	if err := e.syncLed(led); err != nil {
+	if err := e.syncLed(led, states); err != nil {
 		*errs = append(*errs, err.Error())
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,

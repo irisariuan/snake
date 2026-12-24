@@ -1,6 +1,7 @@
 package sniproxy
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -59,6 +60,48 @@ func TestClaimed(t *testing.T) {
 	sendTo(t, p, helloWithALPN(t, "www.example.com"))
 	if m := <-marks; m != 0x70000 {
 		t.Errorf("not claimed: mark %#x", m)
+	}
+}
+
+// The rule changes while the site is dialed: the connection is not kept for the
+// old one.
+func TestLeadsWhileDialing(t *testing.T) {
+	f := &fakeMITM{want: map[string]bool{"www.example.com": true}, take: true}
+	p, marks := mitmHarness(t, f)
+	cfg := p.cfg
+	p.Stop()
+	p.Claimed = func(netip.Addr, netip.Addr) (Policy, bool) { return Policy{ID: 9, Mark: 0x90000}, true }
+	var to atomic.Value
+	to.Store("new.example.org")
+	p.Leads = func(netip.Addr, string, string) (string, mitm.DNS, bool) {
+		return to.Load().(string), mitm.DNS{}, true
+	}
+	dial := p.dial
+	p.dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
+		to.Store("newer.example.org")
+		p.RecheckLeads()
+		return dial(ctx, mark, addr)
+	}
+	if err := p.Configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("tcp4", p.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = c.Write(helloWithALPN(t, "www.example.com", "h2"))
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := c.Read(make([]byte, 16)); n > 0 || err == nil || isTimeout(err) {
+		t.Errorf("%d bytes, %v", n, err)
+	}
+	if m := <-marks; m != 0x90000 {
+		t.Errorf("mark %#x", m)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.reqs) != 0 {
+		t.Errorf("taken for the old site: %+v", f.reqs[0])
 	}
 }
 
