@@ -154,7 +154,7 @@ func TestLeftToTheFirewall(t *testing.T) {
 	}
 	try("nothing special", func(p *Policy) {}, 2)
 	try("rules that remember", func(p *Policy) { p.Remembers = true }, 0)
-	try("in the first policy's set", func(p *Policy) { p.Holds = func(_, _ netip.Addr, _ bool) bool { return true } }, 0)
+	try("in the first policy's set", func(p *Policy) { p.Holds = func(netip.Addr, string, netip.Addr, bool) bool { return true } }, 0)
 	try("another device's policy that remembers", func(p *Policy) { p.Remembers, p.Devices = true, devices("192.168.1.9/32") }, 2)
 	try("only for apps", func(p *Policy) { p.Rules, p.Remembers = nil, true }, 2)
 	try("all of the device", func(p *Policy) { p.Whole, p.Devices = true, devices("192.168.1.2/32") }, 1)

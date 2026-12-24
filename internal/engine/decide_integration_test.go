@@ -305,14 +305,50 @@ c.send(b"two"); print(c.recv(9), flush=True)`)
 	}
 	_ = long.Wait()
 
-	// So it is when a policy's connections are forgotten: UDP flows are asked
-	// about again.
-	flows := netfilter.DecideFlowSet4
-	sh(t, "ipset add "+flows+" 192.168.77.3,udp:5000,203.0.113.81")
-	e.dropConntrack(pols[0].ID)
-	if s := sh(t, "ipset list "+flows); strings.Contains(s, "udp:5000") {
-		t.Errorf("a flow does not come back:\n%s", s)
+	// So it is for a UDP flow that the kernel forgot: one packet is lost, then
+	// the script is asked again.
+	pick("yes, for a flow", "false", true, true, 0)
+	flow := `
+import socket, sys
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(1); c.connect(("203.0.113.81", 7))
+c.send(b"a"); c.recv(9); c.send(b"b"); c.recv(9); print("one", flush=True)
+sys.stdin.readline(); n = 0
+for x in (b"c", b"d", b"e"):
+    c.send(x)
+    try: c.recv(9); n += 1
+    except OSError: pass
+print("got", n)`
+	again := func(what, want string, then func()) {
+		t.Helper()
+		x := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", flow)
+		in, _ := x.StdinPipe()
+		out, _ := x.StdoutPipe()
+		if err := x.Start(); err != nil {
+			t.Fatal(err)
+		}
+		rd := bufio.NewReader(out)
+		if l, _ := rd.ReadString('\n'); l != "one\n" {
+			t.Fatalf("%s: no answer over UDP: %q", what, l)
+		}
+		then()
+		fmt.Fprintln(in, "go")
+		if l, _ := rd.ReadString('\n'); l != want {
+			t.Errorf("%s: %q, want %q", what, l, want)
+		}
+		_ = x.Wait()
 	}
+	again("forgotten, still no", "got 2\n", func() { _ = exec.Command("conntrack", "-F").Run() })
+	again("forgotten, now yes", "got 0\n", func() {
+		code := "function connection(c) { return true }"
+		c.Extensions = []config.Extension{{Name: "pick", Code: code}}
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Extensions().Allow("pick", &code); err != nil {
+			t.Fatal(err)
+		}
+		_ = exec.Command("conntrack", "-F").Run()
+	})
 	// Also when a set of another policy cannot be written.
 	pick("yes, once more", "true", true, false, pols[0].ID)
 	c.Policies[3].CIDRs = append(c.Policies[3].CIDRs, "0.0.0.0/0")

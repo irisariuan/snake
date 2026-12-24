@@ -89,7 +89,7 @@ func TestExtensionFails(t *testing.T) {
 		{"the best of two", 2, []Policy{guarded(pol(1, ext, nil), Tunnel), guarded(pol(2, ext, nil), KeptBack)}},
 		{"onfail=block", blocked, []Policy{guarded(pol(1, []string{"extension[onfail=block]:gone"}, nil), Tunnel), guarded(pol(2, nil, all), KeptBack)}},
 		{"a policy that remembers and protects nothing after it", 1, []Policy{guarded(pol(1, ext, nil), Tunnel), {ID: 2, Rules: pol(2, nil, all).Rules, Remembers: true}}},
-		{"the firewall holds it for an earlier one", 0, []Policy{{ID: 1, Rules: pol(1, []string{"a.example"}, nil).Rules, Holds: func(_, _ netip.Addr, _ bool) bool { return true }},
+		{"the firewall holds it for an earlier one", 0, []Policy{{ID: 1, Rules: pol(1, []string{"a.example"}, nil).Rules, Holds: func(netip.Addr, string, netip.Addr, bool) bool { return true }},
 			guarded(pol(2, ext, nil), KeptBack)}},
 	} {
 		d, _ := asked(nil, c.ps...)
@@ -142,7 +142,7 @@ func TestExtensionWaits(t *testing.T) {
 	}
 	d.Configure(c)
 	var all []verdict
-	for range asksMax {
+	for range asksEach {
 		all = append(all, d.decide(syn("203.0.113.9"), "", 0))
 	}
 	if v := d.decide(syn("203.0.113.9"), "", 0); v.ask != nil || v.own || v.mark != p.Mark {
@@ -151,8 +151,8 @@ func TestExtensionWaits(t *testing.T) {
 	for _, v := range all {
 		v.ask()
 	}
-	if n := d.asking.Load(); n != 0 {
-		t.Errorf("%d are still waiting", n)
+	if d.waits != 0 || len(d.asking) != 0 {
+		t.Errorf("%d are still waiting: %v", d.waits, d.asking)
 	}
 }
 
@@ -160,7 +160,10 @@ func TestExtensionWaits(t *testing.T) {
 func TestExtensionAmongRulesThatRemember(t *testing.T) {
 	all := []string{"0.0.0.0/0"}
 	mem := func(p Policy, holds bool) Policy {
-		p.Remembers, p.Holds = true, func(_, _ netip.Addr, _ bool) bool { return holds }
+		if len(p.Rules.Extensions()) > 0 {
+			p.Scripts = ruleset.Compile("", []string{"extension:" + p.Rules.Extensions()[0]}, nil, nil, nil)
+		}
+		p.Remembers, p.Holds = true, func(netip.Addr, string, netip.Addr, bool) bool { return holds }
 		return p
 	}
 	says := map[string]ruleset.Says{"yes": {Yes: true}, "no": {}, "stop": {Block: true}}
@@ -176,9 +179,13 @@ func TestExtensionAmongRulesThatRemember(t *testing.T) {
 		{"a later one", 2, 1, []Policy{mem(pol(1, []string{"session:a.example"}, nil), false), pol(2, []string{"extension:yes"}, nil)}},
 		{"a later one, held before", 0, 0, []Policy{mem(pol(1, []string{"session:a.example"}, nil), true), pol(2, []string{"extension:stop"}, nil)}},
 		{"no, and a plain rule after it", 0, 1, []Policy{mem(pol(1, []string{"extension:no"}, nil), false), pol(2, nil, all)}},
+		{"a name another device looked up", blocked, 1, []Policy{mem(pol(1, []string{"session:a.example", "drop[ttl=1m]:b.example", "extension:stop"}, nil), false)}},
+		{"the same in an earlier policy", blocked, 1, []Policy{mem(pol(1, []string{"session:a.example", "route:b.example"}, nil), false), pol(2, []string{"extension:stop"}, nil)}},
 		{"none asks", 0, 0, []Policy{mem(pol(1, []string{"session:a.example"}, nil), false), pol(2, nil, all)}},
 	} {
 		d, got := asked(says, c.ps...)
+		d.lookedUp("203.0.113.9", "a.example")
+		d.lookedUp("203.0.113.9", "b.example")
 		if g := d.goes(t, "203.0.113.9"); g != c.want || len(*got) != c.asked {
 			t.Errorf("%s: policy %d, asked %d times; want %d, %d", c.what, g, len(*got), c.want, c.asked)
 		}

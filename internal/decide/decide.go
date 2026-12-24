@@ -34,7 +34,6 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
-	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/logx"
@@ -47,6 +46,9 @@ type Policy struct {
 	Devices dnsinspect.Devices
 	// Rules are nil for a policy that only takes connections apps send to it.
 	Rules *ruleset.Rules
+	// Scripts are the extension: rules among them with the names left out
+	// (nil: Rules has no rules that remember).
+	Scripts *ruleset.Rules
 	// Whole: the policy has devices and no rules, so it takes all they do.
 	Whole bool
 	// QuestionOnly: rules go by the queried name, not by its CNAMEs.
@@ -61,7 +63,7 @@ type Policy struct {
 	Mark uint32
 	// Holds reports whether the firewall gives the policy a connection for
 	// another reason than Rules, or by a name not known here (nil: never).
-	Holds func(client, dst netip.Addr, udp bool) bool
+	Holds func(client netip.Addr, mac string, dst netip.Addr, udp bool) bool
 	// Guard is how well the policy protects what it takes now.
 	Guard Guard
 }
@@ -84,6 +86,9 @@ type Config struct {
 	// Life is how long a lookup counts, no longer than in the firewall's sets
 	// (0: always).
 	Life time.Duration
+	// Only: just connections that extensions could be asked about are decided,
+	// as it is not known which firewall rules are in force.
+	Only bool
 	// Not reports connections that are not decided here, which the firewall
 	// tells apart by itself except for those of other queues (see After). raw is
 	// the packet.
@@ -124,7 +129,10 @@ type Decider struct {
 	cfg                   atomic.Pointer[Config] // nil: off, or the settings are changing
 	last                  atomic.Pointer[Config] // the latest, also while they change
 	routed, left, blocked atomic.Uint64
-	asking                atomic.Int32 // connections that wait for an extension
+
+	amu    sync.Mutex
+	asking map[netip.Addr]int // connections that wait for an extension, by device
+	waits  int                // all of them
 
 	mu    sync.Mutex
 	on    bool
@@ -297,7 +305,11 @@ func (c *Config) asker(f flow) says {
 	var began time.Time
 	return func(p *Policy, names []string) (a ruleset.Answer) {
 		look := func(said *ruleset.Said) {
-			a = ruleset.Match(p.ID, []*ruleset.Rules{p.Rules}, ruleset.Flow{Names: names, Dst: f.dst, Extensions: said})
+			rules := p.Scripts
+			if rules == nil {
+				rules = p.Rules
+			}
+			a = ruleset.Match(p.ID, []*ruleset.Rules{rules}, ruleset.Flow{Names: names, Dst: f.dst, Extensions: said})
 		}
 		if began.IsZero() {
 			began = time.Now()
@@ -353,13 +365,13 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 	before := buf[:0] // those of the device whose rules do not take it
 	held := func() *Policy {
 		for _, b := range before {
-			if b.Holds != nil && b.Holds(f.client, f.dst, f.udp) {
+			if b.Holds != nil && b.Holds(f.client, f.mac, f.dst, f.udp) {
 				return b
 			}
 		}
 		return nil
 	}
-	remembers := false  // a policy up to this one does: what rules route is the firewall's to do
+	remembers := false  // a policy up to this one does
 	var perhaps *Policy // the best that would take it if an extension had not failed
 	for i := range c.Policies {
 		p := &c.Policies[i]
@@ -376,6 +388,14 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 		if stop {
 			return way{}
 		}
+		if p.Remembers && !p.Whole {
+			// Its rules may name what it does not remember for this device:
+			// only the firewall's own sets and sessions say what it takes.
+			before, routed = append(before, p), false
+			if b := held(); b != nil {
+				return perhaps.or(nil, b.Guard)
+			}
+		}
 		if routed {
 			switch b := held(); {
 			case b != nil:
@@ -385,7 +405,9 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 			}
 			return perhaps.or(p, p.Guard)
 		}
-		before = append(before, p)
+		if !p.Remembers {
+			before = append(before, p)
+		}
 		if p.Whole || len(p.Rules.Extensions()) == 0 {
 			continue
 		}
@@ -396,8 +418,6 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 			return perhaps.or(nil, b.Guard)
 		}
 		switch a := ask(p, p.names(known, since)); {
-		case (a.What == ruleset.Drop || a.What == ruleset.Route) && !match.IsExtension(a.Rule):
-			return way{} // a rule that remembers, for the firewall
 		case a.What == ruleset.Drop:
 			return way{block: true}
 		case a.What == ruleset.Route:
@@ -457,6 +477,8 @@ const (
 	// asksMax is how many connections wait for extensions at the same time. More
 	// of them count as if the extensions had failed.
 	asksMax = 256
+	// asksEach is how many of them may be one device's.
+	asksEach = 128
 	// changes is how long a connection waits for settings that change. Then it
 	// is dropped; programs send the first packet again.
 	changes = 3 * time.Second
@@ -474,23 +496,48 @@ func (d *Decider) decide(raw []byte, mac string, mark uint32) (v verdict) {
 		if c = d.last.Load(); c == nil || !c.asks(f) {
 			return verdict{own: true}
 		}
-		if d.asking.Add(1) > asksMax {
-			d.asking.Add(-1)
+		if !d.enter(f.client) {
 			return verdict{drop: true}
 		}
 		return verdict{ask: func() verdict { return d.wait(f, mark) }}
+	}
+	if c.Only && !c.asks(f) {
+		return verdict{own: true}
 	}
 	w := d.policy(c, f, nil)
 	if !w.asks {
 		return d.verdict(c, w, mark)
 	}
-	if d.asking.Add(1) > asksMax {
-		d.asking.Add(-1)
+	if !d.enter(f.client) {
 		none := *c
 		none.Ask = nil
 		return d.verdict(c, d.policy(c, f, none.asker(f)), mark)
 	}
 	return verdict{ask: func() verdict { return d.wait(f, mark) }}
+}
+
+// enter counts a connection that waits, unless there are too many.
+func (d *Decider) enter(client netip.Addr) bool {
+	d.amu.Lock()
+	defer d.amu.Unlock()
+	if d.waits >= asksMax || d.asking[client] >= asksEach {
+		return false
+	}
+	if d.asking == nil {
+		d.asking = map[netip.Addr]int{}
+	}
+	d.waits++
+	d.asking[client]++
+	return true
+}
+
+func (d *Decider) leave(client netip.Addr) {
+	d.amu.Lock()
+	defer d.amu.Unlock()
+	d.waits--
+	if d.asking[client]--; d.asking[client] == 0 {
+		delete(d.asking, client)
+	}
 }
 
 func flowOf(raw []byte, mac string) (f flow, ok bool) {
@@ -506,7 +553,7 @@ func flowOf(raw []byte, mac string) (f flow, ok bool) {
 // wait asks the extensions about f, by the settings in force once they answered:
 // before, a mark may mean something else.
 func (d *Decider) wait(f flow, mark uint32) (v verdict) {
-	defer d.asking.Add(-1)
+	defer d.leave(f.client)
 	defer caught(&v, verdict{drop: true})
 	for until := time.Now().Add(changes); time.Now().Before(until); {
 		c := d.cfg.Load()
@@ -516,6 +563,9 @@ func (d *Decider) wait(f flow, mark uint32) (v verdict) {
 			}
 			time.Sleep(20 * time.Millisecond)
 			continue
+		}
+		if c.Only && !c.asks(f) {
+			return verdict{own: true}
 		}
 		if w := d.policy(c, f, c.asker(f)); d.cfg.Load() == c {
 			return d.verdict(c, w, mark)
@@ -539,6 +589,15 @@ type After struct {
 	m sync.Map // packet id -> func() verdict
 }
 
+// not is Config.Not, for a few at the same time: it may start a program.
+func (a *After) not(c *Config, f flow, raw []byte) bool {
+	looking <- struct{}{}
+	defer func() { <-looking }()
+	return c.Not(f.client, f.dst, raw)
+}
+
+var looking = make(chan struct{}, 4)
+
 // Note is called with each packet of the other queue before its verdict.
 func (a *After) Note(id uint32, raw []byte, mac string, mark uint32) {
 	if a.D == nil {
@@ -553,11 +612,12 @@ func (a *After) Note(id uint32, raw []byte, mac string, mark uint32) {
 		return
 	}
 	raw = slices.Clone(raw[:min(len(raw), 256)])
-	a.m.Store(id, func() verdict {
-		if c.Not != nil && c.Not(f.client, f.dst, raw) {
+	a.m.Store(id, func() (v verdict) {
+		defer caught(&v, verdict{drop: true})
+		if c.Not != nil && a.not(c, f, raw) {
 			return verdict{own: true}
 		}
-		v := a.D.decide(raw, mac, mark)
+		v = a.D.decide(raw, mac, mark)
 		if v.ask != nil {
 			v = v.ask()
 		}

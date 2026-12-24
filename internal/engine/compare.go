@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
@@ -105,14 +106,18 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 			cp.Remembers = true // nor can it be told afterwards what a script said
 		}
 		c.Policies = append(c.Policies, cp)
-		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Devices: d, Rules: cp.Rules, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
+		var scripts *ruleset.Rules
+		if p.AsksExtensions() && cp.Rules != nil {
+			scripts = ruleset.Compile("", slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) && !strings.HasPrefix(strings.TrimSpace(r), "!") }), nil, nil, nil)
+		}
+		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Devices: d, Rules: cp.Rules, Scripts: scripts, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
 			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: ordered || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st), Guard: guardOf(st)})
 	}
 	if compares && ok {
 		e.compare.Configure(c)
 	}
 	if decides && (setsOK || asks) {
-		dc.Not = e.notDecided(states, c.WAN)
+		dc.Not, dc.Only = e.notDecided(states, c.WAN), !ok || !setsOK
 		e.decider.Configure(dc)
 	}
 	e.dns.SetNote(func(client netip.Addr, names []string, addrs []net.IP) {
@@ -172,6 +177,7 @@ func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicySt
 		}
 	}
 	e.decides = true
+	e.decidesUDP.Store(udp)
 	// Also for one-shot applies (firewall hooks), as for blockdns=1.
 	return queue, udp
 }
@@ -180,11 +186,11 @@ func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicySt
 // rules: sessions and servers learned from calls, and what is in its sets. They
 // may hold addresses learned before the experiment was turned on, and those a
 // rule such as !203.0.113.1 leaves out for snake-core only.
-func (e *Engine) holds(st netfilter.PolicyState) func(client, dst netip.Addr, udp bool) bool {
+func (e *Engine) holds(st netfilter.PolicyState) func(client netip.Addr, mac string, dst netip.Addr, udp bool) bool {
 	id := st.Policy.ID
-	return func(client, dst netip.Addr, udp bool) bool {
+	return func(client netip.Addr, mac string, dst netip.Addr, udp bool) bool {
 		addr := dst.String()
-		if e.sharedSession(id, client, dst) {
+		if e.sharedSession(id, client, mac, dst) {
 			return true
 		}
 		if st.WebRTCMode != netfilter.RTCOff || st.Sessions || st.DropSessions {
@@ -202,9 +208,8 @@ func (e *Engine) holds(st netfilter.PolicyState) func(client, dst netip.Addr, ud
 }
 
 // sharedSession: the policy has a session of another device for the address that
-// counts for this one too. One shared with a device by its MAC address counts as
-// such for all.
-func (e *Engine) sharedSession(id int, client, dst netip.Addr) bool {
+// counts for this one too.
+func (e *Engine) sharedSession(id int, client netip.Addr, mac string, dst netip.Addr) bool {
 	var shares []string
 	s := &e.sess
 	s.mu.Lock()
@@ -215,8 +220,11 @@ func (e *Engine) sharedSession(id int, client, dst netip.Addr) bool {
 	}
 	s.mu.Unlock()
 	return slices.ContainsFunc(shares, func(v string) bool {
-		_, err := config.NormalizeMAC(v)
-		return err == nil || e.sharedWith(v, client.String())
+		if v == match.ShareGlobal || e.sharedWith(v, client.String()) {
+			return true
+		}
+		is := func(s string) bool { m, err := config.NormalizeMAC(s); return err == nil && m == mac }
+		return is(v) || slices.ContainsFunc(e.runtime().Groups, func(g config.Group) bool { return g.Name == v && slices.ContainsFunc(g.MACs, is) })
 	})
 }
 

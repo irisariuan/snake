@@ -296,7 +296,8 @@ function connection(c) {
   the devices it is asked for wait (3 seconds at most, then the program tries
   again). QUIC and connections to addresses whose names are looked up are asked
   about too. A TCP connection that the kernel forgot, as when a policy's tunnel
-  changes, is reset for these devices, so the program connects again. Nobody
+  changes, is reset for these devices, so the program connects again; of such a
+  UDP flow, or one that paused, a packet is lost before the script is asked. Nobody
   asks while snake is stopped or starting, or when thousands of packets wait.
 * **Snake Apps that follow the router** do not get `extension:` rules of its
   policies: they do not have the scripts.

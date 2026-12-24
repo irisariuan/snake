@@ -1821,6 +1821,7 @@
   "expected_country \"{0}\" must be a 2-letter code": "expected_country“{0}”必须为 2 个字母的代码",
   "experiments.{0}: \"{1}\" is not a network interface name": "experiments.{0}：“{1}”不是网络接口名称",
   "experiments.{0}: no policy with id {1}": "experiments.{0}：没有 ID 为 {1} 的策略",
+  "extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules": "extension: 规则只会针对 TCP 连接询问：此路由器的系统缺少 UDP 所需的功能，因此 UDP（QUIC、大多数通话）按其他规则处理",
   "extension: rules are asked for each new connection": "每个新连接都会询问 extension: 规则",
   "extension: rules do nothing: they need the experiment \"Let the apps' engine choose the tunnel\"": "extension: 规则不起作用：它们需要实验功能“让 App 的引擎选择隧道”",
   "extension: takes the option onfail=block only, not \"{0}\"": "extension: 只接受选项 onfail=block，不接受“{0}”",

@@ -1821,6 +1821,7 @@
   "expected_country \"{0}\" must be a 2-letter code": "expected_country「{0}」は 2 文字のコードにしてください",
   "experiments.{0}: \"{1}\" is not a network interface name": "experiments.{0}：「{1}」はネットワークインターフェイス名ではありません",
   "experiments.{0}: no policy with id {1}": "experiments.{0}：ID {1} のポリシーはありません",
+  "extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules": "extension: ルールに尋ねるのは TCP 接続だけです。このルーターのシステムには UDP に必要な機能がないため、UDP（QUIC、ほとんどの通話）はほかのルールに従います",
   "extension: rules are asked for each new connection": "新しい接続ごとに extension: ルールに尋ねます",
   "extension: rules do nothing: they need the experiment \"Let the apps' engine choose the tunnel\"": "extension: ルールは機能しません。実験機能「アプリのエンジンにトンネルを選ばせる」が必要です",
   "extension: takes the option onfail=block only, not \"{0}\"": "extension: で使えるオプションは onfail=block だけで、「{0}」は使えません",

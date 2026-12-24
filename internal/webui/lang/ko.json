@@ -1821,6 +1821,7 @@
   "expected_country \"{0}\" must be a 2-letter code": "expected_country “{0}”은(는) 2자리 코드여야 함",
   "experiments.{0}: \"{1}\" is not a network interface name": "experiments.{0}: “{1}”은(는) 네트워크 인터페이스 이름이 아님",
   "experiments.{0}: no policy with id {1}": "experiments.{0}: ID가 {1}인 정책 없음",
+  "extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules": "extension: 규칙은 TCP 연결에 대해서만 묻습니다. 이 라우터의 시스템에는 UDP에 필요한 기능이 없어 UDP(QUIC, 대부분의 통화)는 다른 규칙을 따릅니다",
   "extension: rules are asked for each new connection": "새 연결마다 extension: 규칙에 묻습니다",
   "extension: rules do nothing: they need the experiment \"Let the apps' engine choose the tunnel\"": "extension: 규칙이 작동하지 않습니다. 실험 기능 ‘앱의 엔진이 터널을 선택하도록 하기’가 필요합니다",
   "extension: takes the option onfail=block only, not \"{0}\"": "extension:에는 onfail=block 옵션만 쓸 수 있고 ‘{0}’은(는) 쓸 수 없습니다",

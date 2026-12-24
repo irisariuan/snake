@@ -1053,3 +1053,4 @@ the list of intercepted sites has an extension: rule: extensions run only on the
 extension: rules do nothing: they need the experiment "Let the apps' engine choose the tunnel"
 extension: rules are asked for each new connection
 a list from elsewhere cannot use your extensions: write the rule in the policy itself
+extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules

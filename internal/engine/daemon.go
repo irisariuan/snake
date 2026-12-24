@@ -951,6 +951,8 @@ func (e *Engine) LeakChecks() []LeakCheck {
 		if p.AsksExtensions() {
 			if e.decider.Stats() == nil {
 				warn("extension: rules do nothing: they need the experiment \"Let the apps' engine choose the tunnel\"")
+			} else if !e.decidesUDP.Load() {
+				warn("extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules")
 			} else {
 				ok("extension: rules are asked for each new connection")
 			}

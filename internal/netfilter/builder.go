@@ -1435,13 +1435,24 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// forgot one of the devices that extensions are asked for (a policy's
 		// are forgotten when its tunnel changes), its next packet belongs to
 		// no policy, and would go out directly: the program has to connect
-		// again.
+		// again. (Not between the networks here.)
 		if scopes["ext"] != nil || len(guarded["ext"]) > 0 {
 			filter.chain(ChainAgain)
 			filter.add(ChainAgain, "-d", strings.Join(private, ","), "-j RETURN")
+			for _, lan := range lans {
+				filter.add(ChainAgain, "-o", lan, "-j RETURN")
+			}
 			filter.add(ChainAgain, "-p tcp -j REJECT --reject-with tcp-reset")
-			emit(filter, ChainFwd, "ext", "ext", rules(filter,
-				[]string{"-p tcp ! --syn -m conntrack --ctstate NEW -m connmark --mark 0/" + cmask, "-j", ChainAgain}))
+			begins := [][]string{{"-p tcp ! --syn -m conntrack --ctstate NEW -m connmark --mark 0/" + cmask, "-j", ChainAgain}}
+			if opt.DecideUDP {
+				// A UDP flow that had a reply skips the queue for longer than the
+				// kernel remembers it. The packet after this one is queued.
+				cf := DecideFlowSet(v6)
+				filter.add(ChainAgain, "-p udp -j SET --del-set", cf, "src,src,dst")
+				filter.add(ChainAgain, "-p udp -j DROP")
+				begins = append(begins, []string{"-p udp -m conntrack --ctstate NEW -m connmark --mark 0/" + cmask, "-m set --match-set", cf, "src,src,dst -j", ChainAgain})
+			}
+			emit(filter, ChainFwd, "ext", "ext", rules(filter, begins...))
 		}
 	}
 

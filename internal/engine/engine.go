@@ -211,6 +211,7 @@ type Engine struct {
 	compare      compare.Comparer // the compare experiment
 	decider      decide.Decider   // the decide experiment
 	decides      bool             // it is on (held under applyMu)
+	decidesUDP   atomic.Bool      // UDP too
 	comparing    comparing
 	extOnce      sync.Once
 	ext          atomic.Pointer[keep.Keeper] // see Extensions
@@ -2038,16 +2039,6 @@ func (e *Engine) dropConntrack(id int) {
 	_, _ = e.R.Run("conntrack", "-D", "-f", "ipv4", "--mark", m)
 	if caps.IPv6 {
 		_, _ = e.R.Run("conntrack", "-D", "-f", "ipv6", "--mark", m)
-	}
-	// The flows begin again: their next packets are to be decided.
-	if slices.ContainsFunc(cfg.Policies, config.Policy.AsksExtensions) && e.decider.Stats() != nil {
-		for _, v6 := range []bool{false, true} {
-			if !v6 || caps.IPv6 {
-				for _, n := range []string{netfilter.DecideFlowSet(v6), netfilter.QUICFlowSet(v6), netfilter.ReverseFlowSet(v6)} {
-					_, _ = e.R.Run("ipset", "flush", n) // it may not be there
-				}
-			}
-		}
 	}
 }
 
