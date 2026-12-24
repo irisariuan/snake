@@ -524,7 +524,7 @@ func TestUnknownECHKeepsNamesList(t *testing.T) {
 	for name, listed := range map[string]bool{"two.example": true, "other.example": true, "cond.example": true, "free.example": false} {
 		tcp := &Proxy{Sets: &fakeSets{}, MITM: &fakeMITM{lists: lists, plain: true, blocks: true},
 			origDst: func(*net.TCPConn) (netip.AddrPort, error) { return netip.MustParseAddrPort("203.0.113.9:443"), nil },
-			askSite: func(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error) {
+			askSite: func(context.Context, func(context.Context) (net.Conn, error), string, []byte, *x509.CertPool) (bool, error) {
 				return false, errors.New("no answer")
 			},
 			dial: func(ctx context.Context, _ uint32, _ string) (net.Conn, error) {

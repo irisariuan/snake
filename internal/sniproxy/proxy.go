@@ -729,7 +729,9 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 			case ask:
 				via := askVia(d.pol, plain, outcome)
 				var list func(context.Context) []byte
-				if p.wantsMITM(client, dst, hello) {
+				// Whichever takes it if it is made up: a route: rule's condition or
+				// a redirect: rule may change that yet.
+				if _, want := p.wantsMITM(client, dst, hello, decision{byName: p.policyIDs(client)}); want {
 					list = p.echList(hello.ServerName, via.pol, !(v6 && via.pol.V6Off))
 				}
 				answer = p.askECH(client, hello.ServerName, dst, via.pol.Mark, list, func(ctx context.Context) (net.Conn, error) {
