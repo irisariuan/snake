@@ -164,7 +164,9 @@ func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
 		return false
 	}
 	// Which program connects is only seen later: a site that another one
-	// could not be given is no way around for a Firefox that is blocked.
+	// could not be given is no way around for a Firefox that is blocked. (The
+	// other may then be refused too where it is not known whether it hides
+	// the name, for as long as the site fails.)
 	if fox := who(client, firefox); m.engine.Blocks(fox, name) && m.engine.Wants(fox, 0, name) {
 		return true
 	}

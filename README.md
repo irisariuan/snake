@@ -482,8 +482,10 @@ requests, and at most 4 MB of content, the oldest going first). Content is
 dropped when the option is turned off, and 10 minutes after the last viewer
 closed; turning interception off drops the requests too.
 
-A changed list of sites or rules also counts for connections that are open:
-those that are no longer to be intercepted end.
+A changed list of sites or rules also counts for connections that are open
+and whose requests are read: they end when their site is no longer on the
+list. One that is only passed on as bytes ends when a rule now applies to
+it, and otherwise stays until it closes.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
