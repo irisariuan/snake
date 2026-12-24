@@ -636,16 +636,53 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 
 	// Blocked instead: nothing gets through, until it knows the authority.
 	m, f, s, _ = start(true)
-	for i := 0; i < 2; i++ {
+	n := uint64(0)
+	shut := func(what string) {
+		t.Helper()
 		if iss, err := useFirefox(t, f, s.roots); err == nil {
-			t.Fatalf("reached the site: %q", iss)
+			t.Fatalf("%s: reached the site: %q", what, iss)
 		}
-		waitStats(t, m, "counted", func(st Stats) bool { return one(st) && st.Blocked == uint64(i) })
+		waitStats(t, m, what, func(st Stats) bool { return one(st) && st.Bypass[0].Name == secretName && st.Blocked == n })
+		n++
 	}
+	shut("first")
+	shut("offered again")
+	// Where the certificate cannot be offered.
+	c := *m.cfg.Load()
+	set := func(c Config) {
+		t.Helper()
+		if err := m.Configure(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	busy := c
+	busy.MaxConns = 1
+	set(busy)
+	m.active.Add(1)
+	shut("busy")
+	m.active.Add(-1)
+	ech := c
+	ech.Plain = false
+	set(ech)
+	shut("the site has no ECH")
+	set(c)
+	roots := m.Roots
+	m.Roots = x509.NewCertPool()
+	shut("the site cannot be vouched for")
+	m.Roots = roots
 	if iss, err := useFirefox(t, f, deviceRoots(m)); err != nil || !strings.HasPrefix(iss, "snake router CA") {
 		t.Fatalf("still blocked: %q, %v", iss, err)
 	}
 	waitStats(t, m, "forgotten", func(st Stats) bool { return len(st.Bypass) == 0 })
+
+	// Every site was left alone, and now it is to be blocked.
+	m, f, s, _ = start(false)
+	_, _ = useFirefox(t, f, s.roots)
+	waitStats(t, m, "listed", func(st Stats) bool { return one(st) && st.Bypass[0].Name == "*" })
+	set(c)
+	if iss, err := useFirefox(t, f, s.roots); err == nil {
+		t.Fatalf("reached the site: %q", iss)
+	}
 }
 
 func TestIsFirefox(t *testing.T) {

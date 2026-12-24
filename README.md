@@ -498,9 +498,10 @@ is missing:
 answers the certificate with the alert `unknown_ca`, which is true of every
 site. After the first one, Snake leaves this device's Firefox alone at all
 sites for 24 hours; it knows Firefox by the order of its TLS ciphers. "Try
-them again" under Overview ends that. With `mitm.block_refused` it is offered
-the certificate on each connection instead: nothing gets through, and sites
-open as soon as Firefox knows the authority.
+them again" under Overview ends that. Its QUIC to listed sites stays refused,
+so it uses TCP. With `mitm.block_refused` a program that does not know the
+authority is offered the certificate on each connection instead: nothing gets
+through, and sites open as soon as it knows the authority.
 
 ### A helper device for interception
 
