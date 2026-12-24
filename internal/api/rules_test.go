@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -195,14 +196,18 @@ func TestParseSites(t *testing.T) {
 	}
 }
 
-func TestFakeNotHere(t *testing.T) {
-	out := parseSites("fake:a.example;body:x\na.example", "")
-	if errs := out["errors"].([]rulefile.Issue); len(errs) != 1 || errs[0].Message != config.ErrSiteFake.Error() {
+func TestFakeSites(t *testing.T) {
+	out := parseSites("fake[status=404]:a.example/api;body:\"not here\"\nfake[app=name:x]:a.example", "a.example")
+	if errs := out["errors"].([]rulefile.Issue); len(errs) != 1 || errs[0].Line != 2 {
 		t.Errorf("%+v", errs)
 	}
+	if out["kinds"].(map[string]int)["fake"] != 1 || !out["result"].(match.Result).Matched {
+		t.Errorf("%+v", out)
+	}
 	c := config.Default()
-	c.MITM.SiteRules = []string{"fake:a.example"}
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "fake:") {
-		t.Errorf("saved: %v", err)
+	c.MITM.SiteRules = []string{"fake:a.example;body:x"}
+	c.Normalize()
+	if err := c.Validate(); err != nil || !c.MITM.Intercepts() || !slices.Equal(c.MITM.SiteRules, []string{"fake:a.example;body:x"}) {
+		t.Errorf("saved: %+v %v", c.MITM, err)
 	}
 }

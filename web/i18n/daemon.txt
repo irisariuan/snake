@@ -779,7 +779,6 @@ redirect: must be followed by a site or an address
 mode must be connect, not "{0}"
 write the option as in redirect[mode=connect]:old.example.com;to:new.example.com
 the browser mode is gone, and this line now blocks the site: delete it
-the router cannot answer for a site yet: fake: works only in the Snake apps
 connect to the other server, unseen by the app (the default)
 redirect: takes the option mode= only, not "{0}"
 mode= stands there twice
@@ -909,3 +908,25 @@ put the value in "": a # behind a space begins a comment
 the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again
 nothing goes behind the value: options go in brackets behind the command, and a value with ; in it goes in ""
 a site is opened or left out as a whole: a path counts only with something to do, as in drop:example.com/shop
+answer a site's requests yourself
+what is answered
+the status, such as 404
+what the body is, such as application/json
+a header of the answer, as in "X-Test: 1"
+{path} and others stand for the request's own
+how the body is written
+for pictures and other files
+a fake response is for what the device asks: leave in= out
+fake: answers a request, not a message of a WebSocket: part must be url, headers or body
+status must be a number from 200 to 599
+write a header as in header="X-Test: 1"
+the Content-Type stands there twice
+as must be text or base64
+the body is not base64
+an answer with this status has no body
+a regular expression goes on one line: \n stands for a new line
+write one site, with a path if you like, as in example.com/api
+apps that do not accept the certificate still get the site's own answer
+a redirect needs to say where to: add header="Location: https://example.org/"
+the body is not valid JSON
+behind the site goes ;text: and then ;body:, as in fake[status=404]:example.com/api;body:"not here"

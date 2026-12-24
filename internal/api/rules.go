@@ -156,9 +156,6 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Sites {
 		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false)
-		if c != nil {
-			c.Items = slices.DeleteFunc(c.Items, func(i suggest.Item) bool { return i.Text == "fake:" }) // see config.ErrSiteFake
-		}
 		if c == nil || len(c.Items) == 0 {
 			c = &suggest.Completion{Start: req.Cursor, End: req.Cursor, Items: []suggest.Item{}}
 		}

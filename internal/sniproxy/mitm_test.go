@@ -43,6 +43,7 @@ type fakeMITM struct {
 	drops  int
 	noECH  bool // sites are known to publish no ECH configuration
 	blocks bool // the device refused the certificate and is blocked
+	fakes  bool // fake: lines answer everything
 }
 
 func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
@@ -51,6 +52,10 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
 	f.asked = append(f.asked, policies)
 	return f.want[name]
 }
+func (f *fakeMITM) Fakes(netip.Addr, []int, string) (bool, bool) { return f.fakes, f.fakes }
+func (f *fakeMITM) Ended() uint64                                { return 0 }
+func (f *fakeMITM) EndFakes()                                    {}
+
 func (f *fakeMITM) NoECH(string) bool              { return f.noECH }
 func (f *fakeMITM) Plain() bool                    { return f.plain }
 func (f *fakeMITM) Blocks(netip.Addr, string) bool { return f.blocks }
