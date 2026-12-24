@@ -7,14 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
-// Interception goes by the device's address: a device gets the site's addresses
-// of the family it asks over, and the others only if there are none of those.
+// Interception goes by the device's address: a device gets IPv4 addresses alone
+// where the site has any, and with the others all its own IPv6 ones count.
 func TestLedFamilies(t *testing.T) {
 	e, rec := lookupEngine(t)
 	e.daemon = true
@@ -26,7 +27,7 @@ func TestLedFamilies(t *testing.T) {
 			{IP: netip.MustParseAddr("fe80::5"), MAC: "a"}, {IP: netip.MustParseAddr("2001:db8::6"), MAC: "b"}}, nil
 	}
 	st := netfilter.PolicyState{Policy: e.cfg.Policies[0], ActiveTunnel: "wgc1", IPv6Mode: netfilter.V6Route, Led: true}
-	e.led.set(e.ledPolicies(e.cfg, []netfilter.PolicyState{st}))
+	e.syncLed(e.ledPolicies(e.cfg, []netfilter.PolicyState{st}))
 	e.dns.SetRules([]dnsinspect.Rules{{ID: 1, Set: e.domainSet(st.Policy), Set4: "SNK_1_d4", Set6: "SNK_1_d6"}})
 	const v4, v6 = "203.0.113.1", "2001:db8:1::1"
 	for _, c := range []struct {
@@ -37,7 +38,10 @@ func TestLedFamilies(t *testing.T) {
 		{"IPv4 of both", "192.168.1.5", "old.example", true, true, false, v4, "192.168.1.5"},
 		{"IPv6 of both, asked over IPv4", "192.168.1.5", "old.example", true, true, true, "", ""},
 		{"IPv6 alone, asked over IPv4", "192.168.1.5", "old.example", false, true, true, v6, "2001:db8::5"},
-		{"IPv4 of both, asked over IPv6", "2001:db8::5", "old.example", true, true, false, "", ""},
+		{"IPv4 of both, asked over IPv6", "fe80::5", "old.example", true, true, false, v4, "192.168.1.5"},
+		{"IPv6 of both, asked over IPv6", "fe80::5", "old.example", true, true, true, "", ""},
+		{"IPv6 alone, asked over IPv6", "fe80::5", "old.example", false, true, true, v6, "2001:db8::5"},
+		{"IPv6 of both, IPv4 not known", "2001:db8::6", "old.example", true, true, true, v6, "2001:db8::6"},
 		{"not intercepted", "192.168.1.5", "free.example", true, true, true, v6, ""},
 	} {
 		l := e.newLeader(e.cfg, st)
@@ -73,9 +77,72 @@ func TestLedFamilies(t *testing.T) {
 			t.Errorf("%s: noted %v, wrote\n%s", c.what, e.led.m, rec.Joined())
 		}
 	}
-	// A policy that is gone takes its pairs along.
-	e.led.add(1, ledPair{netip.MustParseAddr("192.168.1.5"), netip.MustParseAddr(v4)}, time.Now())
-	if e.led.set(nil); len(e.led.m) != 0 {
-		t.Errorf("left: %v", e.led.m)
+}
+
+func TestLedPairs(t *testing.T) {
+	e, rec := lookupEngine(t)
+	e.daemon = true
+	e.cfg.Policies[0].Domains = []string{"redirect:old.example;to:new.example"}
+	e.rt = e.cfg.Runtime()
+	st := netfilter.PolicyState{Policy: e.rt.Policies[0], Led: true, Clients: []string{"192.168.1.5"}}
+	k := ledPair{netip.MustParseAddr("192.168.1.5"), netip.MustParseAddr("203.0.113.1")}
+	now := time.Now()
+	left := func() time.Duration { return e.led.m[k][1].Sub(now) }
+	sync := func(sts ...netfilter.PolicyState) {
+		rec.Commands = nil
+		e.syncLed(e.ledPolicies(e.cfg, sts))
+	}
+	note := func(sts netfilter.PolicyState) {
+		e.newLeader(e.cfg, sts).noteLed([]netip.Addr{k.client}, []netip.Addr{k.dst})
+	}
+
+	sync(st)
+	note(st)
+	if sync(st); left() < time.Hour || strings.Contains(rec.Joined(), "flush") {
+		t.Errorf("nothing changed, and %v are left:\n%s", left(), rec.Joined())
+	}
+	// Other devices: the pairs end, but not for what is on its way here.
+	other := st
+	other.Clients = []string{"192.168.1.6"}
+	if sync(other); left() > ledGrace+time.Second || !strings.Contains(rec.Joined(), "ipset flush SNK_1_m4") {
+		t.Errorf("another device: %v are left:\n%s", left(), rec.Joined())
+	}
+	if _, ok := e.ledClaimed(k.client, k.dst); !ok {
+		t.Error("ended at once")
+	}
+	e.led.m = nil
+	if note(st); len(e.led.m) != 0 { // a lookup that began before the change
+		t.Error("noted for the policy as it was")
+	}
+	// The kernel still sends them here: they count.
+	sync(st)
+	note(st)
+	rec.Fail = map[string]bool{"ipset flush": true}
+	if sync(); left() < time.Hour {
+		t.Errorf("not flushed, and %v are left", left())
+	}
+	rec.Fail = nil
+	if p, ok := e.ledClaimed(k.client, k.dst); !ok || p.ID != 1 {
+		t.Error("the policy is not known any more")
+	}
+	if sync(); left() > ledGrace+time.Second {
+		t.Errorf("the policy is gone: %v are left", left())
+	}
+	if e.led.settled(); len(e.led.m)+len(e.led.pols) != 0 {
+		t.Errorf("left: %v %v", e.led.m, e.led.pols)
+	}
+	// A drop session takes the pair out, and keeps it out.
+	sync(st)
+	note(st)
+	rec.Commands = nil
+	if err := e.AddSessions(1, "192.168.1.5", []string{"203.0.113.1"}, SessionDrop, "drop[ttl=10m]:new.example", "new.example", match.Opts{}); err != nil {
+		t.Fatal(err)
+	}
+	if left() > ledGrace+time.Second || !strings.Contains(rec.Joined(), "del SNK_1_m4 192.168.1.5,tcp:443,203.0.113.1") {
+		t.Errorf("a drop session: %v are left:\n%s", left(), rec.Joined())
+	}
+	e.led.m = nil
+	if note(st); len(e.led.m) != 0 {
+		t.Error("noted although it is blocked")
 	}
 }

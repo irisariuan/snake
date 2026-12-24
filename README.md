@@ -1162,8 +1162,9 @@ One rule per line:
     not have `sniff_sni`. This is done on the router, also with a helper device,
     for port 443 and internet addresses. A device may have to look the name up
     again first (up to a minute). When the rule changes, the open connections to
-    the site end. A device that asks for names over one kind of address (IPv4 or
-    IPv6) gets only that kind for such a site, if the new site has it.
+    the site end. Devices get only the IPv4 addresses of the new site, if it has
+    any: the router tells devices apart by their address, and those for IPv6
+    change.
   * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
     given only while the policy carries IPv6. On a router without a raw table
     for IPv6, lookups sent over IPv6 are not redirected.

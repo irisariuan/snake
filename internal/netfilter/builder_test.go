@@ -1340,8 +1340,8 @@ func TestLedToProxy(t *testing.T) {
 		s := plan.Restore[f+"/nat"] + plan.Restore[f+"/filter"]
 		at := -1
 		for _, want := range []string{
-			"-A SNAKE_DNS -p tcp --dport 443 -m connmark --mark " + conn + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
-			"-A SNAKE_DNS -p tcp --dport 443 -m connmark --mark 0/" + hex(c.Settings.ConnMarkMask) + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
+			"-A SNAKE_DNS -i br0 -p tcp --dport 443 -m connmark --mark " + conn + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
+			"-A SNAKE_DNS -i br0 -p tcp --dport 443 -m connmark --mark 0/" + hex(c.Settings.ConnMarkMask) + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
 			"-A SNAKE_LED -i br5 -m set ! --match-set SNK_PK" + f + " src",
 			"-A SNAKE_LED -m set --match-set SNK_DOH" + f + " dst -j RETURN\n",
 			"-A SNAKE_LED -m set ! --match-set SNK_UP" + f + " dst -j RETURN\n",
@@ -1353,7 +1353,7 @@ func TestLedToProxy(t *testing.T) {
 			}
 			at = i
 		}
-		for _, want := range []string{"-A SNAKE_IN -i br0 -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT\n", "-A SNAKE_FWD -p udp --dport 443 -m set --match-set SNK_3_m" + f + " src,dst,dst -m set --match-set SNK_UP" + f + " dst -j REJECT"} {
+		for _, want := range []string{"-A SNAKE_IN -i br0 -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT\n", "-A SNAKE_FWD -i br0 -p udp --dport 443 -m set --match-set SNK_3_m" + f + " src,dst,dst -m set --match-set SNK_UP" + f + " dst -j REJECT"} {
 			if !strings.Contains(s, want) {
 				t.Errorf("IPv%s: no %q in\n%s", f, want, s)
 			}

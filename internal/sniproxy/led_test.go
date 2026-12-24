@@ -16,12 +16,17 @@ func TestClaimed(t *testing.T) {
 	f := &fakeMITM{want: map[string]bool{"www.example.com": true}, take: true}
 	p, marks := mitmHarness(t, f)
 	sets := p.Sets.(*fakeSets)
+	cfg := p.cfg
+	p.Stop() // the hooks are set before it starts
 	var on atomic.Bool
 	p.Claimed = func(client, dst netip.Addr) (Policy, bool) {
 		return Policy{ID: 9, Name: "led", Mark: 0x90000}, on.Load() && dst == netip.MustParseAddr("203.0.113.9")
 	}
 	p.Leads = func(_ netip.Addr, _, name string) (string, mitm.DNS, bool) {
 		return "new.example.org", mitm.DNS{Server: "192.0.2.1:53"}, name == "www.example.com"
+	}
+	if err := p.Configure(cfg); err != nil {
+		t.Fatal(err)
 	}
 	on.Store(true)
 	if got := string(sendTo(t, p, helloWithALPN(t, "www.example.com", "h2"))); got != "TAKEN" {

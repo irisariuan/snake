@@ -821,6 +821,15 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		client = ra.AddrPort().Addr().Unmap()
 	}
 
+	claimed := false
+	var d decision
+	if p.Claimed != nil && !late {
+		// Nothing is left to decide or to learn: the kernel's rules did. Asked
+		// at once: they may change while the device is slow to say the name.
+		d.pol, claimed = p.Claimed(client, dst.Addr())
+		d.routed = claimed
+	}
+
 	buf := make([]byte, 0, 4096)
 	var hello sni.Hello
 	_ = c.SetReadDeadline(time.Now().Add(helloTimeout))
@@ -874,13 +883,6 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			return
 		}
 		dst = netip.AddrPortFrom(a.Unmap(), 443)
-	}
-	claimed := false
-	var d decision
-	if p.Claimed != nil {
-		// Nothing is left to decide or to learn: the kernel's rules did.
-		d.pol, claimed = p.Claimed(client, dst.Addr())
-		d.routed = claimed
 	}
 	if !claimed {
 		d = p.decide(client, dst, hello, "sni proxy", true)
@@ -1053,8 +1055,15 @@ func (p *Proxy) RecheckLeads() {
 	p.ledMu.Lock()
 	open := maps.Clone(p.led)
 	p.ledMu.Unlock()
+	known := map[ledConn]bool{} // whether it still counts
 	for c, l := range open {
-		if to, _, ok := p.Leads(l.client, p.neigh.mac(l.client), l.name); !ok || to != l.to {
+		still, ok := known[l]
+		if !ok {
+			to, _, led := p.Leads(l.client, p.neigh.mac(l.client), l.name)
+			still = led && to == l.to
+			known[l] = still
+		}
+		if !still {
 			reset(c)
 		}
 	}

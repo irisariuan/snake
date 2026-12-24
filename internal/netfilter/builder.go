@@ -1168,10 +1168,20 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		for _, st := range led {
 			set := SetName(st.Policy.ID, KindLed, v6)
 			for _, mark := range []string{hex(s.ConnMark(st.Policy.ID)), "0"} {
-				nat.add(ChainDNS, "-p tcp --dport 443 -m connmark --mark", mark+"/"+cmask, "-m set --match-set", set, "src,dst,dst -j", ChainLed)
+				for _, w := range who(st.Clients) {
+					nat.add(ChainDNS, append(w, "-p tcp --dport 443 -m connmark --mark", mark+"/"+cmask, "-m set --match-set", set, "src,dst,dst -j", ChainLed)...)
+				}
 			}
 			// QUIC would go past the proxy; the device falls back to TCP.
-			filter.add(ChainFwd, "-p udp --dport 443 -m set --match-set", set, "src,dst,dst -m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)
+			for _, w := range who(st.Clients) {
+				filter.add(ChainFwd, append(w, "-p udp --dport 443 -m set --match-set", set, "src,dst,dst -m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)...)
+			}
+			// What goes elsewhere by its address (LeadChain) stays with those rules.
+			for _, l := range st.Leads {
+				if l.From.Addr().Is6() == v6 {
+					nat.add(ChainLed, "-d", l.From.String(), "-j RETURN")
+				}
+			}
 		}
 		notStrict(ChainLed)
 		exempt(nat, ChainLed)

@@ -234,11 +234,38 @@ except socket.timeout: print("no answer")
 
 	// A new daemon does not know the pairs of the one before it: they are gone,
 	// and come back with the next lookup.
-	e.led = ledPairs{}
+	e.led.flushed, e.led.pols, e.led.m = false, nil, nil
 	apply("a new daemon")
 	check("before the next lookup", get("old.example.org", caFile), "bad certificate")
 	check("the next lookup", lookup("old.example.org"), "203.0.113.80")
 	check("after it", get("old.example.org", caFile), "tunnel new.example.org")
+
+	// A drop session on the other site blocks it here too.
+	set := func(why string, f func(c *config.Config)) {
+		t.Helper()
+		if _, err := e.UpdateConfig(func(c *config.Config) error { f(c); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		apply(why)
+	}
+	domains := c.Policies[0].Domains
+	set("drop session", func(c *config.Config) {
+		c.Policies[0].Domains = append([]string{"drop[ttl=10m]:new.example.org"}, domains...)
+	})
+	lookup("old.example.org")
+	check("a drop session on the new site", get("old.example.org", caFile), "ConnectionRefusedError")
+	e.clearSessions(1)
+	set("no drop session", func(c *config.Config) { c.Policies[0].Domains = domains })
+	lookup("old.example.org")
+	check("without it", get("old.example.org", caFile), "tunnel new.example.org")
+	// The device is not the policy's any more: its connections are not either.
+	set("another device", func(c *config.Config) { c.Policies[0].Devices = []string{"192.168.77.9"} })
+	if got := get("old.example.org", caFile); strings.HasPrefix(got, "tunnel") {
+		t.Errorf("a device that was taken out: %q", got)
+	}
+	set("the device again", func(c *config.Config) { c.Policies[0].Devices = []string{"192.168.77.2"} })
+	lookup("old.example.org")
+	check("the device again", get("old.example.org", caFile), "tunnel new.example.org")
 
 	// Off the list: as without interception.
 	if _, err := e.UpdateConfig(func(c *config.Config) error { c.MITM.Domains = []string{"other.example.org"}; return nil }); err != nil {

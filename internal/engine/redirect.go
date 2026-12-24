@@ -43,6 +43,8 @@ type leader struct {
 	iface string
 	dial  func(ctx context.Context, network string) (net.Conn, error) // for tests
 
+	ledKey string // see Engine.ledKey (st.Led)
+
 	mu sync.Mutex
 	m  map[leadKey]*lead
 }
@@ -61,6 +63,9 @@ type lead struct {
 
 func (e *Engine) newLeader(cfg *config.Config, st netfilter.PolicyState) *leader {
 	l := &leader{e: e, st: st, m: map[leadKey]*lead{}}
+	if st.Led {
+		l.ledKey = e.ledKey(st)
+	}
 	if st.ActiveTunnel != "" {
 		l.mark, l.iface = cfg.Settings.ProbeMark(st.ActiveTunnel), config.TunnelInterface(st.ActiveTunnel)
 	}
@@ -189,11 +194,13 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 	if err != nil || len(ans.IPs) == 0 {
 		return nil, ttl, err
 	}
-	from, wanted := l.e.ledWants(l.st, client, name)
-	if wanted && from.Is6() != v6 {
-		// Intercepted by the device's address, which is known for the family
-		// it asks over: that one alone, if the site has it.
-		if o, _, err := l.find(to, !v6); err == nil && len(o.IPs) > 0 {
+	from, _ := netip.ParseAddr(client)
+	from = from.Unmap().WithZone("")
+	wanted := l.e.ledWants(l.st, from, name)
+	if wanted && v6 && len(l.e.ledSources(from, false)) > 0 {
+		// Intercepted by the device's address. It has one for IPv4 that stays,
+		// and several for IPv6 that change: IPv4 alone, if the site has it.
+		if o, _, err := l.find(to, false); err == nil && len(o.IPs) > 0 {
 			return nil, ttl, nil
 		}
 	}
@@ -207,7 +214,8 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 		}
 	}
 	if wanted {
-		l.e.noteLed(l.st.Policy.ID, from, name, out)
+		out = out[:min(len(out), dnsinspect.LeadAddrs)] // more are not given
+		l.noteLed(l.e.ledSources(from, v6), out)
 	}
 	return out, ttl, nil
 }
