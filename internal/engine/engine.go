@@ -320,6 +320,7 @@ func (e *Engine) Load() error {
 	if old := c.MigratedMarkMask(); old != 0 {
 		e.migrateMarks(c, old)
 	}
+	c = e.readSettings(c)
 	e.applyMu.Lock() // as in setConfig
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()

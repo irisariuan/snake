@@ -17,10 +17,11 @@ import (
 
 // The router's settings are to move to the format of the Snake Apps (package
 // settings). Until then the daemon keeps a second file in that format beside
-// config.json, which stays the one in use. Nothing reads the second file: it
-// shows whether every router's settings can be said in the other format. An
-// older version leaves it alone, and the next start of this one writes it
-// again.
+// config.json, which shows whether every router's settings can be said in it.
+// It is read only while the experiment FlagSettings is on, and only when it holds
+// the same settings as config.json: an older version, the commands of
+// snake that change settings and people change that one alone, and then it
+// counts.
 
 // maxSettings is the largest file that is kept. Above it the settings are only
 // converted and compared: the space on the router's flash is for config.json
@@ -72,12 +73,14 @@ func (e *Engine) keepSettings(ctx context.Context) {
 	}
 }
 
+var errConversion = errors.New("a fault in the conversion")
+
 // encodeSettings is settings.Encode. A fault in it must not stop the daemon:
 // everything else works without the other file.
 func encodeSettings(c *config.Config) (b []byte, err error) {
 	defer func() {
 		if recover() != nil { // what it says could hold settings
-			b, err = nil, errors.New("a fault in the conversion")
+			b, err = nil, errConversion
 		}
 	}()
 	return settings.Encode(c)
@@ -107,4 +110,34 @@ func (e *Engine) writeSettings() (cannot, err error) {
 		err = errors.Join(err, rerr)
 	}
 	return cannot, err
+}
+
+// readSettings returns the settings of the other file in place of c, those of
+// config.json, where the person wants that and both files hold the same. What
+// is not saved (MigratedMarkMask) is only in c.
+func (e *Engine) readSettings(c *config.Config) *config.Config {
+	if !c.Experiment(config.FlagSettings, Experimental()).Router {
+		return c
+	}
+	b, err := os.ReadFile(settingsPath(e.P.Config))
+	if err == nil {
+		var s *config.Config
+		if s, err = decodeSettings(b, c); err == nil {
+			e.event("", "config", "settings read from the file in the format of the Snake Apps")
+			return s
+		}
+	}
+	logx.Warnf("read the settings in the format of the Snake Apps: %v", err)
+	e.event("", "config", "settings read from the router's own file: the one in the format of the Snake Apps is missing or not the same")
+	return c
+}
+
+// decodeSettings is settings.DecodeSame, with the care of encodeSettings.
+func decodeSettings(b []byte, c *config.Config) (s *config.Config, err error) {
+	defer func() {
+		if recover() != nil {
+			s, err = nil, errConversion
+		}
+	}()
+	return settings.DecodeSame(b, c)
 }

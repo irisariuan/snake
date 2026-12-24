@@ -333,6 +333,19 @@ and the internet do not reach it. Pairing uses the port of the snakey server's
 pairing (TCP 7445), so only one of the two waits at a time. Turning the
 experiment off closes the port and keeps the list.
 
+### Experiment `settings`: use the settings file of the Snake Apps
+
+`config.json` and `settings.json` hold the same settings in two formats (see
+*Configuration*). With this on, the daemon takes them from `settings.json` when
+it starts and at `snake reload`, but only if both files hold the same.
+Otherwise `config.json` counts, for example after you edited it or used an older
+version, and the other file is written again. *Events* says which one was read.
+
+`settings.json` is written ten seconds after a change, so a restart right after
+one uses `config.json`. The experiment does nothing while there is no
+`settings.json`: when it would be larger than 256 KB, or when some setting
+cannot be written in the new format yet (*Events* names it).
+
 ### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
 
 A device that sends the site name in clear (plain SNI) cannot be given
@@ -2312,10 +2325,10 @@ lines for ones saved by an older version and reads the marks as part of the
 text.
 
 The daemon writes the same settings a second time to `settings.json` beside it,
-in the format of the Snake Apps. Nothing reads that file yet: it is there to
-find out that all settings can be kept in the new format. Do not edit it; you
-may delete it. It holds your tunnels' keys, as `config.json` does, and is left
-out when it would be larger than 256 KB.
+in the format of the Snake Apps. It is there to find out that all settings can
+be kept in the new format, and is read only with the experiment `settings`. Do
+not edit it; you may delete it. It holds your tunnels' keys, as `config.json`
+does, and is left out when it would be larger than 256 KB.
 
 ## Caveats
 
