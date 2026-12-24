@@ -1,8 +1,6 @@
 package api
 
 import (
-	"bytes"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -217,28 +215,34 @@ func TestFakeSites(t *testing.T) {
 // Nothing on the router asks extensions, so a rule for one is refused wherever
 // it could be saved.
 func TestExtensionRules(t *testing.T) {
-	text := "a.example\nextension:guard # mine\nextension[x]:\n!extension:y"
-	w := httptest.NewRecorder()
-	body, _ := json.Marshal(parseReq{Text: text})
-	(&Server{}).parseRuleFile(w, httptest.NewRequest("POST", "/", bytes.NewReader(body)))
-	var out struct {
-		File   rulefile.File
-		Errors []rulefile.Issue
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if len(out.Errors) != 3 || out.Errors[0].Line != 2 || out.Errors[2].Message != config.ErrExtension || !slices.Equal(out.File.Domains, []string{"a.example"}) {
-		t.Errorf("%+v", out)
-	}
-	for _, convert := range []bool{false, true} {
-		c := config.Default()
-		if _, err := SaveList(c, "", "@name x\na.example\nextension:guard", convert); err == nil {
-			err = c.Validate()
-			if err == nil || !strings.Contains(err.Error(), config.ErrExtension) {
-				t.Errorf("convert %v: %v", convert, err)
+	for _, c := range []struct {
+		text    string
+		convert bool
+		lines   []int // with an error
+		domains []string
+	}{
+		{"a.example\nextension:guard # mine\nextension[x]:\n!extension:y", false, []int{2, 3, 4}, []string{"a.example"}},
+		{"\ufeffextension:guard\na.example", false, []int{1}, []string{"a.example"}},
+		{"a.example\n! Extension: uBlock\nextension:guard", true, []int{3}, []string{"a.example"}},
+	} {
+		res := ParseRules(c.text, c.convert)
+		var lines []int
+		for _, e := range res.Errors {
+			lines = append(lines, e.Line)
+			if e.Message != config.ErrExtension {
+				t.Errorf("%q: %+v", c.text, e)
 			}
 		}
+		if !slices.Equal(lines, c.lines) || !slices.Equal(res.File.Domains, c.domains) {
+			t.Errorf("%q: %+v", c.text, res)
+		}
+		if _, err := SaveList(config.Default(), "", "@name x\n"+c.text, c.convert); err == nil {
+			t.Errorf("%q: saved", c.text)
+		}
+	}
+	// In a group the group's own error is enough.
+	if res := ParseRules("drop:or:(a.com,\nextension:guard)", false); len(res.Errors) != 1 {
+		t.Errorf("%+v", res.Errors)
 	}
 	c := config.Default()
 	c.Policies = []config.Policy{{ID: 1, Name: "p", Domains: []string{"a.example", "extension[x]:guard"}}}

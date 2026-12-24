@@ -1536,7 +1536,6 @@
   "a group holds at most {0} servers": "一个分组最多包含 {0} 台服务器",
   "a header in place of the one there is": "替换现有的标头",
   "a header of the answer, as in \"X-Test: 1\"": "响应的标头，例如 \"X-Test: 1\"",
-  "a list from elsewhere cannot use your extensions: write the rule in the policy itself": "来自别处的列表不能使用您的扩展：请把这条规则直接写在策略中",
   "a list in JSON, or a new field": "JSON 中的列表，或新的字段",
   "a lookup answers that there is no such name": "查询时应答“没有这个名称”",
   "a message that is not what it should be": "收到的消息格式不正确",
