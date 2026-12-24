@@ -176,10 +176,14 @@ type MITM struct {
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
 	MaxConns int `json:"max_conns,omitempty"`
-	// ECHOnly limits interception to sites that publish an Encrypted
-	// Client Hello configuration, whose name the router then hides
-	// upstream. By default every listed site is intercepted, and the
-	// router connects to a site without ECH with ordinary TLS.
+	// ECHAsSent leaves the name of an intercepted site readable upstream,
+	// as the device sent it. By default the router hides it (Encrypted
+	// Client Hello) where the site publishes a configuration for that. It
+	// says nothing about which sites are intercepted.
+	ECHAsSent bool `json:"ech_as_sent,omitempty"`
+	// ECHOnly limits interception to sites that publish such a
+	// configuration, and always hides their names: a choice from before
+	// ECHAsSent, which the page only takes back.
 	ECHOnly bool `json:"ech_only,omitempty"`
 	// PortalOff turns the join page off. By default, on the networks the
 	// experiment is on for, a device that does not trust the authority

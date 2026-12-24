@@ -39,7 +39,7 @@ func TestHelperForwardAndFallback(t *testing.T) {
 		}
 	}
 	cfg := config.Default()
-	cfg.MITM.Domains = []string{"*"}
+	cfg.MITM.Domains, cfg.MITM.ECHAsSent = []string{"*"}, true
 	cfg.MITM.Helper = config.MITMHelper{Addr: "192.168.50.9", Token: strings.Repeat("0123456789abcdef", 2)}
 	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Networks: []string{"br0", "br52"}}}
 
@@ -176,7 +176,7 @@ func TestHelperForwardAndFallback(t *testing.T) {
 	if _, err := mitm.ParseCA(b.CACert, b.CAKey); err != nil {
 		t.Errorf("the bundle's authority: %v", err)
 	}
-	if len(b.Domains) != 1 || b.Domains[0] != "*" || !b.Plain || b.MaxConns != 256 || len(b.Nets) != 1 || b.Nets[0] != netip.MustParsePrefix("192.168.52.0/24") {
+	if len(b.Domains) != 1 || b.Domains[0] != "*" || !b.Plain || !b.ECHAsSent || b.MaxConns != 256 || len(b.Nets) != 1 || b.Nets[0] != netip.MustParsePrefix("192.168.52.0/24") {
 		t.Errorf("bundle %+v", b)
 	}
 	if len(b.Neighbors) != 1 || b.Neighbors[netip.MustParseAddr("192.168.52.20")] != "aa:bb:cc:00:00:02" {

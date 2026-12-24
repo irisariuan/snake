@@ -53,6 +53,9 @@ type Config struct {
 	// connection to them is ordinary TLS, with the server name visible
 	// as it was from the device.
 	Plain bool
+	// AsSent does not hide the names of sites that offer ECH either, if
+	// Plain (config.MITM.ECHAsSent).
+	AsSent bool
 	// BlockRefused drops, for as long as it would otherwise be passed
 	// through, the connections of a device to a site whose certificate
 	// from the router it refused.
@@ -134,7 +137,7 @@ func (m *Proxy) Configure(c Config) error {
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
 	m.engine.Limit(c.MaxConns)
 	was := m.cfg.Swap(&c)
-	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, lists)
+	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, ECHAsSent: c.AsSent, BlockRefused: c.BlockRefused}, lists)
 	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
 		m.EndFakes()
 	}

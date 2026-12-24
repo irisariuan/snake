@@ -183,7 +183,7 @@ func (a *Agent) apply(b Bundle) error {
 	if !b.QuotedSites {
 		b.SiteRules = config.UpgradeSites(b.SiteRules)
 	}
-	if err := a.mitm.Configure(mitm.Config{Enabled: true, Sites: config.MITM{Domains: b.Domains, SiteRules: b.SiteRules}.SiteLines(), MaxConns: b.MaxConns, Plain: b.Plain, BlockRefused: b.BlockRefused, Nets: b.Nets}); err != nil {
+	if err := a.mitm.Configure(mitm.Config{Enabled: true, Sites: config.MITM{Domains: b.Domains, SiteRules: b.SiteRules}.SiteLines(), MaxConns: b.MaxConns, Plain: b.Plain, AsSent: b.ECHAsSent, BlockRefused: b.BlockRefused, Nets: b.Nets}); err != nil {
 		return err
 	}
 	var pols []sniproxy.Policy

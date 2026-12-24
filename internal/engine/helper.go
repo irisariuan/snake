@@ -355,6 +355,7 @@ func (e *Engine) HelperBundle(hl helper.Health) (helper.Bundle, error) {
 		return b, errors.New("the router has no certificate authority yet")
 	}
 	b.CACert, b.CAKey = cert, key
+	b.ECHAsSent = cfg.MITM.ECHAsSent
 	b.SiteRules, b.QuotedSites = cfg.MITM.SiteRules, true
 	b.Domains, b.MaxConns, b.Plain, b.BlockRefused = cfg.MITM.Domains, cfg.MITM.Max(), !cfg.MITM.ECHOnly, cfg.MITM.BlockRefused
 	if lan := e.lanAddr(); lan != "" {

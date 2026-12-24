@@ -385,6 +385,26 @@ func TestPlainInterceptsWithoutECH(t *testing.T) {
 	}
 }
 
+// Names are hidden where a site can do that, unless they are to go as sent. If
+// only sites with ECH are intercepted, they are always hidden.
+func TestNameAsSent(t *testing.T) {
+	for _, c := range []struct{ plain, asSent, hidden bool }{{true, false, true}, {true, true, false}, {false, true, true}} {
+		key := echKey(t, 1, publicName)
+		s := newSite(t, key)
+		m := newProxy(t, s)
+		if err := m.Configure(Config{Enabled: true, Sites: []string{"*.example"}, Router: true, Plain: c.plain, AsSent: c.asSent}); err != nil {
+			t.Fatal(err)
+		}
+		issuer, _, _, err := device(t, newFront(t, m, s, configList(key)), deviceRoots(m))
+		if err != nil || !strings.HasPrefix(issuer, "snake router CA") {
+			t.Fatalf("%+v: not intercepted: %q %v", c, issuer, err)
+		}
+		if st := s.states(); len(st) != 1 || st[0].ECHAccepted != c.hidden || st[0].ServerName != secretName {
+			t.Errorf("%+v: the site saw %+v", c, st)
+		}
+	}
+}
+
 // A device that does not trust the authority fails once, then its
 // connections to that name pass through.
 func TestRefusingDeviceIsBypassed(t *testing.T) {

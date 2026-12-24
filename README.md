@@ -282,14 +282,8 @@ relayed untouched, exactly as without the experiment:
 - the device does not hide the name itself with ECH already. (The made-up
   ECH extension that Chrome and Firefox send to every site without ECH does
   not count: see *Encrypted Client Hello* under the SNI proxy);
-- with `mitm.ech_only` on: the site publishes an ECH configuration in its
-  HTTPS DNS record (asked through the policy's resolver and tunnel for
-  routed connections, otherwise the router's resolver). By default every
-  listed site is intercepted: the router uses ECH upstream where the
-  site offers it and ordinary TLS where it does not, in which case the
-  network beyond the router sees the site's name exactly as it would
-  have from the device, and the interception only serves content rules
-  and the live viewer;
+- with `mitm.ech_only` on: the site publishes an ECH configuration. This
+  is a choice from older versions; the page only offers to take it back;
 - the router's own handshake with the site succeeded (TLS 1.3 with ECH
   accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
   certificate valid for the name under the firmware's CA bundle. This
@@ -320,6 +314,19 @@ relayed untouched, exactly as without the experiment:
   the same way. Settings lists these pairs and can clear them;
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
+
+**Upgrade connections to ECH** (on by default, off with
+`mitm.ech_as_sent`). The router asks for the site's ECH configuration in its
+HTTPS DNS record, through the policy's resolver and tunnel for routed
+connections, otherwise through its own resolver.
+
+| The site | Switch on | Switch off |
+|---|---|---|
+| publishes ECH | its name is hidden from the network beyond the router | its name goes out as the device sent it |
+| does not | its name goes out as the device sent it | the same |
+
+The switch never changes which sites are intercepted. With `mitm.ech_only`
+it counts as on. A helper of an older version always hides the names.
 
 **A dedicated network.** The simplest setup: create a network (guest /
 IoT / VLAN) in the firmware, switch the experiment on for that network

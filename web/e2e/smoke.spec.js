@@ -232,6 +232,31 @@ test('A policy and the rest have their own sites to intercept', async ({ page })
   expect(sent.mitm).toMatchObject({ domains: [], site_rules: ['*'], quoted_sites: true, per_policy: true });
 });
 
+// Settings from before the switch for ECH: only sites with ECH until the
+// person says otherwise.
+test('An earlier choice to intercept only sites with ECH can be taken back', async ({ page }) => {
+  await page.route('**/api/config', async (route) => {
+    if (route.request().method() === 'PUT') return route.fulfill({ json: {} });
+    const r = await route.fetch();
+    const j = await r.json();
+    j.mitm = { ...j.mitm, ech_only: true };
+    await route.fulfill({ response: r, json: j });
+  });
+  await open(page);
+  await go(page, 'Interception');
+  await section(page, 'sites');
+  await expect(page.locator('#mitm-ech')).toBeChecked();
+  await expect(page.locator('#mitm-ech')).toBeDisabled();
+  await page.locator('#mitm-ech-only').getByRole('button').click();
+  await expect(page.locator('#mitm-ech-only')).toHaveCount(0);
+  await page.locator('#mitm-ech').uncheck();
+  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/config'));
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  const m = (await put).postDataJSON().mitm;
+  expect(m.ech_as_sent).toBe(true);
+  expect(m.ech_only).toBeUndefined();
+});
+
 // A policy can be offered to the snake app on devices: turning it on gives
 // the policy a free tag, saved with the configuration.
 test('A policy can be offered to the snake app on devices', async ({ page }) => {
@@ -800,6 +825,8 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await section(page, 'sites');
   await expect(card.locator('#mitm-lists')).toContainText('No policy');
   await expect(card.locator('#mitm-relay')).toBeChecked();
+  await expect(card.locator('#mitm-ech')).toBeChecked();
+  await expect(card.locator('#mitm-ech-only')).toHaveCount(0);
   // Dropping what refuses the certificate is a choice, off by default.
   await expect(card.locator('#mitm-block-refused')).not.toBeChecked();
   await card.locator('#mitm-block-refused').check();
