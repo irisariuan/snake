@@ -58,9 +58,11 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, taker int, name stri
 	}
 	return f.want[name]
 }
-func (f *fakeMITM) Fakes(netip.Addr, []int, int, string) (bool, bool) { return f.fakes, f.fakes }
-func (f *fakeMITM) Ended() uint64                                     { return 0 }
-func (f *fakeMITM) EndFakes()                                         {}
+func (f *fakeMITM) Fakes(_ netip.Addr, _ []int, taker int, _ string) (bool, bool) {
+	return f.fakes && taker == 2, f.fakes && taker == 2
+}
+func (f *fakeMITM) Ended() uint64 { return 0 }
+func (f *fakeMITM) EndFakes()     {}
 
 func (f *fakeMITM) NoECH(string) bool              { return f.noECH }
 func (f *fakeMITM) Plain() bool                    { return f.plain }

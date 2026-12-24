@@ -28,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -413,12 +414,16 @@ func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.He
 	if refuse == nil || *refuse == nil {
 		return false, false
 	}
-	list, want := p.wantsMITM(client.Addr(), dst, hello, d)
+	_, want := p.wantsMITM(client.Addr(), dst, hello, d)
 	if !want || hello.ECH && p.echKnown(hello.ServerName, dst) == echHides {
 		return false, false
 	}
 	if !p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
-		if _, all := p.MITM.Fakes(client.Addr(), p.policyIDs(client.Addr()), list, hello.ServerName); !all {
+		ids := p.policyIDs(client.Addr())
+		if !slices.ContainsFunc(d.lists(), func(list int) bool {
+			_, all := p.MITM.Fakes(client.Addr(), ids, list, hello.ServerName)
+			return all
+		}) {
 			return false, false
 		}
 	}

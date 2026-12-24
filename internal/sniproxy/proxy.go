@@ -327,8 +327,8 @@ func (p *Proxy) Configure(c Config) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	pols := append([]Policy(nil), c.Policies...)
-	if was := p.pol.Swap(&pols); was != nil && p.MITM != nil && !slices.EqualFunc(*was, pols, sameClients) {
-		p.MITM.EndFakes() // the mitm experiment may be off for some devices now
+	if was := p.pol.Swap(&pols); was != nil && p.MITM != nil && !slices.EqualFunc(*was, pols, takesSame) {
+		p.MITM.EndFakes() // the mitm experiment may be off for some devices now, or another list count
 	}
 	content := append([]Policy(nil), c.Content...)
 	p.content.Store(&content)
@@ -344,10 +344,10 @@ func (p *Proxy) Configure(c Config) error {
 	return errors.Join(p.configureTCPLocked(c, pols), qerr)
 }
 
-// sameClients reports whether two policies are the same one, for the same
-// devices.
-func sameClients(a, b Policy) bool {
-	return a.ID == b.ID && maps.Equal(a.MACs, b.MACs) && slices.Equal(a.Nets, b.Nets) &&
+// takesSame reports whether two policies are the same one, for the same devices
+// and sites. (A set that was compiled again counts as another.)
+func takesSame(a, b Policy) bool {
+	return a.ID == b.ID && a.Set == b.Set && a.ECH == b.ECH && a.V6Off == b.V6Off && maps.Equal(a.MACs, b.MACs) && slices.Equal(a.Nets, b.Nets) &&
 		maps.Equal(a.ExcludeMACs, b.ExcludeMACs) && slices.Equal(a.ExcludeNets, b.ExcludeNets)
 }
 
@@ -908,6 +908,10 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		dst = netip.AddrPortFrom(a.Unmap(), 443)
 	}
+	ended := uint64(0) // from before anything is decided
+	if p.MITM != nil {
+		ended = p.MITM.Ended()
+	}
 	d := p.decide(client, dst, hello, "sni proxy", true)
 	if p.Decided != nil && hello.ServerName != "" && !hello.ECH { // with ECH the name may not be the site's
 		id := 0
@@ -943,7 +947,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		p.commit(client, dst.Addr(), hello, d, false)
 	}
 	pol, ok := d.pol, routed
-	if p.fake(c, client, dst, hello, d, buf, true) {
+	if p.fake(c, client, dst, hello, d, ended, buf, true) {
 		return // nothing of it is for the site
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
@@ -955,7 +959,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			who = "policy " + pol.Name
 		}
 		p.fail("%s (%s) via %s: %v", dst, hello.ServerName, who, err)
-		if p.fake(c, client, dst, hello, d, buf, false) {
+		if p.fake(c, client, dst, hello, d, ended, buf, false) {
 			return // what fake: lines answer needs no site
 		}
 		reset(c)
@@ -977,10 +981,6 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			return p.dialV4(ctx, p.dialer(), d, hello.ServerName, dst.Port())
 		}
 		return p.dialer()(ctx, mark, upAddr)
-	}
-	ended := uint64(0)
-	if p.MITM != nil {
-		ended = p.MITM.Ended()
 	}
 	list, want := p.wantsMITM(client, dst, hello, d)
 	if want && hello.ECH {
@@ -1059,11 +1059,10 @@ func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello, d 
 // everything. Where only sites with ECH are intercepted, a site that may have
 // none is left alone unless it is not needed at all. false: nothing of the
 // connection was read or answered.
-func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, d decision, buf []byte, whole bool) bool {
+func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, d decision, ended uint64, buf []byte, whole bool) bool {
 	if p.MITM == nil {
 		return false
 	}
-	ended := p.MITM.Ended()
 	list, some, all := p.fakes(client, dst, hello, d)
 	if !some || !all && (whole || !p.MITM.Plain()) {
 		return false
