@@ -157,7 +157,7 @@ func wholeWay(cfg *config.Config, device netip.Addr) (config.Policy, pass.Why) {
 			continue
 		}
 		switch {
-		case p.HasDrops() || len(p.Content) > 0:
+		case p.HasDrops() || len(p.Content)+len(p.MITM) > 0:
 			some = true
 		case p.HasDestinations():
 			some = some || whole == nil

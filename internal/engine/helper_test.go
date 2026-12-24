@@ -47,6 +47,13 @@ func TestHelperForwardAndFallback(t *testing.T) {
 	if addr != "192.168.50.9" || port != config.DefaultHelperPort || len(ifaces) != 1 || ifaces[0] != "br52" {
 		t.Fatalf("forwarding %q %d %v", addr, port, ifaces)
 	}
+	// It has only the list for connections that no policy takes.
+	cfg.MITM.Domains, cfg.Policies = nil, []config.Policy{{ID: 1, Enabled: true, MITM: []string{"*"}}}
+	if a, _, _ := e.configureHelper(cfg, 5340, []string{"br0", "br52"}, nil); a != "" {
+		t.Fatal("the helper is used for the policies' lists")
+	}
+	cfg.MITM.Domains, cfg.Policies = []string{"*"}, nil
+	e.configureHelper(cfg, 5340, []string{"br0", "br52"}, nil)
 	in := e.helperInfo()
 	if !in.Configured || in.Alive || len(in.Skipped) != 1 || in.Skipped[0] != "br0" {
 		t.Fatalf("state %+v", in)

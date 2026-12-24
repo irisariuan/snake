@@ -331,7 +331,7 @@ func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello sni.Hel
 	// to a policy or a network the proxy knows nothing of.
 	d := p.decide(client, dst, hello, "sni proxy (quic)", false)
 	if !d.reset {
-		if refused, drop := p.quicMITM(f.key.src, dst, hello); refused {
+		if refused, drop := p.quicMITM(f.key.src, dst, hello, d); refused {
 			// Not learned and not marked: a policy that claims it already
 			// keeps it, and otherwise the kernel refuses it.
 			if drop {
@@ -408,9 +408,9 @@ func (q *quicState) sweepLocked(now time.Time) {
 // that is found out over TCP.
 //
 // drop: the kernel could not be told, the packets must not go on.
-func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.Hello) (refused, drop bool) {
+func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.Hello, d decision) (refused, drop bool) {
 	refuse := p.refuseQUIC.Load()
-	if refuse == nil || *refuse == nil || !p.wantsMITM(client.Addr(), dst, hello) ||
+	if refuse == nil || *refuse == nil || !p.wantsMITM(client.Addr(), dst, hello, d) ||
 		hello.ECH && p.echKnown(hello.ServerName, dst) == echHides ||
 		!p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
 		return false, false

@@ -33,7 +33,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view f
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	m := New(t.TempDir(), roots)
-	if err := m.Configure(Config{Enabled: true, Router: true, Plain: true, SiteRules: append(lines, "example.com")}); err != nil {
+	if err := m.Configure(Config{Enabled: true, Router: true, Plain: true, Sites: append(lines, "example.com")}); err != nil {
 		t.Fatal(err)
 	}
 	if view != nil {

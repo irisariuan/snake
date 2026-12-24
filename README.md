@@ -266,7 +266,8 @@ A connection is intercepted only when all of this holds; otherwise it is
 relayed untouched, exactly as without the experiment:
 
 - the experiment is on for the client and the list of intercepted sites
-  has the server name (*Interception rules* below). `*` alone covers every
+  that counts for the connection has the server name (*Interception rules*
+  below). `*` alone covers every
   site. A line starting with `!` (`!mybank.example`) is never intercepted,
   and wins over every other line. With `*`, every app that pins certificates and every device
   without the authority fails one connection per site before it is passed
@@ -402,14 +403,34 @@ helper device, reads the quotation marks as part of the text. If you save
 the settings with an older version, check these lines after the next update:
 they then have the quotation marks twice.
 
-A command that names a site also opens it. The commands count for every device the experiment is on for and
-come after the content rules of its policy; at most 64 lines can have one.
+A command that names a site also opens it. The commands come after the
+content rules of the policy; at most 64 lines of a list can have one.
 
-In the settings file, a list of plain names, `*` and `!name` is in
-`mitm.domains`, as before. Any other list is in `mitm.site_rules`, whole,
-and `mitm.domains` is empty: a version from before these rules (also on a
-helper device) then intercepts nothing rather than other sites. A router
-that goes back to such a version loses the list at its next save.
+**One list per policy.** Each policy has its own list (policy editor,
+*MITM*, or `mitm` in the policy), and it counts only for the connections
+that this policy takes. The policy's own rules never open anything.
+
+| The connection | List that counts |
+|---|---|
+| a policy takes it | that policy's `mitm` |
+| no policy takes it (it goes out via WAN) | *Intercepted sites, no policy* under Policies: `mitm.domains` and `mitm.site_rules` |
+
+Before there were lists per policy, that last list was for every
+connection. When such settings are loaded, each policy whose connections
+could be intercepted until then (it sorts HTTPS by server name and has no
+address ranges, network numbers or app tag) gets the lines for the sites
+it can take, those with `!` and the commands. The list itself stays as it
+is. No site is opened that was not before. `mitm.per_policy` in the file
+says that this is done; a file edited by hand needs it next to a list, or
+the lines are shared again with the policies that have none. An older
+version ignores the lists of the policies, uses the last one for every
+connection, and drops the others at its next save.
+
+In the settings file, the list for no policy is in `mitm.domains` if it
+has only plain names, `*` and `!name`. Any other is in `mitm.site_rules`,
+whole, and `mitm.domains` is empty: a version from before these rules (also
+on a helper device) then intercepts nothing rather than other sites. A
+router that goes back to such a version loses the list at its next save.
 
 **Content rules.** A policy can carry content rules for the HTTPS the
 experiment intercepts from its devices (policy editor, or `content` in the
@@ -630,6 +651,9 @@ Limits:
   translation): put the helper on the main network and the intercepted
   devices on another one. Such networks stay with the router's proxy.
 - IPv4 only; IPv6 connections of those networks stay with the router.
+- The helper opens the sites of *Intercepted sites, no policy* only, also
+  for connections that a policy would take. While that list has no site,
+  the helper is not used and the router's proxy goes by the policies' lists.
 - The original destination is lost on the way, so the helper finds the
   site by the connection's server name, through the router's DNS. A
   connection without a server name is refused on the helper.

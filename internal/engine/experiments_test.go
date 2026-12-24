@@ -86,7 +86,7 @@ func TestMITMNetworkRedirect(t *testing.T) {
 	}
 	m := e.MITM()
 	for addr, want := range map[string]bool{"192.168.52.9": true, "fd00:52::9": true, "192.168.50.9": false, "fd00:50::9": false} {
-		if got := m.Wants(netip.MustParseAddr(addr), nil, "www.example.com"); got != want {
+		if got := m.Wants(netip.MustParseAddr(addr), nil, 0, "www.example.com"); got != want {
 			t.Errorf("Wants(%s) = %v, want %v", addr, got, want)
 		}
 	}
