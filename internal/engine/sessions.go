@@ -149,7 +149,10 @@ func (e *Engine) putSessions(policy int, client string, addrs []string, source, 
 		return false, fmt.Errorf("session: bad device address %q", client)
 	}
 	client = c.String()
-	now := time.Now()
+	if changed, ok := e.putCore(policy, client, addrs, source, rule, name, opts); ok {
+		return changed, nil
+	}
+	now := e.rem.time()
 	ttl := e.sessionTTL()
 	if opts.TTL > 0 {
 		ttl = opts.TTL
@@ -204,8 +207,9 @@ func (e *Engine) putSessions(policy int, client string, addrs []string, source, 
 			} else if se.Permanent {
 				// A timed rule does not shorten a permanent session.
 				continue
-			} else if exp.After(se.Expires) || se.OnLookup {
-				// A lookup renews every session, onlookup or not.
+			} else if exp.After(se.Expires) || se.OnLookup && rule != "" {
+				// A lookup renews every session, onlookup or not. (A peer's
+				// address does not make one shorter.)
 				se.Expires = exp
 			}
 			if rule != "" {
@@ -508,6 +512,14 @@ func (e *Engine) Sessions(policy int) []Session {
 // setSessionChains records which policies have a session chain (per
 // family) after an apply, and forgets sessions of the others.
 func (e *Engine) setSessionChains(active map[int]sessionChains) {
+	r := &e.rem
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id := range r.pol {
+		if _, ok := active[id]; !ok {
+			delete(r.pol, id)
+		}
+	}
 	s := &e.sess
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -658,8 +670,6 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 	}
 	groups := e.groupMembers()
 	attempts := e.dropAttempts()
-	def := e.sessionTTL()
-	changed := map[int]bool{}
 	s.mu.Lock()
 	// A blocked attempt renews only the sessions whose own rules counted
 	// it (their device, or one they are shared with), not every device's
@@ -676,6 +686,24 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 			}
 		}
 	}
+	s.mu.Unlock()
+	ids, ok := e.scanCore(live, hits)
+	if !ok {
+		ids = e.scanOwn(live, byDst, hits, groups, now)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	sort.Ints(ids)
+	_ = e.writeSessionChains(ids...)
+}
+
+// scanOwn renews and ends the sessions when snake-core does not keep them.
+func (e *Engine) scanOwn(live map[[2]string]bool, byDst map[string][]string, hits map[sessionKey]bool, groups map[string][]string, now time.Time) (ids []int) {
+	def := e.sessionTTL()
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for k, se := range s.m {
 		if se.Permanent {
 			continue // ends only by set=0 / set=toggle
@@ -694,19 +722,12 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 		}
 		if now.After(se.Expires) {
 			delete(s.m, k)
-			changed[k.Policy] = true
+			if !slices.Contains(ids, k.Policy) {
+				ids = append(ids, k.Policy)
+			}
 		}
 	}
-	s.mu.Unlock()
-	if len(changed) == 0 {
-		return
-	}
-	ids := make([]int, 0, len(changed))
-	for id := range changed {
-		ids = append(ids, id)
-	}
-	sort.Ints(ids)
-	_ = e.writeSessionChains(ids...)
+	return ids
 }
 
 // refreshSessionsNow reads the kernel's connection table.
@@ -723,14 +744,7 @@ func (e *Engine) refreshSessionsNow() {
 
 // clearSessions ends every session of a policy (Flush learned).
 func (e *Engine) clearSessions(policy int) {
-	s := &e.sess
-	s.mu.Lock()
-	for k := range s.m {
-		if k.Policy == policy {
-			delete(s.m, k)
-		}
-	}
-	s.mu.Unlock()
+	e.endSessions(policy, func(*Session) bool { return true })
 	_ = e.writeSessionChains(policy)
 }
 

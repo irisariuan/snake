@@ -55,6 +55,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	if !decides {
 		e.decider.Stop()
 	}
+	e.configureRemember(decides)
 	if !compares && !decides {
 		e.dns.SetNote(nil)
 		e.comparing = comparing{}
@@ -196,6 +197,7 @@ func (e *Engine) stopCompare() {
 	e.dns.SetNote(nil)
 	e.compare.Configure(nil)
 	e.decider.Stop()
+	e.configureRemember(false)
 	e.comparing = comparing{}
 }
 
