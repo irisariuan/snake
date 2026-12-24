@@ -48,7 +48,8 @@ type ExperimentsInfo struct {
 	Compare      *compare.Stats    `json:"compare,omitempty"` // while it is on
 	Decide       *decide.Stats     `json:"decide,omitempty"`  // while it is on
 	// CanDecide: this router's kernel has what the decide experiment needs.
-	CanDecide bool `json:"can_decide"`
+	CanDecide bool        `json:"can_decide"`
+	Manage    *ManageInfo `json:"manage,omitempty"` // while it is on
 }
 
 // Networks lists the router's client networks.
@@ -71,6 +72,7 @@ func (e *Engine) Experiments() ExperimentsInfo {
 	}
 	in.Compare = e.compare.Stats()
 	in.Decide = e.decider.Stats()
+	in.Manage = e.Manage()
 	e.mu.Lock()
 	in.CanDecide = e.caps.canDecide()
 	e.mu.Unlock()

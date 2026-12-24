@@ -331,6 +331,7 @@ func (s *Server) routes(authed bool) http.Handler {
 		writeJSON(w, map[string]string{"invite": invite, "host": host})
 	})
 	s.pairRoutes(mux)
+	s.manageRoutes(mux)
 	s.learnRoutes(mux)
 	s.experimentRoutes(mux)
 	// The page's texts in the browser's language. No token: a <script>

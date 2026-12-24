@@ -23,7 +23,9 @@ type pairing struct {
 }
 
 // pairListen is where the router waits for a device; tests change it.
-var pairListen = ":7445"
+var pairListen = pairAll
+
+const pairAll = ":7445"
 
 // pairBrowseWait is how long a nearby search listens for answers.
 const pairBrowseWait = 2 * time.Second
@@ -43,6 +45,9 @@ func (e *Engine) SnakeyPairWait() (snakey.PairStatus, error) {
 	if _, _, err := e.SnakeyInvite(); err != nil {
 		return snakey.PairStatus{}, err
 	}
+	if e.managePairs() {
+		return snakey.PairStatus{}, errors.New("the router is waiting for a device that will manage it: stop that first")
+	}
 	var addrs []string
 	if ip := e.lanAddr(); ip != "" {
 		addrs = append(addrs, ip)
@@ -51,17 +56,21 @@ func (e *Engine) SnakeyPairWait() (snakey.PairStatus, error) {
 	if host != "" {
 		addrs = append(addrs, host)
 	}
-	name := host
-	if name == "" {
-		name = "Snake router"
-	}
-	name, _, _ = strings.Cut(name, ".")
-	w, err := snakey.WaitForDevice(pairListen, name, addrs, e.addPairedDevice)
+	w, err := snakey.WaitForDevice(pairListen, e.shownName(c), addrs, e.addPairedDevice)
 	if err != nil {
 		return snakey.PairStatus{}, err
 	}
 	e.pair.wait = w
 	return w.Status(), nil
+}
+
+// shownName is what devices nearby list the router as.
+func (e *Engine) shownName(c *config.Config) string {
+	name, _, _ := strings.Cut(e.hostOf(c), ".")
+	if name == "" {
+		return "Snake router"
+	}
+	return name
 }
 
 // addPairedDevice adds a device that the icons have proven to the router's own

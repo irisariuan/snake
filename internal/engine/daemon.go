@@ -120,6 +120,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		logx.Warnf("stopping while a health check or apply is still running")
 	}
 	e.saveSets()
+	e.stopManage()
 	e.stopSNI()
 	e.sink.Stop()
 	e.rtc.Stop()

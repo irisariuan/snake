@@ -3298,6 +3298,105 @@ function viewDecide(d) {
       el('span', { class: 'muted' }, tx`since ${new Date(d.since).toLocaleString()}`)),
     el('div', { class: 'muted' }, tx`The others went by the router's own rules, most of them without a tunnel.`));
 }
+// The manage experiment: the devices that manage the router, and pairing one
+// (the icons of the snakey server's pairing, see pairUI).
+var manageUI = { wait: null, box: null, timer: 0 };
+function manageRuns() { return !!manageUI.wait && ['waiting', 'icons', 'other'].indexOf(manageUI.wait.state) >= 0; }
+function manageStop() { if (manageUI.timer) { clearInterval(manageUI.timer); manageUI.timer = 0; } }
+function manageShow(w) { manageUI.wait = w; fillManage(); }
+function managePoll() {
+  manageStop();
+  manageUI.timer = setInterval(function () {
+    if (!manageRuns()) { manageStop(); return; }
+    var id = manageUI.wait.id;
+    api('GET', '/api/manage/pair/' + id).then(function (s) {
+      if (!manageRuns() || manageUI.wait.id !== id) return; // stopped here meanwhile
+      if (manageUI.wait.state === 'other' && s.state === 'waiting') return; // answered here just now
+      if (JSON.stringify(manageUI.wait) !== JSON.stringify(s)) manageShow(s);
+      if (!manageRuns()) { manageStop(); loadExperiments(); }
+    }).catch(function (e) {
+      if (e.status !== 404 || !manageRuns() || manageUI.wait.id !== id) return;
+      manageShow({ id: id, state: 'failed', error: tx`this wait is over (it was started again elsewhere, or Snake restarted). Start again.` });
+    });
+  }, 1000);
+}
+function manageStart() {
+  var first = { id: '', state: 'waiting', addresses: [], until: Date.now() + 600000, nearby: true };
+  manageShow(first); // at once
+  api('POST', '/api/manage/pair').then(function (s) {
+    if (manageUI.wait !== first) { manageEnd(s.id); return; } // stopped meanwhile
+    manageShow(s); managePoll();
+  }).catch(function (e) { if (manageUI.wait === first) manageShow({ state: 'failed', error: e.message }); });
+}
+// Stops wait id. A device that is being added just now stays on the list.
+function manageEnd(id) {
+  api('POST', '/api/manage/pair/' + id + '/cancel').catch(function (e) { if (e.status !== 404) toast(e.message); }).then(loadExperiments);
+}
+function manageAnswer(w, match) {
+  manageShow(match ? Object.assign({}, w, { state: 'other', icons: w.older.icons })
+    : { id: w.id, state: 'failed', error: tx`You said the icons differ: nothing was added. ${PAIR_DIFFER}` });
+  api('POST', '/api/manage/pair/' + w.id + '/answer', { match: match }).catch(function (e) {
+    if (match && manageUI.wait && manageUI.wait.id === w.id && manageUI.wait.state === 'other') manageShow(w);
+    toast(e.message);
+  });
+}
+function fillManage() {
+  var box = manageUI.box, w = manageUI.wait;
+  if (!box) return;
+  box.innerHTML = '';
+  if (!manageRuns()) box.appendChild(el('div', { class: 'row tw:my-1.5' }, btn(tx`Pair a device`, manageStart, 'pri')));
+  if (!w) return;
+  var stop = btn(tx`Stop`, function () { manageStop(); manageShow(null); if (w.id) manageEnd(w.id); });
+  if (w.state === 'waiting') {
+    var svg = null;
+    if (w.qr) {
+      svg = el('div', { style: 'width:168px;margin:8px 0', role: 'img', 'aria-label': tx`QR code with this router's address` });
+      svg.innerHTML = w.qr; // made by the router
+      svg.firstElementChild.setAttribute('width', '168'); svg.firstElementChild.setAttribute('height', '168');
+    }
+    box.appendChild(el('div', { class: 'card' },
+      el('b', null, tx`Enter these icons on the device, with their colors, in this order`),
+      w.enter ? pairIcons(w.enter, true) : el('p', { class: 'small muted' }, tx`Getting ready…`),
+      el('div', { class: 'small muted' }, tx`Only a device with the right icons is added. Wrong ones end the wait, and new icons are needed.`),
+      w.older ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version connected. Does it show these icons, in this order?`, pairIcons(w.older.icons),
+        el('div', { class: 'row' }, btn(tx`They match`, function () { manageAnswer(w, true); }), btn(tx`They differ`, function () { manageAnswer(w, false); }, 'danger'))) : null,
+      el('p', { class: 'small muted' }, tx`On the device: open the Snake App on the main home network, go to Computers and add a computer. Stops ${new Date(w.until).toLocaleTimeString()}.`),
+      (w.addresses || []).length ? el('div', { class: 'small' }, tx`Address: `, el('code', null, w.addresses.join(', '))) : null,
+      svg,
+      el('div', { class: 'row tw:mt-1.5' }, stop)));
+  } else if (w.state === 'other') {
+    box.appendChild(el('div', { class: 'card' }, el('b', null, tx`Confirmed here. Waiting for the device to confirm too…`), pairIcons(w.icons || []), el('div', { class: 'row' }, stop)));
+  } else if (w.state === 'done') {
+    box.appendChild(el('div', { class: 'card' }, el('b', null, tx`Paired: ${w.device} can manage this router now.`)));
+  } else if (w.state === 'failed') {
+    box.appendChild(el('div', { class: 'err' }, tx`Pairing stopped: ${w.error || tx`unknown error`}`));
+  }
+}
+function viewManage(m) {
+  var devices = m.controllers || [], seen = (m.status || {}).seen || [];
+  var box = el('div', { class: 'small tw:my-1.5', id: 'manage' }, el('b', null, tx`Devices that manage this router`));
+  if (m.file_error) { box.appendChild(el('div', { class: 'err' }, tx`The list of these devices could not be read, so none gets in: ${m.file_error}`)); return box; }
+  if (m.status && m.status.error) box.appendChild(el('div', { class: 'tw:text-warn' }, tx`Devices cannot connect now: ${m.status.error}`));
+  if (!devices.length) box.appendChild(el('div', { class: 'muted' }, tx`None yet.`));
+  devices.forEach(function (d) {
+    var last = seen.filter(function (s) { return s.name === d.name; })[0];
+    box.appendChild(el('div', { class: 'row' }, el('span', null, d.name),
+      el('span', { class: 'muted' }, last ? tx`last here ${ago(last.at)}` : tx`paired ${new Date(d.added).toLocaleDateString()}`),
+      btn(tx`Remove`, function () {
+        ask(tx`Remove ${d.name}? It cannot manage this router until you pair it again.`, function () {
+          m.controllers = devices.filter(function (x) { return x !== d; }); render(); // at once
+          api('DELETE', '/api/manage/devices/' + encodeURIComponent(d.name)).catch(function (e) { toast(e.message); }).then(loadExperiments);
+        }, { danger: true });
+      }, 'btn-sm')));
+  });
+  // A wait begun before the page was opened again.
+  if (!manageUI.wait && m.pairing && m.pairing.state === 'waiting') manageUI.wait = m.pairing;
+  manageUI.box = el('div', { class: 'tw:mt-2' });
+  box.appendChild(manageUI.box);
+  fillManage();
+  if (manageRuns() && manageUI.wait.id && !manageUI.timer) managePoll();
+  return box;
+}
 function viewExperiments() {
   var x = state.exp;
   if (!x && !state.expLoading) loadExperiments();
@@ -3313,6 +3412,7 @@ function viewExperiments() {
     var box = viewFlag(f, x);
     if (f.name === 'compare' && x.compare) box.appendChild(viewCompare(x.compare));
     if (f.name === 'decide' && x.decide) box.appendChild(viewDecide(x.decide));
+    if (f.name === 'manage' && x.manage) box.appendChild(viewManage(x.manage));
     if (f.name === 'decide' && x.can_decide === false) box.appendChild(el('div', { class: 'small tw:text-warn' }, tx`This router's system lacks what this needs, so turning it on changes nothing.`));
     card.appendChild(box);
   });
