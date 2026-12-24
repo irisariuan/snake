@@ -410,17 +410,21 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		_ = r.Client.Close()
 		return nil, true, nil
 	}
+	// pass hands a connection to the site back, to join the device with.
+	pass := func(up net.Conn) (net.Conn, bool, error) {
+		if m.Blocks(r.ClientAddr, r.Name) {
+			return shut(up)
+		}
+		return up, false, nil
+	}
 	max := int64(c.MaxConns)
 	if max <= 0 {
 		max = 256
 	}
 	if m.active.Add(1) > max {
 		m.active.Add(-1)
-		if m.Blocks(r.ClientAddr, r.Name) {
-			return shut(r.Up)
-		}
 		m.passBusy.Add(1)
-		return r.Up, false, nil
+		return pass(r.Up)
 	}
 	defer m.active.Add(-1)
 
@@ -431,11 +435,8 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// the site offers no ECH (only with Config.Plain).
 	plain := ech == nil
 	if plain && !c.Plain {
-		if m.Blocks(r.ClientAddr, r.Name) {
-			return shut(r.Up)
-		}
 		m.passNoECH.Add(1)
-		return r.Up, false, nil
+		return pass(r.Up)
 	}
 
 	// The router's handshake with the site comes first: the device is only
@@ -485,7 +486,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			return nil, false, err
 		}
 		if !retry {
-			return raw, false, nil
+			return pass(raw)
 		}
 	}
 	if !plain && !site.ConnectionState().ECHAccepted {
@@ -499,7 +500,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if raw, err = r.Redial(ctx); err != nil {
 			return nil, false, err
 		}
-		return raw, false, nil
+		return pass(raw)
 	}
 
 	leaf, err := ca.Leaf(r.Name)
@@ -512,7 +513,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if raw, err = r.Redial(ctx); err != nil {
 			return nil, false, err
 		}
-		return raw, false, nil
+		return pass(raw)
 	}
 	scfg := &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
 	if p := site.ConnectionState().NegotiatedProtocol; p != "" {
@@ -524,7 +525,13 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		// The device did not accept the router's certificate (authority
 		// not installed, or the app pins the site's). It reconnects, and
 		// from now on its connections to this name pass through.
-		if op := (*net.OpError)(nil); refused && !(errors.As(herr, &op) && op.Op == "remote error") {
+		if m.ca.Load() != ca {
+			// It says nothing about the authority there is now.
+			_ = site.Close()
+			_ = r.Client.Close()
+			return nil, true, nil
+		}
+		if op := (*net.OpError)(nil); m.Blocks(r.ClientAddr, r.Name) && !(errors.As(herr, &op) && op.Op == "remote error") {
 			// It only went away: what is noted about it stays.
 			_ = site.Close()
 			return shut(nil)
