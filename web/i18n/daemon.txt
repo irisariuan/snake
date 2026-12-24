@@ -776,14 +776,13 @@ to: takes one name or one address, without a port or path, not "{0}"
 the redirect leads to where it starts
 redirect: takes one site or address; write a line for each
 redirect: must be followed by a site or an address
-send the browser to another site instead
-what redirect: does
+mode must be connect, not "{0}"
+write the option as in redirect[mode=connect]:old.example.com;to:new.example.com
+the browser mode is gone, and this line now blocks the site: delete it
+the router cannot answer for a site yet: fake: works only in the Snake apps
 connect to the other server, unseen by the app (the default)
-tell the browser to go there
 redirect: takes the option mode= only, not "{0}"
-mode must be connect or browser, not "{0}"
 mode= stands there twice
-write the option as in redirect[mode=browser]:old.example.com;to:new.example.com
 rule list {0}: rule "{1}": a list cannot redirect sites: write the rule in the policy itself
 redirect: rule: the policy's devices connect to {0} instead, and nobody is asked for this name
 redirect: works for lookups sent over IPv4 only on this router: over IPv6 the name itself is looked up
@@ -791,13 +790,8 @@ redirect: does not work on this router, so devices still connect to this site it
 the policy's encrypted DNS is not running
 "{0}" is not an address or address range
 a drop: rule for this site comes before its redirect: rule
-redirect[mode=browser]: rule: the browsers of the policy's devices are sent on to {0}, and nobody is asked for this name
-only http:// pages of this site can be sent on: for https:// ones HTTPS interception must be on for the device and have this site in its list
-sni_proxy_port {0}: redirect[mode=browser]: rules use the port two after it, which is not free
 policy {0}: rule "{1}": on the router a redirect from an address works between internet addresses only, not with those of private networks
 policy {0}: rule "{1}": a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round
-policy {0}: rule "{1}": the router can send browsers on from IPv4 addresses only
-redirect[mode=browser]: rule: web requests to this address are answered with the page's address at {0}, and everything else to it is refused
 redirect: rule: the address of {0} is not known (yet), so connections to this address are refused
 redirect: rule: connections to this address are made to {0} instead
 redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly
@@ -845,7 +839,7 @@ block every request to a site, or what contains a text
 mark a site's requests in the live traffic
 only what contains this text
 every site that other lines open
-rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace: and remove:
+rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove: and fake:
 write a name behind the *, as in *.example.com
 write options as in drop[in=upload;part=body]:example.com;text:secret
 write ! in front of the line, as in !example.com
@@ -855,7 +849,7 @@ say what to put in its place, as in replace:example.com;text:old;to:new, or use 
 behind the site goes ;text: with the text to look for, as in drop:example.com;text:secret
 behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new
 say in front what to do, as in drop:example.com;text:secret
-a site stands alone, or behind drop:, record:, replace: or remove:, as in drop:example.com
+a site stands alone, or behind drop:, record:, replace:, remove: or fake:, as in drop:example.com
 this is not a whole site name: write one such as block.example, or =block for a device with that name
 a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1
 in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret

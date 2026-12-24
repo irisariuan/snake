@@ -91,22 +91,6 @@ func TestLead(t *testing.T) {
 		t.Errorf("blockdns of the other site: %+v, asked %q", m, asked)
 	}
 	b = blocker(p)
-	// Browsers are sent on by Snake itself, at its own address.
-	q := BlockPolicy{Name: "p", Set: match.MustCompile([]string{"redirect[mode=browser]:old.example;to:new.example"}), Lead: p.Lead, SendsOn: true}
-	q.Set.Include = append(q.Set.Include, q.Set.Redirects...)
-	b = blocker(q)
-	if m, led := ask("old.example", dnsmessage.TypeA); !led || len(m.Answers) != 1 || m.Answers[0].Body.(*dnsmessage.AResource).A != [4]byte{198, 19, 0, 1} {
-		t.Errorf("browser: %+v", m)
-	}
-	if m, led := ask("old.example", dnsmessage.TypeAAAA); !led || len(m.Answers) != 0 || m.RCode != 0 {
-		t.Errorf("browser, IPv6: %+v", m)
-	}
-	q.SendsOn = false
-	b = blocker(q)
-	if m, _ := ask("old.example", dnsmessage.TypeA); m.RCode != dnsmessage.RCodeServerFailure {
-		t.Errorf("nothing answers there: %+v", m)
-	}
-	b = blocker(p)
 	// Over TCP the device connects again, and nobody else is asked.
 	b.refuse(querySeg(99, packet.FlagSYN, nil), "")
 	msg := queryOf(t, "old.example", dnsmessage.TypeA)

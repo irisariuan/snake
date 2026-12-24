@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/sendon"
 	"github.com/irisariuan/snake/internal/config"
 )
 
@@ -57,8 +56,6 @@ type PolicyState struct {
 	BlockDNS bool
 	// Redirects: the policy has redirect: rules, whose lookups Snake answers.
 	Redirects bool
-	// SendsOn: some of them send browsers on (see Options.SenderPort).
-	SendsOn bool
 	// Leads are the redirect: rules that start from an address, in order.
 	Leads []Lead
 	// ReverseDNS: the policy has rules for reverse DNS names
@@ -167,11 +164,6 @@ type Options struct {
 	// to it (families with NAT), so they open and then stay silent. 0, or
 	// a family without NAT: those connections are discarded unanswered.
 	SinkPort int
-	// SenderPort is the port of what answers for the sites that policies
-	// send browsers away from: their lookups lead to sendon.Addr, whose
-	// connections to web ports go there (0: nothing listens). Nothing else
-	// to it is let out, and with the daemon gone they are refused.
-	SenderPort int
 	// Snakey is the running inbound snakey server (nil: none).
 	Snakey *SnakeyServer
 	// LANAddr is the router's LAN IPv4 address. DNS hijacking on routed
@@ -184,26 +176,19 @@ type Options struct {
 type Lead struct {
 	From netip.Prefix
 	To   netip.Addr // of the same family; invalid: not known (yet)
-	// Browser: only web requests, which Options.SenderPort answers.
-	Browser bool
 }
 
 // LeadRules are the rules of a policy's LeadChain: which of its connections
 // go elsewhere. Those that a lead takes and that find no rule here are refused
 // in the filter table.
-func LeadRules(leads []Lead, v6 bool, senderPort int) []string {
+func LeadRules(leads []Lead, v6 bool) []string {
 	var out []string
 	for _, l := range leads {
 		if l.From.Addr().Is6() != v6 {
 			continue
 		}
 		at := "-d " + l.From.String()
-		switch {
-		case l.Browser && senderPort > 0:
-			for _, port := range []string{"80", "443"} {
-				out = append(out, at+" -p tcp --dport "+port+" -j REDIRECT --to-ports "+fmt.Sprint(senderPort))
-			}
-		case !l.Browser && l.To.IsValid():
+		if l.To.IsValid() {
 			out = append(out, at+" -j DNAT --to-destination "+l.To.String())
 		}
 		out = append(out, at+" -j RETURN") // the first rule for an address counts
@@ -224,7 +209,7 @@ func LeadRejects(leads []Lead, v6 bool) []string {
 		if l.From.Addr().Is6() != v6 {
 			continue
 		}
-		if !l.Browser && l.To.IsValid() && l.From.Contains(l.To) {
+		if l.To.IsValid() && l.From.Contains(l.To) {
 			out = append(out, "-d "+l.To.String()+" -j RETURN")
 		}
 		no := "-d " + l.From.String() + " -m conntrack ! --ctstate DNAT"
@@ -444,21 +429,6 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	if v6 {
 		private = PrivateV6
 		reject = "icmp6-port-unreachable"
-	}
-
-	if !v6 && slices.ContainsFunc(states, func(st PolicyState) bool { return st.Policy.Enabled && st.SendsOn }) {
-		at := sendon.Addr.String()
-		for _, lan := range lans {
-			if opt.SenderPort == 0 {
-				break
-			}
-			for _, port := range []string{"80", "443"} {
-				nat.add(ChainDNS, "-i", lan, "-d", at, "-p tcp --dport", port, "-j REDIRECT --to-ports", fmt.Sprint(opt.SenderPort))
-			}
-			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SenderPort), "-m conntrack --ctstate DNAT -j ACCEPT")
-		}
-		filter.add(ChainFwd, "-d", at, "-p tcp -j REJECT --reject-with tcp-reset")
-		filter.add(ChainFwd, "-d", at, "-j REJECT --reject-with", reject)
 	}
 
 	// Networks that require the certificate come first: nothing below may
@@ -965,7 +935,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			ac := LeadChain(id)
 			if !v6 || opt.IPv6NAT {
 				nat.chain(ac)
-				for _, r := range LeadRules(st.Leads, v6, opt.SenderPort) {
+				for _, r := range LeadRules(st.Leads, v6) {
 					nat.add(ac, r)
 				}
 				var kinds []string

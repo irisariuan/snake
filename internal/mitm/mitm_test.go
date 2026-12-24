@@ -575,12 +575,6 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 	if iss, err := useFirefox(t, f, s.roots); err == nil {
 		t.Fatalf("reached the site: %q", iss)
 	}
-	if _, err := m.Certificate(client, nil, secretName); err != nil {
-		t.Fatalf("a page of the router's own: %v", err)
-	}
-	if _, err := m.Certificate(client, nil, "other.test"); err == nil {
-		t.Fatal("a certificate for a site that is not listed")
-	}
 	m.engine.Roots = roots
 	if iss, err := useFirefox(t, f, deviceRoots(m)); err != nil || !strings.HasPrefix(iss, "snake router CA") {
 		t.Fatalf("still blocked: %q, %v", iss, err)
