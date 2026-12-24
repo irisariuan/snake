@@ -1083,7 +1083,7 @@
   "check every {0} s, failover after {1} failed probes, fail-back {2}": "{0}초마다 확인, 프로브 {1}회 실패 후 전환, 복귀 {2}",
   "conditional rule (else: and finally: optional): if: names are routed for everyone. While a device has a live connection to an address of the if: names, its lookups of then: names get then:'s action, otherwise else: names get else:'s; finally: names get finally:'s action either way (the branch wins for a name in both)": "조건부 규칙(else: 및 finally:는 선택 사항): if:의 이름은 모든 기기에 대해 라우팅됩니다. 기기가 if: 이름의 주소와 활성 연결을 유지하는 동안 then: 이름의 조회에는 then:의 동작이, 그렇지 않으면 else: 이름에 else:의 동작이 적용됩니다. finally: 이름에는 항상 finally:의 동작이 적용됩니다(양쪽에 있는 이름은 분기가 우선)",
   "confirmed by GitHub": "GitHub에서 확인됨",
-  "connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there": "사이트 자체의 서버 대신 다른 서버에 연결: 이 정책의 기기가 앞의 사이트를 조회하면 to: 뒤 사이트의 주소를 받습니다. 앱은 이전 이름을 계속 쓰므로 보안 사이트는 그곳에 그 이름의 인증서가 있어야 합니다",
+  "connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there, unless the old name is on the list of intercepted sites: the device then gets the router's certificate": "사이트 자체의 서버 대신 다른 서버에 연결: 이 정책의 기기가 앞의 사이트를 조회하면 to: 뒤 사이트의 주소를 받습니다. 앱은 이전 이름을 계속 쓰므로 보안 사이트는 그곳에 그 이름의 인증서가 있어야 합니다. 단, 이전 이름이 가로채는 사이트 목록에 있으면 필요 없으며, 기기는 라우터의 인증서를 받습니다",
   "connected": "연결됨",
   "connected, {0}{1}": "연결됨, {0}{1}",
   "connecting": "연결 중",

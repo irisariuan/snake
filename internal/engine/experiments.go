@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -129,6 +130,11 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 			c.Policies[id] = true
 		}
 		c.Nets = fwnet.Prefixes(sc.Networks, live)
+		for _, p := range cfg.Policies {
+			if rs := e.redirectsOf(p); p.Enabled && len(rs) > 0 {
+				c.Redirects = append(c.Redirects, fmt.Sprintf("%d %q", p.ID, rs))
+			}
+		}
 	}
 	// An error (no authority could be created) is kept in the proxy's
 	// stats; nothing is intercepted then.

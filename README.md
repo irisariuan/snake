@@ -353,7 +353,8 @@ only, and list the domains. Devices that join it get interception for the
 listed domains; everything else they do is relayed untouched, and devices
 on every other network behave exactly as before. A connection one of your
 policies already routes by address (its destination is in the policy's
-sets) does not pass the proxy and is not intercepted. If the experiment
+sets) does not pass the proxy and is not intercepted, except to a site that a
+`redirect:` rule leads elsewhere (*Redirect rules* below). If the experiment
 cannot work (no authority, flag off), the network is not redirected.
 
 **The join page.** On such a network, a device that does not trust the
@@ -1206,7 +1207,26 @@ One rule per line:
     an `if:` rule while its condition holds), and a `drop:` rule about the new
     site blocks it too.
   * The device still says the old name, so a secure site needs a certificate
-    for the old name on the new server.
+    for the old name on the new server, unless the old name is on the list of
+    intercepted sites and interception is on for the device or the policy. The
+    device then gets the router's own certificate, with nothing more to set up:
+
+    ```
+    device ── old.example.com ──► router ── new.example.com ──► new server
+              router's certificate          its own certificate, always checked,
+                                            through the policy's tunnel
+    ```
+
+    The new server is first asked as the old name; if it cannot prove to be
+    that, it is asked as the new one, and the names in requests, redirects and
+    cookies are changed on the way. It gets what the browser keeps for the old
+    name (cookies, sign-ins), so lead only to servers you trust. The policy need
+    not have `sniff_sni`. This is done on the router, also with a helper device,
+    for port 443 and internet addresses. A device may have to look the name up
+    again first (up to a minute). When the rule changes, the open connections to
+    the site end. Devices get only the IPv4 addresses of the new site, if it has
+    any: the router tells devices apart by their address, and those for IPv6
+    change.
   * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
     given only while the policy carries IPv6. On a router without a raw table
     for IPv6, lookups sent over IPv6 are not redirected.
@@ -2015,6 +2035,7 @@ LAN client ──► mangle PREROUTING -i br+/wgs+/tun2+ ─► SNAKE
             ─► nat POSTROUTING SNAKE_NAT: MASQUERADE marked traffic out of tunnels
 filter FORWARD SNAKE_FWD: DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
 nat PREROUTING SNAKE_DNS: port-53 REDIRECT; TCP 443 → SNAKE_SNI: unclaimed → REDIRECT to the SNI proxy
+                 TCP 443 of device + address in SNK_<id>_m4/6 (redirect: rule, intercepted) → SNAKE_LED → SNI proxy
 filter FORWARD SNAKE_QUIC: QUIC to intercepted names (SNK_QR), unclaimed → REJECT, the device falls back to TCP
 raw PREROUTING SNAKE_RAW: new UDP 443 flows (not in SNK_QF) → NFQUEUE → QUIC server name → policy set
 raw PREROUTING SNAKE_RDNS: new connections of matchreversedns=1 policies (UDP not in SNK_RF) → NFQUEUE → reverse DNS name → device session

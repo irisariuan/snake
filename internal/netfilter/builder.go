@@ -56,6 +56,10 @@ type PolicyState struct {
 	BlockDNS bool
 	// Redirects: the policy has redirect: rules, whose lookups Snake answers.
 	Redirects bool
+	// Led: sites that those rules lead elsewhere may be intercepted. The
+	// policy has its KindLed sets, and what is in them goes to the SNI proxy
+	// (Options.SNIPort), which connects through the policy's tunnel itself.
+	Led bool
 	// Leads are the redirect: rules that start from an address, in order.
 	Leads []Lead
 	// ReverseDNS: the policy has rules for reverse DNS names
@@ -1098,42 +1102,37 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	helper := !v6 && opt.HelperAddr != "" && opt.HelperPort > 0 && len(helperIfs) > 0
 	sniIfaces := append([]string(nil), opt.SNIIfaces...)
 	sort.Strings(sniIfaces)
-	if opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT) {
-		nat.chain(ChainSNI)
-		emit(nat, ChainDNS, "sni", "sni", rules(nat, []string{"-p tcp --dport 443 -j", ChainSNI}))
-		for _, ifc := range sniIfaces {
-			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443 -j", ChainSNI)
+	var led []PolicyState
+	for _, st := range states {
+		if st.Led && st.Policy.Enabled && opt.SNIPort > 0 && (!v6 || opt.IPv6NAT) {
+			led = append(led, st)
 		}
-		// A device that has not passed on a network that requires the
-		// certificate: not to the proxy, which would connect for it. Its
-		// connection goes on to the forward chain, which rejects it.
-		for _, ifc := range strictIfs {
-			nat.add(ChainSNI, "-i", ifc, "-m set ! --match-set", PortalSet(v6), "src -m set --match-set", SNIAliveSet(v6), "dst -j RETURN")
-		}
-		// The helper's own connections to the sites: never back to itself,
-		// and not through the router's proxy either.
-		if helper {
-			nat.add(ChainSNI, "-s", opt.HelperAddr, "-j RETURN")
-		}
-		// exempt returns for the connections the proxy must not have, on
-		// both protocols.
-		exempt := func(t *table, chain string) {
-			// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
-			t.add(chain, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
-			t.add(chain, "-d", strings.Join(private, ","), "-j RETURN")
-			// The router's own WAN address: a port forward reached from the
-			// LAN (NAT loopback). The proxy would dial it from the router,
-			// where the forward does not apply.
-			for _, addr := range opt.WANAddrs {
-				if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
-					t.add(chain, "-d", ip.String(), "-j RETURN")
-				}
+	}
+	// exempt returns for local destinations and the router's own WAN address,
+	// on both protocols. The latter is a port forward reached from the LAN
+	// (NAT loopback): the proxy would dial it from the router, where the
+	// forward does not apply.
+	exempt := func(t *table, chain string) {
+		t.add(chain, "-d", strings.Join(private, ","), "-j RETURN")
+		for _, addr := range opt.WANAddrs {
+			if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+				t.add(chain, "-d", ip.String(), "-j RETURN")
 			}
 		}
-		exempt(nat, ChainSNI)
-		// DoH resolvers and drop sets keep their filter verdicts, which a
-		// redirected connection (now addressed to the router) would skip.
-		nat.add(ChainSNI, "-m set --match-set", doh, "dst -j RETURN")
+	}
+	// notStrict returns for a device that has not passed on a network that
+	// requires the certificate: not to the proxy, which would connect for it.
+	// Its connection goes on to the forward chain, which rejects it.
+	notStrict := func(chain string) {
+		for _, ifc := range strictIfs {
+			nat.add(chain, "-i", ifc, "-m set ! --match-set", PortalSet(v6), "src -m set --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		}
+	}
+	// refused returns for DoH resolvers and drop sets: they keep their filter
+	// verdicts, which a redirected connection (now addressed to the router)
+	// would skip.
+	refused := func(chain string) {
+		nat.add(chain, "-m set --match-set", doh, "dst -j RETURN")
 		for _, st := range states {
 			if !st.Policy.Enabled {
 				continue
@@ -1146,17 +1145,71 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				kinds = append(kinds, KindHold, KindHoldNet)
 			}
 			for _, k := range kinds {
-				nat.add(ChainSNI, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
+				nat.add(chain, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
 			}
 		}
-		// Only while the proxy is alive: the daemon keeps the heartbeat set
-		// filled, and it empties by itself when the daemon is gone. Without
-		// this, a daemon that died left every HTTPS connection of these
-		// clients refused (nothing listens on the port) until it was
-		// started again.
+	}
+	// toProxy sends the rest to the proxy, but only while it is alive: the
+	// daemon keeps the heartbeat set filled, and it empties by itself when the
+	// daemon is gone. Without this, a daemon that died left every HTTPS
+	// connection of these clients refused (nothing listens on the port) until
+	// it was started again.
+	toProxy := func(chain string) {
+		nat.add(chain, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		nat.add(chain, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
+	}
+	// Sites that a redirect: rule leads elsewhere, on connections that are to be
+	// intercepted: the policy has claimed them, by the new site's address, and
+	// the proxy takes them through its tunnel. Not those that another policy
+	// claimed by the same address: the proxy would not know its way. Never the
+	// helper's, which has no part in this.
+	if len(led) > 0 {
+		nat.chain(ChainLed)
+		for _, st := range led {
+			set := SetName(st.Policy.ID, KindLed, v6)
+			for _, mark := range []string{hex(s.ConnMark(st.Policy.ID)), "0"} {
+				for _, w := range who(st.Clients) {
+					nat.add(ChainDNS, append(w, "-p tcp --dport 443 -m connmark --mark", mark+"/"+cmask, "-m set --match-set", set, "src,dst,dst -j", ChainLed)...)
+				}
+			}
+			// QUIC would go past the proxy; the device falls back to TCP.
+			for _, w := range who(st.Clients) {
+				filter.add(ChainFwd, append(w, "-p udp --dport 443 -m set --match-set", set, "src,dst,dst -m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)...)
+			}
+			// What goes elsewhere by its address (LeadChain) stays with those rules.
+			for _, l := range st.Leads {
+				if l.From.Addr().Is6() == v6 {
+					nat.add(ChainLed, "-m connmark --mark", hex(s.ConnMark(st.Policy.ID))+"/"+cmask, "-d", l.From.String(), "-j RETURN")
+				}
+			}
+		}
+		notStrict(ChainLed)
+		exempt(nat, ChainLed)
+		refused(ChainLed)
+		toProxy(ChainLed)
+	}
+	sniffs := opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT)
+	if sniffs || len(led) > 0 {
 		for _, lan := range lans {
 			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SNIPort), "-m conntrack --ctstate DNAT -j ACCEPT")
 		}
+	}
+	if sniffs {
+		nat.chain(ChainSNI)
+		emit(nat, ChainDNS, "sni", "sni", rules(nat, []string{"-p tcp --dport 443 -j", ChainSNI}))
+		for _, ifc := range sniIfaces {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443 -j", ChainSNI)
+		}
+		notStrict(ChainSNI)
+		// The helper's own connections to the sites: never back to itself,
+		// and not through the router's proxy either.
+		if helper {
+			nat.add(ChainSNI, "-s", opt.HelperAddr, "-j RETURN")
+		}
+		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
+		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
+		exempt(nat, ChainSNI)
+		refused(ChainSNI)
 		// To the helper while it answers; everything above (local
 		// destinations, policies' own traffic, devices that have not
 		// passed on a strict network) applies to it as well.
@@ -1170,8 +1223,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				filter.add(ChainFwd, "-o", ifc, "-s", opt.HelperAddr, "-p tcp --sport", fmt.Sprint(opt.HelperPort), "-m conntrack --ctstate DNAT -j ACCEPT")
 			}
 		}
-		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
-		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
+		toProxy(ChainSNI)
 		if opt.quic(v6) && opt.QUICRefuse {
 			// QUIC the proxy wants over TCP, to intercept it: refused unless
 			// a policy claimed it or its TCP twin is no business of the
@@ -1185,6 +1237,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			if helper {
 				filter.add(ChainQUIC, "-s", opt.HelperAddr, "-j RETURN")
 			}
+			filter.add(ChainQUIC, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
 			exempt(filter, ChainQUIC)
 			filter.add(ChainQUIC, "-j REJECT --reject-with", reject)
 		}
