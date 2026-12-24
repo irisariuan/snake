@@ -111,6 +111,41 @@ func mitmIfaces(cfg *config.Config, live []fwnet.Iface) []string {
 	return out
 }
 
+// takenScope reports whether the HTTPS connections that a policy claims go to the
+// SNI proxy: the experiment is on for it or for some networks, and its list has
+// sites. A policy that an app's pick of a tunnel makes has no list.
+func takenScope(cfg *config.Config, p config.Policy) bool {
+	sc, on := mitmScope(cfg)
+	return on && p.Intercepts() && (sc.ForPolicy(p.ID) || len(sc.Networks) > 0)
+}
+
+// takenPolicies returns these policies for the proxy, and notes the port and the
+// networks in the states. ifaces: the experiment's networks that are up.
+func (e *Engine) takenPolicies(cfg *config.Config, states []netfilter.PolicyState, ifaces []string, errs *[]string) []sniproxy.Taken {
+	sc, _ := mitmScope(cfg)
+	var out []sniproxy.Taken
+	for i := range states {
+		st := &states[i]
+		all := sc.ForPolicy(st.Policy.ID)
+		if !takenScope(cfg, st.Policy) || !all && len(ifaces) == 0 {
+			continue
+		}
+		port := cfg.Settings.InterceptPort(st.Policy.ID)
+		if what := cfg.UsesPort(port); what != "" { // never in the way of it
+			*errs = append(*errs, fmt.Sprintf("policy %s: sites are not intercepted: port %d is used by %s", st.Policy.Name, port, what))
+			continue
+		}
+		if st.TakenPort = port; !all {
+			st.TakenIfaces = ifaces
+		}
+		sp := e.wayOf(cfg, *st)
+		sp.MACs, sp.Nets = splitClients(st.Clients)
+		sp.ExcludeMACs, sp.ExcludeNets = splitClients(st.Excluded)
+		out = append(out, sniproxy.Taken{Policy: sp, Port: st.TakenPort})
+	}
+	return out
+}
+
 // configureMITM applies the mitm experiment's flag and settings. It runs
 // with every apply, before the SNI proxy is configured, and reports
 // whether the experiment can intercept (it is on and has its authority).

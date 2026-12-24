@@ -60,6 +60,12 @@ type PolicyState struct {
 	// policy has its KindLed sets, and what is in them goes to the SNI proxy
 	// (Options.SNIPort), which connects through the policy's tunnel itself.
 	Led bool
+	// TakenPort > 0: the HTTPS connections that the policy claims, whatever by,
+	// go to this port of the SNI proxy, which may intercept them and connects
+	// through the policy's tunnel itself. Those from TakenIfaces only, unless
+	// that is nil. QUIC would go past the proxy and is refused.
+	TakenPort   int
+	TakenIfaces []string
 	// Leads are the redirect: rules that start from an address, in order.
 	Leads []Lead
 	// ReverseDNS: the policy has rules for reverse DNS names
@@ -1154,9 +1160,18 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// daemon is gone. Without this, a daemon that died left every HTTPS
 	// connection of these clients refused (nothing listens on the port) until
 	// it was started again.
-	toProxy := func(chain string) {
+	toProxy := func(chain string, port int) {
 		nat.add(chain, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
-		nat.add(chain, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
+		nat.add(chain, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(port))
+	}
+	// notLed returns for what a redirect: rule of the policy leads elsewhere by
+	// its address (LeadChain): it stays with those rules.
+	notLed := func(chain string, st PolicyState) {
+		for _, l := range st.Leads {
+			if l.From.Addr().Is6() == v6 {
+				nat.add(chain, "-m connmark --mark", hex(s.ConnMark(st.Policy.ID))+"/"+cmask, "-d", l.From.String(), "-j RETURN")
+			}
+		}
 	}
 	// Sites that a redirect: rule leads elsewhere, on connections that are to be
 	// intercepted: the policy has claimed them, by the new site's address, and
@@ -1176,17 +1191,66 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			for _, w := range who(st.Clients) {
 				filter.add(ChainFwd, append(w, "-p udp --dport 443 -m set --match-set", set, "src,dst,dst -m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)...)
 			}
-			// What goes elsewhere by its address (LeadChain) stays with those rules.
-			for _, l := range st.Leads {
-				if l.From.Addr().Is6() == v6 {
-					nat.add(ChainLed, "-m connmark --mark", hex(s.ConnMark(st.Policy.ID))+"/"+cmask, "-d", l.From.String(), "-j RETURN")
-				}
-			}
+			notLed(ChainLed, st)
 		}
 		notStrict(ChainLed)
 		exempt(nat, ChainLed)
 		refused(ChainLed)
-		toProxy(ChainLed)
+		toProxy(ChainLed, opt.SNIPort)
+	}
+	// Connections of a policy with a list of sites to intercept, which the
+	// policy claimed by its devices, sets or an app's choice. The name is only in
+	// the connection, so all of them go to the proxy, which relays those to
+	// other sites as they are. The port tells it the policy. On IPv6 only what
+	// the tunnel carries: the rest is refused or not the policy's.
+	if Takes(states, v6, opt.IPv6NAT) {
+		for _, st := range states {
+			if !st.Policy.Enabled || !st.DropSessions {
+				continue
+			}
+			nat.chain(KeptChain(st.Policy.ID))
+			var pairs []DropPair
+			if opt.DropPairs != nil {
+				pairs = opt.DropPairs(st.Policy.ID, v6)
+			}
+			for _, r := range KeptRules(st.Excluded, pairs, v6) {
+				nat.add(KeptChain(st.Policy.ID), r)
+			}
+		}
+	}
+	for _, st := range states {
+		if !st.taken(v6, opt.IPv6NAT) {
+			continue
+		}
+		tc, mine := TakenChain(st.Policy.ID), "-m connmark --mark "+hex(s.ConnMark(st.Policy.ID))+"/"+cmask
+		ifs := st.TakenIfaces
+		if ifs == nil {
+			ifs = lans
+		}
+		nat.chain(tc)
+		for _, ifc := range ifs {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443", mine, "-j", tc)
+			filter.add(ChainIn, "-i", ifc, "-p tcp --dport", fmt.Sprint(st.TakenPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+		}
+		notStrict(tc)
+		if opt.HelperAddr != "" && !v6 { // it opens sites itself
+			nat.add(tc, "-s", opt.HelperAddr, "-j RETURN")
+			mine += " ! -s " + opt.HelperAddr
+		}
+		for _, ifc := range ifs {
+			filter.add(ChainFwd, "-i", ifc, "-p udp --dport 443", mine, "-m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)
+		}
+		exempt(nat, tc)
+		refused(tc)
+		notLed(tc, st)
+		for _, o := range states {
+			if o.Policy.Enabled && o.DropSessions {
+				for _, w := range who(o.Clients) {
+					nat.add(tc, append(w, "-j", KeptChain(o.Policy.ID))...)
+				}
+			}
+		}
+		toProxy(tc, st.TakenPort)
 	}
 	sniffs := opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT)
 	if sniffs || len(led) > 0 {
@@ -1223,7 +1287,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				filter.add(ChainFwd, "-o", ifc, "-s", opt.HelperAddr, "-p tcp --sport", fmt.Sprint(opt.HelperPort), "-m conntrack --ctstate DNAT -j ACCEPT")
 			}
 		}
-		toProxy(ChainSNI)
+		toProxy(ChainSNI, opt.SNIPort)
 		if opt.quic(v6) && opt.QUICRefuse {
 			// QUIC the proxy wants over TCP, to intercept it: refused unless
 			// a policy claimed it or its TCP twin is no business of the
@@ -1538,6 +1602,37 @@ func DropSessionRules(excluded []string, pairs []DropPair, v6 bool) []string {
 		out = append(out, src+"-d "+pr.Addr+" -p tcp -j REJECT --reject-with tcp-reset", src+"-d "+pr.Addr+" -j REJECT --reject-with "+reject)
 	}
 	return out
+}
+
+// KeptRules is the content of a KeptChain: nothing more is done in the nat table
+// with the connections of each pair. The chain is reached for the policy's
+// devices.
+func KeptRules(excluded []string, pairs []DropPair, v6 bool) []string {
+	var out []string
+	for _, c := range excluded {
+		if m, ok := clientMatch(c, v6, true); ok {
+			out = append(out, m+" -j RETURN")
+		}
+	}
+	for _, pr := range pairs {
+		src := ""
+		if pr.Src != "" {
+			src = pr.Src + " "
+		}
+		out = append(out, src+"-d "+pr.Addr+" -j ACCEPT")
+	}
+	return out
+}
+
+// taken reports whether the policy's connections of the family go to TakenPort:
+// on IPv6 only those that its tunnel carries.
+func (st PolicyState) taken(v6, nat6 bool) bool {
+	return st.TakenPort > 0 && st.Policy.Enabled && (!v6 || nat6 && st.IPv6Mode == V6Route)
+}
+
+// Takes reports whether there are such policies, and so KeptChains.
+func Takes(states []PolicyState, v6, nat6 bool) bool {
+	return slices.ContainsFunc(states, func(st PolicyState) bool { return st.taken(v6, nat6) })
 }
 
 // SinkSessionRules is the content of a drop session chain in the nat
