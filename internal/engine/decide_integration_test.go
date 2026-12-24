@@ -213,6 +213,10 @@ print("stayed")`)
 	check("a set failed", "snakeb", "203.0.113.81", 0, true, 0)
 	c.Policies[3].CIDRs = c.Policies[3].CIDRs[:1]
 
+	if !e.rem.on {
+		t.Error("snake-core does not decide what rules remember")
+	}
+
 	// Switched off, its rules go.
 	c.Experiments = nil
 	if err := e.SetConfig(c); err != nil {
@@ -220,6 +224,9 @@ print("stayed")`)
 	}
 	if err := e.Apply("off"); err != nil {
 		t.Fatal(err)
+	}
+	if e.rem.on {
+		t.Error("snake-core still decides what rules remember")
 	}
 	if s := sh(t, "iptables-save; ipset list -n"); strings.Contains(s, netfilter.ChainCore) || strings.Contains(s, netfilter.ChainCoreOld) || strings.Contains(s, netfilter.DecideFlowSet4) || e.decider.Stats() != nil {
 		t.Errorf("something is left:\n%s", s)

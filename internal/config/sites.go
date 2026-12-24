@@ -37,11 +37,7 @@ func checkSiteLines(lines []string) error {
 	}
 	var n sitelist.Limits
 	for _, line := range lines {
-		l, err := n.Read(line)
-		if err == nil && l.Action != nil {
-			err = CheckSiteAction(*l.Action)
-		}
-		if err != nil {
+		if _, err := ReadSite(&n, line); err != nil {
 			return fmt.Errorf("%q: %w", line, err)
 		}
 	}

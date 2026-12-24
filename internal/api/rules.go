@@ -134,10 +134,7 @@ func parseSites(text, name string) map[string]any {
 	errs, warns, kinds, lines := []rulefile.Issue{}, []rulefile.Issue{}, map[string]int{}, strings.Split(text, "\n")
 	var limits sitelist.Limits
 	for i, line := range lines {
-		l, err := limits.Read(line)
-		if err == nil && l.Action != nil {
-			err = config.CheckSiteAction(*l.Action)
-		}
+		l, err := config.ReadSite(&limits, line)
 		switch {
 		case err != nil:
 			errs = append(errs, rulefile.Issue{Line: i + 1, Text: line, Message: err.Error()})
@@ -187,7 +184,10 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Sites {
-		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false)
+		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false, nil)
+		if c != nil { // the router runs none yet
+			c.Items = slices.DeleteFunc(c.Items, func(i suggest.Item) bool { return strings.HasPrefix(i.Text, "extension:") })
+		}
 		if c == nil || len(c.Items) == 0 {
 			c = &suggest.Completion{Start: req.Cursor, End: req.Cursor, Items: []suggest.Item{}}
 		}

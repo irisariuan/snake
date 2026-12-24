@@ -232,6 +232,13 @@ the router's rules. These stay with the router too:
   of calls, and QUIC whose server name is read;
 * addresses you removed under *Learned addresses*, until the next lookup.
 
+What those rules remember, and which addresses are servers or peers of calls, is
+kept by the apps' engine too: what a new decision does to an earlier one, and how
+long each lasts. The router writes that into its firewall rules, as before.
+Nothing is forgotten when the experiment is turned on or off. Two differences: a
+changed *session length* counts from the next lookup of a site, and a policy with
+more than 4096 decisions forgets 256 at a time, those that end soonest first.
+
 Each new connection waits for the answer. A UDP flow asks with every packet
 until the other side answers. A changed rule counts at once for sites that were
 looked up before, where the router's own rules wait for the next lookup.

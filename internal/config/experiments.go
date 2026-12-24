@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
@@ -329,11 +331,30 @@ func CheckSiteAction(a sitelist.Action) error {
 	if len(a.Apps) > 0 {
 		return ErrSiteApp
 	}
+	if slices.ContainsFunc(a.Rules, func(r *content.Rule) bool { return r.Action == content.Extension }) {
+		return errors.New(ErrExtension)
+	}
 	return nil
+}
+
+// ReadSite reads the next line of a list of intercepted sites and refuses what
+// the router cannot do.
+func ReadSite(n *sitelist.Limits, line string) (sitelist.Line, error) {
+	if match.IsExtension(line) { // however it goes on
+		return sitelist.Line{}, errors.New(ErrExtension)
+	}
+	l, err := n.Read(line)
+	if err == nil && l.Action != nil {
+		err = CheckSiteAction(*l.Action)
+	}
+	return l, err
 }
 
 // foldSites returns Domains and SiteRules as they are saved.
 func (m MITM) foldSites() (domains, rules []string, err error) {
+	if slices.ContainsFunc(m.SiteRules, match.IsExtension) {
+		return nil, nil, errors.New(ErrExtension)
+	}
 	domains, rules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules))
 	if err == nil {
 		for _, a := range sitelist.Compile(nil, rules).Actions {

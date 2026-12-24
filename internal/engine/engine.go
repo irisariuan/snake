@@ -177,6 +177,7 @@ type Engine struct {
 	sniStats    func() sniproxy.Stats
 	sessWriteMu sync.Mutex // serialises writeSessionChains
 	cond        condStore  // addresses of route: rules' if: atoms
+	rem         rememberStore
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
 	sniErr        string // why the SNI proxy is not running
