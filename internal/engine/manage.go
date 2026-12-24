@@ -320,15 +320,17 @@ func (e *Engine) managedStatus() managedStatus {
 	for _, id := range usedTunnels(cfg) {
 		h := snap[id]
 		t := managedTunnel{ID: id, Name: shownTunnel(cfg, id), Type: tunnelType(id), Running: !off && (h.Healthy || e.tunnelIdle(id))} // idle: ready, no failure
-		if t.Running && h.Healthy {
+		if t.Running {
 			at := h.Handshake
-			if at.IsZero() {
+			if at.IsZero() && h.Healthy {
 				at = h.LastChecked
 			}
-			t.LastHandshake = &at
+			if !at.IsZero() {
+				t.LastHandshake = &at
+			}
 			ifc := config.TunnelInterface(id)
 			t.Rx, t.Tx = ifaceBytes(ifc, "rx"), ifaceBytes(ifc, "tx")
-		} else if !off && !t.Running {
+		} else if !off {
 			t.Error = "This tunnel is not connected." // the apps' words
 		}
 		st.Tunnels = append(st.Tunnels, t)
