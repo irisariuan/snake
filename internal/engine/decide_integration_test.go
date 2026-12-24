@@ -1,0 +1,210 @@
+//go:build integration
+
+package engine
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/decide"
+	"github.com/irisariuan/snake/internal/netfilter"
+)
+
+// TestIntegrationDecide: with real packets, snake-core's choice is the way a new
+// connection goes, only that of a new one, and the firewall's rules decide
+// where it says nothing or does not answer.
+func TestIntegrationDecide(t *testing.T) {
+	if os.Getuid() != 0 || os.Getenv("SNAKE_INTEGRATION") == "" {
+		t.Skip("set SNAKE_INTEGRATION=1 and run as root inside `unshare -n`")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 needed for the test clients/server")
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("sh", "-c", "ip netns del snakea; ip netns del snakeb; ip netns del snakesrv; ip link del lanva; ip link del lanvb; ip link del wanv; ip link del br0; ip link del wgc1; "+
+			"iptables -t nat -D POSTROUTING -o wanv -j MASQUERADE; for s in $(ipset list -n | grep ^SNK_); do ipset flush $s; done").Run()
+	})
+	for _, ns := range []string{"snakea", "snakeb", "snakesrv"} {
+		if exec.Command("ip", "netns", "add", ns).Run() != nil {
+			t.Skip("cannot create network namespaces")
+		}
+	}
+	sh(t, "ip link set lo up; sysctl -qw net.ipv4.ip_forward=1")
+	sh(t, "ip link add br0 type bridge; ip link set br0 up; ip addr add 192.168.77.1/24 dev br0")
+	sh(t, "ip tuntap add mode tun dev wgc1; ip link set wgc1 up") // the tunnel swallows everything
+	for i, ns := range []string{"snakea", "snakeb"} {
+		v, c, ip := "lanv"+ns[5:], "lanc", []string{"192.168.77.2", "192.168.77.3"}[i]
+		sh(t, "ip link add "+v+" type veth peer name "+c+"; ip link set "+c+" netns "+ns+"; ip link set "+v+" master br0; ip link set "+v+" up")
+		sh(t, "ip netns exec "+ns+" sh -c 'ip link set lo up; ip addr add "+ip+"/24 dev lanc; ip link set lanc up; ip route add default via 192.168.77.1'")
+	}
+	sh(t, "ip link add wanv type veth peer name wans; ip link set wans netns snakesrv; ip addr add 198.18.0.1/30 dev wanv; ip link set wanv up")
+	sh(t, "ip netns exec snakesrv sh -c 'ip link set lo up; ip addr add 198.18.0.2/30 dev wans; ip addr add 203.0.113.80/32 dev lo; ip addr add 203.0.113.81/32 dev lo; ip addr add 203.0.113.82/32 dev lo; ip link set wans up; ip route add default via 198.18.0.1'")
+	sh(t, "ip route add 203.0.113.80 via 198.18.0.2; ip route add 203.0.113.81 via 198.18.0.2; ip route add 203.0.113.82 via 198.18.0.2; iptables -t nat -A POSTROUTING -o wanv -j MASQUERADE")
+	srv := exec.Command("ip", "netns", "exec", "snakesrv", "python3", "-c", `
+import socket, threading
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("203.0.113.81", 7))
+def echo():
+    while True:
+        b, a = u.recvfrom(99); u.sendto(b, a)
+threading.Thread(target=echo, daemon=True).start()
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 80)); s.listen()
+while True:
+    c, _ = s.accept(); c.sendall(b"hi"); c.close()
+`)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Process.Kill()
+
+	// The first policy routes .80 and .82, the second blocks .82, the third
+	// is for what apps send to it.
+	dir := t.TempDir()
+	c := config.Default()
+	leak := config.Leak{IPv6: "off", WebRTC: "off"}
+	calls := leak
+	calls.WebRTC = config.WebRTCTrack
+	c.Policies = []config.Policy{
+		{Name: "routes", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, CIDRs: []string{"203.0.113.80/32", "203.0.113.82/32"}, ExcludeDevices: []string{"192.168.77.2"}, Leak: calls},
+		{Name: "blocks", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, Domains: []string{"drop:cidr:203.0.113.82"}, Leak: leak},
+		{Name: "apps", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, ClientTag: config.ClientTags[0], Leak: leak},
+	}
+	c.Settings.PreResolve = false
+	c.Experiments = map[string]config.FlagScope{config.FlagDecide: {Router: true}}
+	c.Settings.LANInterfaces = "br0"
+	c.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	e := New(DefaultPaths(dir), fakeMerlin{})
+	e.daemon = true
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	e.DetectCaps()
+	if !e.caps.NFQueue || !e.caps.Raw {
+		t.Skip("kernel without NFQUEUE or the raw table")
+	}
+	e.SeedHealth()
+	e.decide()
+	if err := e.Apply("decide test"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.stopSNI()
+	defer e.dns.Stop()
+	defer e.rtc.Stop()
+	defer e.decider.Stop()
+	time.Sleep(300 * time.Millisecond)
+	pols := e.runtime().Policies
+
+	// get opens a connection and tells whether the site answered (over WAN),
+	// and the policy the kernel keeps for it.
+	get := func(ns, ip string, tos int) (bool, int) {
+		t.Helper()
+		_ = exec.Command("conntrack", "-F").Run()
+		ok := exec.Command("ip", "netns", "exec", ns, "python3", "-c", fmt.Sprintf(`
+import socket
+c = socket.socket(); c.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, %d); c.settimeout(1); c.connect(("%s", 80)); assert c.recv(2) == b"hi"`, tos, ip)).Run() == nil
+		out, _ := os.ReadFile("/proc/net/nf_conntrack")
+		mark := 0
+		for l := range strings.Lines(string(out)) {
+			if i := strings.Index(l, " mark="); i >= 0 && strings.Contains(l, "dst="+ip+" ") {
+				fmt.Sscanf(l[i:], " mark=%d", &mark)
+			}
+		}
+		return ok, int(uint32(mark) & c.Settings.ConnMarkMask >> c.Settings.ConnMarkShift())
+	}
+	check := func(what, ns, ip string, tos int, wan bool, policy int) {
+		t.Helper()
+		if ok, p := get(ns, ip, tos); ok != wan || p != policy {
+			t.Errorf("%s: over WAN %v, policy %d; want %v, %d", what, ok, p, wan, policy)
+		}
+	}
+	routed := func(want uint64) {
+		t.Helper()
+		if s := e.decider.Stats(); s == nil || s.Routed < want {
+			t.Errorf("snake-core routed %+v, want at least %d", s, want)
+		}
+	}
+	// The firewall's set is emptied: only snake-core knows the rule now.
+	set := netfilter.SetName(pols[0].ID, netfilter.KindNet, false)
+	saved := sh(t, "ipset save "+set+" | grep ^add")
+	sh(t, "ipset flush "+set)
+	check("routed", "snakeb", "203.0.113.80", 0, false, pols[0].ID)
+	routed(1)
+	check("excluded device", "snakea", "203.0.113.80", 0, true, 0)
+	check("no rule", "snakeb", "203.0.113.81", 0, true, 0)
+	check("an app's choice", "snakeb", "203.0.113.80", config.ClientTags[0]<<2, false, pols[2].ID)
+
+	// With the rules' own sets again: a connection opens the device's window
+	// for calls also when snake-core routes it.
+	for l := range strings.Lines(saved) {
+		sh(t, "ipset "+strings.TrimSpace(l))
+	}
+	window := netfilter.SetName(pols[0].ID, netfilter.KindSession, false)
+	sh(t, "ipset flush "+window)
+	check("routed again", "snakeb", "203.0.113.80", 0, false, pols[0].ID)
+	if !e.ipset().Test(window, "192.168.77.3") {
+		t.Error("the connection did not open the device's window for calls")
+	}
+	// A later policy blocks what the first one routes.
+	if out, _ := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c",
+		`import socket; socket.create_connection(("203.0.113.82", 80), timeout=1)`).CombinedOutput(); !strings.Contains(string(out), "ConnectionRefused") {
+		t.Errorf("a blocked site was not refused: %s", out)
+	}
+
+	// A UDP flow that began over WAN stays there when snake-core would route
+	// it now.
+	udp := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", `
+import socket, sys
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(2); c.connect(("203.0.113.81", 7))
+c.send(b"one"); c.recv(9); print("one", flush=True)
+sys.stdin.readline()
+for x in (b"two", b"three"): c.send(x); assert c.recv(9) == x
+print("stayed")`)
+	in, _ := udp.StdinPipe()
+	out, _ := udp.StdoutPipe()
+	if err := udp.Start(); err != nil {
+		t.Fatal(err)
+	}
+	rd := bufio.NewReader(out)
+	if l, _ := rd.ReadString('\n'); l != "one\n" {
+		t.Fatalf("no answer over UDP: %q", l)
+	}
+	was := e.decider.Stats().Routed
+	e.decider.Configure(&decide.Config{Mask: c.Settings.RouteMask(), Policies: []decide.Policy{{ID: pols[0].ID, Whole: true, Rules: ruleset.Compile("", nil, nil, nil, nil), Mark: c.Settings.PolicyMark(pols[0].ID)}}})
+	fmt.Fprintln(in, "go")
+	if l, _ := rd.ReadString('\n'); l != "stayed\n" {
+		t.Error("a running UDP flow moved into the tunnel")
+	}
+	_ = udp.Wait()
+	routed(was + 1) // it was asked, so the firewall held the flow back
+	check("a new connection", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
+
+	// Nobody answers: the firewall's rules decide.
+	e.decider.Stop()
+	check("without snake-core, routed", "snakeb", "203.0.113.80", 0, false, pols[0].ID)
+	check("without snake-core, no rule", "snakeb", "203.0.113.81", 0, true, 0)
+
+	// Switched off, its rules go.
+	c.Experiments = nil
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("off"); err != nil {
+		t.Fatal(err)
+	}
+	if s := sh(t, "iptables-save; ipset list -n"); strings.Contains(s, netfilter.ChainCore) || strings.Contains(s, netfilter.ChainCoreOld) || strings.Contains(s, netfilter.DecideFlowSet4) || e.decider.Stats() != nil {
+		t.Errorf("something is left:\n%s", s)
+	}
+}

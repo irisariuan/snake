@@ -24,6 +24,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/dnsmasq"
@@ -201,6 +202,8 @@ type Engine struct {
 	routerBench  float64                                                          // this router's interception throughput, MB/s (guarded by mu)
 	asnCache     *asn.Cache
 	compare      compare.Comparer // the compare experiment
+	decider      decide.Decider   // the decide experiment
+	decides      bool             // it is on (held under applyMu)
 	comparing    comparing
 	active       map[int]string
 	cands        map[int][]Candidate
@@ -831,7 +834,8 @@ func (e *Engine) Apply(reason string) error {
 	states := e.states(cfg, caps)
 	keptFlows(states, ips)
 
-	e.compare.Pause() // until configureCompare
+	e.compare.Pause() // both until configureCompare
+	e.decider.Pause()
 
 	// 1. ipsets
 	specs := setSpecs(cfg, states, caps.IPv6)
@@ -970,6 +974,7 @@ func (e *Engine) Apply(reason string) error {
 	senderPort := e.configureSender(cfg, states, &errs)
 	dnsBlockQueue := e.configureDNSBlock(cfg, states, caps, &errs)
 	reverseQueue, reverseUDP := e.configureReverseDNS(cfg, states, caps, sniPort > 0, ips, want, &errs)
+	decideQueue, decideUDP := e.configureDecide(cfg, states, caps, ips, want, &errs)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -1008,7 +1013,7 @@ func (e *Engine) Apply(reason string) error {
 	wan := e.noteWAN(e.wanAddrs())
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, SenderPort: senderPort, LANAddr: e.lanAddr(),
-		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP,
+		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP, DecideQueue: decideQueue, DecideUDP: decideUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	applied := true
 	if err := nf.Apply(plan); err != nil {

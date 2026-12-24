@@ -57,6 +57,22 @@ func ReverseFlowSet(v6 bool) string {
 	return ReverseFlowSet4
 }
 
+// Flow sets for the decide experiment (global, hash:ip,port,ip like the QUIC
+// flow sets): UDP flows that had a reply recently. Their packets skip the
+// queue.
+const (
+	DecideFlowSet4 = "SNK_CF4"
+	DecideFlowSet6 = "SNK_CF6"
+)
+
+// DecideFlowSet returns the decide experiment's flow set of a family.
+func DecideFlowSet(v6 bool) string {
+	if v6 {
+		return DecideFlowSet6
+	}
+	return DecideFlowSet4
+}
+
 // Refused QUIC sets (global, hash:ip,port,ip like the flow sets): UDP 443
 // flows whose TCP twin the mitm experiment would intercept. ChainQUIC
 // refuses those that no policy claimed.
@@ -166,6 +182,13 @@ const (
 	ChainDNSOut  = "SNAKE_DNSO" // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
 	ChainReverse = "SNAKE_RDNS" // raw: new connections -> reverse DNS queue; mangle: UDP flows that skip it
 	ChainRaw     = "SNAKE_RAW"  // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
+	// ChainCore (raw) queues new connections for the decide experiment, and
+	// (mangle) notes the UDP flows that skip it. Of the packets that arrive in
+	// mangle with a policy's mark, those of new connections pass
+	// ChainCoreNew and the others ChainCoreOld.
+	ChainCore    = "SNAKE_CORE"
+	ChainCoreNew = "SNAKE_CNEW"
+	ChainCoreOld = "SNAKE_COLD"
 	chainPolicy  = "SNAKE_P"
 	chainMark    = "SNAKE_M"
 )

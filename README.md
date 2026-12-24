@@ -193,6 +193,44 @@ rules, the connection is counted apart: rules that remember (`session:`,
 connections an app chose a policy for. Connections the router blocks are not
 in the kernel's table, so they are only seen when the SNI proxy refuses them.
 
+### Experiment `decide`: let the apps' engine choose the tunnel
+
+With this experiment the apps' engine (`shared/ruleset` in snake-core) picks
+the policy of each new connection. The kernel still carries the traffic. It
+is on for the whole router or off, and needs a kernel with NFQUEUE and the
+raw table.
+
+```
+first packet of a connection
+        │
+        ▼
+  apps' engine ── a policy takes it ─────────► that policy's tunnel
+        │
+        └── no policy, or it cannot tell ────► the router's own rules, as before
+            (also while Snake is stopped,         (tunnel, block or direct)
+             busy or applying settings)
+```
+
+Nothing goes out directly because the engine said so: that is always left to
+the router's rules. These stay with the router too:
+
+* blocking (`drop:`), also of what an earlier policy routes;
+* policies with rules that remember (`session:`, `if:`, `route:`,
+  `drop[...]:`), and the policies after them for the same device;
+* connections an app chose a policy for, `redirect:` rules, servers and peers
+  of calls, and QUIC whose server name is read.
+
+The Snake Apps decide some cases by the site's name where the router goes by
+its address. With the experiment on, the router's rules keep meaning what
+they mean without it:
+
+| Case | Router, with and without the experiment | Snake Apps |
+|---|---|---|
+| Two sites share one address | the tunnel takes both if a rule names one | the site looked up last counts |
+| A policy has an address range and leaves out a site in it with `!` | the range still routes the site | the site is left out |
+| A policy routes what a later policy blocks | blocked | routed |
+| A policy for devices has only `!` rules | it routes nothing | it takes all but those sites |
+
 ### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
 
 A device that sends the site name in clear (plain SNI) cannot be given

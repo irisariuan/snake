@@ -148,6 +148,12 @@ type Options struct {
 	// the raw table. ReverseDNSUDP: UDP too, which needs the flow sets.
 	ReverseDNSQueue int
 	ReverseDNSUDP   bool
+	// DecideQueue > 0 is the queue that holds the first packets of the
+	// devices' connections for the decide experiment, which gives them a
+	// policy's mark or leaves them to the rules here. Needs the raw table.
+	// DecideUDP: UDP too, which needs the flow sets.
+	DecideQueue int
+	DecideUDP   bool
 	// SessionPairs returns the policy's current session rules in a family:
 	// [source match ("-s IP", "-m mac --mac-source MAC", "" = any device
 	// of the policy), address].
@@ -374,6 +380,9 @@ func (o Options) quic(v6 bool) bool { return o.QUICQueue > 0 && o.raw(v6) }
 // family.
 func (o Options) reverse(v6 bool) bool { return o.ReverseDNSQueue > 0 && o.raw(v6) }
 
+// decide reports whether the decide experiment reads the family's connections.
+func (o Options) decide(v6 bool) bool { return o.DecideQueue > 0 && o.raw(v6) }
+
 // quicRefuseJump is the rule of ChainFwd that leads to ChainQUIC.
 func quicRefuseJump(v6 bool) string {
 	return "-p udp --dport 443 -m set --match-set " + QUICRefuseSet(v6) + " src,src,dst -j " + ChainQUIC
@@ -420,6 +429,10 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	if opt.reverse(v6) && opt.ReverseDNSUDP {
 		rf := ReverseFlowSet(v6)
 		mangle.add(ChainMain, "-p udp -m conntrack --ctstate ESTABLISHED -m set ! --match-set", rf, "src,src,dst -j", ChainReverse)
+	}
+	if opt.decide(v6) && opt.DecideUDP {
+		cf := DecideFlowSet(v6)
+		mangle.add(ChainMain, "-p udp -m conntrack --ctstate ESTABLISHED -m set ! --match-set", cf, "src,src,dst -j", ChainCore)
 	}
 	nat.chain(ChainDNS)
 	nat.chain(ChainNAT)
@@ -542,6 +555,22 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// rollback compatible with older versions' hook cleanup.
 		mangle.add(ChainMSS, "-m connmark --mark", conn+"/"+cmask, "-m connmark ! --mark 0/"+qdir,
 			"-j CONNMARK --restore-mark --nfmask", hex(config.AdaptiveQoSMask), "--ctmask", hex(config.AdaptiveQoSMask))
+	}
+	// The decide experiment's marks come from the raw table, before it is
+	// known whether the packet's connection is new. One that is not keeps its
+	// route (below). A new one leaves this chain at the next rule but one, so
+	// it opens its device's WebRTC sessions here.
+	if opt.decide(v6) {
+		marked := "-m mark ! --mark 0/" + mask + " -m mark --mark 0/" + qdir
+		mangle.chain(ChainCoreNew)
+		mangle.chain(ChainCoreOld)
+		mangle.add(ChainMain, "-m conntrack ! --ctstate NEW", marked, "-g", ChainCoreOld)
+		mangle.add(ChainMain, "-m conntrack --ctstate NEW", marked, "-j", ChainCoreNew)
+		for _, st := range states {
+			if st.Policy.Enabled && !(v6 && st.IPv6Mode == V6Off) {
+				mangle.add(ChainCoreOld, "-m mark --mark", hex(s.PolicyMark(st.Policy.ID))+"/"+rmask, "-j MARK --set-xmark", "0/"+mask)
+			}
+		}
 	}
 	// NFQUEUE repeats a new STUN packet with an explicit policy mark.
 	// QoS marks must never be saved as policy ownership.
@@ -829,12 +858,24 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				opens = append(opens, "-m conntrack --ctstate NEW -m set --match-set "+ds+" dst")
 			}
 			opens = append(opens, "-p udp -m conntrack --ctstate NEW -m set --match-set "+SetName(id, KindServer, v6)+" dst")
-			for _, base := range opens {
-				if len(st.Clients) == 0 {
-					mangle.add(refreshIn, base, "-j SET --add-set", sess, "src --exist")
+			refresh := []string{refreshIn}
+			if opt.decide(v6) {
+				in := ChainCoreNew
+				if len(st.Excluded) > 0 {
+					in = GuardChain(id, "rtc")
+					guard(mangle, in, st.Excluded)
+					mangle.add(ChainCoreNew, "-j", in)
 				}
-				for _, m := range sel {
-					mangle.add(refreshIn, m, base, "-j SET --add-set", sess, "src --exist")
+				refresh = append(refresh, in)
+			}
+			for _, in := range refresh {
+				for _, base := range opens {
+					if len(st.Clients) == 0 {
+						mangle.add(in, base, "-j SET --add-set", sess, "src --exist")
+					}
+					for _, m := range sel {
+						mangle.add(in, m, base, "-j SET --add-set", sess, "src --exist")
+					}
 				}
 			}
 		}
@@ -1259,6 +1300,47 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			mangle.add(ChainReverse, "-p udp ! --dport 53 -j SET --add-set", rf, "src,src,dst")
 		}
 		emit(raw, ChainRaw, "reverse", "rdns", rules(raw, jumps...))
+	}
+
+	// The decide experiment: the first packets of the devices' connections,
+	// unless they go to a private address or are lookups. Not those an app
+	// chose a policy for, which ChainTag must see without a mark. After all
+	// other queues of this table: a packet that one let go on ends here, and
+	// takes the rules' way. Fail-open too.
+	if opt.decide(v6) {
+		q := fmt.Sprint(opt.DecideQueue)
+		local := func(t *table) {
+			t.chain(ChainCore)
+			t.add(ChainCore, "-d", strings.Join(private, ","), "-j RETURN")
+			for _, addr := range opt.WANAddrs {
+				if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+					t.add(ChainCore, "-d", ip.String(), "-j RETURN")
+				}
+			}
+		}
+		local(raw)
+		for _, st := range states {
+			p := st.Policy
+			if !p.Enabled || !st.clientFlows() {
+				continue
+			}
+			if p.ClientTag != 0 {
+				raw.add(ChainCore, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-j RETURN")
+			}
+			if opt.ClientFlows {
+				raw.add(ChainCore, "-m set --match-set", SetName(p.ID, KindFlow, v6), "src,src,dst -j RETURN")
+			}
+		}
+		raw.add(ChainCore, "-p tcp --syn ! --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass")
+		if opt.DecideUDP {
+			cf := DecideFlowSet(v6)
+			raw.add(ChainCore, "-p udp ! --dport 53 -m set ! --match-set", cf, "src,src,dst -j NFQUEUE --queue-num", q, "--queue-bypass")
+			local(mangle)
+			mangle.add(ChainCore, "-p udp ! --dport 53 -j SET --add-set", cf, "src,src,dst")
+		}
+		for _, lan := range lans {
+			raw.add(ChainRaw, "-i", lan, "-j", ChainCore)
+		}
 	}
 
 	ifaces := make([]string, 0, len(tunnels))

@@ -3127,6 +3127,13 @@ function viewCompare(c) {
           el('td', null, String(d.count)), el('td', null, ago(d.last)));
       }))) : null);
 }
+// The decide experiment: how many connections the apps' engine gave a policy.
+function viewDecide(d) {
+  return el('div', { class: 'small tw:my-1.5', id: 'decide' },
+    el('div', null, el('b', null, tx`Tunnel chosen by the apps' engine: ${d.routed} of ${d.routed + d.left}`), ' ',
+      el('span', { class: 'muted' }, tx`since ${new Date(d.since).toLocaleString()}`)),
+    el('div', { class: 'muted' }, tx`The others went by the router's own rules, most of them without a tunnel.`));
+}
 function viewExperiments() {
   var x = state.exp;
   if (!x && !state.expLoading) loadExperiments();
@@ -3141,6 +3148,7 @@ function viewExperiments() {
   (x.flags || []).forEach(function (f) {
     var box = viewFlag(f, x);
     if (f.name === 'compare' && x.compare) box.appendChild(viewCompare(x.compare));
+    if (f.name === 'decide' && x.decide) box.appendChild(viewDecide(x.decide));
     card.appendChild(box);
   });
   card.appendChild(el('div', { class: 'small', id: 'exp-to-mitm' }, txn`The sites, networks, certificate and live viewer of TLS interception are on the ${
