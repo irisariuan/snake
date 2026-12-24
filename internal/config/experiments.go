@@ -164,6 +164,10 @@ type MITM struct {
 	// of the two that it fits, so that an older version intercepts nothing
 	// rather than a part of a list it cannot read.
 	SiteRules []string `json:"site_rules,omitempty"`
+	// QuotedSites is true once the values in the lines of SiteRules have
+	// quotation marks where they need them. A file without it is from
+	// before: Load writes its lines the new way.
+	QuotedSites bool `json:"quoted_sites,omitempty"`
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
 	MaxConns int `json:"max_conns,omitempty"`
@@ -264,6 +268,7 @@ func (c *Config) normalizeExperiments() {
 			c.MITM.Domains, c.MITM.SiteRules = d, r
 		}
 	}
+	c.MITM.QuotedSites = len(c.MITM.SiteRules) > 0
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
 	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
 	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)
@@ -302,6 +307,29 @@ func (m MITM) foldSites() (domains, rules []string, err error) {
 		err = ErrSiteApp
 	}
 	return domains, rules, err
+}
+
+// UpgradeSites writes lines from before values had quotation marks the way they
+// are written now, with the meaning they had.
+func UpgradeSites(lines []string) []string {
+	lines = slices.Clone(lines)
+	for i, l := range lines {
+		lines[i] = sitelist.Upgrade(l)
+	}
+	return lines
+}
+
+// ErrOldSites is the error for a list from before values had quotation marks,
+// sent by a page that was open during the update.
+var ErrOldSites = errors.New("the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again")
+
+// CheckQuoted refuses lines that mean something else now, when nothing says
+// that they were written the new way.
+func (m MITM) CheckQuoted() error {
+	if !m.QuotedSites && !slices.Equal(UpgradeSites(m.SiteRules), m.SiteRules) {
+		return ErrOldSites
+	}
+	return nil
 }
 
 // Sites is the list of intercepted sites, ready for use.

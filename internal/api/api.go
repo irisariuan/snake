@@ -451,6 +451,10 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	if err := c.MITM.CheckQuoted(); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
 	now, err := s.E.SetConfigFrom(c.Config, c.Revision)
 	if errors.Is(err, engine.ErrPoliciesChanged) {
 		writeErr(w, 409, err)

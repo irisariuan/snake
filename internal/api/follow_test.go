@@ -369,6 +369,10 @@ func TestPutConfigRevision(t *testing.T) {
 	if rr := r.send(r.page, "PUT", "/api/config", strings.Replace(page, "site.example", "a.example", 1), "192.168.50.2"); rr.Code != 200 || !strings.Contains(rr.Body.String(), `"revision"`) {
 		t.Fatalf("save: %d %s", rr.Code, rr.Body)
 	}
+	old := strings.Replace(page, "{", `{"mitm":{"site_rules":["drop:a.example;text:a b"]},`, 1)
+	if rr := r.send(r.page, "PUT", "/api/config", old, "192.168.50.2"); rr.Code != 400 || !strings.Contains(rr.Body.String(), "older version of this page") {
+		t.Fatalf("lines of an older page: %d %s", rr.Code, rr.Body)
+	}
 	if rr := r.send(r.page, "PUT", "/api/config", page, "192.168.50.2"); rr.Code != 409 {
 		t.Errorf("old page: %d %s", rr.Code, rr.Body)
 	}

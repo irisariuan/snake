@@ -1742,6 +1742,9 @@ func Load(path string) (*Config, error) {
 	if c.Version < CurrentVersion {
 		c.Version = CurrentVersion
 	}
+	if !c.MITM.QuotedSites && len(c.MITM.SiteRules) > 0 {
+		c.MITM.SiteRules, c.MITM.QuotedSites = UpgradeSites(c.MITM.SiteRules), true
+	}
 	c.ApplyDefaults()
 	return c, nil
 }
