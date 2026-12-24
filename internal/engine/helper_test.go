@@ -179,7 +179,7 @@ func TestHelperForwardAndFallback(t *testing.T) {
 		t.Error("the pairing key")
 	}
 	// A request the helper saw reaches the router's live viewer.
-	viewer := e.mitm.Hub.Subscribe()
+	viewer := e.Hub().Subscribe()
 	defer viewer.Close()
 	e.HelperReport(helper.Report{Events: []inspect.Event{{ID: 3, Host: "example.com", Path: "/x"}}})
 	if evs := viewer.Events(); len(evs) != 1 || evs[0].Host != "example.com" || evs[0].ID == 3 {

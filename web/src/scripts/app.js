@@ -1225,7 +1225,6 @@ var SYNTAX = [
   ['drop[blockdns=1]:rule', tx`also refuse the lookup of the name: the policy's devices are told that there is no such name, and no DNS server is asked. Without it a blocked name is still looked up. For names only, also in then:/else:/finally: actions; not with ttl, onlookup, share or set. A device that has the address from before can still connect`],
   ['drop[ttl=10m;share=kids]:rule', tx`drop session: blocked only for the device that looked the name up (and share= devices), until the TTL after its last blocked attempt (onlookup=1: after the lookup); plain drop: blocks for every device`],
   ['redirect:old.example.com;to:new.example.com', tx`connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there`],
-  ['redirect[mode=browser]:old.example.com;to:new.example.com', tx`open another site: the policy's devices' browsers are sent on to the same page of the site after to:, and the address bar changes. https:// pages need HTTPS interception on for the device, with the site before to: in its list`],
   ['session:rule', tx`device session: what any domain rule after session: matches is routed only for the device that looked it up, until the session TTL after its last connection; not added to the policy's sets. Beats include rules; drop: and ! beat it`],
   ['session[ttl=10m;onlookup=1]:rule', tx`options: ttl (seconds or 90s, 10m, 1h) overrides the session TTL; onlookup=1 counts it from the lookup (lookups renew it, connections do not)`],
   ['route[ttl=-1;set=1|0|toggle]:… / drop[ttl=-1;set=…]:…', tx`a negative ttl never expires: each lookup turns the device's session for the addresses on (set=1, default), off (set=0) or flips it (toggle). Route/drop rules matching one lookup apply top to bottom: for an address the last one wins`],
@@ -3029,16 +3028,22 @@ function mitmOverview(x) {
       el('span', null, tx`Of those: ECH upstream / ordinary TLS`), el('span', null, String((st.intercepted || 0) - (st.plain || 0)) + ' / ' + String(st.plain || 0)),
       el('span', null, tx`Passed through: no ECH at the site`), el('span', null, String(st.no_ech || 0)),
       el('span', null, tx`Passed through: site handshake failed`), el('span', null, String(st.upstream_err || 0)),
-      el('span', null, tx`Passed through: device refused earlier`), el('span', null, String(st.bypassed || 0)),
+      el('span', null, tx`Passed through: device refused or site failed earlier`), el('span', null, String(st.bypassed || 0)),
       (m.block_refused || st.blocked) ? el('span', null, tx`Dropped: device refused earlier`) : null, (m.block_refused || st.blocked) ? el('span', { id: 'mitm-blocked' }, String(st.blocked || 0)) : null,
       el('span', null, tx`Passed through: connection cap`), el('span', null, String(st.busy || 0)),
       el('span', null, tx`Devices that refused the certificate`), el('span', null, String(st.client_err || 0)),
       el('span', null, tx`QUIC dropped (falls back to TCP)`), el('span', null, String(st.quic_dropped || 0))));
     if (st.last_error) box.appendChild(el('div', { class: 'small muted' }, tx`Last problem (${ago(st.last_error_at)}): ${st.last_error}`));
   }
-  if ((st.bypass || []).length) {
-    box.appendChild(el('details', null, el('summary', { class: 'small' }, st.block_refused ? tx`${st.bypass.length} device and site pairs dropped (the device refused the certificate)` : tx`${st.bypass.length} device and site pairs passed through untouched`),
-      el('ul', { class: 'small' }, st.bypass.map(function (y) { return el('li', null, tx`${y.client} → ${y.name}: ${y.reason} (until ${new Date(y.until).toLocaleString()})`); })),
+  var pairs = function (title, list) {
+    return list.length ? el('details', null, el('summary', { class: 'small' }, title),
+      el('ul', { class: 'small' }, list.map(function (y) { return el('li', null, tx`${y.client} → ${y.name}: ${y.reason} (until ${new Date(y.until).toLocaleString()})`); }))) : null;
+  };
+  var dropped = (st.bypass || []).filter(function (y) { return y.dropped; }), passed = (st.bypass || []).filter(function (y) { return !y.dropped; });
+  if (dropped.length || passed.length) {
+    box.appendChild(el('div', null,
+      pairs(tx`${dropped.length} device and site pairs dropped (the device refused the certificate)`, dropped),
+      pairs(tx`${passed.length} device and site pairs passed through untouched`, passed),
       btn(tx`Try them again`, function () { mitmAction('/api/mitm/bypass/clear', tx`Cleared`); }, 'btn-sm')));
   }
   box.appendChild(el('div', { class: 'row' }, btn(tx`Refresh`, loadExperiments, 'btn-sm')));
@@ -3056,13 +3061,15 @@ function mitmSites(x) {
     onChange: function (v) {
       m.domains = [];
       m.site_rules = v.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+      m.quoted_sites = true; // else the daemon takes them for lines of an older page
       mitmTyped = { text: v, list: m.site_rules.join('\n') };
       markDirty();
     } });
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-domains' }, tx`Intercepted sites (one rule per line, as in a policy; * = every site; ! in front = never)`),
     ed.el,
     more(tx`The rules for names work as in a policy: example.com with its subdomains, =example.com alone, *.example.com, ~word, a regular expression. Addresses, network numbers and rules that redirect or remember cannot be used: a site is opened by its name.`),
-    more(tx`A command in front says what to do with the site's traffic, for every device: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers or body, regex=true. These come after the content rules of the policies.`),
+    more(tx`A command in front says what to do with the site's traffic, for every device: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers, body or message (of a WebSocket), regex=true. These come after the content rules of the policies.`),
+    more(tx`A value with a space, a colon, a semicolon or a quotation mark in it goes in quotation marks, as in replace:example.com;text:old;to:"new text". A backslash takes away the meaning of the character behind it: write \\" for a quotation mark and \\\\ for a backslash.`),
     more(tx`For a network ticked under Networks and certificate, all of its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A line with only * covers every site; a line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites. A connection is taken only if the device is not already using ECH itself; see the option below for sites that do not publish ECH.`)));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
     numberInput({ id: 'mitm-max-conns', min: 0, max: 4096, value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));

@@ -73,15 +73,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		return errors.New("helper: the router's address and the pairing token are needed")
 	}
 	a.key = KeyOf(a.Token)
-	a.hub = inspect.NewHub()
-	a.mitm = &mitm.Proxy{Hub: a.hub, Roots: a.testRoots}
-	a.mitm.OnTrust = func(ip netip.Addr) {
+	a.mitm = mitm.New("", a.testRoots)
+	a.hub = a.mitm.Hub()
+	a.mitm.OnTrust(func(ip netip.Addr) {
 		a.mu.Lock()
 		if len(a.pending.Trusted) < 256 {
 			a.pending.Trusted = append(a.pending.Trusted, ip.Unmap())
 		}
 		a.mu.Unlock()
-	}
+	})
 	a.sni = &sniproxy.Proxy{MITM: a.mitm, Roots: a.testRoots, Resolve: a.resolve, Allow: a.allow}
 	if a.testDial != nil {
 		a.sni.SetDial(a.testDial)
@@ -179,6 +179,9 @@ func (a *Agent) apply(b Bundle) error {
 			return err
 		}
 		a.mitm.SetCA(ca)
+	}
+	if !b.QuotedSites {
+		b.SiteRules = config.UpgradeSites(b.SiteRules)
 	}
 	if err := a.mitm.Configure(mitm.Config{Enabled: true, Domains: b.Domains, SiteRules: b.SiteRules, MaxConns: b.MaxConns, Plain: b.Plain, BlockRefused: b.BlockRefused, Nets: b.Nets}); err != nil {
 		return err

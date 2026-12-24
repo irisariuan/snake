@@ -1231,25 +1231,6 @@ func TestReverseDNSQueue(t *testing.T) {
 	}
 }
 
-// Connections to where browsers are sent on never leave, also while nothing
-// listens for them.
-func TestSendsBrowsersOn(t *testing.T) {
-	c := config.Default()
-	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"redirect[mode=browser]:a.example;to:b.example"}}}
-	for _, on := range []bool{true, false} {
-		st := []PolicyState{{Policy: c.Policies[0], ActiveTunnel: "wgc1", SendsOn: on}}
-		for _, port := range []int{0, 5342} {
-			p := Build(c.Settings, st, Options{SenderPort: port})
-			if got := strings.Contains(p.Restore["4/nat"], "-d 198.19.0.1 -p tcp --dport 443 -j REDIRECT --to-ports 5342"); got != (on && port > 0) {
-				t.Errorf("rules %v, port %d: handed over %v", on, port, got)
-			}
-			if got := strings.Count(p.Restore["4/filter"], "-d 198.19.0.1"); (got == 2) != on || got > 2 {
-				t.Errorf("rules %v, port %d: refused by %d rules", on, port, got)
-			}
-		}
-	}
-}
-
 func TestPrivateNets(t *testing.T) {
 	var got []string
 	for _, n := range config.PrivateNets {
@@ -1263,21 +1244,16 @@ func TestPrivateNets(t *testing.T) {
 func TestLeadRules(t *testing.T) {
 	leads := []Lead{
 		{From: netip.MustParsePrefix("203.0.113.7/32"), To: netip.MustParseAddr("192.0.2.1")},
-		{From: netip.MustParsePrefix("203.0.113.0/24"), Browser: true},
 		{From: netip.MustParsePrefix("198.51.100.0/24")}, // to a name without an address
 		{From: netip.MustParsePrefix("2001:db8::/32"), To: netip.MustParseAddr("2001:db8:1::1")},
 	}
-	if got, want := LeadRules(leads, false, 5342), []string{
+	if got, want := LeadRules(leads, false), []string{
 		"-d 203.0.113.7/32 -j DNAT --to-destination 192.0.2.1", "-d 203.0.113.7/32 -j RETURN",
-		"-d 203.0.113.0/24 -p tcp --dport 80 -j REDIRECT --to-ports 5342", "-d 203.0.113.0/24 -p tcp --dport 443 -j REDIRECT --to-ports 5342", "-d 203.0.113.0/24 -j RETURN",
 		"-d 198.51.100.0/24 -j RETURN"}; !slices.Equal(got, want) {
 		t.Errorf("IPv4: %q", got)
 	}
-	if got := LeadRules(leads, true, 0); !slices.Equal(got, []string{"-d 2001:db8::/32 -j DNAT --to-destination 2001:db8:1::1", "-d 2001:db8::/32 -j RETURN"}) {
+	if got := LeadRules(leads, true); !slices.Equal(got, []string{"-d 2001:db8::/32 -j DNAT --to-destination 2001:db8:1::1", "-d 2001:db8::/32 -j RETURN"}) {
 		t.Errorf("IPv6: %q", got)
-	}
-	if got := LeadRules(leads[1:2], false, 0); !slices.Equal(got, []string{"-d 203.0.113.0/24 -j RETURN"}) {
-		t.Errorf("nothing answers: %q", got)
 	}
 	if got := LeadRejects([]Lead{{From: netip.MustParsePrefix("203.0.113.0/24"), To: netip.MustParseAddr("203.0.113.90")}}, false); len(got) != 3 || got[0] != "-d 203.0.113.90/32 -j RETURN" && got[0] != "-d 203.0.113.90 -j RETURN" {
 		t.Errorf("to one of its own: %q", got)

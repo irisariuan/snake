@@ -152,8 +152,11 @@ type Bundle struct {
 	// SiteRules is the list when Domains cannot hold it (config.MITM). An
 	// older helper does not know it and intercepts nothing then.
 	SiteRules []string `json:"site_rules,omitempty"`
-	MaxConns  int      `json:"max_conns"`
-	Plain     bool     `json:"plain"`
+	// QuotedSites: the lines have the form with quotation marks
+	// (config.MITM). An older router does not say so.
+	QuotedSites bool `json:"quoted_sites,omitempty"`
+	MaxConns    int  `json:"max_conns"`
+	Plain       bool `json:"plain"`
 	// BlockRefused: drop what a device that refused the certificate
 	// sends to that site.
 	BlockRefused bool `json:"block_refused,omitempty"`

@@ -31,7 +31,6 @@ import (
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/helper"
-	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
@@ -40,7 +39,6 @@ import (
 	"github.com/irisariuan/snake/internal/portal"
 	"github.com/irisariuan/snake/internal/reversedns"
 	"github.com/irisariuan/snake/internal/routing"
-	"github.com/irisariuan/snake/internal/sender"
 	"github.com/irisariuan/snake/internal/sink"
 	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/sniproxy"
@@ -154,8 +152,6 @@ type Engine struct {
 	fwd         dnsfwd.Manager           // DoT/DoH forwarders for resolve-via-tunnel
 	sni         *sniproxy.Proxy          // transparent SNI proxy (sniff_sni)
 	sink        *sink.Sink               // holds blocked connections (drop mode "pretend")
-	sender      *sender.Server           // sends browsers on (redirect[mode=browser]:)
-	senderErr   string                   // why it does not listen (mu)
 	mitm        *mitm.Proxy              // the mitm experiment, behind the SNI proxy
 	portal      *portal.Server           // the mitm experiment's join page
 	ifaces      func() []fwnet.Iface     // test hook for fwnet.Live
@@ -238,7 +234,7 @@ type Engine struct {
 
 // New creates an engine.
 func New(p Paths, r system.Runner) *Engine {
-	mp := &mitm.Proxy{Dir: p.Base, Hub: inspect.NewHub()}
+	mp := mitm.New(p.Base, nil)
 	e := &Engine{
 		dnsBlock:    dnsinspect.NewBlocker(),
 		leadKick:    make(chan struct{}, 1),
@@ -253,8 +249,8 @@ func New(p Paths, r system.Runner) *Engine {
 		sink:        &sink.Sink{},
 		wg:          NewWireGuard(r),
 		ovpn:        NewOpenVPN(r),
-		sk:          &snakey.Manager{R: r, Log: newSnakeyLogger()},
-		sks:         &snakey.Server{R: r, Log: newSnakeyLogger()},
+		sk:          &snakey.Manager{R: r, Log: newSnakeyLogger("")},
+		sks:         &snakey.Server{R: r, Log: newSnakeyLogger("snakey server: ")},
 		active:      map[int]string{},
 		cands:       map[int][]Candidate{},
 		activeSince: map[int]time.Time{},
@@ -293,7 +289,6 @@ func New(p Paths, r system.Runner) *Engine {
 	e.rtc.OnPeer = func(policy int, client string, peers []string) error {
 		return e.AddSessions(policy, client, peers, SessionWebRTC, "", "", match.Opts{})
 	}
-	e.sender = &sender.Server{Dst: sniproxy.OriginalDst, To: e.sendTo, Certificate: e.sendCert}
 	return e
 }
 
@@ -715,7 +710,6 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		st.BlockDNS = rs.BlocksDNS()
 		st.Redirects = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Kind != match.CIDR })
 		st.Leads = e.leadsOf(cfg, p)
-		st.SendsOn = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Browser })
 		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
 		if p.Leak.WebRTC == config.WebRTCTrack && p.HasDestinations() {
@@ -979,7 +973,6 @@ func (e *Engine) Apply(reason string) error {
 		e.dns.SetCacheTTL(ttl)
 		e.dns.SetRules(dnsRules)
 	}
-	senderPort := e.configureSender(cfg, states, &errs)
 	dnsBlockQueue := e.configureDNSBlock(cfg, states, caps, &errs)
 	reverseQueue, reverseUDP := e.configureReverseDNS(cfg, states, caps, sniPort > 0, ips, want, &errs)
 	decideQueue, decideUDP := e.configureDecide(cfg, states, caps, ips, want, &errs)
@@ -1020,7 +1013,7 @@ func (e *Engine) Apply(reason string) error {
 	}
 	wan := e.noteWAN(e.wanAddrs())
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, SenderPort: senderPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP, DecideQueue: decideQueue, DecideUDP: decideUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	applied := true
@@ -1033,7 +1026,7 @@ func (e *Engine) Apply(reason string) error {
 	} else {
 		e.quicRefuse4.Store(refuses)
 		e.quicRefuse6.Store(refuses6)
-		e.leadIn = leadsIn(plan, states, senderPort)
+		e.leadIn = leadsIn(plan, states)
 		if len(sessIDs) > 0 {
 			// Sessions that started while the plan was being applied.
 			_ = e.writeSessionChains(sessIDs...)
@@ -1342,31 +1335,6 @@ func (e *Engine) configureSink(cfg *config.Config, states []netfilter.PolicyStat
 	return port
 }
 
-// configureSender starts or stops what answers for the sites that policies
-// send browsers away from, and returns its port (0: no policy does, or it cannot listen). It is
-// the same without a daemon: a connection to a port that nobody listens on is
-// refused, which is right for these.
-func (e *Engine) configureSender(cfg *config.Config, states []netfilter.PolicyState, errs *[]string) int {
-	want := slices.ContainsFunc(states, func(st netfilter.PolicyState) bool { return st.Policy.Enabled && st.SendsOn })
-	port := cfg.Settings.SenderPort()
-	why := ""
-	if !e.DryRun && e.isDaemon() {
-		if !want {
-			e.sender.Stop()
-		} else if err := e.sender.Listen(port); err != nil {
-			why = err.Error()
-			*errs = append(*errs, why)
-		}
-	}
-	e.mu.Lock()
-	e.senderErr = why
-	e.mu.Unlock()
-	if !want || why != "" {
-		return 0
-	}
-	return port
-}
-
 // configureDNSBlock starts, updates or stops what refuses the lookups of
 // drop: rules with blockdns=1, and returns the queue the rules may send the
 // devices' DNS queries to (0: none).
@@ -1374,7 +1342,7 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 	var pols []dnsinspect.BlockPolicy
 	last := -1 // of the policies with redirect: rules; those before it count too
 	for i, st := range states {
-		if (st.Redirects || st.SendsOn) && !st.Policy.TagOnly() {
+		if st.Redirects && !st.Policy.TagOnly() {
 			last = i
 		}
 	}
@@ -1400,7 +1368,6 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		bp.All = len(st.Clients) > 0 && !p.HasDestinations()
 		if st.Redirects {
 			bp.Lead = leaders[id].lead
-			bp.SendsOn = e.sender.Addr() != ""
 		}
 		bp.MACs, bp.Nets = splitClients(st.Clients)
 		bp.ExcludeMACs, bp.ExcludeNets = splitClients(st.Excluded)
@@ -1435,7 +1402,7 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		return 0
 	}
 	if daemon {
-		e.dnsBlock.SetPolicies(pols) // also asked by the sender
+		e.dnsBlock.SetPolicies(pols)
 	}
 	if !caps.NFQueue || !caps.Raw {
 		note("this router's kernel cannot queue packets before connection tracking (NFQUEUE, raw table)")

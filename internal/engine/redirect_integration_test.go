@@ -131,7 +131,6 @@ func TestIntegrationRedirect(t *testing.T) {
 	}
 	defer e.dns.Stop()
 	defer e.dnsBlock.Stop()
-	defer e.sender.Stop()
 	ask := func(ns, names string) string {
 		t.Helper()
 		mu.Lock()
@@ -173,28 +172,9 @@ func TestIntegrationRedirect(t *testing.T) {
 	if dt := e.TestDomain("old.example.org"); dt.Matched != "redirect:old.example.org;to:new.example.org" || len(dt.Addrs) != 1 || dt.Addrs[0].IP != "203.0.113.80" || dt.Addrs[0].InSet == "" {
 		t.Errorf("TestDomain = %+v", dt)
 	}
-	// Browsers are told that the page is at the other site.
-	if got, want := ask("snakea", "www.sent.example.org"), "198.19.0.1 | "; got != want {
-		t.Errorf("browser: got %s, want %s", got, want)
-	}
-	const getPy = `import socket, sys
-s = socket.create_connection(("198.19.0.1", int(sys.argv[1])), timeout=3)
-s.sendall(b"GET /a%2Fb?q HTTP/1.1\r\nHost: www.sent.example.org\r\n\r\n")
-print(s.recv(4096).decode())`
-	get := func(ns, port string) string {
-		out, _ := exec.Command("ip", "netns", "exec", ns, "python3", "-c", getPy, port).CombinedOutput()
-		return string(out)
-	}
-	if s := get("snakea", "80"); !strings.Contains(s, "Location: http://new.example.org/a%2Fb?q\r\n") {
-		t.Errorf("the page: %s", s)
-	}
-	for _, c := range [][2]string{{"snakea", "8080"}, {"snakeb", "8080"}, {"snakeb", "80"}} {
-		if s := get(c[0], c[1]); strings.Contains(s, "Location") || c[1] != "80" && !strings.Contains(s, "ConnectionRefused") {
-			t.Errorf("%s, port %s: %s", c[0], c[1], s)
-		}
-	}
-	if dt := e.TestDomain("sent.example.org"); dt.Matched == "" || dt.Error != "" || len(dt.Notes) == 0 {
-		t.Errorf("TestDomain of one that browsers are sent away from = %+v", dt)
+	// The browser mode is gone: such a rule blocks its site.
+	if got, want := ask("snakea", "www.sent.example.org"), "rcode3 | "; got != want {
+		t.Errorf("browser mode: got %s, want %s", got, want)
 	}
 	// Rules that start from an address: the connection goes to the other one,
 	// by the policy's tunnel.
@@ -228,9 +208,6 @@ except OSError as x: print(type(x).__name__)`
 		if c.says != "" && !strings.Contains(string(out), c.says) {
 			t.Errorf("%s to %s: %s", c.ns, c.to, out)
 		}
-	}
-	if s, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", strings.ReplaceAll(getPy, "198.19.0.1", "198.51.100.10"), "80").CombinedOutput(); !strings.Contains(string(s), "Location: http://new.example.org/a%2Fb?q\r\n") {
-		t.Errorf("the page by address: %s", s)
 	}
 	if dt := e.TestTarget("198.51.100.8", 0); len(dt.Addrs) != 1 || dt.Addrs[0].IP != "203.0.113.80" {
 		t.Errorf("TestTarget = %+v", dt)
