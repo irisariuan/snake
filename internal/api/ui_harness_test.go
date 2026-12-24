@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -27,6 +28,18 @@ import (
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 )
+
+// An uploaded release file of the harness is run with "version".
+func init() {
+	if len(os.Args) != 2 || os.Args[1] != "version" {
+		return
+	}
+	self, _ := os.Executable()
+	b, _ := os.ReadFile(self)
+	i := bytes.LastIndex(b, []byte("snake-release:"))
+	fmt.Println("snake", strings.TrimSuffix(string(b[i+len("snake-release:"):]), ":end"))
+	os.Exit(0)
+}
 
 func TestUIHarness(t *testing.T) {
 	dir := t.TempDir()
@@ -139,6 +152,25 @@ func TestUIHarness(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	})
+	// Release files to upload (GET /harness/release-file?version=): this
+	// program with a version at its end (see init below). GitHub confirms
+	// v1.2.0 and refuses to say anything about the others.
+	releaseFile := func(v string) []byte {
+		self, _ := os.Executable()
+		b, _ := os.ReadFile(self)
+		return append(b, "snake-release:"+v+":end"...)
+	}
+	sumsOf := func(v string) string {
+		s := sha256.Sum256(releaseFile(v))
+		return hex.EncodeToString(s[:]) + "  " + update.Asset() + "\n"
+	}
+	gh.HandleFunc("/irisariuan/snake/releases/download/{tag}/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("tag") != "v1.2.0" {
+			w.WriteHeader(403)
+			return
+		}
+		_, _ = w.Write([]byte(sumsOf("v1.2.0")))
+	})
 	gh.HandleFunc("/repos/irisariuan/snake/releases", func(w http.ResponseWriter, r *http.Request) {
 		var rels []map[string]any
 		// Two experimental builds (pre-releases from the experiment branch).
@@ -170,7 +202,7 @@ func TestUIHarness(t *testing.T) {
 	if v := os.Getenv("SNAKE_UI_VERSION"); v != "" {
 		cur, base = v, v
 	}
-	u := &update.Updater{Bin: bin, Current: cur, APIBase: "http://" + ghl.Addr().String()}
+	u := &update.Updater{Bin: bin, Current: cur, APIBase: "http://" + ghl.Addr().String(), WebBase: "http://" + ghl.Addr().String()}
 	// The state before any install: cur runs, v0.9.0 is the rollback copy.
 	var vmu sync.Mutex
 	var restartAt *time.Timer
@@ -210,6 +242,12 @@ func TestUIHarness(t *testing.T) {
 	top := http.NewServeMux()
 	// Test-only: back to the state before any install.
 	top.HandleFunc("POST /harness/reset", func(w http.ResponseWriter, r *http.Request) { reset(); w.WriteHeader(204) })
+	top.HandleFunc("GET /harness/release-file", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(releaseFile(r.URL.Query().Get("version")))
+	})
+	top.HandleFunc("GET /harness/release-sums", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(sumsOf(r.URL.Query().Get("version"))))
+	})
 	top.Handle("/", api)
 	t.Log("listening on 127.0.0.1:18444")
 	_ = http.ListenAndServe("127.0.0.1:18444", top)

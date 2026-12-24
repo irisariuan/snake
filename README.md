@@ -96,6 +96,17 @@ SSH: `snake update [--check]`, `snake update --list`,
   running version becomes the rollback copy, and if the chosen version does
   not start snake rolls back by itself. Over SSH: `snake update --list` and
   `snake update --version v1.2.3`.
+* **Upload a file…** installs a release that you downloaded on another
+  device, for when the router cannot get it from GitHub: take `snake-arm64`
+  (or `snake-armv7`) and `SHA256SUMS` from the releases page and choose both.
+  The router refuses a file that is not a Snake release for its CPU, and
+  compares the file's checksum with the one GitHub publishes for that version
+  before anything in the file runs. A file that differs, or a version that
+  was never published, is refused. If GitHub cannot be asked, the file must
+  match the `SHA256SUMS` you chose. That shows that it is not damaged, not
+  that it is genuine, so the page warns and asks again. From there it goes on
+  like any update, with the running version kept for **Roll back**. Releases
+  older than this feature cannot be uploaded.
 * An older version ignores settings it does not know, and refuses a
   configuration that uses features it lacks (it then fails to start and
   snake rolls back). Going back to an older version, with either button,

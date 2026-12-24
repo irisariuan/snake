@@ -163,6 +163,7 @@ func main() {
 		err = hook(args)
 	case "version", "--version", "-v":
 		fmt.Println("snake", engine.Version)
+		runtime.KeepAlive(engine.ReleaseMark) // or the linker leaves the text out
 	case "help", "-h", "--help":
 		usage()
 	default:

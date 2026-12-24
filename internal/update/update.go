@@ -136,8 +136,10 @@ type Progress struct {
 	Total   int64  `json:"total,omitempty"`   // its size; 0 while unknown
 	// Rollback: the previous binary is being put back, nothing is
 	// downloaded.
-	Rollback bool      `json:"rollback,omitempty"`
-	Started  time.Time `json:"started"`
+	Rollback bool `json:"rollback,omitempty"`
+	// Upload: the binary was uploaded, nothing is downloaded.
+	Upload  bool      `json:"upload,omitempty"`
+	Started time.Time `json:"started"`
 }
 
 // Updater manages the installed binary at Bin; Bin+".prev" is the rollback
@@ -147,6 +149,7 @@ type Updater struct {
 	Current string        // running version
 	Repo    func() string // owner/name, read at check time (config can change)
 	APIBase string        // default https://api.github.com
+	WebBase string        // default https://github.com (files of a release)
 	Client  *http.Client
 
 	mu   sync.Mutex // serialises install/rollback
@@ -155,6 +158,8 @@ type Updater struct {
 	rel  *release
 	busy bool
 	prog *Progress
+
+	up uploads // the uploaded binary that waits (upload.go)
 }
 
 // SetNotices records the state of the release notice subscription for
@@ -538,6 +543,13 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 		return "", fmt.Errorf("checksum mismatch for %s: download corrupted", Asset())
 	}
 
+	return u.place(bin, "")
+}
+
+// place writes a verified binary beside the installed one, checks that it
+// runs (and, unless want is empty, that it is that version) and swaps it
+// in. u.mu is held.
+func (u *Updater) place(bin []byte, want string) (string, error) {
 	tmp := u.Bin + ".new"
 	RemoveLeftovers(u.Bin)
 	if err := system.WriteFile(tmp, bin, 0o755); err != nil {
@@ -546,7 +558,11 @@ func (u *Updater) installRelease(ctx context.Context, rel *release) (string, err
 	v, err := BinaryVersion(tmp)
 	if err != nil {
 		os.Remove(tmp)
-		return "", fmt.Errorf("downloaded binary does not run on this router: %w", err)
+		return "", fmt.Errorf("the new binary does not run on this router: %w", err)
+	}
+	if want != "" && v != want {
+		os.Remove(tmp)
+		return "", fmt.Errorf("the file says it is %s, but runs as %s", want, v)
 	}
 	u.step(StepInstalling, v)
 	if err := u.swapIn(tmp); err != nil {
