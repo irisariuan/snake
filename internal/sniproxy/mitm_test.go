@@ -42,6 +42,7 @@ type fakeMITM struct {
 	redial bool // use a second upstream connection for the relay
 	drops  int
 	noECH  bool // sites are known to publish no ECH configuration
+	blocks bool // the device refused the certificate and is blocked
 }
 
 func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
@@ -50,8 +51,9 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
 	f.asked = append(f.asked, policies)
 	return f.want[name]
 }
-func (f *fakeMITM) NoECH(string) bool { return f.noECH }
-func (f *fakeMITM) Plain() bool       { return f.plain }
+func (f *fakeMITM) NoECH(string) bool              { return f.noECH }
+func (f *fakeMITM) Plain() bool                    { return f.plain }
+func (f *fakeMITM) Blocks(netip.Addr, string) bool { return f.blocks }
 
 func (f *fakeMITM) NoteQUICDrop() {
 	f.mu.Lock()
@@ -226,6 +228,14 @@ func TestMITMDropsQUIC(t *testing.T) {
 	if v := one(t, p, q, "www.example.tv"); v.kind == "drop" {
 		t.Fatalf("no ECH configuration: %+v", v)
 	}
+	// Not if the device refused the certificate and is blocked for that.
+	f.blocks = true
+	p, q, _ = quicProxy(quicPolicy())
+	p.MITM = f
+	if v := one(t, p, q, "www.example.tv"); v.kind != "drop" {
+		t.Fatalf("a blocked device: %+v", v)
+	}
+	f.blocks = false
 	// Sites without ECH are intercepted over TCP too: their QUIC goes as well.
 	f.plain = true
 	p, q, _ = quicProxy(quicPolicy())

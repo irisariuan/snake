@@ -168,6 +168,9 @@ type Interceptor interface {
 	Wants(client netip.Addr, policies []int, name string) bool
 	// NoECH: the site is known to publish no ECH configuration (never asks).
 	NoECH(name string) bool
+	// Blocks: the device refused the certificate for the site, and nothing
+	// of it is to get there.
+	Blocks(client netip.Addr, name string) bool
 	Intercept(r mitm.Request) (up net.Conn, done bool, err error)
 	NoteQUICDrop()
 	// Plain: sites without ECH are intercepted too.

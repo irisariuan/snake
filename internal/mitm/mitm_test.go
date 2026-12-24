@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/mitm"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -665,6 +666,9 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 	ech.Plain = false
 	set(ech)
 	shut("the site has no ECH")
+	if !m.NoECH(secretName) || !m.Blocks(client, secretName) {
+		t.Fatal("QUIC is a way around without ECH")
+	}
 	set(c)
 	roots := m.Roots
 	m.Roots = x509.NewCertPool()
@@ -674,6 +678,33 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 		t.Fatalf("still blocked: %q, %v", iss, err)
 	}
 	waitStats(t, m, "forgotten", func(st Stats) bool { return len(st.Bypass) == 0 })
+
+	// Refused on one connection while another waits for the site, which
+	// then cannot be vouched for.
+	m, _, s, _ = start(true)
+	m.Roots = x509.NewCertPool()
+	dial := func() (net.Conn, error) { return net.Dial("tcp", s.ln.Addr().String()) }
+	up, err := dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	here, there := net.Pipe()
+	defer there.Close()
+	_, done, _ := m.Intercept(Request{Client: here, ClientAddr: client, Name: secretName, Up: up, Redial: func(context.Context) (net.Conn, error) { return dial() },
+		DNS: DNS{Dial: func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }}})
+	if done {
+		t.Fatal("nobody refused yet")
+	}
+	up, _ = dial()
+	m.ech = shared.ECHCache{}
+	_, done, _ = m.Intercept(Request{Client: here, ClientAddr: client, Name: secretName, Up: up, Redial: func(context.Context) (net.Conn, error) { return dial() },
+		DNS: DNS{Dial: func(context.Context, string, string) (net.Conn, error) {
+			m.setBypass(bypassKey(client, secretName), bypassEntry{unknown: true})
+			return nil, io.EOF
+		}}})
+	if !done {
+		t.Fatal("let through though refused meanwhile")
+	}
 
 	// Every site was left alone, and now it is to be blocked.
 	m, f, s, _ = start(false)

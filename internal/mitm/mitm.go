@@ -310,6 +310,16 @@ func (m *Proxy) refused(client netip.Addr, name string, every bool) (bypassEntry
 	return e, ok && now.Before(e.until)
 }
 
+// Blocks reports whether the device refused the certificate for the site and
+// its connections there are to be blocked for that.
+func (m *Proxy) Blocks(client netip.Addr, name string) bool {
+	if c := m.cfg.Load(); c == nil || !c.BlockRefused {
+		return false
+	}
+	_, ok := m.refused(client, name, false)
+	return ok
+}
+
 // ECH returns the site's ECHConfigList (nil: it publishes none), from the
 // cache or the resolver.
 func (m *Proxy) ECH(ctx context.Context, d DNS, name string) []byte {
@@ -389,8 +399,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		_ = r.Client.Close()
 		return nil, true, nil
 	}
-	// From here on, refused means that the certificate is offered again, and
-	// that the connection is never passed through.
+	// From here on the certificate is offered, also again. A device that
+	// refused it, on another connection meanwhile perhaps, is not passed
+	// through where that cannot be done.
 	shut := func(up net.Conn) (net.Conn, bool, error) {
 		m.blocked.Add(1)
 		if up != nil {
@@ -405,7 +416,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	if m.active.Add(1) > max {
 		m.active.Add(-1)
-		if refused {
+		if m.Blocks(r.ClientAddr, r.Name) {
 			return shut(r.Up)
 		}
 		m.passBusy.Add(1)
@@ -420,7 +431,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// the site offers no ECH (only with Config.Plain).
 	plain := ech == nil
 	if plain && !c.Plain {
-		if refused {
+		if m.Blocks(r.ClientAddr, r.Name) {
 			return shut(r.Up)
 		}
 		m.passNoECH.Add(1)
@@ -461,7 +472,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				plain, retry = true, true
 			}
 		}
-		if !retry && refused {
+		if !retry && m.Blocks(r.ClientAddr, r.Name) {
 			m.fail("%s: handshake with the site: %v", r.Name, herr)
 			return shut(nil)
 		}
@@ -481,7 +492,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		// Cannot happen with a configuration list set (the handshake
 		// fails instead), but nothing is intercepted without ECH.
 		_ = site.Close()
-		if refused {
+		if m.Blocks(r.ClientAddr, r.Name) {
 			return shut(nil)
 		}
 		m.passUp.Add(1)
@@ -495,7 +506,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if err != nil {
 		_ = site.Close()
 		m.fail("%s: issuing a certificate: %v", r.Name, err)
-		if refused {
+		if m.Blocks(r.ClientAddr, r.Name) {
 			return shut(nil)
 		}
 		if raw, err = r.Redial(ctx); err != nil {
@@ -671,6 +682,9 @@ func (m *Proxy) Stats() Stats {
 			continue
 		}
 		client, name, _ := strings.Cut(k, " ")
+		if name == everySite && s.BlockRefused {
+			continue // it does not count
+		}
 		s.Bypass = append(s.Bypass, Bypass{Client: client, Name: name, Until: e.until, Reason: e.reason})
 	}
 	sort.Slice(s.Bypass, func(i, j int) bool {
