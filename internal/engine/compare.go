@@ -49,7 +49,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	if !ok {
 		return // still paused
 	}
-	c := &compare.Config{Mask: cfg.Settings.ConnMarkMask, Shift: cfg.Settings.ConnMarkShift(), MAC: sniproxy.MAC}
+	c := &compare.Config{Mask: cfg.Settings.ConnMarkMask, Shift: cfg.Settings.ConnMarkShift(), MAC: sniproxy.MACTable()}
 	for _, w := range wan {
 		if a, err := netip.ParseAddr(w); err == nil {
 			c.WAN = append(c.WAN, a.Unmap())

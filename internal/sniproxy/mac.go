@@ -13,6 +13,10 @@ var sharedNeigh neighbors
 // table ("" if unknown), for callers outside the proxy.
 func MAC(ip netip.Addr) string { return sharedNeigh.mac(ip) }
 
+// MACTable is MAC with a copy of the table of its own: who asks all the time
+// does not make the others' older.
+func MACTable() func(ip netip.Addr) string { return new(neighbors).mac }
+
 // Neighbor is one entry of the kernel's neighbour table (ARP and NDP).
 type Neighbor struct {
 	IP      netip.Addr
