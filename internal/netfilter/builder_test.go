@@ -1321,6 +1321,7 @@ func TestDecideQueue(t *testing.T) {
 	mustContain(t, plan.Restore["4/raw"], "-A SNAKE_CORE -p udp ! --dport 53 -m set --match-set SNK_AG4 dst,dst,src -j NFQUEUE --queue-num 4452 --queue-bypass")
 	order(plan.Restore["4/mangle"], "-A SNAKE -m conntrack ! --ctstate NEW -j RETURN", "-A SNAKE -j SNAKE_TAG",
 		"-A SNAKE -p udp ! --dport 53 -m set --match-set SNK_CF4 src,src,dst -j SNAKE_AGAIN", "-A SNAKE -p tcp ! --syn -j SNAKE_AGAIN", "-A SNAKE -j "+PolicyChain(st[0].Policy.ID))
+	order(plan.Restore["4/mangle"], "-j SET --add-set SNK_AG4 dst,dst,src --exist", "-p udp -j SET --del-set SNK_CF4 src,src,dst", "-p udp -j DROP")
 	mustContain(t, plan.Restore["4/filter"], "-m set --match-set SNK_AG4 dst,dst,src -j SNAKE_AGAIN", "-A SNAKE_AGAIN -o br+ -j RETURN")
 	opt.DecideUDP = false
 	plan = Build(c.Settings, st, opt)

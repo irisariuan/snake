@@ -1447,7 +1447,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// are asked for (a policy's are forgotten when its tunnel changes), its
 		// next packet would go out directly, or by a later policy. Over TCP the
 		// program has to connect again, of a UDP flow this packet is lost and
-		// the next one is queued. Not between the networks here.
+		// the next one is queued. TCP between the networks here goes on.
 		if scopes["ext"] != nil || len(guarded["ext"]) > 0 {
 			filter.chain(ChainAgain)
 			filter.add(ChainAgain, "-d", strings.Join(private, ","), "-j RETURN")
@@ -1463,7 +1463,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				// An app's choice has its mark by now.
 				mangle.add(ChainAgain, "-m mark ! --mark 0/"+mask, "-m mark --mark 0/"+qdir, "-j RETURN")
 				mangle.add(ChainAgain, "-p udp -m set --match-set", ag, "dst,dst,src -j RETURN")
-				emit(mangle, ChainAgain, "ext", "ext", rules(mangle, []string{"-j SET --add-set", ag, "dst,dst,src --exist"}, []string{"-p udp -j DROP"}))
+				emit(mangle, ChainAgain, "ext", "ext", rules(mangle, []string{"-j SET --add-set", ag, "dst,dst,src --exist"},
+					// So that one that sends seldom does not lose the next packet too.
+					[]string{"-p udp -j SET --del-set", DecideFlowSet(v6), "src,src,dst"}, []string{"-p udp -j DROP"}))
 			}
 			emit(filter, ChainFwd, "ext", "ext", rules(filter, []string{"-p tcp ! --syn -m conntrack --ctstate NEW", forgotten, "-j", ChainAgain}))
 		}
