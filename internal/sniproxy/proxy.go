@@ -728,11 +728,13 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 			case outcome == echReset && matched && res.Drop: // refused either way
 			case ask:
 				via := askVia(d.pol, plain, outcome)
-				var list func(context.Context) []byte
-				// Whichever takes it if it is made up: a route: rule's condition or
-				// a redirect: rule may change that yet.
-				if _, want := p.wantsMITM(client, dst, hello, decision{byName: p.policyIDs(client)}); want {
-					list = p.echList(hello.ServerName, via.pol, !(v6 && via.pol.V6Off))
+				list := func(ctx context.Context) []byte {
+					// Whichever policy takes it if it is made up: a route: rule's
+					// condition or a redirect: rule may change that yet.
+					if _, want := p.wantsMITM(client, dst, hello, decision{byName: p.policyIDs(client)}); !want {
+						return nil
+					}
+					return p.echList(hello.ServerName, via.pol, !(v6 && via.pol.V6Off))(ctx)
 				}
 				answer = p.askECH(client, hello.ServerName, dst, via.pol.Mark, list, func(ctx context.Context) (net.Conn, error) {
 					return p.dialSite(ctx, via, hello.ServerName, dst)

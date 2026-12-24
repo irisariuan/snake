@@ -232,8 +232,12 @@ func (m *Proxy) Blocks(client netip.Addr, name string) bool {
 func (m *Proxy) NoECH(name string) bool { return m.engine.NoECH(name) }
 
 // ECHOf is the ECHConfigList with which the router will hide the site's name,
-// nil if it has none. dns is asked if that is not known.
+// nil if it has none or hides none (Config.AsSent). dns is asked if that is not
+// known.
 func (m *Proxy) ECHOf(ctx context.Context, name string, dns DNS) []byte {
+	if c := m.cfg.Load(); c == nil || c.AsSent && c.Plain {
+		return nil
+	}
 	return m.engine.ECHOf(ctx, dns.ask, name)
 }
 

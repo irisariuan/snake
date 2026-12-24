@@ -958,3 +958,28 @@ func TestListPerPolicy(t *testing.T) {
 		t.Errorf("after a change: %v", err)
 	}
 }
+
+// A name that is not going to be hidden is not looked up for that.
+func TestECHOfAsSent(t *testing.T) {
+	for _, c := range []struct {
+		conf  Config
+		looks bool
+	}{
+		{Config{Plain: true}, true},
+		{Config{Plain: true, AsSent: true}, false},
+		{Config{AsSent: true}, true}, // only sites that hide it are intercepted
+	} {
+		m := New(t.TempDir(), nil)
+		if err := m.Configure(c.conf); err != nil {
+			t.Fatal(err)
+		}
+		looked := false
+		m.ECHOf(t.Context(), secretName, DNS{Server: "x", Dial: func(context.Context, string, string) (net.Conn, error) {
+			looked = true
+			return nil, errors.New("no")
+		}})
+		if looked != c.looks {
+			t.Errorf("%+v: looked up %v", c.conf, looked)
+		}
+	}
+}
