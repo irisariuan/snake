@@ -46,6 +46,8 @@ type Policy struct {
 	// Names: some rules go by names, so without one the policy cannot be
 	// judged unless an address decides.
 	Names bool
+	// DropNames: some rules refuse names, also of what others route.
+	DropNames bool
 	// Remembers: some rules go by what happened before (session:, if:,
 	// route:, drop[...]:), which is not compared yet.
 	Remembers bool
@@ -373,11 +375,15 @@ func (c *Comparer) Scan(table io.Reader) {
 	c.seen, c.fresh = now, full
 	c.in.mu.Lock()
 	answers, handed := c.in.answers, c.in.proxied
-	if c.in.lost {
+	lost := c.in.lost
+	if lost {
 		skipped, lines, handed = skipped+len(lines)+len(handed), nil, nil
 	}
 	c.in.answers, c.in.proxied, c.in.lost = nil, nil, false
 	c.in.mu.Unlock()
+	if lost {
+		clear(c.names)
+	}
 	macs := map[netip.Addr]string{}
 	c.file(answers, macs)
 	c.stats.Skipped += uint64(skipped)
@@ -562,10 +568,10 @@ func (c *Comparer) decide(client netip.Addr, mac string, dst netip.Addr, looked 
 		a := ruleset.Match(p.ID, []*ruleset.Rules{p.Rules}, ruleset.Flow{Names: names, Dst: dst, NoSteps: true})
 		switch {
 		case a.What == ruleset.Drop:
-			return way{p.ID, true}, a.Rule, blind
+			return way{p.ID, true}, a.Rule, blind || len(names) == 0 && p.Rules.Excludes()
 		case a.What == ruleset.Route, a.What == ruleset.None && p.Whole && !p.Rules.Routes():
 			if !dst.Is6() || !p.NoIPv6 {
-				return way{policy: p.ID}, a.Rule, blind || len(names) == 0 && p.Rules.Excludes()
+				return way{policy: p.ID}, a.Rule, blind || len(names) == 0 && (p.DropNames || p.Rules.Excludes())
 			}
 		}
 		blind = blind || len(names) == 0 && p.Names

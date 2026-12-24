@@ -1106,9 +1106,6 @@ func (e *Engine) Apply(reason string) error {
 		errs = append(errs, err.Error())
 	}
 
-	// 8. the compare experiment: last, as compiling its rules takes a while
-	e.configureCompare(cfg, states, wan, applied)
-
 	e.mu.Lock()
 	e.plan = plan
 	e.lastApply = time.Now()
@@ -1117,6 +1114,8 @@ func (e *Engine) Apply(reason string) error {
 	e.retry.note(e.lastError, e.lastApply)
 	e.mu.Unlock()
 	e.kickLeads() // the policies' DNS is ready
+	// Last, as compiling its rules takes a while.
+	e.configureCompare(cfg, states, wan, applied)
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))
 		return fmt.Errorf("%s", strings.Join(errs, " | "))

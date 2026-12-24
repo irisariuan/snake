@@ -68,7 +68,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		p := st.Policy
 		cp := compare.Policy{ID: p.ID, Name: p.Name, Whole: len(st.Clients) > 0, QuestionOnly: p.IgnoreCNAME,
 			NoIPv6: st.IPv6Mode == netfilter.V6Off, Sniffs: p.Sniffs(), Calls: st.WebRTCMode != netfilter.RTCOff,
-			Names: p.HasDomains() || p.HasDrops(), Remembers: p.HasSessions() || st.DropSessions,
+			Names: p.HasDomains() || p.HasDrops(), DropNames: len(e.domainSet(p).Drop) > 0, Remembers: p.HasSessions() || st.DropSessions,
 			ECH: p.Leak.ECH != "" && p.Leak.ECH != config.ECHRelay, Apps: p.Offered(), Tunnel: st.ActiveTunnel != ""}
 		d := dnsinspect.Devices{}
 		d.MACs, d.Nets = splitClients(st.Clients)

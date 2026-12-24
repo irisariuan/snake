@@ -221,6 +221,13 @@ func TestExcludedName(t *testing.T) {
 	answer1(c, phone, "198.51.100.1", "y.example")
 	scan(c, tab.add(phone, "198.51.100.1", 1))
 	check(t, c, "same=1 differ=0 noname=1")
+	// Or refused, by a policy for all a device does.
+	c = started(with(Policy{ID: 1, Name: "all", Names: true, DropNames: true, Whole: true, Rules: rules("drop:x.example")}))
+	scan(c, (&table{}).add(phone, "198.51.100.1", 1))
+	check(t, c, "same=0 differ=0 noname=1")
+	c = started(with(Policy{ID: 1, Name: "drops", Names: true, Rules: rules("!x.example", "drop:cidr:198.51.100.0/24")}))
+	scan(c, (&table{}).add(phone, "198.51.100.1", 0))
+	check(t, c, "same=0 differ=0 noname=1")
 }
 
 // Lost answers may have told newer names, and after a table that is too long
