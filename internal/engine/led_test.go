@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"net"
 	"net/netip"
 	"strings"
@@ -157,6 +158,15 @@ func TestLedPairs(t *testing.T) {
 	sync(other)
 	e.led.m = map[ledPair]map[int]time.Time{k: e.led.m[k]}
 	rec.Fail = nil
+	rec.Fail = map[string]bool{"ipset flush": true}
+	if e.syncLed(e.ledPolicies(e.cfg, []netfilter.PolicyState{other})) == nil || left() < time.Hour {
+		t.Error("the failure is not told, or the pair ended before the new rules")
+	}
+	before := maps.Clone(e.led.m[k])
+	if e.led.settled(); left() > ledGrace+time.Second {
+		t.Errorf("with the new rules %v are left", left())
+	}
+	e.led.m[k], rec.Fail = before, nil
 	if sync(other); left() > ledGrace+time.Second {
 		t.Errorf("not tried again: %v are left", left())
 	}
@@ -168,6 +178,13 @@ func TestLedPairs(t *testing.T) {
 	}
 	if left() < time.Hour {
 		t.Errorf("another device's drop session: %v are left", left())
+	}
+	// One for a MAC address while the device's is not known may be for it.
+	if err := e.AddSessions(1, "192.168.1.7", []string{"203.0.113.2"}, SessionDrop, "x", "new.example", match.Opts{Share: []string{"02:00:00:00:00:09"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !e.dropsFor(ledPair{k.client, netip.MustParseAddr("203.0.113.2")}) {
+		t.Error("a shared drop session may be for this device")
 	}
 	// This one takes the pair out, and keeps it out.
 	sync(st)

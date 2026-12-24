@@ -1560,7 +1560,9 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 		ifaces, led = nil, nil // nothing would be intercepted: do not redirect whole networks for it
 		noLed(states)
 	}
-	e.syncLed(led)
+	if err := e.syncLed(led); err != nil {
+		*errs = append(*errs, err.Error())
+	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
 		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0 || len(led) > 0, Hold: e.sink.Hold,
 		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC})

@@ -66,7 +66,7 @@ const (
 // rules changed, end: first in the kernel, whose rules may stay for longer
 // than this (an apply that fails), so that no connection comes to the proxy
 // that it has no policy for.
-func (l *ledPairs) sync(pols []ledPolicy, flush func(id int) error) {
+func (l *ledPairs) sync(pols []ledPolicy, flush func(id int) error) (failed error) {
 	l.write.Lock()
 	defer l.write.Unlock()
 	l.mu.Lock()
@@ -83,7 +83,7 @@ func (l *ledPairs) sync(pols []ledPolicy, flush func(id int) error) {
 			pols = append(pols, o)
 		}
 		if err := flush(o.ID); err != nil {
-			logx.Debugf("redirected sites of policy %d: %v", o.ID, err)
+			failed = errors.Join(failed, fmt.Errorf("redirected sites of policy %d: %w", o.ID, err))
 			if i >= 0 {
 				pols[i].key = "" // no new ones, and the next apply tries again
 			}
@@ -102,15 +102,23 @@ func (l *ledPairs) sync(pols []ledPolicy, flush func(id int) error) {
 			}
 		}
 	}
+	return failed
 }
 
-// settled forgets the policies that are gone: the kernel has neither their
-// rules nor their sets any more.
+// settled is told when the kernel has the new rules. It forgets the policies
+// that are gone, and ends the pairs of those whose set could not be emptied:
+// the new rules no longer take the old devices for theirs.
 func (l *ledPairs) settled() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pols = slices.DeleteFunc(slices.Clone(l.pols), func(p ledPolicy) bool { return p.gone })
+	until := time.Now().Add(ledGrace)
 	for k, by := range l.m {
+		for _, p := range l.pols {
+			if t, ok := by[p.ID]; ok && p.key == "" && t.After(until) {
+				by[p.ID] = until
+			}
+		}
 		maps.DeleteFunc(by, func(id int, _ time.Time) bool {
 			return !slices.ContainsFunc(l.pols, func(p ledPolicy) bool { return p.ID == id })
 		})
@@ -241,8 +249,8 @@ func (e *Engine) ledKey(st netfilter.PolicyState) string {
 }
 
 // syncLed has the pairs follow the policies.
-func (e *Engine) syncLed(pols []ledPolicy) {
-	e.led.sync(pols, func(id int) error {
+func (e *Engine) syncLed(pols []ledPolicy) error {
+	return e.led.sync(pols, func(id int) error {
 		err := e.ipset().Flush(netfilter.SetName(id, netfilter.KindLed, false))
 		if e.Caps().IPv6 {
 			err = errors.Join(err, e.ipset().Flush(netfilter.SetName(id, netfilter.KindLed, true)))
@@ -352,8 +360,8 @@ func (e *Engine) dropsFor(k ledPair) bool {
 	for _, se := range shared {
 		for _, spec := range shareSpecs(se, k.dst.Is6(), groups) {
 			by, ok := strings.CutPrefix(spec, "-s ")
-			if !ok { // every device, or one by its MAC address
-				if spec == "" || mac != "" && strings.Contains(strings.ToLower(spec), mac) {
+			if !ok { // every device, or one by its MAC address (it may be this one if that is not known)
+				if spec == "" || strings.Contains(strings.ToLower(spec), mac) {
 					return true
 				}
 				continue
