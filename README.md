@@ -248,6 +248,33 @@ they mean without it:
 | A policy routes what a later policy blocks | blocked | routed |
 | A policy for devices has only `!` rules | it routes nothing | it takes all but those sites |
 
+### Experiment `manage`: manage the router from the Snake Apps
+
+The router appears on the *Computers* page of the Snake App, next to the
+computers it manages. It is the same code as on a computer (`shared/control`
+in snake-core).
+
+```
+Snake App ── paired once by 5 icons, then known by its key ──► router, TCP 7446
+             (TLS 1.3, both sides check each other's key)      main network only
+```
+
+| A paired device can | It cannot |
+|---|---|
+| see the policies and how their connections go now | read or change any other setting |
+| see the tunnels, whether they work and their traffic | see visited sites, devices or keys |
+| turn a policy on or off, for the whole home | say who else may manage the router |
+
+To add a device, turn the experiment on and save, press *Pair a device* there
+and enter the five icons in the Snake App (Computers, add a computer). Remove
+it in the same place: it is refused from then on, also on an open connection.
+The list is in `control.json` beside the configuration, with the router's key.
+
+The port is bound to the main network's bridge, so guest networks, VPN clients
+and the internet do not reach it. Pairing uses the port of the snakey server's
+pairing (TCP 7445), so only one of the two waits at a time. Turning the
+experiment off closes the port and keeps the list.
+
 ### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
 
 A device that sends the site name in clear (plain SNI) cannot be given
