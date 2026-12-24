@@ -43,6 +43,7 @@ Encrypted Client Hello connections are routed by their public name
 Endpoint "{0}" must be host:port
 For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. Sites that are not listed pass through untouched.
 GitHub has not confirmed this file
+GitHub answers no more questions from this network for now. Try again in {0} min.
 GitHub returned {0}
 HTTPS the domain sets miss is routed by TLS server name (SNI proxy {0}); {1}; {2}
 IPv6 HTTPS over TCP is not sniffed (no ip6tables NAT): devices using encrypted DNS over IPv6 bypass the domain rules

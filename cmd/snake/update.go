@@ -304,7 +304,11 @@ func listReleases(ctx context.Context, u *update.Updater) error {
 		if !r.Installable {
 			notes = append(notes, "no "+update.Asset()+" binary")
 		}
-		fmt.Printf("%-12s %s  %s\n", r.Version, r.Published.Format("2006-01-02"), strings.Join(notes, ", "))
+		date := "-" // not known while GitHub's API refuses
+		if !r.Published.IsZero() {
+			date = r.Published.Format("2006-01-02")
+		}
+		fmt.Printf("%-12s %-10s  %s\n", r.Version, date, strings.Join(notes, ", "))
 	}
 	fmt.Println("install one with: snake update --version <version>")
 	return nil

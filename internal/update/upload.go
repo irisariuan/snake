@@ -256,11 +256,7 @@ func (u *Updater) confirm(ctx context.Context, in *Uploaded) error {
 	in.Confirmed, in.Reason = false, ""
 	ctx, cancel := context.WithTimeout(ctx, askGitHub)
 	defer cancel()
-	base := u.WebBase
-	if base == "" {
-		base = "https://github.com"
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", base+"/"+u.repo()+"/releases/download/"+url.PathEscape(in.Version)+"/"+SumsAsset, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.web()+"/releases/download/"+url.PathEscape(in.Version)+"/"+SumsAsset, nil)
 	if err != nil {
 		return err
 	}

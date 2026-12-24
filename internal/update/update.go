@@ -43,7 +43,7 @@ type Info struct {
 	Comparable bool      `json:"comparable"` // Current is a release version (not a dev build)
 	Notes      string    `json:"notes,omitempty"`
 	URL        string    `json:"url,omitempty"`
-	Published  time.Time `json:"published,omitempty"`
+	Published  time.Time `json:"published,omitzero"`
 	Asset      string    `json:"asset"`
 	CheckedAt  time.Time `json:"checked_at,omitempty"`
 	Error      string    `json:"error,omitempty"`
@@ -112,10 +112,12 @@ type release struct {
 	PublishedAt time.Time `json:"published_at"`
 	Draft       bool      `json:"draft"`
 	Prerelease  bool      `json:"prerelease"`
-	Assets      []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	} `json:"assets"`
+	Assets      []asset   `json:"assets"`
+}
+
+type asset struct {
+	Name string `json:"name"`
+	URL  string `json:"browser_download_url"`
 }
 
 // Steps of an install, in order. A rollback only has StepInstalling and
@@ -149,7 +151,7 @@ type Updater struct {
 	Current string        // running version
 	Repo    func() string // owner/name, read at check time (config can change)
 	APIBase string        // default https://api.github.com
-	WebBase string        // default https://github.com (files of a release)
+	WebBase string        // default https://github.com
 	Client  *http.Client
 
 	mu   sync.Mutex // serialises install/rollback
@@ -160,6 +162,16 @@ type Updater struct {
 	prog *Progress
 
 	up uploads // the uploaded binary that waits (upload.go)
+
+	// The last list of releases GitHub's API gave, for the repository
+	// relsRepo.
+	rels     []release
+	relsRepo string
+	relsAt   time.Time
+	// limited: GitHub's API refuses this network until then; refused is
+	// limitError.status of that answer.
+	limited time.Time
+	refused string
 }
 
 // SetNotices records the state of the release notice subscription for
@@ -220,18 +232,7 @@ func (u *Updater) Info() Info {
 // offered newer experimental builds, and a stable release only once that
 // is newer than every experimental build.
 func (u *Updater) Check(ctx context.Context) (Info, error) {
-	rel, err := u.latest(ctx)
-	stable := ""
-	if err == nil && Channel(u.Current) == ChannelExperimental {
-		stable = rel.TagName
-		exp, eerr := u.latestExperimental(ctx)
-		// The release the experimental builds were heading for is out
-		// (v2.0.0 after v2.0.0-exp.N): it is newer than all of them, and
-		// the router moves on to it, back to the stable channel.
-		if graduated := Newer(rel.TagName, u.Current) && (eerr != nil || exp == nil || Newer(rel.TagName, exp.TagName)); !graduated {
-			rel, err = exp, eerr
-		}
-	}
+	rel, stable, err := u.find(ctx)
 	u.imu.Lock()
 	u.info.CheckedAt = time.Now()
 	u.info.Stable = stable
@@ -257,10 +258,37 @@ func (u *Updater) Check(ctx context.Context) (Info, error) {
 	return u.Info(), err
 }
 
+// find returns the release the running version should move to (nil: no
+// experimental build is published) and, on the experimental channel, the
+// latest stable release.
+func (u *Updater) find(ctx context.Context) (rel *release, stable string, err error) {
+	rel, err = u.latest(ctx)
+	if err != nil || Channel(u.Current) != ChannelExperimental {
+		return rel, "", err
+	}
+	stable = rel.TagName
+	exp, err := u.latestExperimental(ctx)
+	if err != nil {
+		return nil, stable, err
+	}
+	// The release the experimental builds were heading for is out (v2.0.0
+	// after v2.0.0-exp.N): it is newer than all of them, and the router
+	// moves on to it, back to the stable channel.
+	if Newer(stable, u.Current) && (exp == nil || Newer(stable, exp.TagName)) {
+		return rel, stable, nil
+	}
+	return exp, stable, nil
+}
+
 // latestExperimental returns the newest experimental build published
 // (nil: none).
 func (u *Updater) latestExperimental(ctx context.Context) (*release, error) {
 	rels, err := u.list(ctx)
+	if isLimit(err) {
+		if exp, terr := u.newestExpTag(ctx); terr == nil {
+			return exp, nil
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("check for updates: %w", err)
 	}
@@ -286,12 +314,31 @@ const (
 	maxReleasePages = 20
 )
 
+// listFresh is how long a list is used again instead of asking anew:
+// without an account GitHub answers 60 questions an hour for a whole
+// network, and lets answers be kept for a minute.
+const listFresh = time.Minute
+
+// kept returns the last list of a repository's releases and its age.
+func (u *Updater) kept(repo string) ([]release, time.Duration) {
+	u.imu.Lock()
+	defer u.imu.Unlock()
+	if u.rels == nil || u.relsRepo != repo {
+		return nil, 0
+	}
+	return u.rels, time.Since(u.relsAt)
+}
+
 // list returns every published release and draft of the repository.
 func (u *Updater) list(ctx context.Context) ([]release, error) {
+	repo := u.repo()
+	if rels, age := u.kept(repo); rels != nil && age < listFresh {
+		return rels, nil
+	}
 	var all []release
 	for page := 1; page <= maxReleasePages; page++ {
 		var rels []release
-		if err := u.get(ctx, fmt.Sprintf("/releases?per_page=%d&page=%d", releasePage, page), &rels, "repository "+u.repo()+" not found"); err != nil {
+		if err := u.get(ctx, repo, fmt.Sprintf("/releases?per_page=%d&page=%d", releasePage, page), &rels, "repository "+repo+" not found"); err != nil {
 			return nil, err
 		}
 		all = append(all, rels...)
@@ -299,12 +346,22 @@ func (u *Updater) list(ctx context.Context) ([]release, error) {
 			break
 		}
 	}
+	u.imu.Lock()
+	u.rels, u.relsRepo, u.relsAt = all, repo, time.Now()
+	u.imu.Unlock()
 	return all, nil
 }
 
 func (u *Updater) latest(ctx context.Context) (*release, error) {
 	var rel release
-	if err := u.get(ctx, "/releases/latest", &rel, "no releases published in "+u.repo()); err != nil {
+	repo := u.repo()
+	err := u.get(ctx, repo, "/releases/latest", &rel, "no releases published in "+repo)
+	if isLimit(err) {
+		if tag, werr := u.latestTag(ctx); werr == nil {
+			return u.byTag(tag), nil
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("check for updates: %w", err)
 	}
 	if rel.TagName == "" {
@@ -313,13 +370,21 @@ func (u *Updater) latest(ctx context.Context) (*release, error) {
 	return &rel, nil
 }
 
-// get fetches a GitHub API document of the release repository.
-func (u *Updater) get(ctx context.Context, path string, v any, notFound string) error {
+// get fetches a GitHub API document of a repository. The error is
+// a limitError when GitHub refuses this network for now; it is not asked
+// again before that is over.
+func (u *Updater) get(ctx context.Context, repo, path string, v any, notFound string) error {
+	u.imu.Lock()
+	kept := limitError{wait: time.Until(u.limited), status: u.refused}
+	u.imu.Unlock()
+	if kept.wait > 0 {
+		return kept
+	}
 	base := u.APIBase
 	if base == "" {
 		base = "https://api.github.com"
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", base+"/repos/"+u.repo()+path, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", base+"/repos/"+repo+path, nil)
 	if err != nil {
 		return err
 	}
@@ -333,16 +398,239 @@ func (u *Updater) get(ctx context.Context, path string, v any, notFound string) 
 	if resp.StatusCode == http.StatusNotFound {
 		return errors.New(notFound)
 	}
+	if wait, limit := limitWait(resp); wait > 0 {
+		err := limitError{wait: wait}
+		if !limit {
+			err.status = resp.Status
+		}
+		u.imu.Lock()
+		u.limited, u.refused = time.Now().Add(wait), err.status
+		u.imu.Unlock()
+		return err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub returned %s", resp.Status)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(v)
 }
 
+// limitError: GitHub's API answers no more questions from this network for
+// a while. The network's other devices count too. status is set when it
+// refused without speaking of a limit (a filter on the way, for example).
+type limitError struct {
+	wait   time.Duration
+	status string
+}
+
+func (e limitError) Error() string {
+	if e.status != "" {
+		return "GitHub returned " + e.status
+	}
+	return fmt.Sprintf("GitHub answers no more questions from this network for now. Try again in %d min.", int((e.wait+time.Minute-1)/time.Minute))
+}
+
+func isLimit(err error) bool {
+	var l limitError
+	return errors.As(err, &l)
+}
+
+// limitWait returns how long GitHub's API must not be asked after this
+// answer (0: it did not refuse), and whether that is about a limit. See "Exceeding the rate limit",
+// https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+func limitWait(resp *http.Response) (wait time.Duration, limit bool) {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return 0, false
+	}
+	limit = true
+	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
+		wait = time.Duration(min(max(s, 0), 3600)) * time.Second
+	} else if at, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		// Measured with GitHub's clock: the router's can be wrong.
+		now, err := http.ParseTime(resp.Header.Get("Date"))
+		if err != nil {
+			now = time.Now()
+		}
+		wait = time.Unix(at, 0).Sub(now)
+	} else if resp.StatusCode == http.StatusForbidden {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		limit = strings.Contains(strings.ToLower(string(b)), "rate limit")
+	}
+	return min(max(wait, time.Minute), time.Hour), limit
+}
+
+// While the API refuses, releases are found without it: the web page of
+// the latest release, the tags as git reads them, and the fixed addresses
+// of a release's files. Notes and dates are not known this way.
+
+func (u *Updater) web() string {
+	base := u.WebBase
+	if base == "" {
+		base = "https://github.com"
+	}
+	return base + "/" + u.repo()
+}
+
+var tagRE = regexp.MustCompile(`refs/tags/(v[0-9A-Za-z.-]+)`)
+
+// tags returns the version tags of the repository, newest first. A tag can
+// be there without a release: its build still runs, or failed.
+func (u *Updater) tags(ctx context.Context) ([]string, error) {
+	b, err := u.download(ctx, u.web()+".git/info/refs?service=git-upload-pack", 8<<20, nil)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range tagRE.FindAllSubmatch(b, -1) {
+		tag := string(m[1])
+		if _, ok := parseVersion(tag); ok && !seen[tag] {
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return Newer(out[i], out[j]) })
+	return out, nil
+}
+
+// latestTag returns the tag of the release GitHub marks as the latest:
+// its web page forwards there.
+func (u *Updater) latestTag(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "HEAD", u.web()+"/releases/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "snake-updater")
+	c := *u.client()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	_, tag, _ := strings.Cut(resp.Header.Get("Location"), "/releases/tag/")
+	if _, ok := parseVersion(tag); !ok {
+		return "", fmt.Errorf("GitHub returned %s", resp.Status)
+	}
+	return tag, nil
+}
+
+// maxTries bounds how many tags without a release are asked about.
+const maxTries = 5
+
+// newestExpTag returns the newest experimental build whose files are
+// published (nil: none).
+func (u *Updater) newestExpTag(ctx context.Context) (*release, error) {
+	tags, err := u.tags(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tried := 0
+	for _, tag := range tags {
+		if !Experimental(tag) {
+			continue
+		}
+		if sameVersion(tag, u.Current) {
+			return u.byTag(tag), nil
+		}
+		if tried++; tried > maxTries {
+			return nil, errors.New("too many tags without a release")
+		}
+		ok, err := u.published(ctx, tag)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return u.byTag(tag), nil
+		}
+	}
+	return nil, nil
+}
+
+// releasesByTag lists the releases by their tags. The newest tags of each
+// channel are left out while they have no files: a build that still runs.
+// Older tags are not asked about; installing one without files is refused.
+func (u *Updater) releasesByTag(ctx context.Context) ([]release, error) {
+	tags, err := u.tags(ctx)
+	if err != nil {
+		return nil, err
+	}
+	kept, _ := u.kept(u.repo())
+	known := map[string]release{}
+	for _, r := range kept {
+		known[r.TagName] = r
+	}
+	web := u.web()
+	tried, found := map[bool]int{}, map[bool]bool{}
+	var out []release
+	for _, tag := range tags {
+		r, ok := known[tag]
+		exp := Experimental(tag)
+		if !ok {
+			r = fixedRelease(web, tag)
+			if !found[exp] && tried[exp] < maxTries {
+				tried[exp]++
+				if there, err := u.published(ctx, tag); err != nil {
+					return nil, err
+				} else if !there {
+					continue
+				}
+			}
+		}
+		found[exp] = true
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// published reports whether the release of a tag has its files.
+func (u *Updater) published(ctx context.Context, tag string) (bool, error) {
+	_, sums := u.byTag(tag).assets()
+	req, err := http.NewRequestWithContext(ctx, "GET", sums, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("User-Agent", "snake-updater")
+	resp, err := u.client().Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, fmt.Errorf("GitHub returned %s", resp.Status)
+}
+
+// byTag is the release of a tag: as the API last described it, or with
+// the fixed addresses of its files.
+func (u *Updater) byTag(tag string) *release {
+	kept, _ := u.kept(u.repo())
+	for i := range kept {
+		// Without its files it may have been read while they were replaced.
+		if bin, sums := kept[i].assets(); kept[i].TagName == tag && bin != "" && sums != "" {
+			return &kept[i]
+		}
+	}
+	r := fixedRelease(u.web(), tag)
+	return &r
+}
+
+func fixedRelease(web, tag string) release {
+	v, _ := parseVersion(tag)
+	r := release{TagName: tag, HTMLURL: web + "/releases/tag/" + url.PathEscape(tag), Prerelease: v.pre}
+	for _, name := range []string{Asset(), SumsAsset} {
+		r.Assets = append(r.Assets, asset{Name: name, URL: web + "/releases/download/" + url.PathEscape(tag) + "/" + name})
+	}
+	return r
+}
+
 // Release is a published version that can be installed.
 type Release struct {
 	Version    string    `json:"version"`
-	Published  time.Time `json:"published,omitempty"`
+	Published  time.Time `json:"published,omitzero"`
 	Prerelease bool      `json:"prerelease,omitempty"`
 	// Experimental: a build from the experiment branch (vX.Y.Z-exp.N).
 	Experimental bool   `json:"experimental,omitempty"`
@@ -359,6 +647,11 @@ type Release struct {
 // Releases lists the published releases, newest first (drafts excluded).
 func (u *Updater) Releases(ctx context.Context) ([]Release, error) {
 	rels, err := u.list(ctx)
+	if isLimit(err) {
+		if byTag, terr := u.releasesByTag(ctx); terr == nil {
+			rels, err = byTag, nil
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list releases: %w", err)
 	}
@@ -506,7 +799,18 @@ func (u *Updater) InstallVersion(ctx context.Context, version string) (v string,
 		tag = "v" + tag
 	}
 	u.step(StepChecking, tag)
-	if err := u.get(ctx, "/releases/tags/"+url.PathEscape(tag), &rel, "release "+tag+" not found in "+u.repo()); err != nil {
+	repo := u.repo()
+	notFound := "release " + tag + " not found in " + repo
+	if err := u.get(ctx, repo, "/releases/tags/"+url.PathEscape(tag), &rel, notFound); isLimit(err) {
+		ok, err := u.published(ctx, tag)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", errors.New(notFound)
+		}
+		rel = *u.byTag(tag)
+	} else if err != nil {
 		return "", err
 	}
 	if rel.Draft {
