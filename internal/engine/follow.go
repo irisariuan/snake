@@ -168,8 +168,15 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 			}
 		}
 		// Nor of extensions: also not when a rule of several lines is taken
-		// apart later, in the page's editor.
-		lines := strings.FieldsFunc(strings.Join(ed.New.Domains, "\n"), func(r rune) bool { return r == '\n' || r == '\r' })
+		// apart later, in the page's editor. A line break may also stand
+		// within one that names an extension, so both ways count.
+		ed.New.Domains = slices.Clone(ed.New.Domains)
+		lines := []string{}
+		for i, r := range ed.New.Domains {
+			r = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(r)
+			ed.New.Domains[i] = r
+			lines = append(append(lines, r), strings.Split(r, "\n")...)
+		}
 		for _, n := range match.Extensions(lines) {
 			same := func(o string) bool { return match.ExtensionKey(o) == match.ExtensionKey(n) }
 			if !slices.ContainsFunc(match.Extensions(ed.Base.Domains), same) && !slices.ContainsFunc(seen.Extensions, func(x follow.Extension) bool { return same(x.Name) }) {

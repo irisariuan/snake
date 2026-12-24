@@ -303,7 +303,9 @@ function connection(c) {
   policies' rules name. Each device asks its own person before it runs one, and
   again when the code changes. Apps older than extensions get the policies
   without these rules, and so does every app while `decide` is off here: the
-  router does not ask the scripts then either.
+  router does not ask the scripts then either. There a script runs on the
+  device itself: `c.device` is empty, and `c.app` is known where the system
+  tells it. A script that goes by the device's name answers differently there.
 * **Blocked** by a policy's script means that the packets are dropped: the
   program gets no answer, where a refusal would tell it at once.
 * A list of intercepted sites with an `extension:` line is not handed to a
@@ -970,8 +972,10 @@ away from home too, and keep up with later changes. The device asks, and shows
 up on the **Policies** tab with a code; allow it if the app shows the same one.
 
 - It gets the policies that apply to it: their sites, lists and options, the
-  names of their tunnels, and the code of the extensions that their rules name. Tunnel settings and keys never leave the router,
-  and policies for other devices are only counted. Rules are sent as written,
+  names of their tunnels, and the code of the extensions that their rules
+  name, also when you allowed the device before there were extensions. Tunnel
+  settings and keys never leave the router, and policies for other devices are
+  only counted. Rules are sent as written,
   so a `share=` option shows the devices or group it names.
 - **May change these policies** lets the device change their names,
   rules, protection and how a tunnel is chosen. It is off until you tick it, for each device. Which tunnels and

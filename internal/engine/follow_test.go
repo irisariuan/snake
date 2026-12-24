@@ -262,27 +262,42 @@ func TestEditFollowedExtensions(t *testing.T) {
 	if len(seen.Extensions) != 1 || seen.Extensions[0].Name != "X" {
 		t.Fatalf("extensions: %+v", seen.Extensions)
 	}
-	base := followPolicy(e.Config(), e.Config().Policies[0])
 	for _, x := range []struct {
 		what  string
-		base  follow.Policy
+		old   bool // the device does not know of extensions
 		sites []string
 		says  string // "": it is done
 	}{
-		{"another's", base, []string{"site.example", "extension:Secret"}, "unknown extension"},
-		{"another's, in several lines", base, []string{"site.example", "# c\r\nextension:Secret"}, "unknown extension"},
-		{"none there is", base, []string{"extension:none"}, "unknown extension"},
-		{"an older device", base.WithoutExtensions(), []string{"new.example"}, ""},
-		{"its own", base, []string{"extension:X;is:video"}, "meanwhile"},
+		{"another's", false, []string{"site.example", "extension:Secret"}, "unknown extension"},
+		{"another's, in several lines", false, []string{"site.example", "# c\nextension:Secret"}, "unknown extension"},
+		{"another's, broken within", false, []string{"extension:\nSecret"}, "unknown extension"},
+		{"another's, broken before the colon", false, []string{"extension\n:Secret"}, "unknown extension"},
+		{"with a carriage return", false, []string{"extension:\rSecret"}, "unknown extension"},
+		{"several lines", false, []string{"site.example", "if:(a.example);\nthen:drop:b.example", "extension:x"}, ""},
+		{"none there is", false, []string{"extension:none"}, "unknown extension"},
+		{"one it has, as another rule", false, []string{"site.example", "extension:X;is:video"}, ""},
+		{"an older device", true, []string{"new.example"}, ""},
 	} {
-		n := x.base
+		base := followPolicy(e.Config(), e.Config().Policies[0])
+		if x.old {
+			base = base.WithoutExtensions()
+		}
+		n := base
 		n.Domains = x.sites
-		err := e.EditFollowed(follow.Edit{Base: x.base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil })
+		err := e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil })
 		if x.says == "" && err != nil || x.says != "" && (err == nil || !strings.Contains(err.Error(), x.says)) {
 			t.Errorf("%s: %v, want %q", x.what, err, x.says)
 		}
 	}
-	if d := e.Config().Policies[0].Domains; !slices.Equal(d, []string{"new.example", "extension:x"}) {
+	if d := e.Config().Policies[0].Domains; !slices.Equal(d, []string{"new.example", "extension:X;is:video"}) {
 		t.Errorf("%q", d)
+	}
+	c = e.Config()
+	c.Experiments = nil
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if off := e.FollowPolicies(followMAC, followIP); len(off.Extensions) != 0 || off.Order != nil {
+		t.Errorf("without the experiment: %+v", off)
 	}
 }
