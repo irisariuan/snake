@@ -30,7 +30,7 @@ import (
 var echExt = []byte{0xfe, 0x0d, 0, 1, 0}
 
 // realECHSite answers for sites whose ECH is taken to be real.
-func realECHSite(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error) {
+func realECHSite(context.Context, func(context.Context) (net.Conn, error), string, []byte, *x509.CertPool) (bool, error) {
 	return true, nil
 }
 
@@ -120,6 +120,38 @@ func TestMITMTakesMadeUpECH(t *testing.T) {
 	}
 }
 
+// The site's configuration is looked up before it is asked, but only for a
+// connection that would be intercepted.
+func TestAskedWithList(t *testing.T) {
+	for _, mode := range []string{ECHRelay, ECHRoute} {
+		f := &fakeMITM{want: map[string]bool{"www.example.com": true}, take: true, list: []byte("list")}
+		p, _ := mitmHarness(t, f)
+		pol := Policy{ID: 7, Name: "p", ECH: mode, Set: match.MustCompile([]string{"example.com"}), Mark: 0x70000}
+		other := pol
+		other.ID, other.Mark, other.Set = 8, 0x80000, match.MustCompile([]string{"else.test"})
+		other.ECH = ECHDrop
+		if err := p.Configure(Config{Port: 0, Policies: []Policy{pol, other}}); err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		got := map[string]string{}
+		p.askSite = func(_ context.Context, _ func(context.Context) (net.Conn, error), name string, list []byte, _ *x509.CertPool) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			got[name] = string(list)
+			return false, nil
+		}
+		for name, want := range map[string]string{"www.example.com": "list", "www.else.test": ""} {
+			sendTo(t, p, snitest.Hello(snitest.Name(name), echExt))
+			mu.Lock()
+			if list, asked := got[name]; !asked || list != want {
+				t.Errorf("%q: %s: asked %v with %q", mode, name, asked, list)
+			}
+			mu.Unlock()
+		}
+	}
+}
+
 // The site cannot be asked whether the name may be hidden: the connection
 // goes on, unless the device refused the certificate and is blocked for that.
 func TestMITMBlockedWithUnknownECH(t *testing.T) {
@@ -151,11 +183,11 @@ func TestMITMBlockedWithUnknownECH(t *testing.T) {
 	}
 }
 
-type askFunc = func(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error)
+type askFunc = func(context.Context, func(context.Context) (net.Conn, error), string, []byte, *x509.CertPool) (bool, error)
 
 // answers makes an askSite that calls f with the name.
 func answers(f func(name string) (bool, error)) askFunc {
-	return func(_ context.Context, _ func(context.Context) (net.Conn, error), name string, _ *x509.CertPool) (bool, error) {
+	return func(_ context.Context, _ func(context.Context) (net.Conn, error), name string, _ []byte, _ *x509.CertPool) (bool, error) {
 		return f(name)
 	}
 }
@@ -181,19 +213,19 @@ func TestAskSiteOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
-			if a := p.askECH(one, "a.example", dst, 1, nil); a != echOpen {
+			if a := p.askECH(one, "a.example", dst, 1, nil, nil); a != echOpen {
 				t.Errorf("%v", a)
 			}
 		})
 	}
 	wg.Wait()
-	if a, b := p.echKnown("a.example", dst), p.askECH(two, "a.example", dst, 2, nil); a != echOpen || b != echOpen || asked.Load() != 1 {
+	if a, b := p.echKnown("a.example", dst), p.askECH(two, "a.example", dst, 2, nil, nil); a != echOpen || b != echOpen || asked.Load() != 1 {
 		t.Fatalf("%v %v, asked %d times", a, b, asked.Load())
 	}
 
 	fail.Store(true)
 	for range 2 {
-		if a := p.askECH(one, "b.example", dst, 1, nil); a != echUnknown {
+		if a := p.askECH(one, "b.example", dst, 1, nil, nil); a != echUnknown {
 			t.Fatalf("no answer: %v", a)
 		}
 	}
@@ -202,10 +234,10 @@ func TestAskSiteOnce(t *testing.T) {
 	}
 	fail.Store(false)
 	// Through another tunnel, or from another device, it is asked.
-	if a := p.askECH(one, "b.example", dst, 2, nil); a != echOpen {
+	if a := p.askECH(one, "b.example", dst, 2, nil, nil); a != echOpen {
 		t.Fatalf("another tunnel got the failure: %v", a)
 	}
-	if a := p.askECH(one, "b.example", dst, 1, nil); a != echOpen {
+	if a := p.askECH(one, "b.example", dst, 1, nil, nil); a != echOpen {
 		t.Fatalf("a valid answer is not shared: %v", a)
 	}
 }
@@ -232,20 +264,20 @@ func TestAskSiteLimits(t *testing.T) {
 	busy, other := netip.MustParseAddr("192.168.50.20"), netip.MustParseAddr("192.168.50.21")
 	var wg sync.WaitGroup
 	for i := range 3 * echMaxPerClient {
-		wg.Go(func() { p.askECH(busy, fmt.Sprint(i, ".example"), dst, 1, nil) })
+		wg.Go(func() { p.askECH(busy, fmt.Sprint(i, ".example"), dst, 1, nil, nil) })
 	}
 	for i := 0; running.Load() < echMaxPerClient && i < 200; i++ {
 		time.Sleep(time.Millisecond)
 	}
-	if a := p.askECH(other, "quick.example", dst, 1, nil); a != echOpen {
+	if a := p.askECH(other, "quick.example", dst, 1, nil, nil); a != echOpen {
 		t.Fatalf("another device: %v", a)
 	}
-	if a := p.askECH(busy, "late.example", dst, 1, nil); a != echUnknown {
+	if a := p.askECH(busy, "late.example", dst, 1, nil, nil); a != echUnknown {
 		t.Fatalf("past the limit: %v", a)
 	}
 	close(release)
 	wg.Wait()
-	if a := p.askECH(busy, "late.example", dst, 1, nil); a != echOpen {
+	if a := p.askECH(busy, "late.example", dst, 1, nil, nil); a != echOpen {
 		t.Fatalf("not asked again although it never was: %v", a)
 	}
 	e := &p.echAnswers
@@ -260,7 +292,7 @@ func TestAskSiteLimits(t *testing.T) {
 		return false, nil
 	})
 	for i := range 3 * echMaxAnswers {
-		p.askECH(busy, fmt.Sprint(i%10, i, ".example"), dst, 1, nil)
+		p.askECH(busy, fmt.Sprint(i%10, i, ".example"), dst, 1, nil, nil)
 	}
 	if len(e.kept) > echMaxAnswers || len(e.questions) > echMaxAnswers {
 		t.Fatalf("%d answers and %d questions kept", len(e.kept), len(e.questions))
@@ -376,7 +408,7 @@ func TestMadeUpECHFollowsRules(t *testing.T) {
 			for _, real := range []bool{false, true} {
 				asked := make(chan uint32, 1)
 				h := newHarness(t, []Policy{first(mode), second})
-				h.p.askSite = func(ctx context.Context, dial func(context.Context) (net.Conn, error), _ string, _ *x509.CertPool) (bool, error) {
+				h.p.askSite = func(ctx context.Context, dial func(context.Context) (net.Conn, error), _ string, _ []byte, _ *x509.CertPool) (bool, error) {
 					c, err := dial(ctx)
 					if err != nil {
 						return true, err
@@ -454,7 +486,7 @@ func TestQUICMadeUpECH(t *testing.T) {
 					t.Errorf("%s: before the answer: %+v, want %s", what, v, want)
 				}
 				p.askSite = answers(func(string) (bool, error) { return real, nil })
-				p.askECH(netip.MustParseAddr("192.168.50.99"), name, netip.MustParseAddrPort("203.0.113.80:443"), 0, nil)
+				p.askECH(netip.MustParseAddr("192.168.50.99"), name, netip.MustParseAddrPort("203.0.113.80:443"), 0, nil, nil)
 				want = "accept"
 				if mode == ECHDrop && real || mitm && !real {
 					want = "drop"
@@ -492,7 +524,7 @@ func TestUnknownECHKeepsNamesList(t *testing.T) {
 	for name, listed := range map[string]bool{"two.example": true, "other.example": true, "cond.example": true, "free.example": false} {
 		tcp := &Proxy{Sets: &fakeSets{}, MITM: &fakeMITM{lists: lists, plain: true, blocks: true},
 			origDst: func(*net.TCPConn) (netip.AddrPort, error) { return netip.MustParseAddrPort("203.0.113.9:443"), nil },
-			askSite: func(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error) {
+			askSite: func(context.Context, func(context.Context) (net.Conn, error), string, []byte, *x509.CertPool) (bool, error) {
 				return false, errors.New("no answer")
 			},
 			dial: func(ctx context.Context, _ uint32, _ string) (net.Conn, error) {

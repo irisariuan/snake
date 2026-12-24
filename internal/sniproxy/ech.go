@@ -212,8 +212,10 @@ func (p *Proxy) echKnown(name string, dst netip.AddrPort) echAnswer {
 
 // askECH returns what the site says about its name, asking it if that is
 // not known. dial opens a connection to the site the way the client's
-// connection may go; mark is that way's.
-func (p *Proxy) askECH(client netip.Addr, name string, dst netip.AddrPort, mark uint32, dial func(context.Context) (net.Conn, error)) echAnswer {
+// connection may go; mark is that way's. list, if not nil, gives the ECH
+// configuration that the connection to the site will hide the name with: then
+// asking does not show the name either.
+func (p *Proxy) askECH(client netip.Addr, name string, dst netip.AddrPort, mark uint32, list func(context.Context) []byte, dial func(context.Context) (net.Conn, error)) echAnswer {
 	if name == "" {
 		return echHides
 	}
@@ -223,14 +225,14 @@ func (p *Proxy) askECH(client netip.Addr, name string, dst netip.AddrPort, mark 
 		return a
 	}
 	if ask {
-		p.ask(s, q, dial)
+		p.ask(s, q, list, dial)
 	}
 	<-q.done
 	return q.answer
 }
 
 // ask asks a site and ends the question.
-func (p *Proxy) ask(s echAsker, q *echQuestion, dial func(context.Context) (net.Conn, error)) {
+func (p *Proxy) ask(s echAsker, q *echQuestion, list func(context.Context) []byte, dial func(context.Context) (net.Conn, error)) {
 	answer, retry := echUnknown, false
 	defer func() { p.echAnswers.end(s, q, answer, retry) }() // also on a panic
 	ctx, cancel := context.WithTimeout(context.Background(), echAskTimeout)
@@ -244,7 +246,11 @@ func (p *Proxy) ask(s echAsker, q *echQuestion, dial func(context.Context) (net.
 	if askSite == nil {
 		askSite = mitm.HidesName
 	}
-	hides, err := askSite(ctx, dial, s.name, p.Roots)
+	var cfg []byte
+	if list != nil {
+		cfg = list(ctx)
+	}
+	hides, err := askSite(ctx, dial, s.name, cfg, p.Roots)
 	switch {
 	case err != nil:
 		logx.Debugf("sni proxy: %s (%s): asking about Encrypted Client Hello: %v", s.dst, s.name, err)

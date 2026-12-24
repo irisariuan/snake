@@ -356,9 +356,8 @@ connections, otherwise through its own resolver.
 
 With the switch on, the name is still readable in some cases:
 
-- the router's lookup of the ECH configuration failed (for 30 seconds);
-- the router first asks the site whether a browser's ECH extension is a made-up
-  one (about once an hour for each site and address);
+- the router's lookup of the ECH configuration failed (it tries again after 30
+  seconds) and none of the last day is known;
 - the site refuses ECH and sends no new configuration: the router then connects
   without it;
 - the ECH connection fails, for example because a network blocks ECH: the site
@@ -1663,7 +1662,10 @@ What it costs and where it stops:
   connection hide another. The site is asked only when the answer matters
   (Drop, Route, Passthrough, or the interception experiment), through a
   policy that takes the connection, and its answer is kept for an hour per
-  name and address. The first connection to a site waits for it: one more TLS
+  name and address. The question shows the site's name on the network, as the
+  device's own connection does. Where the router would intercept the
+  connection and hide the name on its own one, the question hides it too: the
+  site's ECH configuration is looked up first and used for it. The first connection to a site waits for it: one more TLS
   handshake, 5 seconds at most. QUIC does not ask: where the answer matters
   and is not known, it is dropped, so the device goes on over TCP (*Route*
   keeps it in the tunnel). A site that gives no valid answer is asked again
