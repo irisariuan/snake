@@ -242,6 +242,7 @@ func (m *Proxy) NoteQUICDrop() { m.engine.NoteQUICDrop() }
 type Request struct {
 	Client     net.Conn   // the device's connection
 	ClientAddr netip.Addr // its address
+	MAC        string     // and its hardware address ("": not known)
 	Prefix     []byte     // what was already read from it (the ClientHello)
 	Name       string     // TLS server name
 	Policy     int        // the policy that takes the connection (0: none)
@@ -259,12 +260,19 @@ type Request struct {
 	// Redial opens another connection to the site the same way (same
 	// tunnel), for a second handshake. nil without Up.
 	Redial func(ctx context.Context) (net.Conn, error)
-	DNS    DNS // without Dial: nobody is asked about Name
+	// Later is how a new connection of the device to the site goes by the
+	// policies of then, for a request that was held. Taker is the one that
+	// this connection goes by (0: none).
+	Later func() (Route, error)
+	Taker int
+	DNS   DNS // without Dial: nobody is asked about Name
 	// To is where a redirect: rule leads this device's connections to Name (a
 	// name or an address), and ToDNS the resolver that is asked about it. If
 	// the site cannot prove to be Name, it is asked for as To. "": no rule.
 	To    string
 	ToDNS DNS
+	// Elsewhere: Dst is the address of To, not of Name.
+	Elsewhere bool
 }
 
 // Intercept tries to take the connection over. done: it did, or refused it,
@@ -280,7 +288,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	q := intercept.Request{App: who(r.ClientAddr, id), Policy: r.Policy, Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
 		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
-		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.Dst) }}
+		Exchange: func(o *inspect.Options) {
+			if r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst); r.Elsewhere {
+				o.Way = elsewhere{}
+			}
+		}}
+	if r.Later != nil {
+		q.Later = r.later
+	}
 	if r.Up == nil {
 		q.Began = func() uint64 { m.alone.Add(1); return 0 }
 	}

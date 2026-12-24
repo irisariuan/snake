@@ -78,15 +78,19 @@ func (r *Recorder) RunInput(input, name string, args ...string) (string, error) 
 	r.Commands = append(r.Commands, line)
 	for p := range r.Fail {
 		if strings.HasPrefix(line, p) {
-			return "", fmt.Errorf("forced failure: %s", line)
+			return r.canned(line), fmt.Errorf("forced failure: %s", line)
 		}
 	}
+	return r.canned(line), nil
+}
+
+func (r *Recorder) canned(line string) string {
 	for p, out := range r.Responses {
 		if strings.HasPrefix(line, p) {
-			return out, nil
+			return out
 		}
 	}
-	return "", nil
+	return ""
 }
 
 // Joined returns all recorded commands joined by newlines.

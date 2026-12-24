@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -67,5 +68,53 @@ func TestLiveStream(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatal("the viewer stays after the page closed")
 		}
+	}
+}
+
+// What the page does with requests: only with the token, and what cannot be
+// done says why.
+func TestAgainRoutes(t *testing.T) {
+	if !engine.Available(config.FlagMITM) {
+		t.Skip("a version without interception")
+	}
+	e := engine.New(engine.DefaultPaths(t.TempDir()), &system.Recorder{})
+	h := (&Server{E: e, Token: strings.Repeat("t", 48)}).routes(true)
+	do := func(method, path, body string, token bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if token {
+			r.Header.Set("Authorization", "Bearer "+strings.Repeat("t", 48))
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	want := func(method, path, body string, code int, text string) {
+		t.Helper()
+		if w := do(method, path, body, false); w.Code != 401 {
+			t.Errorf("%s %s without the token: %d", method, path, w.Code)
+		}
+		if w := do(method, path, body, true); w.Code != code || !strings.Contains(w.Body.String(), text) {
+			t.Errorf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+	}
+	want("PUT", "/api/mitm/live/hold", `{"sites":["example.com"]}`, 400, "first") // no contents are kept
+	want("GET", "/api/mitm/har", "", 404, "no longer kept")
+	e.Hub().SetContent(true)
+	sub := e.Hub().Subscribe()
+	defer sub.Close()
+	want("PUT", "/api/mitm/live/hold", `{"sites":["example.com"]}`, 200, `{"hold":["example.com"]}`)
+	want("PUT", "/api/mitm/live/hold", `{"sites":["drop:example.com"]}`, 400, "is a rule")
+	want("PUT", "/api/mitm/live/hold", `{"sites":[]}`, 200, `{"hold":[]}`)
+	want("POST", "/api/mitm/live/5/go", `{}`, 400, "no longer waiting")
+	want("GET", "/api/mitm/live/5/request", "", 404, "no longer kept")
+	e.Hub().Remote(inspect.Event{ID: 5, Client: "192.168.50.9", Host: "example.com", Method: "GET", Path: "/a", Proto: "h2", HasContent: true, ReqHeaders: []string{"cookie: a=b"}, Done: true})
+	id := strconv.FormatUint(e.Hub().Has(nil)[0], 10)
+	want("GET", "/api/mitm/live/"+id+"/request", "", 200, `"url":"https://example.com/a"`)
+	want("GET", "/api/mitm/live/"+id+"/curl", "", 200, "curl ")
+	want("POST", "/api/mitm/send", `{"method":"GET","url":"https://example.com/a","from":`+id+`}`, 400, "")
+	want("GET", "/api/mitm/har?id=x", "", 400, "number")
+	want("GET", "/api/mitm/har?id="+id, "", 200, `"creator"`)
+	if a, b := do("GET", "/api/mitm/har", "", true).Body.String(), do("GET", "/api/mitm/har?logins=1", "", true).Body.String(); strings.Contains(a, "a=b") || !strings.Contains(b, "a=b") {
+		t.Errorf("logins:\n%s\n%s", a, b)
 	}
 }

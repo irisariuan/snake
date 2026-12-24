@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,9 +104,18 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 			_, err = fmt.Fprintf(w, "data: %s\n\n", b)
 			return err == nil
 		}
+		var hold []string
 		sendNew := func() bool {
 			for _, ev := range viewer.Events() {
 				if !send(ev) {
+					return false
+				}
+			}
+			// The sites whose requests are paused; that ends by itself too.
+			if now := s.E.Hub().Holding(); !slices.Equal(now, hold) {
+				hold = now
+				b, _ := json.Marshal(map[string][]string{"hold": append([]string{}, now...)})
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
 					return false
 				}
 			}
@@ -147,6 +157,7 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 		s.E.Hub().Clear()
 		writeJSON(w, map[string]string{"result": "cleared"})
 	})
+	s.againRoutes(mux)
 	// The helper (package helper). Its two requests carry no API token:
 	// they are sealed with the pairing token, and so are the answers (the
 	// first holds the authority's private key).

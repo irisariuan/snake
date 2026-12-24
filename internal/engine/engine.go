@@ -1569,7 +1569,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
 		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0 || len(led) > 0, Hold: e.sink.Hold,
-		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC})
+		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC, Kernel: e.kernelPolicies(cfg, states)})
 	e.mu.Lock()
 	e.sniErr = ""
 	if err != nil {
