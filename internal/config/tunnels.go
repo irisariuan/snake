@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"sort"
@@ -8,6 +9,8 @@ import (
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/irisariuan/snake-core/shared/snakeyserve"
 
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/snakey"
@@ -177,7 +180,7 @@ func (s SnakeyServer) HomeIfaces(main string) []string {
 // devices reach when Reach is "lan".
 func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 	c := &snakey.ServerConf{
-		Iface: SnakeyServerIface, Cert: s.Cert, Key: s.Key, KnockKey: s.KnockKey,
+		Self: "the router", Iface: SnakeyServerIface, Cert: s.Cert, Key: s.Key, KnockKey: s.KnockKey,
 		Port: s.Port, NoViper: s.NoViper, WS: s.WS, WSPath: s.WSPath, MTU: s.MTU, Congestion: s.Congestion,
 		Passthrough: s.Passthrough,
 	}
@@ -364,7 +367,8 @@ func (c *Config) normalizeSnakeyServer() {
 	if !s.Enabled {
 		return
 	}
-	if s.Port == 0 {
+	if s.Port == 0 || (s.NoViper && !s.WS && (s.Port < 1 || s.Port > 65535)) {
+		// Neither Viper nor Boa: nothing uses it, and the page hides it.
 		s.Port = DefaultSnakeyPort
 	}
 	if s.Network == "" {
@@ -605,6 +609,9 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 		if conf, err := sv.Conf(nil); err != nil {
 			add("snakey server: %v", err)
 		} else if err := conf.Check(); err != nil {
+			if errors.Is(err, snakeyserve.ErrNoProtocol) { // which names Krait too: not offered here
+				err = errString("turn on at least one protocol: Viper, Boa, Mamba or Cobra")
+			}
 			add("snakey server: %v", err)
 		}
 	}
