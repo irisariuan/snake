@@ -69,7 +69,7 @@ type Answer struct {
 }
 
 // maxNames bounds the names kept of an answer; real ones have a few.
-const maxNames = 64
+const maxNames = 256
 
 // ParseAnswer extracts the question, CNAME chain and A/AAAA addresses.
 func ParseAnswer(msg []byte) (Answer, bool) {
@@ -77,11 +77,14 @@ func ParseAnswer(msg []byte) (Answer, bool) {
 	if !ok || r.RCode != dnsmessage.RCodeSuccess {
 		return Answer{}, false
 	}
-	a := Answer{Question: r.Names[0], Chain: r.Names[1:]}
+	a := Answer{Question: r.Names[0], Chain: r.Names[1:], IPs: make([]net.IP, 0, len(r.Addrs))}
 	for _, ip := range r.Addrs {
 		a.IPs = append(a.IPs, ip.AsSlice())
 	}
-	return a, len(a.IPs) > 0 || !r.Broken && a.Question != ""
+	if r.Broken {
+		return a, len(a.IPs) > 0
+	}
+	return a, a.Question != ""
 }
 
 func clean(n string) string { return dnsanswer.Clean(n) }
