@@ -2059,6 +2059,7 @@
   "the meeting point's URL must start with https://": "会合点的 URL 必须以 https:// 开头",
   "the messages of a WebSocket, if they are text": "WebSocket 的消息（如果是文本）",
   "the name of a header to take out": "要去掉的标头名称",
+  "the network changed: start again": "网络已更改：请重新开始",
   "the network on {0}": "{0} 上的网络",
   "the new binary does not run on this router: {0}": "新的程序文件无法在此路由器上运行：{0}",
   "the pattern is empty": "匹配模式为空",

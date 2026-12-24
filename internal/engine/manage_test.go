@@ -143,6 +143,13 @@ func TestManage(t *testing.T) {
 		}
 	}
 
+	// Off counts at once, also when it could not be saved.
+	e.manage.on.Store(false)
+	if code, b := call("POST", "/v1/policies/1", `{"on":true}`); code == 200 || e.Config().Policies[0].Enabled {
+		t.Errorf("switches while off: %d %s", code, b)
+	}
+	e.manage.on.Store(true)
+
 	if err := e.ManageRemove("Phone"); err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +217,9 @@ func TestManageSaysWhy(t *testing.T) {
 		in := e.Manage()
 		if in == nil || in.On || want != "" && !strings.Contains(in.Status.Error, want) || want == "" && in.FileError == "" {
 			t.Errorf("%s: %+v", file, in)
+		}
+		if _, err := e.ManagePair(); err == nil || err == errManageOff {
+			t.Errorf("%s: pairing: %v", file, err)
 		}
 		cfg.Experiments = nil
 		if e.configureManage(cfg); e.Manage() != nil {

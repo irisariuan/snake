@@ -133,6 +133,7 @@ the router is waiting for a device that will manage it: stop that first
 a device that manages the router turned the policy on
 a device that manages the router turned the policy off
 managing this router was switched off
+the network changed: start again
 the device went away before it got the invite: nothing was added
 could not add the device: {0}
 let devices manage this router first

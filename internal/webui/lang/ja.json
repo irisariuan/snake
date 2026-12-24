@@ -2059,6 +2059,7 @@
   "the meeting point's URL must start with https://": "待ち合わせポイントの URL は https:// で始まる必要があります",
   "the messages of a WebSocket, if they are text": "WebSocket のメッセージ（テキストの場合）",
   "the name of a header to take out": "取り除くヘッダーの名前",
+  "the network changed: start again": "ネットワークが変わりました。もう一度始めてください",
   "the network on {0}": "{0} のネットワーク",
   "the new binary does not run on this router: {0}": "新しいプログラムはこのルーターで動きません：{0}",
   "the pattern is empty": "パターンが空です",

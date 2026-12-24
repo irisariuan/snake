@@ -35,10 +35,10 @@ const manageBody = 1 << 16
 type manage struct {
 	m     *control.Manager
 	waits snakeypair.Waits
-	// on and err are the experiment's flag as last applied and why it
-	// could not be followed (Engine.mu).
-	on  bool
-	err error
+	// on is the experiment's flag as last applied. While it is off nobody
+	// gets in, also when that could not be saved in the manager's file.
+	on  atomic.Bool
+	err error // why the flag could not be followed (Engine.mu)
 
 	netMu sync.Mutex // one followMainNet at a time
 	net   atomic.Pointer[mainNet]
@@ -61,8 +61,9 @@ func (e *Engine) configureManage(cfg *config.Config) {
 	}
 	on := cfg.Experiment(config.FlagManage, Experimental()).Router
 	m := e.manager()
+	e.manage.on.Store(on)
 	e.mu.Lock()
-	e.manage.on, e.manage.err = on, nil
+	e.manage.err = nil
 	e.mu.Unlock()
 	if m == nil {
 		if !on {
@@ -124,9 +125,16 @@ func (e *Engine) newManager() *control.Manager {
 		json.NewEncoder(w).Encode(e.managedStatus())
 	})
 	control.PolicyRoutes(mux, e.policySwitches, e.switchPolicy)
+	theirs := control.Only(mux, "GET /v1/status", "GET /v1/policies", "POST /v1/policies/{id}")
 	return control.NewManager(control.ManagerOptions{
 		Options: control.Options{
-			Handler: control.Only(mux, "GET /v1/status", "GET /v1/policies", "POST /v1/policies/{id}"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !e.manage.on.Load() {
+					http.Error(w, "off", http.StatusForbidden)
+					return
+				}
+				theirs.ServeHTTP(w, r)
+			}),
 			// The main network only, whatever the firewall lets in.
 			Control: system.BindTo(func() string { return e.manage.net.Load().iface }),
 			Allow:   e.onMainNetwork,
@@ -150,9 +158,9 @@ func (e *Engine) newManager() *control.Manager {
 	})
 }
 
-// onMainNetwork: a is an address of the main network.
+// onMainNetwork: a may connect, as an address of the main network.
 func (e *Engine) onMainNetwork(a netip.Addr) bool {
-	return slices.ContainsFunc(e.manage.net.Load().nets, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
+	return e.manage.on.Load() && slices.ContainsFunc(e.manage.net.Load().nets, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
 }
 
 // stopManage ends it with the daemon.
@@ -173,9 +181,9 @@ type ManageInfo struct {
 // Manage returns the paired devices and the state (nil: off).
 func (e *Engine) Manage() *ManageInfo {
 	e.mu.Lock()
-	m, on, err := e.manage.m, e.manage.on, e.manage.err
+	m, err := e.manage.m, e.manage.err
 	e.mu.Unlock()
-	if m == nil || !on {
+	if m == nil || !e.manage.on.Load() {
 		return nil
 	}
 	in := &ManageInfo{View: m.View()}
@@ -202,8 +210,14 @@ func (e *Engine) managed(do func(*control.Manager) (snakeypair.Status, error)) (
 // ManagePair starts waiting for a device that may manage the router.
 func (e *Engine) ManagePair() (snakey.PairStatus, error) {
 	return e.managed(func(m *control.Manager) (snakeypair.Status, error) {
-		if !m.Config().On {
+		if !e.manage.on.Load() {
 			return snakeypair.Status{}, errManageOff
+		}
+		e.mu.Lock()
+		err := e.manage.err
+		e.mu.Unlock()
+		if err != nil {
+			return snakeypair.Status{}, err
 		}
 		e.pair.mu.Lock()
 		busy := e.pair.wait != nil && e.pair.wait.Active()

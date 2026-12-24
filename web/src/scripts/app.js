@@ -3322,7 +3322,7 @@ function managePoll() {
 }
 function manageStart() {
   var first = { id: '', state: 'waiting', addresses: [], until: Date.now() + 600000, nearby: true };
-  manageShow(first); // at once
+  manageStop(); manageShow(first); // at once
   api('POST', '/api/manage/pair').then(function (s) {
     if (manageUI.wait !== first) { manageEnd(s.id); return; } // stopped meanwhile
     manageShow(s); managePoll();

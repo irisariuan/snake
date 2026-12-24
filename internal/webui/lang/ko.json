@@ -2059,6 +2059,7 @@
   "the meeting point's URL must start with https://": "만남 지점의 URL은 https://로 시작해야 함",
   "the messages of a WebSocket, if they are text": "WebSocket의 메시지(텍스트인 경우)",
   "the name of a header to take out": "지울 헤더의 이름",
+  "the network changed: start again": "네트워크가 변경됨: 다시 시작하십시오",
   "the network on {0}": "{0}의 네트워크",
   "the new binary does not run on this router: {0}": "새 바이너리가 이 라우터에서 실행되지 않음: {0}",
   "the pattern is empty": "패턴이 비어 있음",
