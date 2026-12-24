@@ -40,10 +40,10 @@ func Stats(h *Hub) Counters {
 	return Counters{Recorded: c.Recorded, Blocked: c.Blocked, Replaced: c.Replaced, Routed: c.Routed, Viewers: h.Viewers(), Content: h.Content()}
 }
 
-// Begin starts an exchange of a device with a site at dst. set may be nil
-// (viewer only); hub may be nil.
-func Begin(set *Set, hub *Hub, client, dst netip.Addr, host, proto string) *Exchange {
-	o := Options{Hub: hub, Client: client.Unmap().String(), Host: host, Dst: dst.Unmap().String(), Proto: proto, Decoder: Decoder, AllEncodings: true}
+// Begin starts an exchange of a device with a site at dst. mac is the
+// device's, "" when not known. set may be nil (viewer only); hub may be nil.
+func Begin(set *Set, hub *Hub, client netip.Addr, mac string, dst netip.Addr, host, proto string) *Exchange {
+	o := Options{Hub: hub, App: mac, Client: client.Unmap().String(), Host: host, Dst: dst.Unmap().String(), Proto: proto, Decoder: Decoder, AllEncodings: true}
 	if set != nil {
 		o.Rules, o.Policy = set.Rules, set.PolicyName
 		if set.Learn != nil && dst.IsValid() {

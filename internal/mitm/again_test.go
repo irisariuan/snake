@@ -39,7 +39,7 @@ func TestSendAgain(t *testing.T) {
 	m.Hub.SetContent(true)
 	defer m.Hub.Subscribe().Close()
 
-	x := inspect.Begin(nil, m.Hub, netip.MustParseAddr("192.168.52.9"), netip.MustParseAddr("203.0.113.5"), secretName, "h2")
+	x := inspect.Begin(nil, m.Hub, netip.MustParseAddr("192.168.52.9"), "aa:bb:cc:00:00:01", netip.MustParseAddr("203.0.113.5"), secretName, "h2")
 	req, _ := http.NewRequest("GET", "https://"+secretName+"/a", nil)
 	x.Request(req, secretName)
 	x.Finish(nil)
@@ -49,10 +49,11 @@ func TestSendAgain(t *testing.T) {
 	}
 	done := make(chan struct{}, 1)
 	var client netip.Addr
+	var mac string
 	var dst netip.AddrPort
 	var no error
-	route := func(c netip.Addr, to netip.AddrPort, name string) (Route, error) {
-		if client, dst = c, to; no != nil {
+	route := func(c netip.Addr, m string, to netip.AddrPort, name string) (Route, error) {
+		if client, dst, mac = c, to, m; no != nil {
 			return Route{}, no
 		}
 		return Route{Done: func() { done <- struct{}{} }, Dial: func(ctx context.Context) (net.Conn, error) {
@@ -77,7 +78,7 @@ func TestSendAgain(t *testing.T) {
 	if ev := send(d); ev.RespBody != "POST "+secretName+" 1 hi" || !ev.Again || ev.Client != "192.168.52.9" || ev.Error != "" {
 		t.Errorf("%+v", ev)
 	}
-	if client.String() != "192.168.52.9" || dst.String() != "203.0.113.5:443" {
+	if client.String() != "192.168.52.9" || mac != "aa:bb:cc:00:00:01" || dst.String() != "203.0.113.5:443" {
 		t.Errorf("%s to %s", client, dst)
 	}
 	select {
@@ -92,6 +93,10 @@ func TestSendAgain(t *testing.T) {
 
 	other := d
 	other.URL = "https://else.example/"
+	if _, err := m.Send(other, route); !errors.Is(err, errOtherSite) {
+		t.Error(err)
+	}
+	other.URL = " https://else.example/"
 	if _, err := m.Send(other, route); !errors.Is(err, errOtherSite) {
 		t.Error(err)
 	}

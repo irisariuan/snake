@@ -26,7 +26,7 @@ func useHTTP(proto string, set *inspect.Set, hub *inspect.Hub) bool {
 // it. The TLS of site runs on a
 // shared.Watched. reopen opens another connection to the site, for a request
 // that a viewer paused until this one had ended.
-func relayHTTP(dev, site *tls.Conn, proto, host string, client, dst netip.Addr, set *inspect.Set, hub *inspect.Hub, reopen func(context.Context) (*tls.Conn, error)) (sent int64, left bool) {
+func relayHTTP(dev, site *tls.Conn, proto, host string, client netip.Addr, mac string, dst netip.Addr, set *inspect.Set, hub *inspect.Hub, reopen func(context.Context) (*tls.Conn, error)) (sent int64, left bool) {
 	return (&shared.HTTP{App: dev, Site: site, Proto: proto, Host: host, Blocked: blockedText, Reopen: reopen,
-		Exchange: func() shared.Exchange { return inspect.Begin(set, hub, client, dst, host, proto) }}).Relay()
+		Exchange: func() shared.Exchange { return inspect.Begin(set, hub, client, mac, dst, host, proto) }}).Relay()
 }

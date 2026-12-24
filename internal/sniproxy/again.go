@@ -6,45 +6,67 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/irisariuan/snake-core/shared/sni"
+	"github.com/irisariuan/snake-core/shared/match"
 
 	"github.com/irisariuan/snake/internal/mitm"
 )
 
 // Again is the way that a new connection of a device to a site at dst goes,
-// for a request that a person sends in its name. A connection of the device
-// itself reaches this proxy only when the kernel has no policy for it; one of
-// the router's does not pass there, so those policies are asked first. An
-// error says why the connection is not to be made.
-func (p *Proxy) Again(client netip.Addr, dst netip.AddrPort, name string) (mitm.Route, error) {
+// for a request that a person sends in its name. mac is what the device had
+// when it made the request ("": not known): it may have gone since. An error
+// says why the connection is not to be made.
+//
+// A device looks the name up first, which puts the site's address in the sets
+// of all policies with a rule for the name, and the kernel goes by those. Here
+// nothing is looked up, so the rules are asked for the name as well. Nothing
+// is learned from it. (A rule that only the name's CNAME matches counts while
+// the address is in its set.)
+func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name string) (mitm.Route, error) {
 	client = client.Unmap()
 	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
-	hello := sni.Hello{ServerName: name}
-	var claimed *Policy
-	for _, pol := range p.applicableIn(p.kernel.Load(), client) {
-		takes, blocks := pol.Claims(client, dst.Addr())
+	v6 := dst.Addr().Is6()
+	var by Policy // the first that takes it
+	routed, asked := false, false
+	for _, pol := range p.applicableTo(p.kernel.Load(), client, mac) {
+		takes, blocks, err := pol.Claims(client, dst.Addr())
+		if err != nil {
+			return mitm.Route{}, err
+		}
+		if pol.Set != nil {
+			switch res := pol.Set.MatchAny(name); {
+			case !res.Matched:
+			case res.Drop:
+				blocks = true
+			case !res.Route:
+				takes = true
+			case !asked && pol.Route != nil: // as the DNS inspector: the first policy's
+				asked = true
+				act, err := pol.Route(client, dst.Addr(), res.Rule, name)
+				if err != nil {
+					return mitm.Route{}, err
+				}
+				takes, blocks = takes || act == match.ActRoute, blocks || act == match.ActDrop
+			}
+		}
 		if blocks {
-			return mitm.Route{}, blockedBy(pol)
+			return mitm.Route{}, fmt.Errorf("the policy %q blocks this site", pol.Name)
 		}
-		if takes && claimed == nil {
-			claimed = &pol
+		// What leaves IPv6 alone does not route it.
+		if takes && !routed && !(v6 && pol.V6Off) {
+			by, routed = pol, true
 		}
 	}
-	d := p.decide(client, dst, hello, "sent again", true)
-	if d.reset {
-		return mitm.Route{}, blockedBy(d.pol)
+	for _, from := range by.Leads {
+		if from.Contains(dst.Addr()) {
+			return mitm.Route{}, fmt.Errorf("the policy %q redirects this address", by.Name)
+		}
 	}
-	if claimed != nil {
-		d = decision{pol: *claimed, routed: true, echAll: true} // echAll: nothing is learned
-	}
-	routed := d.routed && !(dst.Addr().Is6() && d.pol.V6Off)
-	r := mitm.Route{DNS: p.mitmDNS(d.pol, routed), Done: func() {},
+	d := decision{pol: by, routed: routed}
+	r := mitm.Route{DNS: p.mitmDNS(by, routed), Done: func() {},
 		Dial: func(ctx context.Context) (net.Conn, error) { return p.dialSite(ctx, d, name, dst) }}
 	if routed {
-		p.open(d.pol.ID, 1)
-		r.Done = func() { p.open(d.pol.ID, -1) }
+		p.open(by.ID, 1)
+		r.Done = func() { p.open(by.ID, -1) }
 	}
 	return r, nil
 }
-
-func blockedBy(pol Policy) error { return fmt.Errorf("the policy %q blocks this site", pol.Name) }

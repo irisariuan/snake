@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/irisariuan/snake-core/shared/export"
 
@@ -31,7 +32,8 @@ func (s *Server) againRoutes(mux *http.ServeMux) {
 		if errors.Is(err, inspect.ErrGone) {
 			code = 404
 		}
-		writeErr(w, code, err)
+		// The switch has another name on this page.
+		writeErr(w, code, errors.New(strings.Replace(err.Error(), "Live Traffic", `"Show content"`, 1)))
 	}
 	id := func(r *http.Request) uint64 {
 		n, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)

@@ -42,7 +42,7 @@ var (
 // Send sends a request in the name of the device that made the one it was
 // edited from (Hub.Send), to the same site at the same address. route says how
 // a connection of the device goes there now; an error, why it does not.
-func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, dst netip.AddrPort, name string) (Route, error)) (id uint64, err error) {
+func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, dst netip.AddrPort, name string) (Route, error)) (id uint64, err error) {
 	if c := m.cfg.Load(); c == nil || !c.Enabled {
 		return 0, errOff
 	}
@@ -53,6 +53,8 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, dst netip.Ad
 	if from.Remote {
 		return 0, errHelper
 	}
+	d.URL = strings.TrimSpace(d.URL)
+	// One that cannot be read is refused below.
 	if u, err := url.Parse(d.URL); err == nil && u.Host != "" && (!strings.EqualFold(u.Hostname(), from.Host) || u.Port() != "" && u.Port() != "443") {
 		return 0, errOtherSite
 	}
@@ -61,8 +63,9 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, dst netip.Ad
 	if cerr != nil || derr != nil {
 		return 0, errNoAddress
 	}
-	return m.Hub.Send(d, inspect.Options{Client: from.Client, Dst: from.Dst, Decoder: inspect.Decoder, AllEncodings: true}, func(req *http.Request) (*http.Response, error) {
-		way, err := route(client, netip.AddrPortFrom(dst, 443), from.Host)
+	mac, _ := from.App.(string)
+	return m.Hub.Send(d, inspect.Options{App: mac, Client: from.Client, Dst: from.Dst, Decoder: inspect.Decoder, AllEncodings: true}, func(req *http.Request) (*http.Response, error) {
+		way, err := route(client, mac, netip.AddrPortFrom(dst, 443), from.Host)
 		if err != nil {
 			return nil, err
 		}

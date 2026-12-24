@@ -125,8 +125,12 @@ type Policy struct {
 	// forwarder when encrypted tunnel DNS is active ("" if none).
 	DNSForwarder func() string
 	// Claims (Config.Kernel) reports whether the policy's rules in the kernel
-	// take a client's connection to dst, or block it.
-	Claims func(client, dst netip.Addr) (takes, blocks bool)
+	// take a client's HTTPS connection to dst, or block it. An error: that is
+	// not known, or it does not go there.
+	Claims func(client, dst netip.Addr) (takes, blocks bool, err error)
+	// Leads (Config.Kernel) are the addresses from which what the policy
+	// takes is led elsewhere.
+	Leads []netip.Prefix
 }
 
 // ECH modes (config.ECHDrop, ... ; repeated to keep the package standalone).
@@ -163,8 +167,9 @@ type Config struct {
 	// their clients (ID, MACs, Nets, ExcludeMACs, ExcludeNets, Content):
 	// every such policy, sniffing or not.
 	Content []Policy
-	// Kernel are the policies that the kernel routes by, in order, for Again:
-	// ID, Name, Mark, their clients, what they do with IPv6 and DNS, and Claims.
+	// Kernel are all policies that connections go by, in order, for Again:
+	// ID, Name, Mark, Set, Route, Leads, their clients, what they do with IPv6 and
+	// DNS, and Claims.
 	Kernel []Policy
 }
 
@@ -535,10 +540,16 @@ func (p *Proxy) contentFor(client netip.Addr, name string) *inspect.Set {
 // applicableIn lists, in order, the policies of pols that apply to the
 // client.
 func (p *Proxy) applicableIn(pols *[]Policy, client netip.Addr) []Policy {
+	return p.applicableTo(pols, client, "")
+}
+
+// applicableTo is applicableIn for a device whose hardware address may be
+// known already ("": it is not).
+func (p *Proxy) applicableTo(pols *[]Policy, client netip.Addr, known string) []Policy {
 	if pols == nil {
 		return nil
 	}
-	mac, looked := "", false
+	mac, looked := known, known != ""
 	lookup := func() string {
 		if !looked {
 			mac, looked = p.neigh.mac(client), true
@@ -953,7 +964,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		// The mitm experiment may take the connection over. If it does
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
-		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, Prefix: buf, Name: hello.ServerName,
+		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: p.neigh.mac(client), Prefix: buf, Name: hello.ServerName,
 			ALPN: hello.ALPN, Up: up, Redial: redial, DNS: p.mitmDNS(pol, ok),
 			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
 		if done {

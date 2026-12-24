@@ -59,6 +59,7 @@ IPv6 blocked by policy and connection has no TLS server name
 IPv6 blocked for policy traffic
 IPv6 protection off: IPv6 traffic may leak
 IPv6 routed through tunnel
+it cannot be told now which policy this site goes by: try again
 Kernel route
 Kernel route unknown
 krait: {0}
@@ -93,7 +94,7 @@ Sent by the router itself, without a policy mark
 Sent over TLS to {0}
 Sent through tunnel {0}
 Stubby on {0}
-switch Live Traffic on first
+switch "Show content" on first
 TCP port {0} (Boa): {1}
 TCP port {0} (Cobra): {1}
 the address cannot be read
@@ -103,7 +104,7 @@ the address of this request is too long to be kept whole
 the answer could not be read
 the answer is to another question
 the body of this request goes as it is and cannot be changed
-the contents of this request were not kept: switch Live Traffic on before the request is made
+the contents of this request were not kept: switch "Show content" on before the request is made
 the DNS server must be an IP address, not "{0}"
 the file does not match {0}: it is damaged, changed, or from another version
 the file does not say which Snake release it is: releases made before uploads existed cannot be uploaded
@@ -117,8 +118,10 @@ the helper made this request, and only it knows the way: requests of a device on
 the meeting point answered {0}
 the meeting point is a URL like https://meet.example.com
 the meeting point's URL must start with https://
+the name of this site cannot be hidden, and Snake is set not to send it in clear
 the new binary does not run on this router: {0}
 the policy "{0}" blocks this site
+the policy "{0}" redirects this address
 the request this was made from is no longer known: open it again
 the server did not answer at the meeting point: it may have lost its connection
 the server did not answer in time
@@ -131,6 +134,7 @@ the way to the server is gone
 this code is for managing a computer, not for connecting through a server
 this device has no network
 this file is for another processor: this router needs {0}
+this is a DNS server that Snake blocks (DoH)
 this is no longer kept
 this is not a name DNS can look up
 this is not a Snake release file (choose {0})

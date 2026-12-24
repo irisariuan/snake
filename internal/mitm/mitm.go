@@ -371,6 +371,7 @@ func (m *Proxy) NoteQUICDrop() { m.quicDropped.Add(1) }
 type Request struct {
 	Client     net.Conn   // the device's connection
 	ClientAddr netip.Addr // its address
+	MAC        string     // and its hardware address ("": not known)
 	Prefix     []byte     // what was already read from it (the ClientHello)
 	Name       string     // TLS server name
 	ALPN       []string   // protocols the device offered
@@ -581,7 +582,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	var left bool // the device ended it: the site may also end one nobody used
 	rules := r.Content.With(c.sites.Actions, r.Name)
 	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, rules, m.Hub) {
-		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, rules, m.Hub,
+		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.MAC, r.Dst, rules, m.Hub,
 			m.site(r.Name, []string{proto}, r.DNS, r.Redial).Open)
 	} else {
 		fromDev, left = shared.Relay(dev, site, nil)

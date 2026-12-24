@@ -3339,7 +3339,10 @@ function liveAdd(ev) {
   if (live.byID[ev.id]) { var i = live.events.indexOf(live.byID[ev.id]); if (i >= 0) live.events[i] = ev; }
   else {
     live.events.push(ev);
-    if (live.events.length > 200) { liveForget(live.events.shift().id); }
+    if (live.events.length > 200) { // not one that waits: the person has to find it
+      var i = live.events.findIndex(function (e) { return !liveWaits(e); });
+      if (i >= 0) liveForget(live.events.splice(i, 1)[0].id);
+    }
   }
   live.byID[ev.id] = ev;
 }

@@ -50,7 +50,7 @@ func (o oneByte) Read(p []byte) (int, error) { return o.r.Read(p[:1]) }
 func (o oneByte) Close() error               { return nil }
 
 func exchange(rules []config.ContentRule, hub *Hub) *Exchange {
-	return Begin(Compile(7, "Work", rules), hub, netip.MustParseAddr("192.168.52.9"), netip.MustParseAddr("203.0.113.5"), "www.example.com", "h2")
+	return Begin(Compile(7, "Work", rules), hub, netip.MustParseAddr("192.168.52.9"), "", netip.MustParseAddr("203.0.113.5"), "www.example.com", "h2")
 }
 
 // The encodings a router can match in, and what a match does.
@@ -90,7 +90,7 @@ func TestRequest(t *testing.T) {
 		{Sites: []string{"other.example"}, Direction: "upload", Where: "url", Pattern: "/", Action: "block"},
 	})
 	set.Learn = func(a netip.Addr) { learned = a }
-	x := Begin(set, NewHub(), netip.MustParseAddr("192.168.52.9"), netip.MustParseAddr("203.0.113.5"), "www.example.com", "http/1.1")
+	x := Begin(set, NewHub(), netip.MustParseAddr("192.168.52.9"), "", netip.MustParseAddr("203.0.113.5"), "www.example.com", "http/1.1")
 	req, _ := http.NewRequest("POST", "https://www.example.com/login", strings.NewReader("user=a&password=b"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept-Encoding", "gzip, br, zstd")
@@ -103,7 +103,7 @@ func TestRequest(t *testing.T) {
 		t.Errorf("body %q, learned %v, headers %v", body, learned, req.Header)
 	}
 	// Without a viewer's hub, and for an address nobody can learn.
-	x = Begin(set, nil, netip.Addr{}, netip.Addr{}, "www.example.com", "h2")
+	x = Begin(set, nil, netip.Addr{}, "", netip.Addr{}, "www.example.com", "h2")
 	req.Header.Set("X-Secret", "1")
 	if !x.Request(req, "www.example.com") {
 		t.Error("not blocked by the header rule")
@@ -116,7 +116,7 @@ func TestRequest(t *testing.T) {
 // What the page and the helper's reports are given.
 func TestStats(t *testing.T) {
 	h := NewHub()
-	x := Begin(nil, h, netip.MustParseAddr("10.0.0.2"), netip.Addr{}, "a.example", "h2")
+	x := Begin(nil, h, netip.MustParseAddr("10.0.0.2"), "", netip.Addr{}, "a.example", "h2")
 	req, _ := http.NewRequest("GET", "https://a.example/x", nil)
 	x.Request(req, "a.example")
 	v := h.Subscribe()
