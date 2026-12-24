@@ -78,6 +78,7 @@ func New(dir string, roots *x509.CertPool) *Proxy {
 	m := &Proxy{Dir: dir}
 	e := &m.engine
 	e.Roots = roots
+	e.ManyPrograms = true // the router tells devices apart, not programs
 	e.Load = func() (*CA, error) { return LoadCA(dir) }
 	e.Create = func(now time.Time) (*CA, error) {
 		ca, err := CreateCA(dir, now)

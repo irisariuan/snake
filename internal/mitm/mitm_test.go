@@ -598,6 +598,21 @@ func TestSiteFails(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 
+	// A program that speaks what the site does not opens it to no other one.
+	m = newProxy(t, s)
+	if err := m.Configure(c); err != nil {
+		t.Fatal(err)
+	}
+	f = newFront(t, m, s, nil)
+	f.alpn = []string{"odd"}
+	if _, err := tls.Dial("tcp", f.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: s.roots, NextProtos: f.alpn}); err == nil {
+		t.Fatal("the site speaks it")
+	}
+	f.alpn = []string{"h2", "http/1.1"}
+	if issuer, _, _, err := device(t, f, deviceRoots(m)); err != nil || issuer == "public web CA" {
+		t.Fatalf("issuer %q, %v", issuer, err)
+	}
+
 	m = newProxy(t, s)
 	if err := m.Configure(c); err != nil {
 		t.Fatal(err)
