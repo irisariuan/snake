@@ -179,3 +179,18 @@ func TestEncodeProblems(t *testing.T) {
 		t.Errorf("settings that are not normalized: %v", err)
 	}
 }
+
+// An empty list makes {} of a part that is left out without the list.
+func TestEmptyIsNone(t *testing.T) {
+	a, b := config.Default(), config.Default()
+	a.MITM.Domains, b.MITM.Domains = []string{}, nil
+	for _, c := range [][2]*config.Config{{a, b}, {b, a}} {
+		if where, err := differ(c[0], c[1]); err != nil || where != "" {
+			t.Error(where, err)
+		}
+	}
+	a.MITM.Domains = []string{"example.com"}
+	if where, _ := differ(b, a); where != "mitm" {
+		t.Errorf("differs at %q", where)
+	}
+}

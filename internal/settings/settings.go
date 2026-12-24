@@ -329,7 +329,8 @@ func Decode(b []byte) (*config.Config, error) {
 }
 
 // differ names the first setting that a and b do not have in common, without
-// its value: "" when there is none. An empty list and no list are the same.
+// its value: "" when there is none. An empty list or object and none are the
+// same.
 func differ(a, b *config.Config) (string, error) {
 	var v [2]any
 	for i, c := range []*config.Config{a, b} {
@@ -370,8 +371,15 @@ func firstDifference(at string, a, b any) string {
 		}
 		return ""
 	case nil:
-		if y, ok := b.([]any); ok && len(y) == 0 {
-			return ""
+		switch y := b.(type) {
+		case []any:
+			if len(y) == 0 {
+				return ""
+			}
+		case map[string]any:
+			if len(y) == 0 {
+				return ""
+			}
 		}
 	}
 	if a != b {
