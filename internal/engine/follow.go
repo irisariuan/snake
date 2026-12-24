@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 
+	shared "github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/follow"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -211,13 +212,13 @@ func editPolicy(p *config.Policy, ed follow.Edit) {
 		if l.DNSViaTunnel = b.DNSServer != ""; l.DNSViaTunnel {
 			l.DNSServer, l.DNSProtocol, l.DNSTLSName, l.DNSDoHPath = b.DNSServer, b.DNSProtocol, b.DNSTLSName, b.DNSDoHPath
 			if l.DNSTLSName == "" {
-				l.DNSTLSName = config.KnownResolverNames[l.DNSServer]
+				l.DNSTLSName = shared.ResolverNames[l.DNSServer]
 			}
 			if l.DNSProtocol == "" {
 				l.DNSProtocol = config.DNSUDP
 			}
 			if l.DNSProtocol == config.DNSDoH && l.DNSDoHPath == "" {
-				l.DNSDoHPath = "/dns-query"
+				l.DNSDoHPath = shared.DNSPath
 			}
 		}
 	}
