@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
@@ -310,15 +309,9 @@ func normalizeMITMDomain(s string) string {
 // ErrSiteApp is the error for a line of MITM.SiteRules that is for one app.
 var ErrSiteApp = errors.New("the router does not know which app a connection is from: app= works only in the Snake apps")
 
-// ErrSiteFake is the error for a fake: line of MITM.SiteRules.
-var ErrSiteFake = errors.New("the router cannot answer for a site yet: fake: works only in the Snake apps")
-
 // CheckSiteAction refuses what the router cannot do for a site.
 func CheckSiteAction(a sitelist.Action) error {
-	switch {
-	case slices.ContainsFunc(a.Rules, func(r *content.Rule) bool { return r.Action == content.Fake }):
-		return ErrSiteFake
-	case len(a.Apps) > 0:
+	if len(a.Apps) > 0 {
 		return ErrSiteApp
 	}
 	return nil

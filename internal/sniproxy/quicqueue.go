@@ -413,10 +413,14 @@ func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.He
 	if refuse == nil || *refuse == nil {
 		return false, false
 	}
-	if _, want := p.wantsMITM(client.Addr(), dst, hello, d); !want ||
-		hello.ECH && p.echKnown(hello.ServerName, dst) == echHides ||
-		!p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
+	list, want := p.wantsMITM(client.Addr(), dst, hello, d)
+	if !want || hello.ECH && p.echKnown(hello.ServerName, dst) == echHides {
 		return false, false
+	}
+	if !p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
+		if _, all := p.MITM.Fakes(client.Addr(), p.policyIDs(client.Addr()), list, hello.ServerName); !all {
+			return false, false
+		}
 	}
 	ok, err := (*refuse)(client, dst.Addr())
 	if err != nil {

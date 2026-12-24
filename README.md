@@ -306,7 +306,11 @@ relayed untouched, exactly as without the experiment:
   `mitm.block_refused` that holds only for connections to the same
   address that offer the same protocols (ALPN) as the one that failed, so
   that one program does not open the site to the others, and QUIC to it
-  stays refused;
+  stays refused. With `fake:` lines (below) a site that fails is not left
+  to the device: those lines answer under the router's certificate, and
+  other requests get an error page. Only a site that asks for a client
+  certificate, or any with `mitm.ech_only`, still is, unless the lines
+  answer every request to it;
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
@@ -387,11 +391,18 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 | `record:example.com`, `record:example.com;text:token` | requests, or what contains the text, are marked in the live viewer |
 | `replace:example.com;text:old;to:new` | changes what the site sends |
 | `remove:example.com;text:old` | takes the text out |
+| `fake[status=404]:example.com/api;body:"not here"` | snake answers, the site gets nothing |
+| `append:example.com;body:text` | adds the text to the end of what the site sends |
+| `header:example.com;set:"User-Agent: Test"` | sets a header of what a device sends (also `add:`, and `delete:Name`) |
+| `replace:example.com;field:user.name;to:Bob` | changes one field of JSON (also with `remove:`, and `append:` with `;value:`) |
+| `slow[delay=2s;speed=50KB]:example.com` | waits before a request, at most a minute, and slows both ways |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
 
 Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
 `in=` is `upload` or `download`, `part=` is `url`, `headers` or `body`,
-`regex=true` takes the text as a regular expression.
+`regex=true` takes the text as a regular expression, and `method=POST` or
+`status=404` (also `4xx`, `400-499`) limits a line to such requests or
+answers.
 
 A value with a space, a colon, a semicolon or a quotation mark in it goes in
 `""` or `''`: `replace:example.com;text:old;to:"new text"`. Without them the
@@ -402,6 +413,26 @@ written the new way when the settings are loaded; an older version, also on a
 helper device, reads the quotation marks as part of the text. If you save
 the settings with an older version, check these lines after the next update:
 they then have the quotation marks twice.
+
+`fake:` answers a request itself. Its options are `status=` (200 to 599, else
+200), `type=` (the Content-Type, else found out from the body), `header="Name:
+value"` and `method=` (both as often as you like), `delay=` (one minute at
+most), `vars=true` (`{url}`, `{host}`, `{path}`, `{query}` and `{method}` in the
+body become the request's own), `as=base64` for a body that is no text, and
+`part=` and `regex=` for a `;text:` in front of `;body:`. `drop:` lines and
+content rules that block come first, then the first `fake:` line that fits.
+A site of which every request is answered is not connected to, and one that is
+down is no reason not to answer; where only some requests are answered, the
+router tries to reach it first, for up to 10 seconds. But
+
+- the site needs an address: the device does not connect to a name that does
+  not exist;
+- with the ECH extension, which Chrome and Firefox always send, the router
+  first asks the site whether the name hides another one. When it cannot, and
+  has no answer from the last hour, nothing is faked;
+- with `mitm.ech_only`, a site without ECH, or one that is down, is left alone
+  unless every request of it is answered;
+- a helper device needs this version too: an older one lets the site answer.
 
 A command that names a site also opens it. The commands come after the
 content rules of the policy; at most 64 lines of a list can have one.

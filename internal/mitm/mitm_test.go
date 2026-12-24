@@ -878,6 +878,16 @@ func TestListPerPolicy(t *testing.T) {
 			t.Errorf("policy %d, %s: %v", w.taker, w.name, got)
 		}
 	}
+	c.Lists[2] = []string{"fake:two.example;body:x"}
+	if err := m.Configure(c); err != nil {
+		t.Fatal(err)
+	}
+	if some, all := m.Fakes(a, nil, 2, "two.example"); !some || !all {
+		t.Error("the policy's list does not answer")
+	}
+	if some, _ := m.Fakes(a, nil, 0, "two.example"); some {
+		t.Error("the policy's list answers for no policy")
+	}
 	c.Lists = map[int][]string{3: {"two.example"}}
 	if err := m.Configure(c); err != nil || m.Wants(a, nil, 2, "two.example") || !m.Wants(a, nil, 3, "two.example") {
 		t.Errorf("after a change: %v", err)

@@ -1284,15 +1284,32 @@ function hlLine(line) {
   }
   return out + span('com', cm[1]);
 }
-// hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;text:VALUE.
+// hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;key:VALUE.
+var QUOTED = '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'';
+var SITE_OPTION = new RegExp('^(?:=\\s*(?:' + QUOTED + ')|\\\\.|[^\\]])');
+// siteHead is a command with its options and the colon; '' if there is none.
+function siteHead(t) {
+  var m = /^(?:drop|record|replace|remove|append|header|slow|fake)\s*([:[])/i.exec(t), n = m ? m[0].length : 0, o;
+  if (!m || m[1] === ':') return t.slice(0, n);
+  while ((o = SITE_OPTION.exec(t.slice(n)))) n += o[0].length;
+  o = /^\]\s*:/.exec(t.slice(n));
+  return o ? t.slice(0, n + o[0].length) : '';
+}
+// A value ends at a semicolon or a comment, but not in quotation marks.
+var SITE_VALUE = new RegExp('^\\s*(?:' + QUOTED + ')?(?:\\\\.|(?! #)[^;\\\\])*');
 function hlSite(line) {
-  var m = /^(\s*)(!\s*)?((?:drop|record|replace|remove)\s*(?:\[.*?\]\s*:(?!$)|:))(.*?)(?:(;\s*text\s*:)(.*))?$/i.exec(line);
-  if (!m) return hlLine(line);
-  m[2] = m[2] || '';
-  var key = m[5] || '', text = m[6] || '', to = /^replace/i.test(m[3]) ? /^(.*?)(;\s*to\s*:)(.*)$/i.exec(text) : null;
-  if (/ #/.test(m[4])) { key = text = ''; m[4] = line.slice(m[1].length + m[2].length + m[3].length); to = null; }
-  return esc(m[1]) + span('neg', m[2]) + span(/^drop/i.test(m[3]) ? 'drop' : 'sess', m[3]) + hlLine(m[4]) + span('kw', key) +
-    (to ? span('str', to[1]) + span('kw', to[2]) + span('str', to[3]) : span('str', text));
+  var m = /^(\s*)(!\s*)?/.exec(line), rest = line.slice(m[0].length), head = siteHead(rest);
+  if (!head) return hlLine(line);
+  rest = rest.slice(head.length);
+  var site = /^(?:(?! #)[^;])*/.exec(rest)[0], out = '', k, v;
+  rest = rest.slice(site.length);
+  while ((k = /^;\s*(?:text|to|field|value|body|set|add|delete)\s*:/i.exec(rest))) {
+    v = SITE_VALUE.exec(rest = rest.slice(k[0].length))[0];
+    out += span('kw', k[0]) + span('str', v);
+    rest = rest.slice(v.length);
+  }
+  return esc(m[1]) + span('neg', m[2] || '') + span(/^drop/i.test(head) ? 'drop' : 'sess', head) + hlLine(site) + out +
+    (/^ #/.test(rest) ? span('com', rest) : esc(rest));
 }
 function splitComment(t) { var i = t.indexOf(' #'); return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i)]; }
 
@@ -3039,7 +3056,8 @@ function mitmOverview(x) {
   if (st.enabled || st.intercepted) {
     box.appendChild(el('div', { class: 'kv tw:my-1.5' },
       el('span', null, tx`Intercepted`), el('span', null, String(st.intercepted || 0), st.active ? tx` (${st.active} open)` : ''),
-      el('span', null, tx`Of those: ECH upstream / ordinary TLS`), el('span', null, String((st.intercepted || 0) - (st.plain || 0)) + ' / ' + String(st.plain || 0)),
+      el('span', null, tx`Of those: ECH upstream / ordinary TLS`), el('span', null, String((st.intercepted || 0) - (st.plain || 0) - (st.alone || 0)) + ' / ' + String(st.plain || 0)),
+      st.alone ? el('span', null, tx`Of those: answered by fake: lines, without the site`) : null, st.alone ? el('span', null, String(st.alone)) : null,
       el('span', null, tx`Passed through: no ECH at the site`), el('span', null, String(st.no_ech || 0)),
       el('span', null, tx`Passed through: site handshake failed`), el('span', null, String(st.upstream_err || 0)),
       el('span', null, tx`Passed through: device refused or site failed earlier`), el('span', null, String(st.bypassed || 0)),
@@ -3067,7 +3085,10 @@ function mitmOverview(x) {
 function mitmList(m) { return (m.domains || []).concat(m.site_rules || []); }
 // The lines of a list that open sites. A command for * opens none.
 function openedSites(list) {
-  return list.map(function (d) { return d.trim(); }).filter(function (d) { return d && !/^[#!]/.test(d) && !/^(drop|record|replace|remove)\s*(\[.*?\]\s*)?:\s*\*\*?\s*([\/;#]|$)/i.test(d); });
+  return list.map(function (d) { return d.trim(); }).filter(function (d) {
+    var head = siteHead(d);
+    return d && !/^[#!]/.test(d) && !(head && /^\s*\*\*?\s*([\/;#]|$)/.test(d.slice(head.length)));
+  });
 }
 function sitesSummary(list) {
   var sites = openedSites(list), out = list.filter(function (d) { return d.trim().charAt(0) === '!'; }).length;
@@ -3082,6 +3103,9 @@ function siteRules(opt) {
     ed.el,
     more(tx`The rules for names work as in a policy: example.com with its subdomains, =example.com alone, *.example.com, ~word, a regular expression. Addresses, network numbers and rules that redirect or remember cannot be used: a site is opened by its name.`),
     more(tx`A command in front says what to do with the site's traffic: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers or body, regex=true. These come after the content rules of the policies.`),
+    more(tx`More commands: append:example.com;body:text adds to the end of what the site sends, header:example.com;set:"User-Agent: Test" changes a header of what a device sends (add: and delete: work too), and slow[delay=2s;speed=50KB]:example.com slows a site down. In JSON, replace:example.com;field:user.name;to:Bob changes one field. method=POST or status=404 in the brackets limits a line to such requests or answers.`),
+    more(tx`Answer requests yourself: fake:example.com/api;body:'{"ok":true}' gives everything below that path your own answer, and the site gets nothing of it. In the brackets go status=404, type=text/html, header="X-Test: 1", method=POST, delay=2s, vars=true ({path} and others in the body stand for the request's own) and as=base64 (for pictures and other files). With ;text: in front of ;body: it is only for requests that contain the text. drop: lines and the content rules that block come first, then the first fake: line that fits.`),
+    more(tx`The site itself still needs an address, or the device never connects. When the site is down, a browser that sends the Encrypted Client Hello extension (Chrome and Firefox do) gets your answers only if the site worked within the last hour. If only sites that publish Encrypted Client Hello are intercepted, a site without it, or one that is down, is left alone, unless your lines answer every request to it.`),
     more(tx`A value with a space, a colon, a semicolon or a quotation mark in it goes in quotation marks, as in replace:example.com;text:old;to:"new text". A backslash takes away the meaning of the character behind it: write \\" for a quotation mark and \\\\ for a backslash.`),
     more(tx`A line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites.`)) };
 }
