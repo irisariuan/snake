@@ -781,6 +781,43 @@ test('Settings shows where the apps\' engine decides otherwise', async ({ page }
   await expect(box.locator('details')).toContainText("the device's lookup was not seen");
 });
 
+test('Settings pairs a device that manages the router, and removes it', async ({ page }) => {
+  const now = new Date().toISOString(), icons = [0, 1, 2, 3, 4].map((i) => ({ n: i, name: 'Icon' + i, color: i, svg: '<svg viewBox="0 0 32 32"></svg>' }));
+  const manage = { on: true, port: 7446, controllers: [], status: { on: true, running: true } };
+  let wait = null, rest = null;
+  await page.route('**/api/experiments', async (route) => {
+    rest = rest || await (await route.fetch()).json();
+    await route.fulfill({ json: { ...rest, manage } });
+  });
+  await page.route('**/api/manage/pair', (route) => {
+    wait = { id: 'w1', state: 'waiting', enter: icons, addresses: ['192.168.50.1:7445'], nearby: true, until: Date.now() + 600000,
+      qr: '<svg viewBox="0 0 8 8"></svg>' };
+    return route.fulfill({ json: wait });
+  });
+  await page.route('**/api/manage/pair/*', (route) => route.fulfill({ json: wait }));
+  await page.route('**/api/manage/devices/*', (route) => {
+    expect(decodeURIComponent(route.request().url())).toContain("/devices/Ann's Phone");
+    manage.controllers = [];
+    return route.fulfill({ json: { ok: true } });
+  });
+  await open(page);
+  await go(page, 'Settings');
+  await section(page, 'experiments');
+  const box = page.locator('[data-flag=manage] #manage');
+  await expect(box).toContainText('None yet.');
+  await box.getByRole('button', { name: 'Pair a device' }).click();
+  await expect(box.getByRole('img', { name: /^Icons: Icon0, Icon1/ })).toBeVisible();
+  await expect(box).toContainText('192.168.50.1:7445');
+  await expect(box.getByRole('button', { name: 'Pair a device' })).toHaveCount(0);
+  manage.controllers = [{ name: "Ann's Phone", pin: 'x', added: now }];
+  wait = { id: 'w1', state: 'done', device: "Ann's Phone", nearby: true };
+  await expect(box).toContainText("Paired: Ann's Phone can manage this router now.");
+  await box.getByRole('button', { name: 'Remove' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click();
+  await expect(box).toContainText('None yet.');
+  await expect(box).not.toContainText('Paired:');
+});
+
 test('Settings shows the experiments, their scopes and the certificate authority', async ({ page, request }) => {
   await open(page);
   await go(page, 'Settings');

@@ -99,6 +99,9 @@ func (e *Engine) Run(ctx context.Context) error {
 				e.checkHealth(true)
 			case <-hookT.C:
 				e.checkRules(time.Now())
+				if e.manager() != nil {
+					e.followMainNet()
+				}
 			case <-asnT.C:
 				go e.refreshASNs(false)
 			case <-saveT.C:
@@ -120,6 +123,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		logx.Warnf("stopping while a health check or apply is still running")
 	}
 	e.saveSets()
+	e.stopManage()
 	e.stopSNI()
 	e.sink.Stop()
 	e.rtc.Stop()
