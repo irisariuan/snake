@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math/big"
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/mitm"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -529,6 +531,214 @@ func TestRefusingDeviceIsBlocked(t *testing.T) {
 	}
 	if issuer, echo, _, err := device(t, f, s.roots); err != nil || issuer != "public web CA" || echo != "HELLO" {
 		t.Fatalf("pass-through: issuer %q, echo %q, %v", issuer, echo, err)
+	}
+}
+
+// firefox is a connection of a program that says that it does not know the
+// authority, as Firefox does; crypto/tls only calls the certificate bad.
+type firefox struct{ net.Conn }
+
+func (c firefox) Write(b []byte) (int, error) {
+	if bytes.Equal(b, []byte{21, 3, 3, 0, 2, 2, 42}) { // bad_certificate, in clear until TLS 1.3
+		b = []byte{21, 3, 3, 0, 2, 2, 48} // unknown_ca
+	}
+	return c.Conn.Write(b)
+}
+
+func useFirefox(t *testing.T, f *front, roots *x509.CertPool) (issuer string, err error) {
+	t.Helper()
+	c, err := net.Dial("tcp", f.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	tc := tls.Client(firefox{c}, &tls.Config{ServerName: secretName, RootCAs: roots, MaxVersion: tls.VersionTLS12})
+	if _, err := tc.Write([]byte("hello")); err != nil {
+		return "", err
+	}
+	if _, err = io.ReadFull(tc, make([]byte, 5)); err != nil {
+		return "", err
+	}
+	return tc.ConnectionState().PeerCertificates[0].Issuer.CommonName, nil
+}
+
+func waitStats(t *testing.T, m *Proxy, what string, ok func(Stats) bool) Stats {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		st := m.Stats()
+		if ok(st) {
+			return st
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%s: %+v", what, st)
+		}
+	}
+}
+
+// A Firefox that does not know the authority is left alone at every site,
+// not after an error at each. crypto/tls cannot send Firefox's hello, so the
+// proxy is told which connections are Firefox's.
+func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
+	start := func(block bool) (*Proxy, *front, *site, *atomic.Bool) {
+		s := newSite(t)
+		m := newProxy(t, s)
+		is := new(atomic.Bool)
+		is.Store(true)
+		m.isFire = func([]byte) bool { return is.Load() }
+		c := *m.cfg.Load()
+		c.Plain, c.BlockRefused = true, block
+		if err := m.Configure(c); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []string{secretName, "other.example"} {
+			m.ech.Put(n, nil, time.Hour, time.Now())
+		}
+		return m, newFront(t, m, s, secretName), s, is
+	}
+	client := netip.MustParseAddr("192.168.50.10")
+	one := func(st Stats) bool { return len(st.Bypass) == 1 }
+
+	m, f, s, is := start(false)
+	if _, err := useFirefox(t, f, s.roots); err == nil {
+		t.Fatal("accepted")
+	}
+	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != "*" || st.ClientErr != 1 {
+		t.Fatalf("%+v", st)
+	}
+	if _, ok := m.refused(client, "other.example", true); !ok {
+		t.Fatal("not for its other sites")
+	}
+	if iss, err := useFirefox(t, f, s.roots); err != nil || iss != "public web CA" {
+		t.Fatalf("not left alone: %q, %v", iss, err)
+	}
+	// The device's other programs are still intercepted.
+	is.Store(false)
+	if iss, err := useFirefox(t, f, deviceRoots(m)); err != nil || !strings.HasPrefix(iss, "snake router CA") {
+		t.Fatalf("another program: %q, %v", iss, err)
+	}
+	// One of those refusing says nothing about its other sites.
+	m.ClearBypass()
+	_, _ = useFirefox(t, f, s.roots)
+	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != secretName {
+		t.Fatalf("%+v", st)
+	}
+
+	// It used an intercepted connection before: only this site.
+	m, f, s, _ = start(false)
+	if _, err := useFirefox(t, f, deviceRoots(m)); err != nil {
+		t.Fatal(err)
+	}
+	waitStats(t, m, "accepted", func(Stats) bool { return m.knownToFirefox(client) })
+	_, _ = useFirefox(t, f, s.roots)
+	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != secretName {
+		t.Fatalf("%+v", st)
+	}
+
+	// Blocked instead: nothing gets through, until it knows the authority.
+	m, f, s, _ = start(true)
+	n := uint64(0)
+	shut := func(what string) {
+		t.Helper()
+		if iss, err := useFirefox(t, f, s.roots); err == nil {
+			t.Fatalf("%s: reached the site: %q", what, iss)
+		}
+		waitStats(t, m, what, func(st Stats) bool { return one(st) && st.Bypass[0].Name == secretName && st.Blocked == n })
+		n++
+	}
+	shut("first")
+	shut("offered again")
+	// Where the certificate cannot be offered.
+	c := *m.cfg.Load()
+	set := func(c Config) {
+		t.Helper()
+		if err := m.Configure(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	busy := c
+	busy.MaxConns = 1
+	set(busy)
+	m.active.Add(1)
+	shut("busy")
+	m.active.Add(-1)
+	ech := c
+	ech.Plain = false
+	set(ech)
+	shut("the site has no ECH")
+	if !m.NoECH(secretName) || !m.Blocks(client, secretName) {
+		t.Fatal("QUIC is a way around without ECH")
+	}
+	set(c)
+	roots := m.Roots
+	m.Roots = x509.NewCertPool()
+	shut("the site cannot be vouched for")
+	m.Roots = roots
+	if iss, err := useFirefox(t, f, deviceRoots(m)); err != nil || !strings.HasPrefix(iss, "snake router CA") {
+		t.Fatalf("still blocked: %q, %v", iss, err)
+	}
+	waitStats(t, m, "forgotten", func(st Stats) bool { return len(st.Bypass) == 0 })
+
+	// Refused on one connection while another waits for the site, which
+	// then cannot be vouched for.
+	m, _, s, _ = start(true)
+	m.Roots = x509.NewCertPool()
+	dial := func() (net.Conn, error) { return net.Dial("tcp", s.ln.Addr().String()) }
+	up, err := dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	here, there := net.Pipe()
+	defer there.Close()
+	_, done, _ := m.Intercept(Request{Client: here, ClientAddr: client, Name: secretName, Up: up, Redial: func(context.Context) (net.Conn, error) { return dial() },
+		DNS: DNS{Dial: func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }}})
+	if done {
+		t.Fatal("nobody refused yet")
+	}
+	up, _ = dial()
+	m.ech = shared.ECHCache{}
+	_, done, _ = m.Intercept(Request{Client: here, ClientAddr: client, Name: secretName, Up: up, Redial: func(context.Context) (net.Conn, error) { return dial() },
+		DNS: DNS{Dial: func(context.Context, string, string) (net.Conn, error) {
+			m.setBypass(bypassKey(client, secretName), bypassEntry{unknown: true})
+			return nil, io.EOF
+		}}})
+	if !done {
+		t.Fatal("let through though refused meanwhile")
+	}
+
+	// Every site was left alone, and now it is to be blocked.
+	m, f, s, _ = start(false)
+	_, _ = useFirefox(t, f, s.roots)
+	waitStats(t, m, "listed", func(st Stats) bool { return one(st) && st.Bypass[0].Name == "*" })
+	set(c)
+	if iss, err := useFirefox(t, f, s.roots); err == nil {
+		t.Fatalf("reached the site: %q", iss)
+	}
+}
+
+func TestIsFirefox(t *testing.T) {
+	hello := func(sid int, ciphers string) []byte {
+		b := append([]byte{0x16, 3, 1, 7, 0x51, 1, 0, 7, 0x4d, 3, 3}, make([]byte, 32)...)
+		b = append(append(b, byte(sid)), make([]byte, sid)...)
+		c, _ := hex.DecodeString(ciphers)
+		return append(append(b, byte(len(c)>>8), byte(len(c))), c...)
+	}
+	const (
+		firefox162 = "130113031302c02bc02fcca9cca8c02cc030c013c014009c009d002f0035"
+		chromium   = "caca130113021303c02bc02fc02cc030cca9cca8c013c014009c009d002f0035"
+	)
+	if !isFirefox(hello(32, firefox162)) || !isFirefox(hello(0, firefox162)) {
+		t.Error("Firefox 162 is not known")
+	}
+	if isFirefox(hello(32, chromium)) {
+		t.Error("Chromium taken for Firefox")
+	}
+	whole := hello(32, firefox162)
+	for i := range whole {
+		isFirefox(whole[:i]) // does not panic
+	}
+	if isFirefox(nil) || isFirefox(whole[:len(whole)-25]) {
+		t.Error("cut short")
 	}
 }
 

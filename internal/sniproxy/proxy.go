@@ -168,6 +168,9 @@ type Interceptor interface {
 	Wants(client netip.Addr, policies []int, name string) bool
 	// NoECH: the site is known to publish no ECH configuration (never asks).
 	NoECH(name string) bool
+	// Blocks: the device refused the certificate for the site, and nothing
+	// of it is to get there.
+	Blocks(client netip.Addr, name string) bool
 	Intercept(r mitm.Request) (up net.Conn, done bool, err error)
 	NoteQUICDrop()
 	// Plain: sites without ECH are intercepted too.
@@ -926,7 +929,15 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	}
 	want := p.wantsMITM(client, dst, hello)
 	if want && hello.ECH {
-		want = p.askECH(client, hello.ServerName, dst, mark, redial) == echOpen
+		ech := p.askECH(client, hello.ServerName, dst, mark, redial)
+		if ech == echUnknown && p.MITM.Blocks(client, hello.ServerName) {
+			// It refused the certificate for this name and is blocked: that
+			// the name may be hidden does not let it through.
+			_ = up.Close()
+			reset(c)
+			return
+		}
+		want = ech == echOpen
 	}
 	if want {
 		// The mitm experiment may take the connection over. If it does

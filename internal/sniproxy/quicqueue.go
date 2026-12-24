@@ -412,7 +412,7 @@ func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.He
 	refuse := p.refuseQUIC.Load()
 	if refuse == nil || *refuse == nil || !p.wantsMITM(client.Addr(), dst, hello) ||
 		hello.ECH && p.echKnown(hello.ServerName, dst) == echHides ||
-		!p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) {
+		!p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
 		return false, false
 	}
 	ok, err := (*refuse)(client, dst.Addr())
