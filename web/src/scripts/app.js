@@ -3530,7 +3530,7 @@ function liveDropContent() {
 // Its buttons are not built again while they stay the same.
 function liveActs(w, e) {
   var note = live.said[e.id], waits = liveWaits(e) && !live.busy[e.id];
-  var key = JSON.stringify([waits, live.content, note]);
+  var key = JSON.stringify([waits, live.content, note, !!e.websocket, !!e.req_headers]);
   if (key === w.key) return;
   w.key = key;
   w.acts.textContent = '';
