@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/sni"
 	"github.com/irisariuan/snake/internal/mitm"
 )
 
@@ -36,7 +37,7 @@ func TestClaimed(t *testing.T) {
 	f.mu.Lock()
 	r, asked := f.reqs[0], f.asked[0]
 	f.mu.Unlock()
-	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || len(asked) != 2 || asked[1] != 9 {
+	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || len(asked) != 2 || asked[1] != 9 {
 		t.Errorf("mark %#x, policies %v, %+v", m, asked, r)
 	}
 	// Another name at the same address: relayed, also that way.
@@ -124,7 +125,7 @@ func TestRecheckLeads(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, _ := ln.Accept()
-		p.track(s.(*net.TCPConn), &ledConn{lead: lead{netip.MustParseAddr("127.0.0.1"), "old.example.org", to.Load().(string)}})
+		p.track(s.(*net.TCPConn), &ledConn{lead: lead{netip.MustParseAddr("127.0.0.1"), "", "old.example.org", to.Load().(string)}})
 		t.Cleanup(func() { c.Close(); s.Close() })
 		return c
 	}
@@ -145,5 +146,18 @@ func TestRecheckLeads(t *testing.T) {
 	to.Store("")
 	if p.RecheckLeads(); !ended(c) {
 		t.Error("goes on after the rule is gone")
+	}
+}
+
+// What a fake: line answers did not go to the place that the rule leads to, but
+// is noted with its address: it is not sent again there either.
+func TestFakeWhereLed(t *testing.T) {
+	f := &fakeMITM{fakes: true}
+	p := &Proxy{MITM: f}
+	for _, led := range []bool{false, true} {
+		p.fake(nil, netip.MustParseAddr("192.168.50.9"), netip.MustParseAddrPort("203.0.113.9:443"), sni.Hello{ServerName: "old.example.org"}, 9, 0, led, nil, true)
+		if r := f.reqs[len(f.reqs)-1]; r.Elsewhere != led {
+			t.Errorf("led %v: %+v", led, r)
+		}
 	}
 }

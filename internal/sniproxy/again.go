@@ -29,11 +29,11 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 // ledAgain is Again for a request that waited on a connection which a
 // redirect: rule leads, for as long as it leads there. claimed: dst is the new
 // place, so that only this address will do.
-func (p *Proxy) ledAgain(l *ledConn, mac string, dst netip.AddrPort, claimed bool) (mitm.Route, error) {
-	if to, _, still := p.Leads(l.client, mac, l.name); !still || to != l.to || l.ended() {
+func (p *Proxy) ledAgain(l *ledConn, dst netip.AddrPort, claimed bool) (mitm.Route, error) {
+	if to, _, still := p.Leads(l.client, l.mac, l.name); !still || to != l.to || l.ended() {
 		return mitm.Route{}, errLeadGone
 	}
-	r, by, err := p.again(l.client, mac, dst, l.name, true)
+	r, by, err := p.again(l.client, l.mac, dst, l.name, true)
 	if err != nil {
 		return r, err
 	}
@@ -43,7 +43,10 @@ func (p *Proxy) ledAgain(l *ledConn, mac string, dst netip.AddrPort, claimed boo
 	}
 	dial := func(ctx context.Context) (net.Conn, error) { return p.dialSite(ctx, by, name, dst) }
 	r.Dial = func(ctx context.Context) (net.Conn, error) { return l.site(dial(ctx)) }
-	r.DNS = mitm.DNS{} // those of the connection
+	l.mu.Lock()
+	l.dns = r.DNS
+	l.mu.Unlock()
+	r.DNS = mitm.DNS{} // those of the connection, by what they ask about
 	return r, nil
 }
 

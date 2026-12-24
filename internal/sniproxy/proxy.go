@@ -980,7 +980,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			hello.ECH = false
 		}
 	}
-	if p.fake(c, client, dst, hello, pol.ID, ended, buf, true) {
+	if p.fake(c, client, dst, hello, pol.ID, ended, led, buf, true) {
 		return // nothing of it is for the site
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
@@ -996,7 +996,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			who = "policy " + pol.Name
 		}
 		p.fail("%s (%s) via %s: %v", dst, hello.ServerName, who, err)
-		if p.fake(c, client, dst, hello, pol.ID, ended, buf, false) {
+		if p.fake(c, client, dst, hello, pol.ID, ended, led, buf, false) {
 			return // what fake: lines answer needs no site
 		}
 		reset(c)
@@ -1043,15 +1043,21 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		dns := p.mitmDNS(pol, ok)
 		again := func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }
 		if led {
-			if claimed {
-				dns = mitm.DNS{} // as for the lookup: nobody is asked for this name
-			}
-			l := &ledConn{lead: lead{client, hello.ServerName, to}, sites: []net.Conn{up}}
+			l := &ledConn{lead: lead{client, mac, hello.ServerName, to}, sites: []net.Conn{up}}
 			p.track(c, l)
 			defer func() { p.track(c, nil); l.end() }()
 			open := redial
 			redial = func(ctx context.Context) (net.Conn, error) { return l.site(open(ctx)) }
-			again = func() (mitm.Route, error) { return p.ledAgain(l, mac, dst, claimed) }
+			again = func() (mitm.Route, error) { return p.ledAgain(l, dst, claimed) }
+			if claimed {
+				dns = mitm.DNS{} // as for the lookup: nobody is asked for this name
+			} else {
+				l.dns = dns
+				dns.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+					now := l.resolver()
+					return now.Dial(ctx, network, now.Server)
+				}
+			}
 			toDNS.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 				now, dns, still := p.Leads(client, mac, hello.ServerName) // a request may have waited
 				if !still || now != to {
@@ -1117,8 +1123,8 @@ func (p *Proxy) policiesFor(client netip.Addr, policy int) []int {
 
 // lead is where a redirect: rule leads a device's connections to a name.
 type lead struct {
-	client   netip.Addr
-	name, to string
+	client        netip.Addr
+	mac, name, to string // mac: what the device had then, it may be asleep by now
 }
 
 // ledConn is a connection that is intercepted where a redirect: rule leads it.
@@ -1127,6 +1133,7 @@ type ledConn struct {
 	mu    sync.Mutex
 	over  bool       // the rule leads elsewhere now, or the device's connection has ended
 	sites []net.Conn // all that were opened to the site for it
+	dns   mitm.DNS   // who is asked about name, for one that is not claimed
 }
 
 var errLeadGone = errors.New("the redirect: rule for this site has changed")
@@ -1159,6 +1166,12 @@ func (l *ledConn) end() {
 	l.sites = nil
 }
 
+func (l *ledConn) resolver() mitm.DNS {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.dns
+}
+
 func (l *ledConn) ended() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1189,7 +1202,7 @@ func (p *Proxy) RecheckLeads() {
 	for c, l := range open {
 		still, ok := known[l.lead]
 		if !ok {
-			to, _, led := p.Leads(l.client, p.neigh.mac(l.client), l.name)
+			to, _, led := p.Leads(l.client, l.mac, l.name)
 			still = led && to == l.to
 			known[l.lead] = still
 		}
@@ -1215,8 +1228,8 @@ func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello, po
 // if fake: lines answer something on it, or with whole only if they answer
 // everything. Where only sites with ECH are intercepted, a site that may have
 // none is left alone unless it is not needed at all. false: nothing of the
-// connection was read or answered.
-func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, policy int, ended uint64, buf []byte, whole bool) bool {
+// connection was read or answered. led: a redirect: rule led the device to dst.
+func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sni.Hello, policy int, ended uint64, led bool, buf []byte, whole bool) bool {
 	if p.MITM == nil {
 		return false
 	}
@@ -1224,7 +1237,7 @@ func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sn
 		return false
 	}
 	_, done, _ := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: p.neigh.mac(client), Prefix: buf, Name: hello.ServerName, ALPN: hello.ALPN,
-		Ended: ended, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr()})
+		Ended: ended, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), Elsewhere: led})
 	return done
 }
 
