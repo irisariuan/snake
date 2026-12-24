@@ -223,7 +223,7 @@ func TestExtensionRules(t *testing.T) {
 	}{
 		{"a.example\nextension:guard # mine\nextension[x]:\n!extension:y", false, []int{2, 3, 4}, []string{"a.example"}},
 		{"\ufeffextension:guard\na.example", false, []int{1}, []string{"a.example"}},
-		{"a.example\n! Extension: uBlock\nextension:guard", true, []int{3}, []string{"a.example"}},
+		{"a.example\n ! Extension: uBlock\nextension:guard", true, []int{3}, []string{"a.example"}},
 	} {
 		res := ParseRules(c.text, c.convert)
 		var lines []int

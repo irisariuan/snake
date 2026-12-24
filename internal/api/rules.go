@@ -54,7 +54,7 @@ func ParseRules(text string, convert bool) rulefile.Result {
 	})
 	res.Errors = slices.DeleteFunc(res.Errors, func(e rulefile.Issue) bool {
 		// "! Extension: x" is a comment in other programs' lists.
-		return convert && e.Message == rulefile.ErrExtension && strings.HasPrefix(e.Text, "!")
+		return convert && e.Message == rulefile.ErrExtension && strings.HasPrefix(strings.TrimSpace(e.Text), "!")
 	})
 	for i, e := range res.Errors {
 		if match.IsExtension(e.Text) || e.Message == rulefile.ErrExtension {
