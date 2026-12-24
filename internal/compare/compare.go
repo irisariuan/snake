@@ -83,9 +83,10 @@ const (
 	maxDiffs   = 200
 	// maxTime is how long one scan may compare: rules with patterns take
 	// long on a router. The rest is counted as skipped.
-	maxTime  = 250 * time.Millisecond
-	perAddr  = 4 // names kept for a device's address
-	nameLife = 24 * time.Hour
+	maxTime   = 250 * time.Millisecond
+	perAnswer = 32 // addresses kept of one answer
+	perAddr   = 4  // names kept for a device's address
+	nameLife  = 24 * time.Hour
 )
 
 // way is what happens to a connection: Policy 0 is directly.
@@ -179,6 +180,7 @@ type Comparer struct {
 		judge   bool // connections too: the rules are in force
 		answers []answer
 		proxied []proxied
+		lost    bool // some answers were too many: the names may be old
 	}
 
 	mu  sync.Mutex // before in.mu
@@ -236,7 +238,7 @@ func (c *Comparer) take(answers, proxied bool) {
 	defer c.in.mu.Unlock()
 	c.in.on, c.in.judge, c.in.proxied = answers, proxied, nil
 	if !answers {
-		c.in.answers = nil
+		c.in.answers, c.in.lost = nil, false
 	}
 }
 
@@ -244,7 +246,7 @@ func (c *Comparer) take(answers, proxied bool) {
 // have changed).
 func sameRules(a, b []Policy) bool {
 	return slices.EqualFunc(a, b, func(x, y Policy) bool {
-		return x.ID == y.ID && x.Rules == y.Rules && x.Whole == y.Whole && x.QuestionOnly == y.QuestionOnly && reflect.DeepEqual(x.Devices, y.Devices)
+		return x.ID == y.ID && x.Rules == y.Rules && x.Whole == y.Whole && x.QuestionOnly == y.QuestionOnly && x.Sniffs == y.Sniffs && reflect.DeepEqual(x.Devices, y.Devices)
 	})
 }
 
@@ -259,15 +261,19 @@ func (c *Comparer) On() bool {
 // then its CNAMEs. It returns at once.
 func (c *Comparer) Answer(client netip.Addr, names []string, addrs []net.IP) {
 	a := answer{client: client.Unmap(), named: named{names, time.Now()}}
-	for _, ip := range addrs {
+	for _, ip := range addrs[:min(len(addrs), perAnswer)] {
 		if x, ok := netip.AddrFromSlice(ip); ok {
 			a.addrs = append(a.addrs, x.Unmap())
 		}
 	}
 	c.in.mu.Lock()
 	defer c.in.mu.Unlock()
-	if c.in.on && len(c.in.answers) < maxPending {
+	switch {
+	case !c.in.on:
+	case len(c.in.answers) < maxPending:
 		c.in.answers = append(c.in.answers, a)
+	default:
+		c.in.lost = true
 	}
 }
 
@@ -339,7 +345,7 @@ func (c *Comparer) Scan(table io.Reader) {
 	if !on {
 		return
 	}
-	now, lines, skipped := make(map[uint64]struct{}, len(old)), []string(nil), 0
+	now, lines, skipped, full := make(map[uint64]struct{}, len(old)), []string(nil), 0, false
 	sc := bufio.NewScanner(table)
 	sc.Buffer(make([]byte, 64*1024), 64*1024)
 	for sc.Scan() {
@@ -350,7 +356,7 @@ func (c *Comparer) Scan(table io.Reader) {
 		if len(now) >= maxFlows {
 			// Which ones are new is not certain any more: a connection
 			// may have been past the end the last time.
-			skipped, lines = len(lines), nil
+			skipped, lines, full = len(lines), nil, true
 			break
 		}
 		now[k] = struct{}{}
@@ -364,10 +370,13 @@ func (c *Comparer) Scan(table io.Reader) {
 	if c.gen != gen {
 		return // the settings changed meanwhile
 	}
-	c.seen, c.fresh = now, false
+	c.seen, c.fresh = now, full
 	c.in.mu.Lock()
 	answers, handed := c.in.answers, c.in.proxied
-	c.in.answers, c.in.proxied = nil, nil
+	if c.in.lost {
+		skipped, lines, handed = skipped+len(lines)+len(handed), nil, nil
+	}
+	c.in.answers, c.in.proxied, c.in.lost = nil, nil, false
 	c.in.mu.Unlock()
 	macs := map[netip.Addr]string{}
 	c.file(answers, macs)
@@ -378,7 +387,7 @@ func (c *Comparer) Scan(table io.Reader) {
 			c.stats.Skipped += uint64(len(handed) - i + len(lines))
 			return
 		}
-		c.compare(p.client, p.dst, p.name, p.way, flow{}, macs)
+		c.compare(p.client, p.dst, p.name, p.way, flow{}, macs, until)
 	}
 	for i, l := range lines {
 		if time.Now().After(until) {
@@ -395,7 +404,7 @@ func (c *Comparer) Scan(table io.Reader) {
 		if at := c.index(w.policy); at < 0 || c.cfg.Policies[at].Tunnel && slices.Contains(c.cfg.WAN, f.back) {
 			w.policy = 0
 		}
-		c.compare(f.src, f.dst, "", w, f, macs)
+		c.compare(f.src, f.dst, "", w, f, macs, until)
 	}
 }
 
@@ -422,8 +431,9 @@ func (c *Comparer) index(id int) int {
 }
 
 // compare counts one connection. sni is its server name when the proxy read
-// it, else f tells more of it. c.mu is held.
-func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flow, macs map[netip.Addr]string) {
+// it, else f tells more of it. After until it looks for no more reasons.
+// c.mu is held.
+func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flow, macs map[netip.Addr]string, until time.Time) {
 	now := time.Now()
 	known := slices.DeleteFunc(slices.Clone(c.names[devAddr{c.device(client, macs), dst}]), func(n named) bool { return now.Sub(n.at) > nameLife })
 	var names []string // the latest lookup counts
@@ -431,7 +441,7 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 		names = known[len(known)-1].names
 	}
 	mac := c.mac(client, macs)
-	core, rule := c.decide(client, mac, dst, names, sni)
+	core, rule, blind := c.decide(client, mac, dst, names, sni)
 	// before: a policy of the device up to the one that decided is so. With
 	// none (or none of the list) that is all of them.
 	before := func(w way, is func(p *Policy) bool) bool {
@@ -456,7 +466,7 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 	}
 	remembers := func(p *Policy) bool { return p.Remembers }
 	switch {
-	case len(names) == 0 && sni == "" && before(core, func(p *Policy) bool { return p.Names && p.ID != core.policy }):
+	case blind:
 		c.stats.NoName++
 		return
 	case core == router:
@@ -482,7 +492,7 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 		if len(names) > 0 {
 			k.site = names[0]
 		}
-		k.shared = c.shared(client, mac, dst, router)
+		k.shared = c.shared(client, mac, dst, router, until)
 	}
 	d := c.diffs[k]
 	if d == nil {
@@ -498,13 +508,21 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 
 // shared: by one of the other names that led a device to dst, the rules say
 // what the router did.
-func (c *Comparer) shared(client netip.Addr, mac string, dst netip.Addr, router way) bool {
+func (c *Comparer) shared(client netip.Addr, mac string, dst netip.Addr, router way, until time.Time) bool {
+	tried := map[string]bool{} // by the queried name: most devices ask for the same
 	for k, l := range c.names {
 		if k.addr != dst {
 			continue
 		}
 		for _, n := range l {
-			if w, _ := c.decide(client, mac, dst, n.names, ""); w == router {
+			if tried[n.names[0]] {
+				continue
+			}
+			tried[n.names[0]] = true
+			if time.Now().After(until) {
+				return false
+			}
+			if w, _, _ := c.decide(client, mac, dst, n.names, ""); w == router {
 				return true
 			}
 		}
@@ -526,15 +544,16 @@ func (c *Comparer) dropOldest() {
 // decide is what snake-core's code says, over the router's policies in their
 // order: the first that refuses or routes. (The router's firewall refuses what
 // a drop: rule of any of the device's policies names, also after a policy that
-// routes. Such connections are not seen here.)
-func (c *Comparer) decide(client netip.Addr, mac string, dst netip.Addr, looked []string, sni string) (way, string) {
+// routes. Such connections are not seen here.) blind: a rule for a name could
+// have decided otherwise, but no name is known.
+func (c *Comparer) decide(client netip.Addr, mac string, dst netip.Addr, looked []string, sni string) (w way, rule string, blind bool) {
 	for i := range c.cfg.Policies {
 		p := &c.cfg.Policies[i]
 		if p.Rules == nil || !p.Devices.Covers(client, mac) {
 			continue
 		}
 		names := looked
-		if sni != "" && (p.Sniffs || len(names) == 0) {
+		if sni != "" && p.Sniffs {
 			names = []string{sni}
 		}
 		if p.QuestionOnly && len(names) > 1 {
@@ -543,14 +562,15 @@ func (c *Comparer) decide(client netip.Addr, mac string, dst netip.Addr, looked 
 		a := ruleset.Match(p.ID, []*ruleset.Rules{p.Rules}, ruleset.Flow{Names: names, Dst: dst, NoSteps: true})
 		switch {
 		case a.What == ruleset.Drop:
-			return way{p.ID, true}, a.Rule
+			return way{p.ID, true}, a.Rule, blind
 		case a.What == ruleset.Route, a.What == ruleset.None && p.Whole && !p.Rules.Routes():
 			if !dst.Is6() || !p.NoIPv6 {
-				return way{policy: p.ID}, a.Rule
+				return way{policy: p.ID}, a.Rule, blind || len(names) == 0 && p.Rules.Excludes()
 			}
 		}
+		blind = blind || len(names) == 0 && p.Names
 	}
-	return way{}, ""
+	return way{}, "", blind
 }
 
 // Stats returns the counts, nil when off. The differences come latest first.

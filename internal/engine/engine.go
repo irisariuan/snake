@@ -831,6 +831,8 @@ func (e *Engine) Apply(reason string) error {
 	states := e.states(cfg, caps)
 	keptFlows(states, ips)
 
+	e.compare.Pause() // until configureCompare
+
 	// 1. ipsets
 	specs := setSpecs(cfg, states, caps.IPv6)
 	want := map[string]bool{}
@@ -950,7 +952,6 @@ func (e *Engine) Apply(reason string) error {
 	}
 	// SNI proxy: started before the rules redirect to it. If it cannot
 	// listen, no redirect is installed (HTTPS would otherwise break).
-	e.compare.Pause()
 	sniPort, quicQueue, sniIfaces := e.configureSNI(cfg, states, caps, quicOK, &errs)
 	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
@@ -1025,8 +1026,6 @@ func (e *Engine) Apply(reason string) error {
 			_ = e.writeSessionChains(sessIDs...)
 		}
 	}
-
-	e.configureCompare(cfg, states, wan, applied)
 
 	// 4. stale sets (now unreferenced)
 	// A "_t" set is the scratch copy of a set being replaced: keep those
@@ -1106,6 +1105,9 @@ func (e *Engine) Apply(reason string) error {
 	if err := e.syncLearnings(cfg); err != nil {
 		errs = append(errs, err.Error())
 	}
+
+	// 8. the compare experiment: last, as compiling its rules takes a while
+	e.configureCompare(cfg, states, wan, applied)
 
 	e.mu.Lock()
 	e.plan = plan

@@ -3111,7 +3111,7 @@ function viewCompare(c) {
   function way(policy, drop) { return drop ? tx`blocked by ${policy}` : policy || tx`no tunnel`; }
   function row(label, n) { return [el('span', null, label), el('span', null, String(n))]; }
   var skipped = [[tx`the device's lookup was not seen`, c.no_name], [tx`a rule that remembers may have decided (session:, if:, route:, drop[...]:)`, c.sessions],
-    [tx`it may belong to a call`, c.calls], [tx`its site name may be hidden (ECH)`, c.ech], [tx`an app chose the policy`, c.apps], [tx`too many new connections at once`, c.skipped]].filter(function (s) { return s[1]; });
+    [tx`it may belong to a call`, c.calls], [tx`its site name may be hidden (ECH)`, c.ech], [tx`an app chose the policy`, c.apps], [tx`not enough time to compare`, c.skipped]].filter(function (s) { return s[1]; });
   var diffs = c.diffs || [];
   return el('div', { class: 'small tw:my-1.5', id: 'compare' },
     el('div', null, el('b', null, !all ? tx`No connections compared yet` : tx`Both agree: ${c.same} of ${all}`), ' ',

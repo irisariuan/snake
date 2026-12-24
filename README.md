@@ -185,12 +185,13 @@ answers of lookups ──► names per device ──► the apps' engine ──�
 ```
 
 The counts start again when the rules change. Connections of a device whose
-lookup was not seen (for example with DNS over HTTPS) are not compared.
-Where the two differ, but maybe for another reason than the rules, the
-connection is counted apart: rules that remember (`session:`, `if:`,
-`route:`, `drop[...]:`), calls (WebRTC), Encrypted Client Hello, and
-connections an app chose a policy for. Connections the router blocks are not in the kernel's table, so
-they are only seen when the SNI proxy refuses them.
+lookup was not seen (for example with DNS over HTTPS) are not compared, nor
+are some while very many start at once: each round may take about a quarter
+of a second. Where the two differ, but maybe for another reason than the
+rules, the connection is counted apart: rules that remember (`session:`,
+`if:`, `route:`, `drop[...]:`), calls (WebRTC), Encrypted Client Hello, and
+connections an app chose a policy for. Connections the router blocks are not
+in the kernel's table, so they are only seen when the SNI proxy refuses them.
 
 ### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
 

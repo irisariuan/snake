@@ -212,6 +212,42 @@ func TestNames(t *testing.T) {
 	}
 }
 
+// An address decides, but a name that is not known may be left out.
+func TestExcludedName(t *testing.T) {
+	c := started(with(Policy{ID: 1, Name: "net", Names: true, Rules: ruleset.Compile("", []string{"!x.example"}, nil, []string{"198.51.100.0/24"}, nil)}))
+	tab := (&table{}).add(phone, "198.51.100.1", 1)
+	scan(c, tab)
+	check(t, c, "same=0 differ=0 noname=1")
+	answer1(c, phone, "198.51.100.1", "y.example")
+	scan(c, tab.add(phone, "198.51.100.1", 1))
+	check(t, c, "same=1 differ=0 noname=1")
+}
+
+// Lost answers may have told newer names, and after a table that is too long
+// it is not certain which connections are new.
+func TestNotCertain(t *testing.T) {
+	c := started(with(Policy{ID: 1, Name: "a", Names: true, Rules: rules("a.example")}))
+	for range maxPending + 1 {
+		answer1(c, phone, "198.51.100.1", "b.example")
+	}
+	tab := (&table{}).add(phone, "198.51.100.1", 0)
+	scan(c, tab)
+	check(t, c, "same=0 differ=0 noname=0 sessions=0 calls=0 apps=0 ech=0 skipped=1")
+	var long strings.Builder
+	for i := range maxFlows + 1 {
+		fmt.Fprintf(&long, "ipv4 2 tcp 6 9 src=1.1.1.1 dst=2.2.2.2 sport=%d dport=%d src=2.2.2.2 dst=1.1.1.1 mark=0\n", i%65536, i/65536)
+	}
+	c.Scan(strings.NewReader(long.String()))
+	scan(c, tab.add(phone, "198.51.100.1", 0))
+	if s := c.Stats(); s.Same+s.NoName != 0 {
+		t.Errorf("%+v", s)
+	}
+	scan(c, tab.add(phone, "198.51.100.1", 0))
+	if s := c.Stats(); s.Same != 1 {
+		t.Errorf("%+v", s)
+	}
+}
+
 func TestNotCompared(t *testing.T) {
 	calls := Policy{ID: 2, Name: "calls", Names: true, Rules: rules("meet.example"), Calls: true, ECH: true, Tunnel: true}
 	app := Policy{ID: 3, Name: "app", Apps: true, Tunnel: true}
@@ -257,6 +293,10 @@ func TestProxied(t *testing.T) {
 	p(tv, "198.51.100.5", "sni.example", 0, false)
 	scan(c, &table{})
 	check(t, c, "same=5 differ=1 noname=0 [sni.example :false names:false looked.example false 1]")
+	// Without one the policy that reads no server names cannot be asked.
+	p(tv, "198.51.100.6", "looked.example", 0, false)
+	scan(c, &table{})
+	check(t, c, "same=5 differ=1 noname=1 [sni.example :false names:false looked.example false 1]")
 }
 
 func TestBounds(t *testing.T) {

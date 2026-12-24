@@ -80,6 +80,8 @@ while True:
 	if err := e.Apply("exclude test"); err != nil {
 		t.Fatal(err)
 	}
+	defer e.stopSNI()
+	defer e.dns.Stop() // the queue is for the next test
 	time.Sleep(300 * time.Millisecond)
 	e.compareNow() // the connections there are already
 
