@@ -12,7 +12,7 @@
 //   - the router's TLS handshake with the site succeeded with ECH accepted
 //     and a certificate valid for the name under the router's roots,
 //   - the device has not refused the router's certificate for this name
-//     recently.
+//     recently, nor is it a Firefox that does not know the authority.
 //
 // In every other case the connection is relayed untouched, exactly as the
 // SNI proxy does without this package, and the device does its own TLS
@@ -91,8 +91,11 @@ type Proxy struct {
 	mu      sync.Mutex
 	bypass  map[string]bypassEntry
 	strikes map[string]int
-	lastErr string
-	lastAt  time.Time
+	// firefoxOK are the devices whose Firefox used an intercepted
+	// connection: it knows the authority.
+	firefoxOK map[netip.Addr]bool
+	lastErr   string
+	lastAt    time.Time
 
 	intercepted atomic.Uint64
 	// interceptedPlain: of intercepted, those sent on as ordinary TLS.
@@ -113,15 +116,28 @@ type Proxy struct {
 	// certificate and sent data over an intercepted connection.
 	OnTrust func(client netip.Addr)
 
-	now func() time.Time
+	now    func() time.Time
+	isFire func(hello []byte) bool // for tests (nil: isFirefox)
 }
 
 type bypassEntry struct {
 	until  time.Time
 	reason string
+	// unknown: the program does not know the authority. With
+	// Config.BlockRefused it is offered the certificate again on each
+	// connection: refusing it blocks as well, and the site opens as soon
+	// as the program has been told to trust it. A connection on which it
+	// cannot be offered is closed.
+	unknown bool
 }
 
-// Bypass is one device and name that is passed through untouched.
+// everySite is the name in a bypass that stands for all sites, of the
+// device's Firefox only. It only lets through: with Config.BlockRefused it
+// does not count.
+const everySite = "*"
+
+// Bypass is one device and name that is passed through untouched ("*":
+// all sites, for the device's Firefox).
 type Bypass struct {
 	Client string    `json:"client"`
 	Name   string    `json:"name"`
@@ -224,7 +240,7 @@ func (m *Proxy) SetCA(ca *CA) {
 // ClearBypass forgets which devices refused the certificate.
 func (m *Proxy) ClearBypass() {
 	m.mu.Lock()
-	m.bypass, m.strikes = nil, nil
+	m.bypass, m.strikes, m.firefoxOK = nil, nil, nil
 	m.mu.Unlock()
 }
 
@@ -278,13 +294,30 @@ func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
 	return true
 }
 
-// refused reports whether the device refused the certificate for the
-// name earlier and that has not run out.
-func (m *Proxy) refused(client netip.Addr, name string) bool {
+// refused returns the bypass of the device for the name, or the one of its
+// Firefox for every site (every), unless there is none or it has run out.
+func (m *Proxy) refused(client netip.Addr, name string, every bool) (bypassEntry, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e, by := m.bypass[bypassKey(client, name)]
-	return by && m.clock().Before(e.until)
+	now := m.clock()
+	if e, ok := m.bypass[bypassKey(client, name)]; ok && now.Before(e.until) {
+		return e, true
+	}
+	if !every {
+		return bypassEntry{}, false
+	}
+	e, ok := m.bypass[bypassKey(client, everySite)]
+	return e, ok && now.Before(e.until)
+}
+
+// Blocks reports whether the device refused the certificate for the site and
+// its connections there are to be blocked for that.
+func (m *Proxy) Blocks(client netip.Addr, name string) bool {
+	if c := m.cfg.Load(); c == nil || !c.BlockRefused {
+		return false
+	}
+	_, ok := m.refused(client, name, false)
+	return ok
 }
 
 // ECH returns the site's ECHConfigList (nil: it publishes none), from the
@@ -352,13 +385,37 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if c == nil || !c.Enabled || ca == nil {
 		return r.Up, false, nil
 	}
-	if c.BlockRefused && m.refused(r.ClientAddr, r.Name) {
+	firefox := isFirefox(r.Prefix) || m.isFire != nil && m.isFire(r.Prefix)
+	by, refused := m.refused(r.ClientAddr, r.Name, firefox && !c.BlockRefused)
+	if refused && !c.BlockRefused {
+		m.passBypass.Add(1)
+		return r.Up, false, nil
+	}
+	if refused && !by.unknown {
 		m.blocked.Add(1)
 		if r.Up != nil {
 			_ = r.Up.Close()
 		}
 		_ = r.Client.Close()
 		return nil, true, nil
+	}
+	// From here on the certificate is offered, also again. A device that
+	// refused it, on another connection meanwhile perhaps, is not passed
+	// through where that cannot be done.
+	shut := func(up net.Conn) (net.Conn, bool, error) {
+		m.blocked.Add(1)
+		if up != nil {
+			_ = up.Close()
+		}
+		_ = r.Client.Close()
+		return nil, true, nil
+	}
+	// pass hands a connection to the site back, to join the device with.
+	pass := func(up net.Conn) (net.Conn, bool, error) {
+		if m.Blocks(r.ClientAddr, r.Name) {
+			return shut(up)
+		}
+		return up, false, nil
 	}
 	max := int64(c.MaxConns)
 	if max <= 0 {
@@ -367,7 +424,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if m.active.Add(1) > max {
 		m.active.Add(-1)
 		m.passBusy.Add(1)
-		return r.Up, false, nil
+		return pass(r.Up)
 	}
 	defer m.active.Add(-1)
 
@@ -379,7 +436,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	plain := ech == nil
 	if plain && !c.Plain {
 		m.passNoECH.Add(1)
-		return r.Up, false, nil
+		return pass(r.Up)
 	}
 
 	// The router's handshake with the site comes first: the device is only
@@ -416,6 +473,10 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				plain, retry = true, true
 			}
 		}
+		if !retry && m.Blocks(r.ClientAddr, r.Name) {
+			m.fail("%s: handshake with the site: %v", r.Name, herr)
+			return shut(nil)
+		}
 		if !retry {
 			m.passUp.Add(1)
 			m.fail("%s: handshake with the site: %v; passing through", r.Name, herr)
@@ -425,28 +486,34 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			return nil, false, err
 		}
 		if !retry {
-			return raw, false, nil
+			return pass(raw)
 		}
 	}
 	if !plain && !site.ConnectionState().ECHAccepted {
 		// Cannot happen with a configuration list set (the handshake
 		// fails instead), but nothing is intercepted without ECH.
 		_ = site.Close()
+		if m.Blocks(r.ClientAddr, r.Name) {
+			return shut(nil)
+		}
 		m.passUp.Add(1)
 		if raw, err = r.Redial(ctx); err != nil {
 			return nil, false, err
 		}
-		return raw, false, nil
+		return pass(raw)
 	}
 
 	leaf, err := ca.Leaf(r.Name)
 	if err != nil {
 		_ = site.Close()
 		m.fail("%s: issuing a certificate: %v", r.Name, err)
+		if m.Blocks(r.ClientAddr, r.Name) {
+			return shut(nil)
+		}
 		if raw, err = r.Redial(ctx); err != nil {
 			return nil, false, err
 		}
-		return raw, false, nil
+		return pass(raw)
 	}
 	scfg := &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
 	if p := site.ConnectionState().NegotiatedProtocol; p != "" {
@@ -458,8 +525,31 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		// The device did not accept the router's certificate (authority
 		// not installed, or the app pins the site's). It reconnects, and
 		// from now on its connections to this name pass through.
-		m.clientFail.Add(1)
-		m.setBypass(key, "refused the router's certificate: "+herr.Error())
+		if m.ca.Load() != ca {
+			// It says nothing about the authority there is now.
+			_ = site.Close()
+			_ = r.Client.Close()
+			return nil, true, nil
+		}
+		if op := (*net.OpError)(nil); m.Blocks(r.ClientAddr, r.Name) && !(errors.As(herr, &op) && op.Op == "remote error") {
+			// It only went away: what is noted about it stays.
+			_ = site.Close()
+			return shut(nil)
+		}
+		if refused {
+			m.blocked.Add(1)
+		} else {
+			m.clientFail.Add(1)
+		}
+		e := bypassEntry{reason: "refused the router's certificate: " + herr.Error(), unknown: shared.UnknownCA(herr)}
+		if e.unknown && firefox && !c.BlockRefused && !m.knownToFirefox(r.ClientAddr) {
+			// It says so for every site. Leaving them all alone now
+			// spares the person an error for each: Firefox lets nobody
+			// past it on a site with HSTS.
+			key = bypassKey(r.ClientAddr, everySite)
+			e.reason = "Firefox on this device does not know the router's certificate"
+		}
+		m.setBypass(key, e)
 		then := "passing its connections through"
 		if c.BlockRefused {
 			then = "dropping its connections to it"
@@ -487,6 +577,20 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	case fromDev > 0:
 		m.mu.Lock()
 		delete(m.strikes, key)
+		// Of an older authority it says nothing about this one.
+		current := m.ca.Load() == ca
+		if current && m.bypass[key].unknown {
+			delete(m.bypass, key)
+		}
+		if current && firefox {
+			if every := bypassKey(r.ClientAddr, everySite); m.bypass[every].unknown {
+				delete(m.bypass, every)
+			}
+			if m.firefoxOK == nil || len(m.firefoxOK) >= bypassMax {
+				m.firefoxOK = map[netip.Addr]bool{}
+			}
+			m.firefoxOK[r.ClientAddr] = true
+		}
 		m.mu.Unlock()
 		if m.OnTrust != nil {
 			m.OnTrust(r.ClientAddr)
@@ -503,13 +607,33 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 		m.mu.Unlock()
 		if n >= silentStrikes {
-			m.setBypass(key, "hung up right after the handshake several times (certificate pinning?)")
+			m.setBypass(key, bypassEntry{reason: "hung up right after the handshake several times (certificate pinning?)"})
 		}
 	}
 	return nil, true, nil
 }
 
-func (m *Proxy) setBypass(key, reason string) {
+func (m *Proxy) knownToFirefox(client netip.Addr) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.firefoxOK[client]
+}
+
+// isFirefox reports whether a ClientHello is one of Firefox, by the order
+// of the TLS 1.3 ciphers, which its library NSS has for itself (AES-128,
+// ChaCha20, AES-256; seen from Firefox 162). A program on the router's
+// networks cannot be told otherwise. The others are not judged as a whole:
+// apps share Chrome's hello but not its list of authorities.
+func isFirefox(hello []byte) bool {
+	const session = 5 + 4 + 2 + 32 // record, handshake, version, random
+	if len(hello) <= session || hello[0] != 0x16 || hello[5] != 1 {
+		return false
+	}
+	at := session + 1 + int(hello[session]) + 2 // the ciphers, after their length
+	return len(hello) >= at+6 && bytes.Equal(hello[at:at+6], []byte{0x13, 1, 0x13, 3, 0x13, 2})
+}
+
+func (m *Proxy) setBypass(key string, e bypassEntry) {
 	now := m.clock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -526,7 +650,8 @@ func (m *Proxy) setBypass(key, reason string) {
 			m.bypass = map[string]bypassEntry{}
 		}
 	}
-	m.bypass[key] = bypassEntry{until: now.Add(bypassFor), reason: reason}
+	e.until = now.Add(bypassFor)
+	m.bypass[key] = e
 	delete(m.strikes, key)
 }
 
@@ -564,6 +689,9 @@ func (m *Proxy) Stats() Stats {
 			continue
 		}
 		client, name, _ := strings.Cut(k, " ")
+		if name == everySite && s.BlockRefused {
+			continue // it does not count
+		}
 		s.Bypass = append(s.Bypass, Bypass{Client: client, Name: name, Until: e.until, Reason: e.reason})
 	}
 	sort.Slice(s.Bypass, func(i, j int) bool {

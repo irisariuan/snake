@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/netip"
@@ -116,6 +117,33 @@ func TestMITMTakesMadeUpECH(t *testing.T) {
 			}
 			return true
 		})
+	}
+}
+
+// The site cannot be asked whether the name may be hidden: the connection
+// goes on, unless the device refused the certificate and is blocked for that.
+func TestMITMBlockedWithUnknownECH(t *testing.T) {
+	const name = "www.example.com"
+	for _, blocks := range []bool{false, true} {
+		f := &fakeMITM{want: map[string]bool{name: true}, take: true, blocks: blocks}
+		p, _ := mitmHarness(t, f)
+		var hellos atomic.Int32 // that got to the site as the device sent them
+		hello := snitest.Hello(snitest.Name(name), echExt)
+		p.dial = func(context.Context, uint32, string) (net.Conn, error) {
+			a, b := net.Pipe()
+			go func() {
+				defer b.Close()
+				got := make([]byte, len(hello))
+				if n, _ := io.ReadAtLeast(b, got, 1); bytes.Equal(got[:n], hello) {
+					hellos.Add(1)
+				}
+			}()
+			return a, nil
+		}
+		sendTo(t, p, hello)
+		if (hellos.Load() == 0) != blocks || len(f.reqs) != 0 {
+			t.Errorf("blocked %v: %d got to the site, %d handed over", blocks, hellos.Load(), len(f.reqs))
+		}
 	}
 }
 

@@ -303,7 +303,8 @@ relayed untouched, exactly as without the experiment:
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
-  name pass through. Apps that complete the handshake and hang up at once
+  name pass through. A Firefox that does not know the authority is left
+  alone at every site after the first. Apps that complete the handshake and hang up at once
   three times in a row are treated the same way. Settings lists these
   pairs and can clear them;
 - fewer than `mitm.max_conns` (default 256) connections are being
@@ -475,11 +476,32 @@ Devices download the authority's certificate without a token from
 and Settings shows its SHA-256 fingerprint to compare, with the steps for
 each system. Known limits: Android apps built for Android 7 or later
 trust only the built-in authorities unless their developer opted in
-(Chrome does accept it); Firefox keeps its own list; most TVs and
+(Chrome does accept it); Firefox is a case of its own, see below; most TVs and
 streaming boxes cannot add an authority at all, so leave them out of the
 experiment's scope. "New authority" replaces it; remove the old
 certificate from your devices then, and remove it when you stop using the
 experiment.
+
+**Firefox** says "Did Not Connect: Potential Security Issue" while it does
+not know the authority, and on a site with HSTS it offers no way past that.
+HSTS is not the cause and Snake does not touch it; the certificate is what
+is missing:
+
+| Firefox on | Authority installed in the system | What Firefox needs |
+|---|---|---|
+| Mac, Windows | used (`security.enterprise_roots.enabled`, on by default) | to be quit and opened again: it reads the system's certificates when it starts |
+| Android | not used by default | Settings → About Firefox, tap the logo five times, back, Secret Settings, "Use third party CA certificates", restart |
+| Linux | not used | the file imported in its own list, under Authorities |
+
+(Read in Mozilla's source, version 140: `security/manager/ssl/EnterpriseRoots.cpp`,
+`nsNSSComponent.cpp`, and Firefox for Android's `Settings.kt`.) Firefox
+answers the certificate with the alert `unknown_ca`, which is true of every
+site. After the first one, Snake leaves this device's Firefox alone at all
+sites for 24 hours; it knows Firefox by the order of its TLS ciphers. "Try
+them again" under Overview ends that. Its QUIC to listed sites stays refused,
+so it uses TCP. With `mitm.block_refused` a program that does not know the
+authority is offered the certificate on each connection instead: nothing gets
+through, and sites open as soon as it knows the authority.
 
 ### A helper device for interception
 
