@@ -50,7 +50,7 @@ var Flags = []Flag{
 	{
 		Name:  FlagCompare,
 		Title: "Compare decisions with the apps' engine",
-		Description: "For each new connection, the router also asks the engine of the Snake apps what your rules say, and counts where the two disagree. " +
+		Description: "For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. " +
 			"The connection always goes the router's way. This prepares one engine for the router and the apps.",
 		Risk: "It uses more memory and a little processor time, most with long rule lists. " +
 			"The list of differences names visited sites, not devices. It is only kept in memory and is gone when you turn this off or the router restarts.",

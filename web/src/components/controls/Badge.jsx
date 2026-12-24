@@ -7,7 +7,7 @@ export default function Badge({ kind = '', title, children }) {
 
 /** A tunnel's health from the daemon's status (the same wording as the Status tab). */
 export function TunnelHealth({ status }) {
-  if (!status) return <Badge title={tx`snake has not checked this tunnel yet`}>{tx`not monitored yet`}</Badge>;
+  if (!status) return <Badge title={tx`Snake has not checked this tunnel yet`}>{tx`not monitored yet`}</Badge>;
   if (status.healthy) return <Badge kind="ok">{tx`healthy`}</Badge>;
   if (!status.exists) return <Badge kind="bad">{tx`missing`}</Badge>;
   return <Badge kind="bad">{status.reason || tx`unhealthy`}</Badge>;

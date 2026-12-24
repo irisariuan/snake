@@ -132,7 +132,7 @@ function api(method, path, body) {
       return j;
     });
   }, function (e) {
-    throw new Error(tx`cannot reach snake daemon at ${CTX.apiBase || location.origin}${location.protocol === 'https:' ? tx` (open it once in a tab to accept the router certificate)` : ''}: ${e.message}`);
+    throw new Error(tx`cannot reach Snake daemon at ${CTX.apiBase || location.origin}${location.protocol === 'https:' ? tx` (open it once in a tab to accept the router certificate)` : ''}: ${e.message}`);
   });
 }
 // Puts the daemon's own texts in an answer into the page's language: the
@@ -161,7 +161,7 @@ var askingToken = false;
 function askToken() {
   if (askingToken) return;
   askingToken = true;
-  promptBox(tx`snake API token\n\nRun "snake token" on the router to see it.`, { secret: true, ok: tx`Use token` }).then(function (t) {
+  promptBox(tx`Snake API token\n\nRun "snake token" on the router to see it.`, { secret: true, ok: tx`Use token` }).then(function (t) {
     askingToken = false;
     if (t && t.trim()) { try { localStorage.setItem('snake_token', t.trim()); } catch (e) {} CTX.token = t.trim(); load(); }
   });
@@ -237,7 +237,7 @@ function render() {
   [].slice.call(root.childNodes).forEach(function (n) { if (!(n.hasAttribute && n.hasAttribute('data-keep'))) n.remove(); });
   var off = state.status && state.status.disabled;
   root.appendChild(el('div', { class: 'row tw:justify-between tw:mb-2.5' },
-    el('h2', { class: 'tw:m-0' }, tx`snake: split tunnelling `, el('span', { class: 'muted small' }, state.status ? state.status.version : '')),
+    el('h2', { class: 'tw:m-0' }, tx`Snake: split tunnelling `, el('span', { class: 'muted small' }, state.status ? state.status.version : '')),
     el('span', { class: 'row' }, fullPageLink(tx`Open full page ↗`, 'btn'),
       state.status && !off ? btn(tx`Emergency disable`, emergencyDisable, 'danger kill') : null)));
   var tabs = TABS.slice();
@@ -280,13 +280,13 @@ function fullPageURL() {
 }
 function fullPageLink(text, cls) {
   if (CTX.mode !== 'asp') return null;
-  return el('a', { href: fullPageURL(), target: '_blank', rel: 'noopener', class: cls || '', title: tx`snake on its own page (${CTX.apiBase}), with room for every control` }, text);
+  return el('a', { href: fullPageURL(), target: '_blank', rel: 'noopener', class: cls || '', title: tx`Snake on its own page (${CTX.apiBase}), with room for every control` }, text);
 }
 function fullPageHint() {
   if (CTX.mode !== 'asp') return null;
   try { if (localStorage.getItem('snake_hide_full_page_hint')) return null; } catch (e) {}
   var box = el('div', { class: 'full-hint' },
-    el('span', null, tx`The router's page is narrow and some controls are cramped. `, fullPageLink(tx`Open snake on its own page ↗`),
+    el('span', null, tx`The router's page is narrow and some controls are cramped. `, fullPageLink(tx`Open Snake on its own page ↗`),
       el('span', { class: 'muted' }, tx` (same settings; if it shows a certificate warning over HTTPS, accept the router's certificate once).`)),
     btn('×', function () { try { localStorage.setItem('snake_hide_full_page_hint', '1'); } catch (e) {} box.remove(); }, 'btn-sm'));
   return box;
@@ -304,17 +304,17 @@ function takeTokenFromURL() {
 var switching = false;
 function emergencyDisable() {
   if (switching) return;
-  ask(tx`Disable snake now?\n\nEvery rule, route and set snake installed is removed: ALL traffic goes over the normal WAN connection, kill switches and leak protection stop working.\n\nYour configuration is kept. Use "Enable snake" (or "snake enable" over SSH) to turn it back on.`, function () {
+  ask(tx`Disable Snake now?\n\nEvery rule, route and set Snake installed is removed: ALL traffic goes over the normal WAN connection, kill switches and leak protection stop working.\n\nYour configuration is kept. Use "Enable Snake" (or "snake enable" over SSH) to turn it back on.`, function () {
     switching = true;
-    api('POST', '/api/disable').then(function () { toast(tx`snake disabled: all traffic uses WAN`); })
+    api('POST', '/api/disable').then(function () { toast(tx`Snake disabled: all traffic uses WAN`); })
       .catch(function (e) { toast(tx`Disable failed: ${e.message}`); })
       .then(function () { switching = false; return load(); });
-  }, { ok: tx`Disable snake`, danger: true });
+  }, { ok: tx`Disable Snake`, danger: true });
 }
 function emergencyEnable() {
   if (switching) return;
   switching = true;
-  api('POST', '/api/enable').then(function () { toast(tx`snake enabled: rules applied`); })
+  api('POST', '/api/enable').then(function () { toast(tx`Snake enabled: rules applied`); })
     .catch(function (e) { toast(tx`Enabled with errors: ${e.message}`); })
     .then(function () { switching = false; return load(); });
 }
@@ -323,9 +323,9 @@ function renderBanner() {
   bannerBox.innerHTML = '';
   var s = state.status;
   if (s && s.disabled) bannerBox.appendChild(el('div', { class: 'banner off' },
-    el('span', null, el('b', null, tx`snake is DISABLED`), s.disabled_at ? tx` (since ${ago(s.disabled_at)})` : '',
+    el('span', null, el('b', null, tx`Snake is DISABLED`), s.disabled_at ? tx` (since ${ago(s.disabled_at)})` : '',
       tx`. No rules are installed: all traffic uses the normal WAN connection, kill switches are off. Saved changes are stored but not applied.`),
-    btn(tx`Enable snake`, emergencyEnable, 'pri')));
+    btn(tx`Enable Snake`, emergencyEnable, 'pri')));
   // Unsaved changes: pinned to the bottom of the window, so the button is
   // at hand wherever the page is scrolled to.
   var at = saveBox && root.contains(saveBox) ? saveBox : bannerBox;
@@ -342,7 +342,7 @@ function renderBanner() {
 var KINDS = {
   wireguard: { prefix: 'wgx', max: MAX_WG, label: 'WireGuard', file: '.conf', placeholder: '[Interface]\nPrivateKey = …\nAddress = 10.2.0.2/32, fd00::2/128\n\n[Peer]\nPublicKey = …\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25' },
   openvpn: { prefix: 'ovx', max: MAX_OVPN, label: 'OpenVPN', file: '.ovpn', placeholder: 'client\ndev tun\nproto udp\nremote nl1.example.net 1194\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\n…\n</ca>' },
-  snakey: { prefix: 'skx', max: MAX_SK, label: 'snakey', placeholder: 'snakey-invite:…' }
+  snakey: { prefix: 'skx', max: MAX_SK, label: 'Snakey', placeholder: 'snakey-invite:…' }
 };
 var SAVED_KINDS = ['wireguard', 'openvpn', 'snakey'];
 function savedTunnels() {
@@ -410,10 +410,10 @@ function tunUsers(id, enabledOnly) {
 function viewTunnels(b) {
   var cfg = state.cfg;
   b.appendChild(el('h3', null, tx`Router VPN clients`));
-  b.appendChild(el('p', { class: 'muted small' }, tx`wgc1-5 (WireGuard) and ovpnc1-5 (OpenVPN) are the firmware's VPN clients: set them up in VPN → VPN Client, with "Redirect Internet traffic through tunnel" set to "VPN Director" and no VPN Director rules. The firmware has no more than these ten, and snake never starts them.`));
+  b.appendChild(el('p', { class: 'muted small' }, tx`wgc1-5 (WireGuard) and ovpnc1-5 (OpenVPN) are the firmware's VPN clients: set them up in VPN → VPN Client, with "Redirect Internet traffic through tunnel" set to "VPN Director" and no VPN Director rules. The firmware has no more than these ten, and Snake never starts them.`));
   takeoverCard(b);
   b.appendChild(el('h3', null, tx`Saved tunnels`));
-  b.appendChild(el('p', { class: 'muted small' }, tx`More VPNs than the firmware allows, from the files your VPN provider gives you for its WireGuard or OpenVPN apps. ${cfg.settings.always_start_tunnels ? tx`Every enabled saved tunnel is kept running, also those no policy uses. ` : tx`A saved tunnel runs only while an enabled policy uses it (as its main tunnel or a failover backup); the others stay stopped. `}snake routes traffic itself: the file's routes and DNS settings are ignored (each policy chooses its resolver) and its scripts are not run. Changes take effect on "Save & apply".`));
+  b.appendChild(el('p', { class: 'muted small' }, tx`More VPNs than the firmware allows, from the files your VPN provider gives you for its WireGuard or OpenVPN apps. ${cfg.settings.always_start_tunnels ? tx`Every enabled saved tunnel is kept running, also those no policy uses. ` : tx`A saved tunnel runs only while an enabled policy uses it (as its main tunnel or a failover backup); the others stay stopped. `}Snake routes traffic itself: the file's routes and DNS settings are ignored (each policy chooses its resolver) and its scripts are not run. Changes take effect on "Save & apply".`));
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
     el('label', { class: 'chk' }, toggle({ checked: !!cfg.settings.always_start_tunnels, onchange: function (e) { cfg.settings.always_start_tunnels = e.target.checked; markDirty(); render(); } }),
       el('span', null, tx`Always start saved tunnels`, el('div', { class: 'small muted' }, tx`Keeps every enabled saved tunnel connected, also when no enabled policy uses it. Those carry no traffic and are not health-checked until a policy uses them.`))),
@@ -469,7 +469,7 @@ function takeoverCard(b) {
     }, 'pri')));
   }
   b.appendChild(el('div', { class: 'card' }, el('b', null, tx`Take over the firmware's VPN clients`),
-    el('p', { class: 'small muted' }, tx`Copies the firmware's VPN clients into saved tunnels that snake runs itself, points your policies at the copies and stops the firmware's clients. After that the firmware's VPN options (redirect mode, VPN Director, kill switch, DNS) no longer matter for them: only snake's policies decide what the tunnels carry.`),
+    el('p', { class: 'small muted' }, tx`Copies the firmware's VPN clients into saved tunnels that Snake runs itself, points your policies at the copies and stops the firmware's clients. After that the firmware's VPN options (redirect mode, VPN Director, kill switch, DNS) no longer matter for them: only Snake's policies decide what the tunnels carry.`),
     el('div', { class: 'row' }, btn(tx`Show the firmware's clients`, function () {
       out.textContent = tx`Reading...`;
       api('GET', '/api/takeover').then(function (r) { state.takeover = r; show(r); }).catch(function (e) { out.textContent = e.message; });
@@ -479,7 +479,7 @@ function takeoverCard(b) {
 function tunnelSection(b, kind) {
   var k = KINDS[kind], list = state.cfg[kind], st = state.status || {};
   b.appendChild(el('h3', null, tx`${k.label} (${list.length} of ${k.max})`));
-  if (kind === 'snakey') b.appendChild(el('p', { class: 'muted small' }, tx`Tunnels to a snakey server (someone else's, or another router of yours): this router connects to it as one of its devices. Pair it by entering the icons the server shows, or paste the server's invite and save; the router then makes its own key and shows its device code, which the server's owner adds before the tunnel connects. These tunnels run inside snake: they reconnect when snake restarts or updates. On this router's processor snakey is slower than WireGuard.`));
+  if (kind === 'snakey') b.appendChild(el('p', { class: 'muted small' }, tx`Tunnels to a Snakey server (someone else's, or another router of yours): this router connects to it as one of its devices. Pair it by entering the icons the server shows, or paste the server's invite and save; the router then makes its own key and shows its device code, which the server's owner adds before the tunnel connects. These tunnels run inside Snake: they reconnect when Snake restarts or updates. On this router's processor Snakey is slower than WireGuard.`));
   else if (kind === 'wireguard') b.appendChild(el('p', { class: 'muted small' }, tx`Keep AllowedIPs = 0.0.0.0/0, ::/0: it limits what the tunnel accepts. PersistentKeepalive defaults to 25 seconds.`));
   else b.appendChild(el('p', { class: 'muted small' }, tx`Certificates and keys must be inline (<ca>…</ca>, <tls-auth>…</tls-auth>), as in the files most providers hand out; only tun (routed) servers work.`));
   list.forEach(function (w, i) {
@@ -518,7 +518,7 @@ function tunnelSection(b, kind) {
           w.conf = JSON.stringify(c, null, 2) + '\n'; markDirty(); render();
         } }), el('span', null, tx`On`)), el('span', { class: 'small muted' }, tx`${PASSTHROUGH_HELP} Applies to what this router sends.`)) : null,
         el('span', null, tx`Device code`), el('span', { class: 'row' }, el('code', { class: 'small tw:break-all', 'data-snakey-code': w.id }, snakeyCode(sc)), copyBtn(snakeyCode(sc), tx`Copy the device code`)),
-        el('span', null, ''), el('span', { class: 'small muted' }, (snakeyKey(sc) ? tx`Give this one line to the server's owner. It holds this router's pin and its Mamba key, nothing secret. ` : tx`Give this one line to the server's owner. It holds this router's pin, nothing secret. `) + tx`With the snakey program: run "snakey device add" and paste it when it asks. On another snake router: paste it into its snakey server's "+ Add device".${snakeyKey(sc) ? tx` If only the pin is added, Mamba, Krait and Cobra refuse this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.` : ''}`),
+        el('span', null, ''), el('span', { class: 'small muted' }, (snakeyKey(sc) ? tx`Give this one line to the server's owner. It holds this router's pin and its Mamba key, nothing secret. ` : tx`Give this one line to the server's owner. It holds this router's pin, nothing secret. `) + tx`With the snakey program: run "snakey device add" and paste it when it asks. On another Snake router: paste it into its Snakey server's "+ Add device".${snakeyKey(sc) ? tx` If only the pin is added, Mamba, Krait and Cobra refuse this router and it waits for Mamba to time out (mamba: context deadline exceeded) before trying the next protocol.` : ''}`),
         el('span', null, tx`This router's pin`), el('span', { class: 'row' }, el('code', { 'data-snakey-pin': w.id }, sc.pin), copyBtn(sc.pin)),
         snakeyKey(sc) ? el('span', null, tx`This router's Mamba key`) : null,
         snakeyKey(sc) ? el('span', { class: 'row' }, el('code', { 'data-snakey-mamba': w.id }, snakeyKey(sc)), copyBtn(snakeyKey(sc))) : null) : null,
@@ -596,12 +596,12 @@ function snakeyServerSection(b) {
   var sv = state.cfg.snakey_server, st = ((state.status || {}).snakey || {}).server;
   var online = {};
   ((st || {}).sessions || []).forEach(function (x) { online[x.device] = x; });
-  b.appendChild(el('h3', null, tx`snakey server`));
+  b.appendChild(el('h3', null, tx`Snakey server`));
   b.appendChild(el('p', { class: 'muted small' }, tx`Lets your devices connect to this router from outside, like the firmware's VPN servers. Connected devices reach the home network, and policies can select them by their address (they are listed in the device picker). The router needs an address that is reachable from the Internet.`));
   var box = el('div', { class: 'card', 'data-snakey-server': '1' });
   b.appendChild(box);
   box.appendChild(el('div', { class: 'row tw:justify-between' },
-    el('label', { class: 'chk' }, toggle({ checked: !!sv.enabled, 'aria-label': tx`snakey server`, onchange: function (e) { sv.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, tx`Run the snakey server`)),
+    el('label', { class: 'chk' }, toggle({ checked: !!sv.enabled, 'aria-label': tx`Snakey server`, onchange: function (e) { sv.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, tx`Run the Snakey server`)),
     !sv.enabled ? badge(tx`off`) : !st ? badge(tx`starts on "Save & apply"`) : st.running ? badge(tx`listening: ${[st.mamba_port ? tx`Mamba on UDP ${st.mamba_port}` : '', st.cobra_port ? tx`Cobra on TCP ${st.cobra_port}` : '', st.viper ? tx`Viper on UDP ${st.port}` : '', st.ws ? tx`Boa on TCP ${st.port}` : ''].filter(Boolean).join(', ')}`, 'ok') : badge(st.error || tx`not running`, 'bad')));
   if (!sv.enabled) return;
   function row(label, control, help) {
@@ -609,7 +609,7 @@ function snakeyServerSection(b) {
   }
   box.appendChild(row(tx`Name of this router`, textInput({ value: sv.host || '', size: 30, placeholder: tx`the router's DDNS name`, 'aria-label': tx`Name of this router`, onchange: function (e) { sv.host = e.target.value.trim(); markDirty(); } }),
     tx`The name or public address devices dial. Empty: the router's DDNS name.`));
-  box.appendChild(el('div', { class: 'small muted tw:mt-2' }, tx`Protocols: devices try the ones you offer in this order. snake opens their ports in the router's firewall.`));
+  box.appendChild(el('div', { class: 'small muted tw:mt-2' }, tx`Protocols: devices try the ones you offer in this order. Snake opens their ports in the router's firewall.`));
   box.appendChild(row([protoIcon('mamba'), 'Mamba'], el('label', { class: 'chk' }, checkbox({ checked: !!sv.mamba, 'aria-label': tx`Offer Mamba`, onchange: function (e) { sv.mamba = e.target.checked; markDirty(); render(); } }), el('span', null, tx`Offer Mamba`)),
     tx`Noise over plain UDP, like WireGuard: the fastest to connect. Each device also needs its Mamba key added below.`));
   if (sv.mamba) box.appendChild(row(tx`UDP offload`, el('label', { class: 'chk' }, checkbox({ checked: !sv.mamba_no_offload, 'aria-label': tx`Mamba UDP offload`, onchange: function (e) { sv.mamba_no_offload = !e.target.checked; markDirty(); } }), el('span', null, tx`On`)),
@@ -622,7 +622,7 @@ function snakeyServerSection(b) {
     tx`HTTP/3 over UDP: looks like ordinary web traffic.`));
   box.appendChild(row([protoIcon('ws'), 'Boa'], el('label', { class: 'chk' }, checkbox({ checked: !!sv.ws, 'aria-label': tx`Offer Boa`, onchange: function (e) { sv.ws = e.target.checked; markDirty(); render(); } }), el('span', null, tx`Offer Boa`)),
     tx`WebSocket over TCP, for networks that block UDP. Slower.`));
-  if (!sv.no_viper || sv.ws) box.appendChild(row(tx`Port`, numberInput({ min: 1, max: 65535, value: sv.port || 4443, 'aria-label': tx`snakey server port`, onchange: function (e) { sv.port = parseInt(e.target.value, 10) || 0; markDirty(); } }),
+  if (!sv.no_viper || sv.ws) box.appendChild(row(tx`Port`, numberInput({ min: 1, max: 65535, value: sv.port || 4443, 'aria-label': tx`Snakey server port`, onchange: function (e) { sv.port = parseInt(e.target.value, 10) || 0; markDirty(); } }),
     [!sv.no_viper ? tx`UDP for Viper` : '', sv.ws ? tx`TCP for Boa` : ''].filter(Boolean).join(', ') + '.'));
   if (sv.no_viper && !sv.ws && !sv.mamba && !sv.cobra) box.appendChild(el('div', { class: 'small tw:text-warn' }, tx`Offer at least one protocol.`));
   if (sv.mamba || sv.cobra) box.appendChild(row(tx`Passthrough`, el('label', { class: 'chk' }, checkbox({ checked: !!sv.passthrough, 'aria-label': tx`Encrypted traffic passthrough`, onchange: function (e) { sv.passthrough = e.target.checked; markDirty(); } }), el('span', null, tx`On`)),
@@ -669,10 +669,10 @@ function snakeyServerSection(b) {
   }
 
   box.appendChild(el('h4', { class: 'tw:mt-3' }, tx`Devices (${sv.devices.length})`));
-  box.appendChild(el('p', { class: 'small muted' }, tx`Each device makes its own key. Easiest: "Pair a device" below, and enter the icons it shows on the device. Other way: 1. give the device the invite ("Show the invite"); 2. it shows its device code (snakey-device:…): paste it here and add the device; 3. Save & apply. "Passes": a device you tick may give other devices short-lived access (another router does this for its snake apps); off by default.`));
+  box.appendChild(el('p', { class: 'small muted' }, tx`Each device makes its own key. Easiest: "Pair a device" below, and enter the icons it shows on the device. Other way: 1. give the device the invite ("Show the invite"); 2. it shows its device code (snakey-device:…): paste it here and add the device; 3. Save & apply. "Passes": a device you tick may give other devices short-lived access (another router does this for its Snake Apps); off by default.`));
   if (sv.devices.length) box.appendChild(el('div', { class: 'scroll' }, el('table', null,
     el('tr', null, el('th', null, tx`Name`), el('th', null, tx`Pin`), (sv.mamba || sv.cobra) ? el('th', null, tx`Mamba key`) : null, el('th', null, tx`Address`),
-      el('th', { title: tx`Let this device hand out passes: short-lived access to this server for another device, such as another router letting its snake apps connect straight here.` }, tx`Passes`), el('th', null, tx`Now`), el('th', null, '')),
+      el('th', { title: tx`Let this device hand out passes: short-lived access to this server for another device, such as another router letting its Snake Apps connect straight here.` }, tx`Passes`), el('th', null, tx`Now`), el('th', null, '')),
     sv.devices.map(function (d) {
       var on = online[d.name];
       return el('tr', null,
@@ -802,7 +802,7 @@ function pairPoll() {
       if (e.status !== 404 || !pairRuns() || pairUI.wait.id !== id) return;
       // Another page started a new wait, or snake restarted: these icons
       // are worth nothing now.
-      pairUI.wait = { id: id, state: 'failed', error: tx`this wait is over (it was started again elsewhere, or snake restarted). Start again.` }; fillWait(); pairLost();
+      pairUI.wait = { id: id, state: 'failed', error: tx`this wait is over (it was started again elsewhere, or Snake restarted). Start again.` }; fillWait(); pairLost();
     });
   }, 1000);
 }
@@ -925,7 +925,7 @@ function fillWait() {
         btn(tx`Start again`, function () {
           api('POST', '/api/snakey/pair/wait/' + w.id + '/cancel').catch(function () {}).then(startWait);
         })) : null,
-      el('p', { class: 'small muted' }, tx`On the device: in the snake app choose "Pair with a snakey server", or run "snakey setup client" and press Enter at the invite question. ${w.nearby ? tx`Devices on your home network list this router. ` : tx`Devices cannot list this router here; they type an address. `}Stops ${new Date(w.until).toLocaleTimeString()}.`),
+      el('p', { class: 'small muted' }, tx`On the device: in the Snake App choose "Pair with a Snakey server", or run "snakey setup client" and press Enter at the invite question. ${w.nearby ? tx`Devices on your home network list this router. ` : tx`Devices cannot list this router here; they type an address. `}Stops ${new Date(w.until).toLocaleTimeString()}.`),
       (w.addresses || []).length ? el('div', { class: 'small' }, tx`Address: `, (w.addresses || []).map(function (a, i) { return [i ? tx` or ` : '', el('code', null, a)]; })) : null,
       w.qr ? (function () { var q = el('div', { style: 'width:168px;margin:8px 0' }); q.innerHTML = w.qr; var s = q.firstElementChild; if (s) { s.setAttribute('width', '168'); s.setAttribute('height', '168'); s.setAttribute('role', 'img'); s.setAttribute('aria-label', tx`QR code with this router's address`); } return q; })() : null,
       w.qr ? el('div', { class: 'small muted' }, tx`Phones can scan this.`) : null,
@@ -1180,7 +1180,7 @@ function viewStatus(b) {
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
     el('tr', null, [tx`Policy`, tx`Scope`, tx`Route`, 'IPv6', 'WebRTC', tx`Learned`, tx`Traffic`].map(function (h) { return el('th', null, h); })),
     (s.policies || []).map(function (p) {
-      var route = !p.enabled ? badge(tx`disabled`) : s.disabled ? badge(tx`WAN (snake disabled)`, 'bad') : p.active ? badge(tunLabel(p.active) + (p.country ? ' ' + p.country : ''), 'ok') :
+      var route = !p.enabled ? badge(tx`disabled`) : s.disabled ? badge(tx`WAN (Snake disabled)`, 'bad') : p.active ? badge(tunLabel(p.active) + (p.country ? ' ' + p.country : ''), 'ok') :
         p.kill_engaged ? badge(tx`kill switch: blocked`, 'warn') : badge(tx`WAN (no tunnel)`, 'bad');
       var sets = Object.keys(p.sets || {}).map(function (k) { return k.replace(/^SNK_\d+_/, '') + ':' + p.sets[k]; }).join(' ');
       var cands = (p.candidates || []).map(function (c) { return el('div', { class: 'small ' + (c.ok ? '' : 'muted') }, (c.ok ? '✓ ' : '✗ ') + c.tunnel + (c.score ? tx` · score ${c.score.toFixed(2)}` : '') + (c.reason ? ' (' + c.reason + ')' : '')); });
@@ -1657,7 +1657,7 @@ function copyWindowCtl() {
     box.textContent = '';
     if (open()) {
       box.appendChild(el('div', { class: 'card tw:mb-2.5' },
-        el('b', null, tx`Enter these icons in the snake app, in this order`),
+        el('b', null, tx`Enter these icons in the Snake App, in this order`),
         pairIcons(w.icons, true),
         el('div', { class: 'small muted' }, tx`In the app, choose to copy the policies of this router. The device gets their rules and options, never the tunnels' keys. The icons work for one device, until ${new Date(w.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}; three wrong tries end them. If the app does not ask for icons, update it.`),
         el('div', { class: 'row tw:mt-2.5' }, btn(tx`Stop copying`, function () { set(0); }))));
@@ -1668,7 +1668,7 @@ function copyWindowCtl() {
       el('span', { class: w && w.ended === 'wrong' ? 'small tw:text-warn' : 'small muted' },
         w && w.ended === 'copied' ? tx`A device (${w.from}) copied the policies. For another one, press again.`
           : w && w.ended === 'wrong' ? tx`Copying was closed after three wrong tries. Press again for new icons.`
-            : tx`Shows four icons for 10 minutes. Enter them in the snake app on a device to copy these policies.`)));
+            : tx`Shows four icons for 10 minutes. Enter them in the Snake App on a device to copy these policies.`)));
   }
   // An answer from before a press here is not shown over the press's own.
   var presses = 0;
@@ -1703,7 +1703,7 @@ function followersBox() {
     v.waiting.forEach(function (d) {
       box.appendChild(el('div', { class: 'card tw:mb-2.5', 'data-asks': d.device },
         el('b', null, tx`“${d.name || d.ip}” asks to follow these policies.`),
-        el('div', { class: 'small muted' }, tx`Its snake app then uses the policies that apply to it as a profile, also away from home. It learns their sites and options and the names of their tunnels, never the tunnels' keys. Allow it only if it shows the same code: ${d.code}`),
+        el('div', { class: 'small muted' }, tx`Its Snake App then uses the policies that apply to it as a profile, also away from home. It learns their sites and options and the names of their tunnels, never the tunnels' keys. Allow it only if it shows the same code: ${d.code}`),
         el('div', { class: 'row tw:mt-2.5' },
           btn(tx`Allow`, function () { send(d.device, 'allow'); }, 'pri'),
           btn(tx`Refuse`, function () { send(d.device, 'refuse'); }),
@@ -1823,8 +1823,8 @@ function clientTunnels(p) {
       add(box, el('label', { class: 'chk', id: 'client-sync' }, checkbox({ checked: !!p.client_sync, onchange: function (e) {
         if (e.target.checked) p.client_sync = true; else delete p.client_sync;
         redraw();
-      } }), el('span', null, tx`Keep the router and all devices on one snakey tunnel`, el('div', { class: 'small muted' },
-        tx`When a device's app connects straight to the server of one of this policy's snakey tunnels, the policy switches to that tunnel for everybody, and goes back to its normal order 5 minutes after the last device has left. A tunnel you choose by hand on the Status tab comes first. Any device on the network can cause the switch. Has no effect while the policy lists devices.`))));
+      } }), el('span', null, tx`Keep the router and all devices on one Snakey tunnel`, el('div', { class: 'small muted' },
+        tx`When a device's app connects straight to the server of one of this policy's Snakey tunnels, the policy switches to that tunnel for everybody, and goes back to its normal order 5 minutes after the last device has left. A tunnel you choose by hand on the Status tab comes first. Any device on the network can cause the switch. Has no effect while the policy lists devices.`))));
     }
     if (p.client_sync) return;
     add(box, [el('label', { class: 'f' }, tx`Tunnels devices may pick`),
@@ -1852,8 +1852,8 @@ function clientTagRow(p, changed) {
   }
   function text() {
     note.textContent = p.client_tag
-      ? tx`The snake app on a device can send connections it picks (by app, for instance) through this policy. With devices listed below, only those devices can. The app never receives the tunnel's keys. Tag ${p.client_tag}.`
-      : tx`Lets the snake app on a device send connections it picks (by app, for instance) through this policy. The app never receives the tunnel's keys.`;
+      ? tx`The Snake App on a device can send connections it picks (by app, for instance) through this policy. With devices listed below, only those devices can. The app never receives the tunnel's keys. Tag ${p.client_tag}.`
+      : tx`Lets the Snake App on a device send connections it picks (by app, for instance) through this policy. The app never receives the tunnel's keys.`;
   }
   text();
   showPrint();
@@ -1872,7 +1872,7 @@ function clientTagRow(p, changed) {
     text();
     showPrint();
   } });
-  return el('label', { class: 'chk', id: 'client-tag' }, box, el('span', null, tx`Offer to the snake app on devices`, note, print));
+  return el('label', { class: 'chk', id: 'client-tag' }, box, el('span', null, tx`Offer to the Snake App on devices`, note, print));
 }
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
@@ -2031,7 +2031,7 @@ function tunnelOptions() {
   var opts = TUNNELS.map(function (t) {
     return { id: t, label: t + (t.indexOf('ovpnc') === 0 ? ' (tun1' + t.slice(5) + ')' : ''), group: t.indexOf('wgc') === 0 ? tx`Router WireGuard clients` : tx`Router OpenVPN clients` };
   });
-  [['wireguard', tx`Saved WireGuard tunnels`], ['openvpn', tx`Saved OpenVPN tunnels`], ['snakey', tx`snakey tunnels`]].forEach(function (k) {
+  [['wireguard', tx`Saved WireGuard tunnels`], ['openvpn', tx`Saved OpenVPN tunnels`], ['snakey', tx`Snakey tunnels`]].forEach(function (k) {
     (state.cfg[k[0]] || []).forEach(function (w) {
       opts.push({ id: w.id, label: tunLabel(w.id), group: k[1], disabled: !w.enabled, note: w.enabled ? '' : tx`disabled` });
     });
@@ -2426,10 +2426,10 @@ function viewSettings(b) {
       num('queue_base', tx`NFQUEUE base number`),
       el('label', { class: 'f', for: 'set-mark-mask' }, tx`Mark mask (hex)`),
       hexInput({ id: 'set-mark-mask', value: '0x' + (s.mark_mask >>> 0).toString(16), onchange: function (e) { s.mark_mask = parseInt(e.target.value, 16) >>> 0; markDirty(); } }),
-      el('div', { class: 'small muted' }, tx`Packet mark bits owned by snake (routing). Default 0xff0000 avoids Merlin VPN Director (0xf000). Do not use bits 24-31: Broadcom routers use them for egress port, IPsec and policy routing.`),
+      el('div', { class: 'small muted' }, tx`Packet mark bits owned by Snake (routing). Default 0xff0000 avoids Merlin VPN Director (0xf000). Do not use bits 24-31: Broadcom routers use them for egress port, IPsec and policy routing.`),
       el('label', { class: 'f', for: 'set-conn-mark-mask' }, tx`Connection mark mask (hex)`),
       hexInput({ id: 'set-conn-mark-mask', value: '0x' + (s.conn_mark_mask >>> 0).toString(16), onchange: function (e) { s.conn_mark_mask = parseInt(e.target.value, 16) >>> 0; markDirty(); } }),
-      el('div', { class: 'small muted' }, tx`Where snake keeps the policy of each connection in conntrack. Default 0x3fc00000 is clear of Adaptive QoS (0xc03fffff), which stores its categories in conntrack marks.`)])];
+      el('div', { class: 'small muted' }, tx`Where Snake keeps the policy of each connection in conntrack. Default 0x3fc00000 is clear of Adaptive QoS (0xc03fffff), which stores its categories in conntrack marks.`)])];
   }
   b.appendChild(sections('settings', [['general', tx`General`], ['dns', 'DNS'], ['updates', tx`Updates`], ['experiments', tx`Experiments`]], function (cur, body) {
     if (cur === 'dns') add(body, viewDNSSettings(num));
@@ -2542,9 +2542,9 @@ function viewDNSSettings(num) {
   return el('div', { class: 'card' }, el('b', null, 'DNS'),
     mode('block_dot', tx`Block DNS over TLS (port 853)`, 'DoT'),
     mode('block_doh', tx`Block DNS over HTTPS (known resolvers)`, 'DoH'),
-    el('div', { class: 'small muted' }, tx`"Per policy" uses each policy's leak protection toggle. Blocking makes devices fall back to the router's DNS, which snake needs to see which domains they use. "Never" lets them keep encrypted DNS, but domain rules then miss those devices' lookups.`),
+    el('div', { class: 'small muted' }, tx`"Per policy" uses each policy's leak protection toggle. Blocking makes devices fall back to the router's DNS, which Snake needs to see which domains they use. "Never" lets them keep encrypted DNS, but domain rules then miss those devices' lookups.`),
     num('dns_forward_port', tx`Preferred local port base for DoT/DoH`, tx`Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Status shows the actual port. Only reachable from the router itself.`),
-    num('sni_proxy_port', tx`SNI proxy port`, tx`Used by policies with "Route HTTPS by TLS server name". Only connections redirected by snake are served.`),
+    num('sni_proxy_port', tx`SNI proxy port`, tx`Used by policies with "Route HTTPS by TLS server name". Only connections redirected by Snake are served.`),
     el('div', { class: 'small muted tw:mt-2' }, tx`Block lists: untick a group, or put # in front of a line, to stop blocking it (e.g. if an app or service stops working). Add your own entries on new lines.`),
     presetList('doh_addresses', tx`DoH resolver addresses`, tx`IPs or CIDRs (IPv4 and IPv6). Port 443 to them is rejected for devices with DoH blocked.`),
     presetList('doh_domains', tx`DoH hostnames`, tx`Answered with NXDOMAIN when DoH is blocked for the whole LAN, so browsers fall back to normal DNS.`),
@@ -2572,13 +2572,13 @@ function updPercent(run) {
   return ({ checking: 3, verifying: 75, installing: 80, restarting: 90, reloading: 100, failed: 100 })[run.step] || 0;
 }
 function updText(run) {
-  var v = run.version ? tx`snake ${run.version}` : tx`the new version`;
+  var v = run.version ? tx`Snake ${run.version}` : tx`the new version`;
   switch (run.step) {
     case 'checking': return run.version ? tx`Update: looking up ${v}…` : tx`Update: looking up the release…`;
     case 'downloading': return tx`Downloading ${v}: ${fmtBytes(run.done)}${run.total ? tx` of ${fmtBytes(run.total)} (${Math.floor(100 * Math.min(1, run.done / run.total))}%)` : ''}`;
     case 'verifying': return tx`Verifying ${v}…`;
     case 'installing': return run.rollback ? tx`Rolling back to ${v}…` : tx`Installing ${v}…`;
-    case 'restarting': return tx`${v} is installed. Restarting snake… (${Math.round((Date.now() - run.restartAt) / 1000)} s)`;
+    case 'restarting': return tx`${v} is installed. Restarting Snake… (${Math.round((Date.now() - run.restartAt) / 1000)} s)`;
     case 'reloading': return run.manual ? tx`${v} is running. You have unsaved changes: reload the page when you are ready, to get its interface.` : tx`${v} is running. Reloading the page…`;
   }
   return run.error || '';
@@ -2646,12 +2646,12 @@ function updTick() {
       // the running version, or the new one did not start and the router
       // put the previous one back.
       if (s.version !== run.from || (run.away && run.version === run.from)) { updFinish(s.version); return; }
-      if (run.away || late) { updFail(run.version ? tx`snake ${s.version} is still running: snake ${run.version} did not start. See the log on the Status tab.` : tx`snake ${s.version} is still running: the new version did not start. See the log on the Status tab.`); return; }
+      if (run.away || late) { updFail(run.version ? tx`Snake ${s.version} is still running: Snake ${run.version} did not start. See the log on the Status tab.` : tx`Snake ${s.version} is still running: the new version did not start. See the log on the Status tab.`); return; }
       drawUpd(); next(1000);
     }, function () {
       if (state.updRun !== run) return;
       run.away = true;
-      if (late) { updFail(tx`snake has not answered since the restart. Check the router.`); return; }
+      if (late) { updFail(tx`Snake has not answered since the restart. Check the router.`); return; }
       drawUpd(); next(1000);
     });
     return;
@@ -2768,11 +2768,11 @@ function viewVersions(u, busy) {
   var pick = r.list.filter(function (x) { return x.version === state.relPick; })[0];
   box.appendChild(el('div', { class: 'row tw:my-1.5' }, sel,
     el('button', { type: 'button', class: 'btn ' + (pick && pick.older ? 'danger' : 'pri'), disabled: busy || !pick, onclick: function () {
-      var q = tx`Install snake ${pick.version} and restart the daemon?\n\nThe running version (${u.current}) is kept for "Roll back"; if ${pick.version} does not start, snake rolls back by itself.`;
+      var q = tx`Install Snake ${pick.version} and restart the daemon?\n\nThe running version (${u.current}) is kept for "Roll back"; if ${pick.version} does not start, Snake rolls back by itself.`;
       // Leaving the experimental channel for the latest release keeps
       // automatic updates (Updater.Pins in internal/update).
       var pins = pick.older && !(u.channel === 'experimental' && !pick.experimental && pick.version === u.stable);
-      if (pick.older) q += tx`\n\n${pick.version} is older than ${u.current}: it ignores settings it does not know, and refuses a configuration that uses features it lacks (then snake rolls back).${pins && state.cfg.settings.auto_update ? tx` Automatic updates are turned off, or the next check would install the latest release again.` : ''}`;
+      if (pick.older) q += tx`\n\n${pick.version} is older than ${u.current}: it ignores settings it does not know, and refuses a configuration that uses features it lacks (then Snake rolls back).${pins && state.cfg.settings.auto_update ? tx` Automatic updates are turned off, or the next check would install the latest release again.` : ''}`;
       if (pick.experimental) q += tx`\n\nEXPERIMENTAL BUILD. It contains unfinished features and may break routing on this router. ${state.cfg.settings.auto_update ? tx`While an experimental build runs, automatic updates install newer experimental builds, not releases. ` : ''}To go back, use "Roll back" or pick a release here.`;
       updAction('/api/update?version=' + encodeURIComponent(pick.version), q, false, pick.version);
     } }, pick && pick.experimental ? tx`Install experimental ${pick.version}` : pick && pick.older ? tx`Downgrade to ${pick.version}` : tx`Install ${pick ? pick.version : ''}`),
@@ -2803,10 +2803,10 @@ function viewUpdates(bool, txt) {
   card.appendChild(el('div', { class: 'row tw:my-1.5' },
     btn(state.updLoading ? tx`Checking…` : tx`Check now`, function () { loadUpdate(true); render(); }),
     canInstall ? el('button', { type: 'button', class: 'btn pri', disabled: busy, onclick: function () {
-      updAction('/api/update', tx`Install snake ${u.latest} and restart the daemon?\n\nThe current version is kept; if the new one does not start it is rolled back automatically.`, false, u.latest);
+      updAction('/api/update', tx`Install Snake ${u.latest} and restart the daemon?\n\nThe current version is kept; if the new one does not start it is rolled back automatically.`, false, u.latest);
     } }, tx`Install ${u.latest}`) : null,
     u.previous ? el('button', { type: 'button', class: 'btn danger', disabled: busy, onclick: function () {
-      updAction('/api/rollback', tx`Roll back to snake ${u.previous} and restart the daemon?\n\nRolling back again returns to ${u.current}.`, true, u.previous);
+      updAction('/api/rollback', tx`Roll back to Snake ${u.previous} and restart the daemon?\n\nRolling back again returns to ${u.current}.`, true, u.previous);
     } }, tx`Roll back to ${u.previous}`) : null));
   if (u.available && u.notes) card.appendChild(el('details', null, el('summary', { class: 'small' }, tx`Release notes`), el('pre', null, u.notes)));
   card.appendChild(viewVersions(u, busy));
@@ -2958,7 +2958,7 @@ function mitmHelper(x) {
   var hc = m.helper, hl = hi.health || null;
   var box = el('div', { class: 'card', id: 'mitm-helper' },
     el('div', null, el('b', null, tx`Helper device`), ' ', !hi.configured ? badge(tx`not in use`) : hi.alive ? badge(tx`intercepting`, 'ok') : badge(tx`router intercepts`, 'warn')));
-  box.appendChild(more(tx`Interception is the heaviest work snake does. A second machine on the LAN (for example a Raspberry Pi) can do it instead: the router keeps one connection to the helper open and, while the helper sends its beat on it, forwards the HTTPS of the networks ticked under Networks and certificate there. When that connection closes, or stays silent for a second, the router's own proxy takes the next connections again, and the helper gets them back after 3 seconds of steady beats. Only networks are forwarded, not "Whole router" or policies, and not the network the helper itself is on (put the helper on the main network and the intercepted devices on another one). IPv4 only. Connections without a server name cannot be forwarded to a site by the helper and are refused there. The helper receives the certificate authority's private key from the router, sealed with the pairing token, and keeps it in memory only: whoever controls the helper can read everything that is intercepted.`));
+  box.appendChild(more(tx`Interception is the heaviest work Snake does. A second machine on the LAN (for example a Raspberry Pi) can do it instead: the router keeps one connection to the helper open and, while the helper sends its beat on it, forwards the HTTPS of the networks ticked under Networks and certificate there. When that connection closes, or stays silent for a second, the router's own proxy takes the next connections again, and the helper gets them back after 3 seconds of steady beats. Only networks are forwarded, not "Whole router" or policies, and not the network the helper itself is on (put the helper on the main network and the intercepted devices on another one). IPv4 only. Connections without a server name cannot be forwarded to a site by the helper and are refused there. The helper receives the certificate authority's private key from the router, sealed with the pairing token, and keeps it in memory only: whoever controls the helper can read everything that is intercepted.`));
   function set(k, v) { if (v === '' || v === 0) delete hc[k]; else hc[k] = v; markDirty(); }
   box.appendChild(el('div', { class: 'cols' },
     el('div', null, el('label', { class: 'f', for: 'helper-addr' }, tx`Helper's address (private IPv4, fixed)`),
@@ -2979,7 +2979,7 @@ function mitmHelper(x) {
       '  -e SNAKE_TOKEN=' + (hc.token || '<pairing token>') + (hc.port ? ' \\\n  -e SNAKE_PORT=' + hc.port : '') + ' \\\n' +
       '  snake-helper:' + ver;
     box.appendChild(el('details', { id: 'helper-run' }, el('summary', { class: 'small' }, tx`Start the helper with Docker`),
-      el('div', { class: 'small muted' }, tx`On the helper (64-bit Raspberry Pi OS or any Linux with Docker; for an Intel or AMD machine take snake-helper-amd64.tar.gz). Save the settings here first. Use the same snake version on both sides.`),
+      el('div', { class: 'small muted' }, tx`On the helper (64-bit Raspberry Pi OS or any Linux with Docker; for an Intel or AMD machine take snake-helper-amd64.tar.gz). Save the settings here first. Use the same Snake version on both sides.`),
       el('pre', { class: 'small tw:overflow-x-auto', id: 'helper-cmd' }, cmd)));
   }
   if (hi.configured || hi.error || (hi.skipped || []).length) {
@@ -3045,7 +3045,7 @@ function mitmNetworks(x) {
             onchange: function (e) { toggleIn(m.strict_networks, n.ifname, e.target.checked); markDirty(); render(); } }),
           el('span', null, n.name + ' (' + n.ifname + ')'));
       }))));
-    box.appendChild(more(tx`On a ticked network, a device has no internet access until its browser has passed the check on the sign-in page: it reaches only that page, the router, local addresses and DNS, over IPv4 and IPv6. There is no "Not now" there. A device is recognised by its MAC address, so one that copies the MAC address of a device that passed gets through as well. Devices that cannot install a certificate (most TVs, consoles, smart-home devices) stay offline on such a network. If snake stops, the block stops with it.`));
+    box.appendChild(more(tx`On a ticked network, a device has no internet access until its browser has passed the check on the sign-in page: it reaches only that page, the router, local addresses and DNS, over IPv4 and IPv6. There is no "Not now" there. A device is recognised by its MAC address, so one that copies the MAC address of a device that passed gets through as well. Devices that cannot install a certificate (most TVs, consoles, smart-home devices) stay offline on such a network. If Snake stops, the block stops with it.`));
   }
   if (po.running || po.enrolled || po.skipped || po.error) {
     box.appendChild(el('div', { class: 'kv tw:my-1.5', id: 'mitm-portal-state' },
@@ -3137,7 +3137,7 @@ function viewExperiments() {
     card.appendChild(el('p', { class: 'small muted' }, tx`Experiments are unfinished features that only experimental builds contain. This router runs the release ${x.version}, which has none. To try them, pick an experimental build under Updates → "Install another version". Experimental builds are never installed automatically on a release.`));
     return card;
   }
-  card.appendChild(el('p', { class: 'small muted' }, tx`${x.experimental ? tx`Features of this experimental build (${x.version}), some of them unfinished. ` : tx`Features that change how traffic is handled more deeply than the rest of snake. `}Each is off until you turn it on here: for the whole router, for the clients of chosen policies, or for chosen networks. Changes apply with "Save & apply".`));
+  card.appendChild(el('p', { class: 'small muted' }, tx`${x.experimental ? tx`Features of this experimental build (${x.version}), some of them unfinished. ` : tx`Features that change how traffic is handled more deeply than the rest of Snake. `}Each is off until you turn it on here: for the whole router, for the clients of chosen policies, or for chosen networks. Changes apply with "Save & apply".`));
   (x.flags || []).forEach(function (f) {
     var box = viewFlag(f, x);
     if (f.name === 'compare' && x.compare) box.appendChild(viewCompare(x.compare));
@@ -3509,7 +3509,7 @@ function boot() {
     try { CTX.token = localStorage.getItem('snake_token') || ''; } catch (e) {}
     if (!CTX.token) askToken();
   }
-  if (CTX.mode === 'asp' && !CTX.token) state.error = tx`snake_token missing from custom_settings: is the snake daemon running? (snake start)`;
+  if (CTX.mode === 'asp' && !CTX.token) state.error = tx`snake_token missing from custom_settings: is the Snake daemon running? (snake start)`;
   installTooltips(root);
   takeNavFromURL();
   render();
@@ -3517,7 +3517,7 @@ function boot() {
   try { updated = sessionStorage.getItem('snake_updated') || ''; sessionStorage.removeItem('snake_updated'); } catch (e) {}
   load().then(function () {
     // This load followed an update the page watched.
-    if (updated && state.status) toast(state.status.version === updated ? tx`snake ${updated} is running` : tx`snake ${state.status.version} is running (expected ${updated})`);
+    if (updated && state.status) toast(state.status.version === updated ? tx`Snake ${updated} is running` : tx`Snake ${state.status.version} is running (expected ${updated})`);
   });
   setInterval(refreshStatus, 10000);
   window.addEventListener('beforeunload', function (e) { if (state.dirty) { e.preventDefault(); e.returnValue = ''; } });

@@ -97,7 +97,7 @@ this device has no network
 this is not a name DNS can look up
 this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router
 Compare decisions with the apps' engine
-For each new connection, the router also asks the engine of the Snake apps what your rules say, and counts where the two disagree. The connection always goes the router's way. This prepares one engine for the router and the apps.
+For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. The connection always goes the router's way. This prepares one engine for the router and the apps.
 It uses more memory and a little processor time, most with long rule lists. The list of differences names visited sites, not devices. It is only kept in memory and is gone when you turn this off or the router restarts.
 TLS handshake with {0}: {1}
 TLS interception with Encrypted Client Hello upstream

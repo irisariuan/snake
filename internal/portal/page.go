@@ -68,7 +68,7 @@ code{word-break:break-all;font-size:.85em}
 <section id="intro">
 <p>The router of this network opens the HTTPS connections to the sites its owner listed, and connects to them again on your behalf. That only works on a device that trusts the router's certificate. Install it only if this is your router: whoever holds the router can read those connections.</p>
 {{if .Required}}<p><b>This network requires the certificate.</b> Until this device trusts it, only this page and local addresses are reachable from here: there is no internet access.</p>{{else}}<p class="small">Without the certificate the internet still works: such a connection fails once and is then left alone.</p>{{end}}
-{{if not .CA}}<p><b>The router has no certificate yet.</b> Turn the experiment on in the router's snake page first.</p>{{end}}
+{{if not .CA}}<p><b>The router has no certificate yet.</b> Turn the experiment on in the router's Snake page first.</p>{{end}}
 </section>
 {{if .CA}}
 {{range .Steps}}<details id="os-{{.ID}}"{{if eq .ID $.System}} open{{end}}>
