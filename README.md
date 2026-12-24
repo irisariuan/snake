@@ -475,7 +475,8 @@ dropped for those 24 hours instead, QUIC included, so no such app
 reaches a listed site unread. What still passes unread: a site that
 could not be verified or reached, or asks for a client certificate (see
 the conditions above for how long), connections above `mitm.max_conns`,
-and with `mitm.ech_only` sites without ECH. The option breaks every pinning app
+those of which the router could not find out whether they hide the site's
+name, and with `mitm.ech_only` sites without ECH. The option breaks every pinning app
 (banking, app stores, system updates, much of Apple's and Google's own
 services) and every device without the authority; exclude what you still
 need with `!name`. "Try them again" on the Overview lifts the block until
