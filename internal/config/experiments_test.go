@@ -3,6 +3,8 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -318,7 +320,7 @@ func TestMITMSiteRules(t *testing.T) {
 	if err := c.Validate(); err != nil || c.MITM.Intercepts() {
 		t.Errorf("a list that opens nothing: %v", err)
 	}
-	c.MITM.SiteRules = []string{"drop[app=\"name:x\"]:a.example"}
+	c.MITM.SiteRules = []string{`drop[app="name:x"]:a.example`}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), ErrSiteApp.Error()) {
 		t.Errorf("app= was taken: %v", err)
 	}
@@ -326,5 +328,39 @@ func TestMITMSiteRules(t *testing.T) {
 	c.Normalize()
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "mitm.site_rules") {
 		t.Errorf("session: was taken: %v", err)
+	}
+}
+
+func TestLoadQuotesSavedValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte(`{"mitm":{"site_rules":["replace:a.example;text:a b;to:\"x\""]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := `replace:a.example;text:"a b";to:"\"x\""`
+	for range 2 { // the second time the file has the new form
+		c, err := Load(path)
+		if err != nil || len(c.MITM.SiteRules) != 1 || c.MITM.SiteRules[0] != want {
+			t.Fatalf("%+v %v", c, err)
+		}
+		c.Normalize()
+		if err := Save(path, c); err != nil || !c.MITM.QuotedSites {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCheckQuoted(t *testing.T) {
+	for _, c := range []struct {
+		m    MITM
+		want error
+	}{
+		{MITM{SiteRules: []string{"~a", "drop:a.example;text:x"}}, nil},
+		{MITM{SiteRules: []string{`drop:a.example;text:"x"`}}, ErrOldSites},
+		{MITM{SiteRules: []string{"drop:a.example;text:a b"}}, ErrOldSites},
+		{MITM{SiteRules: []string{`drop:a.example;text:"a b"`}, QuotedSites: true}, nil},
+	} {
+		if err := c.m.CheckQuoted(); err != c.want {
+			t.Errorf("%+v: %v", c.m, err)
+		}
 	}
 }

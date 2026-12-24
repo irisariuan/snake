@@ -180,6 +180,9 @@ func (a *Agent) apply(b Bundle) error {
 		}
 		a.mitm.SetCA(ca)
 	}
+	if !b.QuotedSites {
+		b.SiteRules = config.UpgradeSites(b.SiteRules)
+	}
 	if err := a.mitm.Configure(mitm.Config{Enabled: true, Domains: b.Domains, SiteRules: b.SiteRules, MaxConns: b.MaxConns, Plain: b.Plain, BlockRefused: b.BlockRefused, Nets: b.Nets}); err != nil {
 		return err
 	}

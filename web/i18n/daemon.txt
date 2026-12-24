@@ -808,7 +808,6 @@ a site behind ! is never opened, so nothing can be done with its traffic
 a path starts with /, has no spaces, and * only at its end
 the regular expression matches the empty text
 part=url goes with in=upload: an answer has no address
-the text goes on to the end of the line, with the # in it
 the port makes no difference: it can be left out
 the site is opened for every app: app= only says for which app something is done
 apps that do not accept the certificate still reach the site: drop: in a policy blocks it for all
@@ -853,9 +852,14 @@ a site stands alone, or behind drop:, record:, replace:, remove: or fake:, as in
 this is not a whole site name: write one such as block.example, or =block for a device with that name
 a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1
 in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret
-all of this is the text: options go in brackets behind the command, and a second command on its own line
+put a value with a space, a colon or a quotation mark in "", as in replace:example.com;text:old;to:"new text"
+the quotation mark at the end of the value is missing: write \" for one that belongs to the value
+the value ends at its second quotation mark: write \" for one that belongs to the value
+write straight quotation marks, "like these"
+write \\ for a backslash: only \n, \r and \t mean something else
+nothing is behind the last backslash: write \\ for a backslash, and put a value that ends with a space in ""
+put the value in "": a # behind a space begins a comment
+the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again
+nothing goes behind the value: options go in brackets behind the command, and a value with ; in it goes in ""
 a site is opened or left out as a whole: a path counts only with something to do, as in drop:example.com/shop
 unknown option "{0}" (in, part, regex, app)
-this opens very many sites, also those of banks and mail: leave some out with ! in front, such as !bank.example; all of this is the text: options go in brackets behind the command, and a second command on its own line
-the port makes no difference: it can be left out; all of this is the text: options go in brackets behind the command, and a second command on its own line
-this matches only names without a dot: write ~ and a word for every name that contains it; all of this is the text: options go in brackets behind the command, and a second command on its own line
