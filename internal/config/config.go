@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	shared "github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/rulefile"
 	"github.com/irisariuan/snake/internal/system"
@@ -585,27 +585,10 @@ func (p Policy) WantsSpeed() bool {
 
 // Upstream DNS protocols for "resolve via tunnel".
 const (
-	DNSUDP = "udp"
-	DNSDoT = "dot"
-	DNSDoH = "doh"
+	DNSUDP = config.DNSPlain
+	DNSDoT = config.DNSOverTLS
+	DNSDoH = config.DNSOverHTTPS
 )
-
-// KnownResolverNames maps well-known resolver addresses to the name on
-// their certificate, so DoT/DoH work without typing it.
-var KnownResolverNames = map[string]string{
-	"9.9.9.9":         "dns.quad9.net",
-	"149.112.112.112": "dns.quad9.net",
-	"9.9.9.11":        "dns11.quad9.net",
-	"1.1.1.1":         "cloudflare-dns.com",
-	"1.0.0.1":         "cloudflare-dns.com",
-	"8.8.8.8":         "dns.google",
-	"8.8.4.4":         "dns.google",
-	"94.140.14.14":    "dns.adguard-dns.com",
-	"94.140.15.15":    "dns.adguard-dns.com",
-	"208.67.222.222":  "dns.opendns.com",
-	"208.67.220.220":  "dns.opendns.com",
-	"194.242.2.2":     "dns.mullvad.net",
-}
 
 // Encrypted reports whether policy domains go to the resolver over DoT/DoH
 // (through snake's local forwarder) rather than plain DNS.
@@ -669,10 +652,10 @@ func (c *Config) DoHBlockedLANWide() bool {
 }
 
 // Extension is a script of the owner's.
-type Extension = shared.Extension
+type Extension = config.Extension
 
 // ExtensionNames are the names of extensions, never nil.
-func ExtensionNames(all []Extension) []string { return shared.ExtensionNames(all) }
+func ExtensionNames(all []Extension) []string { return config.ExtensionNames(all) }
 
 // Config is the root document.
 type Config struct {
@@ -1272,7 +1255,7 @@ func (c *Config) NormalizeAfter(running *Config) {
 		}
 		p.Leak.DNSTLSName = strings.ToLower(strings.TrimSpace(p.Leak.DNSTLSName))
 		if p.Leak.DNSTLSName == "" && p.Leak.DNSProtocol != DNSUDP {
-			p.Leak.DNSTLSName = KnownResolverNames[p.Leak.DNSServer]
+			p.Leak.DNSTLSName = config.ResolverNames[p.Leak.DNSServer]
 		}
 		p.Leak.DNSDoHPath = strings.TrimSpace(p.Leak.DNSDoHPath)
 		p.Leak.ECH = strings.ToLower(strings.TrimSpace(p.Leak.ECH))
@@ -1284,7 +1267,7 @@ func (c *Config) NormalizeAfter(running *Config) {
 		}
 		p.Leak.RefuseECH = p.Leak.ECH == ECHDrop
 		if p.Leak.DNSProtocol == DNSDoH && p.Leak.DNSDoHPath == "" {
-			p.Leak.DNSDoHPath = "/dns-query"
+			p.Leak.DNSDoHPath = config.DNSPath
 		}
 		if p.ASNs == nil {
 			p.ASNs = []int{}
@@ -1455,7 +1438,7 @@ func (c *Config) Validate() error {
 			add("device %s: %v", d.Name, err)
 		}
 	}
-	if err := shared.CheckExtensions(c.Extensions); err != nil {
+	if err := config.CheckExtensions(c.Extensions); err != nil {
 		add("extensions: %v", err)
 	}
 	lists := map[string]bool{}
