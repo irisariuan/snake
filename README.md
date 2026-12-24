@@ -488,6 +488,8 @@ While content is kept, requests can be used:
 - **Send again**, changed or not: only to the site it was made for, from the
   router, the way the device's own request would go now. A policy that blocks
   the site also blocks this. Content rules do not change it.
+  A site that a `redirect:` rule leads elsewhere is refused: its address may be
+  that of the old place.
 - **Copy as cURL** and **Save as HAR**. A HAR file leaves out cookies and login
   headers unless you ask for them; bodies stay as they are.
 
