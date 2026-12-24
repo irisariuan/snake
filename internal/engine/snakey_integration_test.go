@@ -18,6 +18,7 @@ import (
 
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
 
+	"github.com/irisariuan/snake-core/shared/extension/worker"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/snakey"
@@ -28,6 +29,9 @@ import (
 // another network namespace. It is a snakey server the router connects out
 // to, and a device that connects in to the router's own server.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == worker.Arg {
+		os.Exit(worker.Main(os.Args[2:]))
+	}
 	if path := os.Getenv("SNAKEY_FAR_END"); path != "" {
 		os.Exit(snakeyFarEnd(path))
 	}

@@ -104,15 +104,10 @@ func TestPolicySites(t *testing.T) {
 		t.Error("a policy that is off opens sites")
 	}
 	for line, want := range map[string]string{"!*": "every site", `drop[app="name:x"]:a.example`: ErrSiteApp.Error(), "session:a.example": "policy p: interception rules",
-		"extension:a.example;run:x": ErrExtension, "!Extension[in=": ErrExtension} {
+		"extension:a.example": "run:", "!Extension[in=": "policy p"} {
 		c.Policies[0].MITM = []string{line}
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v", line, err)
-		}
-	}
-	for _, l := range []string{"extension:a.example;run:x", "extension:a.example"} {
-		if _, _, err := (MITM{SiteRules: []string{"b.example", l}}).foldSites(); err == nil || err.Error() != ErrExtension {
-			t.Errorf("%q: %v", l, err)
 		}
 	}
 	// Names that rules do not take keep their meaning.

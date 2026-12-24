@@ -18,6 +18,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/rulefile"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 )
@@ -650,6 +651,12 @@ func (c *Config) DoHBlockedLANWide() bool {
 	return false
 }
 
+// Extension is a script of the owner's.
+type Extension = config.Extension
+
+// ExtensionNames are the names of extensions, never nil.
+func ExtensionNames(all []Extension) []string { return config.ExtensionNames(all) }
+
 // Config is the root document.
 type Config struct {
 	Version   int        `json:"version"`
@@ -657,7 +664,10 @@ type Config struct {
 	Devices   []Device   `json:"devices"`
 	Groups    []Group    `json:"groups"`
 	RuleLists []RuleList `json:"rule_lists"`
-	Policies  []Policy   `json:"policies"`
+	// Extensions are the scripts that extension: rules ask. Which may run is
+	// in a file of its own (package extension/keep of snake-core).
+	Extensions []Extension `json:"extensions,omitempty"`
+	Policies   []Policy    `json:"policies"`
 	// WireGuard are tunnels snake creates and runs itself (wgx1...),
 	// for more VPNs than the firmware's ten clients.
 	WireGuard []WireGuard `json:"wireguard"`
@@ -1428,6 +1438,9 @@ func (c *Config) Validate() error {
 			add("device %s: %v", d.Name, err)
 		}
 	}
+	if err := config.CheckExtensions(c.Extensions); err != nil {
+		add("extensions: %v", err)
+	}
 	lists := map[string]bool{}
 	for _, l := range c.RuleLists {
 		if !nameRe.MatchString(l.Name) {
@@ -1439,6 +1452,11 @@ func (c *Config) Validate() error {
 		lists[l.Name] = true
 		for _, le := range compileErrs(l.Domains) {
 			add("rule list %s: rule %q: %s", l.Name, le.Rule, le.Error)
+		}
+		for _, r := range l.Domains {
+			if match.IsExtension(r) { // the list may come from elsewhere
+				add("rule list %s: rule %q: %s", l.Name, r, rulefile.ErrExtension)
+			}
 		}
 		for _, r := range match.MustCompile(l.Domains).Redirects {
 			add("rule list %s: rule %q: a list cannot redirect sites: write the rule in the policy itself", l.Name, r.Raw)
@@ -1628,18 +1646,14 @@ func (c *Config) Validate() error {
 
 func compileErrs(rules []string) []match.LineError {
 	_, errs := match.Compile(rules)
-	errs = slices.DeleteFunc(errs, func(e match.LineError) bool { return match.IsExtension(e.Rule) })
-	for i, r := range rules {
-		if match.IsExtension(r) {
-			errs = append(errs, match.LineError{Index: i, Rule: r, Error: ErrExtension})
-		}
-	}
 	return errs
 }
 
-// ErrExtension is said of an extension: rule: nothing on the router asks
-// extensions, so it would never decide anything.
-const ErrExtension = "the router cannot run extensions yet: take this rule out"
+// AsksExtensions reports whether the policy is on and has extension: rules.
+// Only the decide experiment asks for those.
+func (p Policy) AsksExtensions() bool {
+	return p.Enabled && slices.ContainsFunc(p.Domains, match.IsExtension)
+}
 
 // ResolveDevices expands groups into device entries: MAC addresses, IP
 // addresses and subnets.

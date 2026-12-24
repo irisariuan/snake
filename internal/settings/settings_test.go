@@ -115,7 +115,8 @@ func sample() *config.Config {
 		{Name: "Off", Tunnels: []string{"wgc5"}, CIDRs: []string{"198.51.100.7"}, Leak: config.Leak{DNSServer: "1.1.1.1", IPv6: config.IPv6Off}},
 	}
 	c.Settings.DoHDomains = []string{}
-	c.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{1}, Networks: []string{"br0"}}}
+	c.Extensions = []config.Extension{{Name: "Clock", Code: "function decide() {}"}}
+	c.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{2, 1, 2}, Networks: []string{"br0"}}}
 	c.ApplyDefaults()
 	c.Normalize()
 	return c

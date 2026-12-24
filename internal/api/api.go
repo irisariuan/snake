@@ -334,6 +334,7 @@ func (s *Server) routes(authed bool) http.Handler {
 	s.manageRoutes(mux)
 	s.learnRoutes(mux)
 	s.experimentRoutes(mux)
+	s.extensionRoutes(mux)
 	// The page's texts in the browser's language. No token: a <script>
 	// cannot send one, and the texts are the same on every router.
 	mux.HandleFunc("GET /lang.js", func(w http.ResponseWriter, r *http.Request) {
@@ -451,6 +452,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	if err := legacyRoutes(c.Config); err != nil {
 		writeErr(w, 400, err)
 		return
+	}
+	if c.Extensions == nil { // an older page does not know them
+		c.Extensions = s.E.Config().Extensions
 	}
 	if err := c.MITM.CheckQuoted(); err != nil {
 		writeErr(w, 400, err)

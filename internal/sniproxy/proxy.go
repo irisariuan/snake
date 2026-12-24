@@ -53,6 +53,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
@@ -271,6 +272,9 @@ type Proxy struct {
 	// server name: through policy's tunnel, refused by it (drop), or policy
 	// 0, directly. It must return soon.
 	Decided func(client, dst netip.Addr, name string, policy int, drop bool)
+	// Decider gets the QUIC packets that go on as they came; set before
+	// Configure.
+	Decider *decide.Decider
 	// Claimed returns the policy that has claimed a device's connections to an
 	// address where a redirect: rule leads it, and that come here all the same
 	// to be intercepted. They go its way whatever name they say.

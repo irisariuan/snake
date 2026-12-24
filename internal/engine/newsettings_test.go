@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -34,8 +35,8 @@ func TestWriteSettings(t *testing.T) {
 	e := settingsEngine(t)
 	path := settingsPath(e.P.Config)
 	before, _ := os.ReadFile(e.P.Config)
-	if err := e.writeSettings(); err != nil {
-		t.Fatal(err)
+	if cannot, err := e.writeSettings(); cannot != nil || err != nil {
+		t.Fatal(cannot, err)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -63,7 +64,7 @@ func TestWriteSettings(t *testing.T) {
 	c, _ = config.Load(e.P.Config)
 	c.Normalize()
 	e.cfg = c
-	if err := e.writeSettings(); err != nil {
+	if cannot, err := e.writeSettings(); cannot != nil || err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(path); !strings.Contains(string(b), `"older"`) {
@@ -75,15 +76,40 @@ func TestWriteSettings(t *testing.T) {
 	bad.Normalize()
 	bad.Policies = []config.Policy{{ID: 1, Name: "p", Tunnels: []string{"wgx3"}}}
 	e.cfg = bad
-	if err := e.writeSettings(); err == nil {
+	if cannot, _ := e.writeSettings(); cannot == nil {
 		t.Error("a tunnel that is not there was taken")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("the old file is still there: %v", err)
 	}
 
+	// Too large for the router's flash: checked, not kept.
+	if _, err := os.Create(path); err != nil {
+		t.Fatal(err)
+	}
+	big := c.Policies[0]
+	big.ID, big.Name, big.Domains = 2, "big", nil
+	for i := range 20000 {
+		big.Domains = append(big.Domains, fmt.Sprintf("site-%d.example.com", i))
+	}
+	e.cfg = config.Default()
+	e.cfg.Policies = []config.Policy{big}
+	e.cfg.Normalize()
+	if cannot, err := e.writeSettings(); cannot != nil || err != nil {
+		t.Error(cannot, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Error("a large file was kept")
+	}
+
+	// A fault in the conversion stops nothing.
+	e.cfg = nil
+	if cannot, _ := e.writeSettings(); cannot == nil {
+		t.Error("a fault was not said")
+	}
+
 	e.cfg, e.DryRun = c, true
-	if err := e.writeSettings(); err != nil {
+	if cannot, err := e.writeSettings(); cannot != nil || err != nil {
 		t.Error(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

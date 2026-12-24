@@ -90,7 +90,7 @@ test('loads with the token from the URL and hides it', async ({ page }) => {
   await expect(page.locator('#snake h2')).toContainText('Snake: split tunnelling');
   await expect(page.getByRole('button', { name: 'Emergency disable' })).toBeVisible();
   await expect(page.locator('#snake .tabs .tab')).toHaveText([
-    'Status', 'Policies', 'Tunnels', 'Rule lists', 'Devices & groups', 'Learnings', 'Diagnostics', 'Interception', 'Settings', 'Import',
+    'Status', 'Policies', 'Tunnels', 'Rule lists', 'Extensions', 'Devices & groups', 'Learnings', 'Diagnostics', 'Interception', 'Settings', 'Import',
   ]);
 });
 
@@ -1809,4 +1809,71 @@ test('What is typed while a rule list is tidied or saved is kept', async ({ page
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page.locator('#snake')).toContainText('Discard unsaved changes to this list?');
   await page.request.delete('/api/lists/Renamed', { headers });
+});
+
+test('Extensions: write one, allow its code, try it, change it, delete it', async ({ page }) => {
+  const shot = async (name) => { if (process.env.SNAKE_SHOTS) await page.screenshot({ path: process.env.SNAKE_SHOTS + '/ext-' + name + '.png', fullPage: true }); };
+  await open(page);
+  await go(page, 'Extensions');
+  const body = page.locator('#snake'), code = page.getByLabel('The code'), card = page.locator('[data-extension="work-hours"]');
+  await expect(body).toContainText('No extensions yet.');
+
+  // The line of an error is marked, and nothing can be tried.
+  await page.getByRole('button', { name: '+ New extension' }).click();
+  await expect(body).toContainText('The code runs. It has: connection.');
+  await code.fill('function connection(c) {\n  return c.port ===;\n}\n');
+  await expect(body).toContainText('Line 2: ');
+  await expect(body.locator('.g-err')).toHaveText('2');
+  await expect(page.getByRole('button', { name: 'Try it' })).toBeDisabled();
+  await shot('error');
+
+  // Tried without being allowed or saved: it has no effect.
+  await code.fill('function connection(c) {\n  log("asked <b>" + c.names[0]);\n  return c.names[0] === "www.example.com" && "work";\n}\n');
+  await expect(body).toContainText('The code runs. It has: connection.');
+  await page.getByRole('button', { name: 'Try it' }).click();
+  await page.getByRole('button', { name: 'Ask about this connection' }).click();
+  await expect(body).toContainText('It says "work": a rule that asks for this word takes the connection.');
+  await expect(body.locator('.xt-log')).toHaveText('asked <b>www.example.com');
+  await shot('try');
+
+  // Leaving asks first.
+  await tab(page, 'Status').click();
+  await expect(page.locator('#snake dialog')).toContainText('Discard unsaved changes to this extension?');
+  await page.locator('#snake dialog').getByRole('button', { name: 'Cancel' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('work-hours');
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await expect(card).toContainText('Does not run: you have not allowed it here yet');
+  await expect(card).toContainText('no policy uses it');
+
+  // The question shows the code and all that it may see.
+  await card.getByRole('button', { name: 'Allow…' }).click();
+  await expect(body).toContainText('also passwords and what keeps you logged in');
+  await expect(body.locator('.xt-code')).toContainText('c.names[0] === "www.example.com"');
+  await shot('allow');
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(card).toContainText('Allowed');
+
+  // Changed code is asked about again, with what changed.
+  await card.getByRole('button', { name: 'Edit' }).click();
+  await code.fill((await code.inputValue()).replace('"work"', '"play"'));
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await expect(card).toContainText('its code changed since you allowed it');
+  await card.getByRole('button', { name: 'Allow…' }).click();
+  await expect(body.locator('.xt-new')).toHaveCount(1);
+  await expect(body.locator('.xt-gone')).toContainText('"work"');
+  await page.getByLabel('Show only what changed').check();
+  await expect(body.locator('.xt-code > div')).toHaveCount(2);
+  await shot('changed');
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await card.getByRole('button', { name: 'Do not allow any more' }).click();
+  await expect(card).toContainText('Does not run');
+  await card.getByRole('button', { name: 'Log' }).click();
+  await expect(body).toContainText('Nothing yet.');
+  await page.getByRole('button', { name: 'Back' }).click();
+  await shot('list');
+
+  await card.getByRole('button', { name: 'Delete' }).click();
+  await page.locator('#snake dialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(body).toContainText('No extensions yet.');
 });

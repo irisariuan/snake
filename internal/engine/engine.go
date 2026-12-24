@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/asn"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
@@ -209,7 +211,11 @@ type Engine struct {
 	compare      compare.Comparer // the compare experiment
 	decider      decide.Decider   // the decide experiment
 	decides      bool             // it is on (held under applyMu)
+	decidesUDP   atomic.Bool      // UDP too
 	comparing    comparing
+	extOnce      sync.Once
+	ext          atomic.Pointer[keep.Keeper] // see Extensions
+	asks         ask.Kept                    // their answers
 	active       map[int]string
 	cands        map[int][]Candidate
 	activeSince  map[int]time.Time // when the active tunnel was chosen
@@ -288,6 +294,7 @@ func New(p Paths, r system.Runner) *Engine {
 		e.Kick() // check its health now, not at the next interval
 	}
 	e.sni.Decided = e.compare.Proxied
+	e.sni.Decider, e.reverse.Decider = &e.decider, &e.decider
 	e.sni.Claimed, e.sni.Leads = e.ledClaimed, e.ledTo
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
@@ -321,6 +328,7 @@ func (e *Engine) Load() error {
 	e.mu.Unlock()
 	e.movePicks(was)
 	e.applyMu.Unlock()
+	e.followExtensions()
 	e.loadPermanent()
 	e.loadOverrides()
 	e.pruneOverrides(c, nil)
@@ -432,10 +440,11 @@ func (e *Engine) setConfig(c *config.Config) error {
 	e.mu.Unlock()
 	e.movePicks(was)
 	e.applyMu.Unlock()
+	e.followExtensions()
 	e.event("", "config", "configuration saved")
-	e.settingsChanged()
 	e.pruneOverrides(c, added)
 	err := e.Apply("config change")
+	e.settingsChanged() // after Apply: both take memory with long lists
 	if err != nil {
 		err = &ApplyError{err}
 	}
@@ -1143,6 +1152,7 @@ func (e *Engine) Apply(reason string) error {
 	e.kickLeads() // the policies' DNS is ready
 	// Last, as compiling its rules takes a while.
 	e.configureCompare(cfg, states, wan, applied, setsOK)
+	e.ext.Load().Apply(cfg.Extensions, e.codes)
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))
 		return fmt.Errorf("%s", strings.Join(errs, " | "))

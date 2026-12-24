@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake-core/shared/suggest"
 
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
@@ -162,7 +163,7 @@ func TestRefreshList(t *testing.T) {
 func TestSuggestions(t *testing.T) {
 	texts := func(text string, list bool) string {
 		var out []string
-		for _, it := range suggestions(text, len(text), list, []string{"kids", "Living room"}).Items {
+		for _, it := range suggestions(text, len(text), list, []string{"kids", "Living room"}, nil).Items {
 			out = append(out, it.Text)
 		}
 		return strings.Join(out, " ")
@@ -187,7 +188,7 @@ func TestSuggestions(t *testing.T) {
 }
 
 func TestParseSites(t *testing.T) {
-	r := parseSites("a.example\n!~bank\ndrop:b.example/ads\ndrop[app=name:x]:a.example\nsession:a.example\n*", "www.a.example")
+	r := parseSites("a.example\n!~bank\ndrop:b.example/ads\ndrop[app=name:x]:a.example\nsession:a.example\n*", "www.a.example", nil)
 	if n := len(r["errors"].([]rulefile.Issue)); n != 2 {
 		t.Errorf("%+v", r["errors"])
 	}
@@ -197,7 +198,7 @@ func TestParseSites(t *testing.T) {
 }
 
 func TestFakeSites(t *testing.T) {
-	out := parseSites("fake[status=404]:a.example/api;body:\"not here\"\nfake[app=name:x]:a.example", "a.example")
+	out := parseSites("fake[status=404]:a.example/api;body:\"not here\"\nfake[app=name:x]:a.example", "a.example", nil)
 	if errs := out["errors"].([]rulefile.Issue); len(errs) != 1 || errs[0].Line != 2 {
 		t.Errorf("%+v", errs)
 	}
@@ -212,41 +213,57 @@ func TestFakeSites(t *testing.T) {
 	}
 }
 
-// Nothing on the router asks extensions, so a rule for one is refused wherever
-// it could be saved.
+// Rule lists, which may come from elsewhere, cannot ask extensions.
 func TestExtensionRules(t *testing.T) {
+	const mine, other = rulefile.ErrExtension, ""
 	for _, c := range []struct {
 		text    string
 		convert bool
+		list    bool
 		lines   []int // with an error
-		domains []string
+		says    string
 	}{
-		{"a.example\nextension:guard # mine\nextension[x]:\n!extension:y", false, []int{2, 3, 4}, []string{"a.example"}},
-		{"\ufeffextension:guard\na.example", false, []int{1}, []string{"a.example"}},
-		{"a.example\n ! Extension: uBlock\nextension:guard", true, []int{3}, []string{"a.example"}},
+		{"a.example\nextension:guard # mine\nextension[x]:\n!extension:y", false, false, []int{3, 4}, other},
+		{"\ufeffextension:guard\na.example\nextension[x]:", false, true, []int{1, 3}, other},
+		{"\ufeffextension:guard\na.example\nextension:guard", false, true, []int{1, 3}, mine},
+		{"a.example\n ! Extension: uBlock\nextension:guard", true, true, []int{3}, mine},
+		{"a.example\n ! Extension: uBlock\nextension:guard", true, false, []int{3}, mine},
 	} {
-		res := ParseRules(c.text, c.convert)
+		parse := ParseRules
+		if c.list {
+			parse = ParseList
+		}
+		res := parse(c.text, c.convert)
 		var lines []int
 		for _, e := range res.Errors {
 			lines = append(lines, e.Line)
-			if e.Message != config.ErrExtension {
+			if c.says != "" && e.Message != c.says {
 				t.Errorf("%q: %+v", c.text, e)
 			}
 		}
-		if !slices.Equal(lines, c.lines) || !slices.Equal(res.File.Domains, c.domains) {
+		if !slices.Equal(lines, c.lines) {
 			t.Errorf("%q: %+v", c.text, res)
 		}
 		if _, err := SaveList(config.Default(), "", "@name x\n"+c.text, c.convert); err == nil {
 			t.Errorf("%q: saved", c.text)
 		}
 	}
-	// In a group the group's own error is enough.
-	if res := ParseRules("drop:or:(a.com,\nextension:guard)", false); len(res.Errors) != 1 {
-		t.Errorf("%+v", res.Errors)
-	}
 	c := config.Default()
-	c.Policies = []config.Policy{{ID: 1, Name: "p", Domains: []string{"a.example", "extension[x]:guard"}}}
-	if err := c.Validate(); err == nil || strings.Count(err.Error(), "extension[x]") != 1 || !strings.Contains(err.Error(), config.ErrExtension) {
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Domains: []string{"extension:guard;is:x"}, Tunnels: []string{"wgc1"}, Leak: config.Leak{IPv6: config.IPv6Tunnel, WebRTC: config.WebRTCOff}, MITM: []string{"extension:a.example;run:guard"}}}
+	if err := c.Validate(); err != nil {
 		t.Error(err)
+	}
+	c.RuleLists = []config.RuleList{{Name: "l", Domains: []string{"extension:guard"}}}
+	if err := c.Validate(); err == nil || strings.Count(err.Error(), rulefile.ErrExtension) != 1 {
+		t.Error(err)
+	}
+	for list, want := range map[bool]bool{false: true, true: false} {
+		got := slices.ContainsFunc(suggestions("ext", 3, list, nil, []string{"guard"}).Items, func(i suggest.Item) bool { return i.Text == "extension:" })
+		if got != want {
+			t.Errorf("list %v: suggested %v", list, got)
+		}
+	}
+	if out := parseSites("extension:a.example;run:guard\nextension:a.example;run:gone", "", []string{"Guard"}); len(out["warnings"].([]rulefile.Issue)) != 1 {
+		t.Errorf("%+v", out)
 	}
 }

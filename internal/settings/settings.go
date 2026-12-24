@@ -7,8 +7,9 @@
 //
 // What both sides know goes where the apps have it: policies, tunnels, rule
 // lists, names and groups of devices. All else is kept as the router writes
-// it, in the platform parts of the other format. So a setting that is new in
-// package config, and not named here, is kept too.
+// it, in the platform parts of the other format: so is a new setting of the
+// router or of a policy that is not named here. A new field of a tunnel, rule
+// list, device or group needs a place of its own (TestEverySetting finds it).
 package settings
 
 import (
@@ -93,6 +94,7 @@ func To(c *config.Config) (*shared.Config, error) {
 		out.RuleLists = append(out.RuleLists, shared.RuleList{Name: l.Name, Description: l.Description, Source: l.Source,
 			Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
 	}
+	out.Extensions = c.Extensions
 	system := map[string]bool{}
 	for _, p := range c.Policies {
 		sp, err := toPolicy(p)
@@ -112,7 +114,7 @@ func To(c *config.Config) (*shared.Config, error) {
 	out.MITM = shared.MITM{Domains: c.MITM.Domains, SiteRules: c.MITM.SiteRules,
 		ECHAsSent: c.MITM.ECHAsSent, ECHOnly: c.MITM.ECHOnly, BlockRefused: c.MITM.BlockRefused}
 
-	platform, err := rest(c, "devices", "groups", "rule_lists", "policies", "wireguard", "openvpn", "snakey", "settings", "mitm")
+	platform, err := rest(c, "extensions", "devices", "groups", "rule_lists", "policies", "wireguard", "openvpn", "snakey", "settings", "mitm")
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +219,7 @@ func From(s *shared.Config) (*config.Config, error) {
 		c.RuleLists = append(c.RuleLists, config.RuleList{Name: l.Name, Description: l.Description, Source: l.Source,
 			Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
 	}
+	c.Extensions = s.Extensions
 	for _, p := range s.Policies {
 		rp, err := fromPolicy(p)
 		if err != nil {
