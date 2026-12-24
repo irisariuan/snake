@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
@@ -25,6 +26,10 @@ import (
 // converted and compared: the space on the router's flash is for config.json
 // and updates.
 const maxSettings = 256 << 10
+
+// settingsDelay is how long after a change the file is written: when the new
+// rules are in place. Both take memory with long lists.
+var settingsDelay = 10 * time.Second
 
 // settingsPath is the file in the apps' format beside the configuration.
 func settingsPath(config string) string { return filepath.Join(filepath.Dir(config), "settings.json") }
@@ -46,6 +51,11 @@ func (e *Engine) keepSettings(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-e.sharedKick:
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(settingsDelay):
 		}
 		cannot, err := e.writeSettings()
 		if err != nil {

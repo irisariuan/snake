@@ -119,6 +119,8 @@ func TestWriteSettings(t *testing.T) {
 
 // What cannot be written is said once, not at each change.
 func TestKeepSettings(t *testing.T) {
+	defer func(d time.Duration) { settingsDelay = d }(settingsDelay)
+	settingsDelay = time.Millisecond
 	e := settingsEngine(t)
 	e.cfg.Policies[0].Tunnels = []string{"wgx3"}
 	ctx, stop := context.WithCancel(context.Background())

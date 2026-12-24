@@ -443,8 +443,8 @@ func (e *Engine) setConfig(c *config.Config) error {
 	e.followExtensions()
 	e.event("", "config", "configuration saved")
 	e.pruneOverrides(c, added)
+	e.settingsChanged()
 	err := e.Apply("config change")
-	e.settingsChanged() // after Apply: both take memory with long lists
 	if err != nil {
 		err = &ApplyError{err}
 	}
