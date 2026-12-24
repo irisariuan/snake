@@ -2066,6 +2066,10 @@ Use **Import** in the UI, or `snake import-dvr`. It reads
 
 `/jffs/addons/snake/config.json` is edited by the UI. You can also edit it by
 hand and run `snake reload`. See `testdata/config.json` for an example.
+If you write interception commands with quotation marks there, put
+`"quoted_sites": true` next to them under `mitm`. Without it, Snake takes the
+lines for ones saved by an older version and reads the marks as part of the
+text.
 
 ## Caveats
 
