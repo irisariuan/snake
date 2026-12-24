@@ -503,7 +503,7 @@ router. `mitm.keep_private_relay` leaves the relay alone.
 **Live viewer.** The Interception tab shows the intercepted requests as
 they happen (device, site, request, status, sizes, matching rules), with
 filters. "Show content" also keeps headers, the first 64 KB of text
-bodies, and the messages of a WebSocket both ways: up to 500 for one
+bodies, and the messages of a WebSocket both ways: the newest 100 of a
 connection, of a binary one the first 64 bytes as numbers. Everything is in the router's memory only (the last 200
 requests, and at most 4 MB of content, the oldest going first). Content is
 dropped when the option is turned off, and 10 minutes after the last viewer

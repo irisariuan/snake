@@ -3304,7 +3304,7 @@ function viewExperiments() {
 // ---------- live viewer ----------
 // The viewer keeps its own state and updates its own table: events can
 // arrive many times a second, and the page must not be redrawn for each.
-var live = { on: false, ctl: null, events: [], byID: {}, open: {}, filter: { device: '', site: '', matched: false }, content: false, body: null, note: null };
+var live = { on: false, ctl: null, events: [], byID: {}, open: {}, filter: { device: '', site: '', matched: false }, content: false, body: null, note: null, rows: {}, soon: 0 };
 function liveStop() {
   if (live.ctl) { try { live.ctl.abort(); } catch (e) {} }
   live.ctl = null; live.on = false;
@@ -3329,7 +3329,7 @@ function liveStart() {
             try { liveAdd(JSON.parse(ln.slice(6))); } catch (e) {}
           });
         }
-        liveDraw();
+        liveSoon();
         return pump();
       });
     }
@@ -3344,8 +3344,18 @@ function liveStart() {
 function liveMessages(old, news) {
   var last = old.length ? old[old.length - 1].n : 0, size = 0;
   var all = old.concat(news.filter(function (m) { return m.n > last; })), i = all.length;
-  while (i > 0 && all.length - i < 500 && size < 1 << 20) { i--; size += (all[i].text || '').length + (all[i].data || '').length; }
+  while (i > 0 && all.length - i < 500 && size < 1 << 20) size += liveSize(all[--i]);
   return all.slice(i);
+}
+function liveSize(m) { return (m.text || '').length + (m.data || '').length; }
+// All together they get 8 MB of the page; the oldest connections lose theirs.
+function liveRoom() {
+  var size = 0;
+  for (var i = live.events.length - 1; i >= 0; i--) {
+    var e = live.events[i];
+    if (e.messages) size += e.messages.reduce(function (n, m) { return n + liveSize(m); }, 0);
+    if (size > 8 << 20) delete e.messages;
+  }
 }
 function liveHex(data) {
   var s = atob(data), out = [];
@@ -3353,11 +3363,13 @@ function liveHex(data) {
   return out.join(' ') + (s.length > 64 ? ' …' : '');
 }
 // The newest first: what comes shows without scrolling.
+var TALK = 100;
 function liveTalk(e) {
-  return e.messages.slice(-100).reverse().map(function (m) {
+  return e.messages.slice(-TALK).reverse().map(function (m) {
     var head = [new Date(m.time).toLocaleTimeString() + ' ' + (m.sent ? '↑' : '↓'), fmtBytes(m.size)];
     if (m.blocked) head.push(tx`Blocked`);
     if (m.edited) head.push(tx`changed by a rule`);
+    if (m.cut) head.push(tx`only the start`);
     if (m.kind === 'close') head = [head[0], tx`Closed the connection`, m.code ? String(m.code) : ''].filter(Boolean);
     if (m.kind === 'binary') head.push(tx`Binary data`);
     var text = m.kind === 'binary' ? liveHex(m.data || '') : m.text || '';
@@ -3365,14 +3377,26 @@ function liveTalk(e) {
   }).join('\n\n');
 }
 function liveAdd(ev) {
-  if (ev.websocket) ev.messages = liveMessages((live.byID[ev.id] || {}).messages || [], ev.messages || []);
-  if (live.byID[ev.id]) { var i = live.events.indexOf(live.byID[ev.id]); if (i >= 0) live.events[i] = ev; }
+  var old = live.byID[ev.id];
+  // The same ID with another time is another request: the router started again.
+  if (ev.websocket) ev.messages = liveMessages(old && old.time === ev.time && old.messages || [], ev.messages || []);
+  if (old) { var i = live.events.indexOf(old); if (i >= 0) live.events[i] = ev; }
   else {
     live.events.push(ev);
-    if (live.events.length > 200) { var old = live.events.shift(); delete live.byID[old.id]; delete live.open[old.id]; }
+    if (live.events.length > 200) {
+      // Not a WebSocket that is open: its messages do not come again. The
+      // router does the same, while those are at most half of the list.
+      var open = live.events.filter(liveTalks).length;
+      var gone = open > 100 ? live.events.findIndex(liveTalks) : live.events.findIndex(function (e) { return !liveTalks(e); });
+      gone = live.events.splice(gone, 1)[0];
+      delete live.byID[gone.id]; delete live.open[gone.id];
+      if (gone === ev) return;
+    }
   }
   live.byID[ev.id] = ev;
+  if (ev.websocket) liveRoom();
 }
+function liveTalks(e) { return e.websocket && !e.done; }
 // Tests feed the viewer an event without a stream.
 window.addEventListener('snake-live-test', function (e) { liveAdd(e.detail); liveDraw(); });
 function liveShown() {
@@ -3381,40 +3405,82 @@ function liveShown() {
     return (!dev || e.client.toLowerCase().indexOf(dev) >= 0) && (!site || e.host.toLowerCase().indexOf(site) >= 0) && (!f.matched || (e.matches || []).length);
   });
 }
-function liveDraw() {
-  if (!live.body || !document.body.contains(live.body)) return;
-  var at = {}; // where the open ones are scrolled to
-  live.body.querySelectorAll('pre').forEach(function (p) { at[p.dataset.of] = p.scrollTop; });
-  live.body.textContent = '';
-  var rows = liveShown().slice().reverse();
-  if (!rows.length) { live.body.appendChild(el('tr', null, el('td', { colspan: '7', class: 'muted small' }, live.on ? tx`Waiting for intercepted requests…` : tx`Not watching.`))); return; }
+// What the stream brings is drawn a few times a second: a WebSocket can have
+// many messages in one.
+function liveSoon() {
+  if (!live.soon) live.soon = setTimeout(function () { liveDraw(); }, 250);
+}
+// Rows that stay are not built or moved again: a click on one and selected
+// text would be lost.
+function liveDraw(fresh) {
+  clearTimeout(live.soon); live.soon = 0;
+  if (!live.body || !fresh && !document.body.contains(live.body)) return;
+  var rows = liveShown().slice().reverse(), want = [], keep = {};
+  if (!rows.length) want.push(el('tr', null, el('td', { colspan: '7', class: 'muted small' }, live.on ? tx`Waiting for intercepted requests…` : tx`Not watching.`)));
   rows.forEach(function (e) {
-    var m = (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')'; }).join(', ');
-    var tr = el('tr', { 'data-live': String(e.id), class: 'tw:cursor-pointer', onclick: function () { live.open[e.id] = !live.open[e.id]; liveDraw(); } },
-      el('td', { class: 'small' }, new Date(e.time).toLocaleTimeString()),
-      el('td', { class: 'small' }, e.client),
-      el('td', { class: 'small live-cut', title: e.host }, e.host),
-      el('td', { class: 'small live-cut', title: e.method + ' https://' + e.host + e.path }, e.method + ' ' + e.path),
-      el('td', { class: 'small' }, e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'),
-      el('td', { class: 'small', title: tx`sent ${e.sent || 0} bytes, received ${e.received || 0} bytes` }, '↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0)),
-      el('td', { class: 'small live-cut', title: m }, m));
-    live.body.appendChild(tr);
-    if (live.open[e.id]) {
-      var parts = [e.method + ' https://' + e.host + e.path];
-      if (m) parts.push(tx`Matches: ${m}`);
-      if (e.error) parts.push(tx`Error: ${e.error}`);
-      if (e.websocket) parts.push(tx`Messages: ${e.msgs_sent || 0} sent, ${e.msgs_received || 0} received, ${e.msgs_blocked || 0} blocked`);
-      parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : tx`in progress`) + (e.edited ? tx`, rewritten` : ''));
-      if ((e.messages || []).length) parts.push(tx`— Messages, the newest first —\n${liveTalk(e)}`);
-      if ((e.req_headers || []).length) parts.push(tx`— Request headers —\n${e.req_headers.join('\n')}`);
-      if (e.req_body) parts.push(tx`— Request body —\n${e.req_body}`);
-      if ((e.resp_headers || []).length) parts.push(tx`— Response headers —\n${e.resp_headers.join('\n')}`);
-      if (e.resp_body) parts.push(tx`— Response body (first 64 KB, text only) —\n${e.resp_body}`);
-      if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
-      var pre = el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto', 'data-of': String(e.id) }, parts.join('\n\n'));
-      live.body.appendChild(el('tr', null, el('td', { colspan: '7' }, pre)));
-      pre.scrollTop = at[e.id] || 0;
-    }
+    var w = keep[e.id] = live.rows[e.id] || { tr: liveRow(e.id) };
+    if (w.ev !== e) liveCells(w.tr, e);
+    want.push(w.tr);
+    if (live.open[e.id]) { liveMore(w, e); want.push(w.more); } else w.more = null;
+    w.ev = e;
+  });
+  live.rows = keep;
+  var stay = new Set(want), at;
+  [].slice.call(live.body.childNodes).forEach(function (n) { if (!stay.has(n)) n.remove(); });
+  at = live.body.firstChild;
+  want.forEach(function (n) { if (n === at) at = at.nextSibling; else live.body.insertBefore(n, at); });
+}
+function liveMatches(e) {
+  return (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')'; }).join(', ');
+}
+function liveRow(id) {
+  return el('tr', { 'data-live': String(id), class: 'tw:cursor-pointer', onclick: function () { live.open[id] = !live.open[id]; liveDraw(); } },
+    ['', '', ' live-cut', ' live-cut', '', '', ' live-cut'].map(function (c) { return el('td', { class: 'small' + c }); }));
+}
+function liveCells(tr, e) {
+  var m = liveMatches(e);
+  [[new Date(e.time).toLocaleTimeString()], [e.client], [e.host, e.host], [e.method + ' ' + e.path, e.method + ' https://' + e.host + e.path],
+    [e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'],
+    ['↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0), tx`sent ${e.sent || 0} bytes, received ${e.received || 0} bytes`], [m, m],
+  ].forEach(function (c, i) {
+    var td = tr.children[i];
+    if (td.textContent !== c[0]) td.textContent = c[0];
+    if (c[1] !== undefined && td.title !== c[1]) td.title = c[1];
+  });
+}
+// liveMore fills the opened row of a request.
+function liveMore(w, e) {
+  var m = liveMatches(e);
+  if (w.more && w.shown === e) return;
+  if (!w.more) {
+    w.pre = el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto', 'data-of': String(e.id) });
+    w.more = el('tr', null, el('td', { colspan: '7' }, w.pre));
+  } else if (liveSelected(w.pre)) { liveSoon(); return; } // what is being copied stays
+  w.shown = e;
+  var parts = [e.method + ' https://' + e.host + e.path];
+  if (m) parts.push(tx`Matches: ${m}`);
+  if (e.error) parts.push(tx`Error: ${e.error}`);
+  if (e.websocket) parts.push(tx`Messages: ${e.msgs_sent || 0} sent, ${e.msgs_received || 0} received, ${e.msgs_blocked || 0} blocked`);
+  parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : tx`in progress`) + (e.edited ? tx`, rewritten` : ''));
+  if ((e.messages || []).length) parts.push(tx`— Messages, the newest first —\n${liveTalk(e)}`);
+  if ((e.messages || []).length > TALK) parts.push(tx`Only the newest ${TALK} messages are shown.`);
+  if ((e.req_headers || []).length) parts.push(tx`— Request headers —\n${e.req_headers.join('\n')}`);
+  if (e.req_body) parts.push(tx`— Request body —\n${e.req_body}`);
+  if ((e.resp_headers || []).length) parts.push(tx`— Response headers —\n${e.resp_headers.join('\n')}`);
+  if (e.resp_body) parts.push(tx`— Response body (first 64 KB, text only) —\n${e.resp_body}`);
+  if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
+  var text = parts.join('\n\n'), at = w.pre.scrollTop;
+  if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; }
+}
+function liveSelected(node) {
+  var s = window.getSelection();
+  return !!s && !s.isCollapsed && s.rangeCount > 0 && s.getRangeAt(0).intersectsNode(node);
+}
+function liveDropContent() {
+  live.events = live.events.map(function (e) {
+    var out = Object.assign({}, e);
+    ['messages', 'req_headers', 'req_body', 'resp_headers', 'resp_body'].forEach(function (k) { delete out[k]; });
+    return live.byID[e.id] = out;
   });
 }
 function liveButtons() {
@@ -3439,7 +3505,7 @@ function viewLive(x) {
         var box = e.target, on = box.checked;
         function send() { api('POST', '/api/mitm/live/content', { on: on }).then(function () {
           live.content = on;
-          if (!on) { live.events.forEach(function (e) { delete e.messages; }); liveDraw(); }
+          if (!on) { liveDropContent(); liveDraw(); }
         }).catch(function (err) { toast(err.message); box.checked = !on; }); }
         if (!on) { send(); return; }
         confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
@@ -3451,7 +3517,7 @@ function viewLive(x) {
       el('colgroup', null, ['78px', '118px', '22%', '', '84px', '136px', '18%'].map(function (w) { return el('col', w ? { style: 'width:' + w } : null); })),
       el('thead', null, el('tr', null, [tx`Time`, tx`Device`, tx`Site`, tx`Request`, tx`Status`, tx`Size`, tx`Matches`].map(function (h) { return el('th', { class: 'small tw:text-left' }, h); }))),
       live.body)));
-  liveDraw();
+  liveDraw(true); // the page is not there yet
   return box;
 }
 

@@ -827,6 +827,7 @@ put another text in place of one
 take a text out
 the text to put there instead
 which way: upload or download
+where to look: url, headers or body
 where to look: url, headers, body or message
 the messages of a WebSocket, if they are text
 the text is a regular expression

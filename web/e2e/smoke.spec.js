@@ -810,9 +810,10 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(liveCard.locator('pre')).toContainText('GET https://a-very-long-subdomain-name.of.some.content-delivery.example.com' + long);
   // A WebSocket: messages come a few at a time, join the earlier ones, and
   // the newest is on top. Where the text is scrolled to stays.
+  const began = new Date().toISOString();
   const talk = (messages, more = {}) => page.evaluate((detail) => {
     window.dispatchEvent(new CustomEvent('snake-live-test', { detail }));
-  }, { id: 2, time: new Date().toISOString(), client: '192.168.1.20', host: 'chat.example', method: 'GET', path: '/live', status: 101, sent: 0, received: 0, proto: 'http/1.1', done: false, ms: 0, websocket: true, msgs_sent: 1, msgs_received: 1, messages: messages.map((m) => ({ time: new Date().toISOString(), size: 5, kind: 'text', ...m })), ...more });
+  }, { id: 2, time: began, client: '192.168.1.20', host: 'chat.example', method: 'GET', path: '/live', status: 101, sent: 0, received: 0, proto: 'http/1.1', done: false, ms: 0, websocket: true, msgs_sent: 1, msgs_received: 1, messages: messages.map((m) => ({ time: new Date().toISOString(), size: 5, kind: 'text', ...m })), ...more });
   await talk([{ n: 1, sent: true, text: 'hello\n'.repeat(60) }, { n: 2, text: 'to you', edited: true }]);
   await liveCard.locator('tr[data-live="2"]').click();
   const said = liveCard.locator('pre[data-of="2"]');
@@ -823,6 +824,19 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(said).toContainText(/Blocked · Binary data\s+00 ff 2a[^]*to you[^]*hello/);
   expect((await said.textContent()).split('to you').length).toBe(2);
   expect(await said.evaluate((p) => p.scrollTop)).toBe(200);
+  // What is selected stays, and a row is the same one while messages come.
+  await said.evaluate((p) => { p.closest('tbody').querySelector('tr').kept = true; getSelection().selectAllChildren(p); });
+  await talk([{ n: 4, text: 'later' }], { msgs_blocked: 1 });
+  await expect(said).not.toContainText('later');
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await expect(said).toContainText('later');
+  expect(await said.evaluate((p) => p.closest('tbody').querySelector('tr').kept)).toBe(true);
+  // An open one stays when many other requests come, with its messages.
+  await page.evaluate(() => {
+    for (let id = 1000; id < 1250; id++) window.dispatchEvent(new CustomEvent('snake-live-test', { detail: { id, time: new Date().toISOString(), client: '192.168.1.20', host: 'busy.example', method: 'GET', path: '/', status: 200, proto: 'h2', done: true, ms: 1 } }));
+  });
+  await expect(liveCard.locator('tr[data-live]')).toHaveCount(200);
+  await expect(said).toContainText('later');
   await talk([], { done: true, msgs_blocked: 1 });
   await expect(said).toContainText('00 ff 2a');
   expect((await request.get('/api/mitm/live')).status()).toBe(401);
