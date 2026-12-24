@@ -1064,7 +1064,7 @@
   "check every {0} s, failover after {1} failed probes, fail-back {2}": "每 {0} 秒检查一次，探测失败 {1} 次后切换，切回 {2}",
   "conditional rule (else: and finally: optional): if: names are routed for everyone. While a device has a live connection to an address of the if: names, its lookups of then: names get then:'s action, otherwise else: names get else:'s; finally: names get finally:'s action either way (the branch wins for a name in both)": "条件规则（else: 和 finally: 可选）：if: 的名称对所有设备都会路由。当设备与 if: 名称的地址有活动连接时，它对 then: 名称的查询执行 then: 的动作，否则对 else: 名称执行 else: 的动作；finally: 名称始终执行 finally: 的动作（同时出现在两者中的名称以分支为准）",
   "confirmed by GitHub": "已由 GitHub 确认",
-  "connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there": "连接到另一台服务器而不是网站自己的服务器：该策略的设备查询前面的网站时，会得到 to: 后面网站的地址。App 仍使用旧名称，因此安全网站在那里需要有该名称的证书",
+  "connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there, unless the old name is on the list of intercepted sites: the device then gets the router's certificate": "连接到另一台服务器而不是网站自己的服务器：该策略的设备查询前面的网站时，会得到 to: 后面网站的地址。App 仍使用旧名称，因此安全网站在那里需要有该名称的证书；如果旧名称在截取网站列表中则不需要：设备会得到路由器的证书",
   "connected": "已连接",
   "connected, {0}{1}": "已连接，{0}{1}",
   "connecting": "正在连接",

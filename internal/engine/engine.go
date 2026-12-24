@@ -147,6 +147,8 @@ type Engine struct {
 	leadKick    chan struct{}
 	leadIn      leadsApplied     // applyMu
 	leadLeft    []leadLeft       // applyMu
+	led         ledPairs         // what the KindLed sets hold (led.go)
+	ledNote     string           // why nothing goes there (last logged; applyMu)
 	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
 	dnsOn       bool
 	fwd         dnsfwd.Manager           // DoT/DoH forwarders for resolve-via-tunnel
@@ -282,6 +284,7 @@ func New(p Paths, r system.Runner) *Engine {
 		e.Kick() // check its health now, not at the next interval
 	}
 	e.sni.Decided = e.compare.Proxied
+	e.sni.Claimed, e.sni.Leads = e.ledClaimed, e.ledTo
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
 	e.rtc.OnServer = e.onServer
@@ -683,6 +686,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		active[p.ID] = e.activeTunnel(p)
 	}
 	e.mu.Unlock()
+	_, mitmOn := mitmScope(cfg)
 	var out []netfilter.PolicyState
 	for _, p := range cfg.Policies {
 		if !p.Enabled {
@@ -709,6 +713,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
 		st.BlockDNS = rs.BlocksDNS()
 		st.Redirects = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Kind != match.CIDR })
+		st.Led = mitmOn && st.Redirects && p.ChoiceOf == 0 && !p.TagOnly()
 		st.Leads = e.leadsOf(cfg, p)
 		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
@@ -767,11 +772,11 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 	}
 	// SNI proxy heartbeat sets: the redirect to the proxy matches them.
 	// Needed when a policy sniffs, or the mitm experiment redirects whole
-	// networks to the proxy.
+	// networks to the proxy or takes sites that redirect: rules lead elsewhere.
 	sc, mitmOn := mitmScope(cfg)
 	sniff := mitmOn && len(sc.Networks) > 0
 	for _, st := range states {
-		sniff = sniff || st.Policy.Sniffs()
+		sniff = sniff || st.Policy.Sniffs() || st.Led
 	}
 	if sniff {
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet4, Type: "hash:net", Timeout: netfilter.SNIAliveTimeout})
@@ -875,6 +880,7 @@ func (e *Engine) Apply(reason string) error {
 		want[sp.Name] = true
 		flowsOK = true
 	}
+	e.ensureLed(ips, states, caps.IPv6, want)
 	e.mu.Lock()
 	e.clientFlows = flowsOK
 	e.mu.Unlock()
@@ -1358,7 +1364,7 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 			continue
 		}
 		id := p.ID
-		bp := dnsinspect.BlockPolicy{Name: p.Name, Set: e.domainSet(p), Holds: func(client string, r *match.Route) bool {
+		bp := dnsinspect.BlockPolicy{ID: id, Name: p.Name, Set: e.domainSet(p), Holds: func(client string, r *match.Route) bool {
 			return e.condHolds(id, r, e.liveDsts(client))
 		}, Refused: func(client, rule, name string) {
 			if err := e.refusedLookup(id, client, rule, name); err != nil {
@@ -1398,11 +1404,13 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		if daemon {
 			e.dnsBlock.Stop()
 			e.dnsBlock.SetPolicies(nil)
+			e.sni.RecheckLeads()
 		}
 		return 0
 	}
 	if daemon {
 		e.dnsBlock.SetPolicies(pols)
+		e.sni.RecheckLeads()
 	}
 	if !caps.NFQueue || !caps.Raw {
 		note("this router's kernel cannot queue packets before connection tracking (NFQUEUE, raw table)")
@@ -1517,7 +1525,8 @@ func splitClients(clients []string) (map[string]bool, []netip.Prefix) {
 
 // configureSNI starts, updates or stops the SNI proxy and its QUIC queue
 // (when quic) and returns the port the rules may redirect to and the queue
-// they may send QUIC to (0: none).
+// they may send QUIC to (0: none). When nothing can be intercepted, the states
+// lose their Led.
 //
 // ifaces are the networks whose HTTPS is redirected to the proxy as a
 // whole, for the mitm experiment (nil: none, or the experiment cannot
@@ -1528,11 +1537,12 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	ifaces = mitmIfaces(cfg, live)
 	s := cfg.Settings
 	port = s.SNIProxyPort
+	led := e.ledPolicies(cfg, states)
 	if quic {
 		queue = s.QUICQueue()
 	}
 	if e.DryRun {
-		if len(pols) == 0 && len(ifaces) == 0 {
+		if len(pols) == 0 && len(ifaces) == 0 && len(led) == 0 {
 			return 0, 0, nil
 		}
 		return port, queue, ifaces // show the rules in plans
@@ -1543,10 +1553,12 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 		return 0, 0, nil
 	}
 	if !e.configureMITM(cfg, live) {
-		ifaces = nil // nothing would be intercepted: do not redirect whole networks for it
+		ifaces, led = nil, nil // nothing would be intercepted: do not redirect whole networks for it
+		noLed(states)
 	}
+	e.led.set(led)
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
-		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0, Hold: e.sink.Hold,
+		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0 || len(led) > 0, Hold: e.sink.Hold,
 		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC})
 	e.mu.Lock()
 	e.sniErr = ""
@@ -1557,7 +1569,7 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if err != nil {
 		*errs = append(*errs, err.Error())
 	}
-	if len(pols) == 0 && len(ifaces) == 0 {
+	if len(pols) == 0 && len(ifaces) == 0 && len(led) == 0 {
 		return 0, 0, nil
 	}
 	if !e.sni.Running() {

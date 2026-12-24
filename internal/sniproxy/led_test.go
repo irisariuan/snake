@@ -1,0 +1,101 @@
+package sniproxy
+
+import (
+	"net"
+	"net/netip"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake/internal/mitm"
+)
+
+// A connection that a policy claimed by where a redirect: rule leads it goes
+// that policy's way, whatever the rules for its name say, and nothing is learned.
+func TestClaimed(t *testing.T) {
+	f := &fakeMITM{want: map[string]bool{"www.example.com": true}, take: true}
+	p, marks := mitmHarness(t, f)
+	sets := p.Sets.(*fakeSets)
+	var on atomic.Bool
+	p.Claimed = func(client, dst netip.Addr) (Policy, bool) {
+		return Policy{ID: 9, Name: "led", Mark: 0x90000}, on.Load() && dst == netip.MustParseAddr("203.0.113.9")
+	}
+	p.Leads = func(_ netip.Addr, _, name string) (string, mitm.DNS, bool) {
+		return "new.example.org", mitm.DNS{Server: "192.0.2.1:53"}, name == "www.example.com"
+	}
+	on.Store(true)
+	if got := string(sendTo(t, p, helloWithALPN(t, "www.example.com", "h2"))); got != "TAKEN" {
+		t.Fatalf("got %q", got)
+	}
+	f.mu.Lock()
+	r, asked := f.reqs[0], f.asked[0]
+	f.mu.Unlock()
+	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || len(asked) != 2 || asked[1] != 9 {
+		t.Errorf("mark %#x, policies %v, %+v", m, asked, r)
+	}
+	// Another name at the same address: relayed, also that way.
+	hello := helloWithALPN(t, "other.example.net")
+	if got := sendTo(t, p, hello); string(got) != string(hello) {
+		t.Errorf("relayed %d bytes of %d", len(got), len(hello))
+	}
+	if m := <-marks; m != 0x90000 {
+		t.Errorf("another name: mark %#x", m)
+	}
+	if n := p.Stats().Matched; n != 0 {
+		t.Errorf("%d were decided by name", n)
+	}
+	sets.mu.Lock()
+	if len(sets.add) != 0 {
+		t.Errorf("learned %v", sets.add)
+	}
+	sets.mu.Unlock()
+	// Not claimed: by the rules for the name.
+	on.Store(false)
+	sendTo(t, p, helloWithALPN(t, "www.example.com"))
+	if m := <-marks; m != 0x70000 {
+		t.Errorf("not claimed: mark %#x", m)
+	}
+}
+
+// When the rule leads elsewhere, the connections it led end; the others stay.
+func TestRecheckLeads(t *testing.T) {
+	p := &Proxy{}
+	var to atomic.Value
+	to.Store("new.example.org")
+	p.Leads = func(netip.Addr, string, string) (string, mitm.DNS, bool) {
+		return to.Load().(string), mitm.DNS{}, to.Load() != ""
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	open := func() net.Conn {
+		c, err := net.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, _ := ln.Accept()
+		p.track(s.(*net.TCPConn), &ledConn{netip.MustParseAddr("127.0.0.1"), "old.example.org", to.Load().(string)})
+		t.Cleanup(func() { c.Close(); s.Close() })
+		return c
+	}
+	ended := func(c net.Conn) bool {
+		_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		_, err := c.Read(make([]byte, 1))
+		return err != nil && !isTimeout(err)
+	}
+	c := open()
+	if p.RecheckLeads(); ended(c) {
+		t.Error("ended although nothing changed")
+	}
+	to.Store("newer.example.org")
+	if p.RecheckLeads(); !ended(c) {
+		t.Error("goes on after the rule changed")
+	}
+	c = open()
+	to.Store("")
+	if p.RecheckLeads(); !ended(c) {
+		t.Error("goes on after the rule is gone")
+	}
+}

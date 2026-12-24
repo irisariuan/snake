@@ -59,6 +59,9 @@ type Config struct {
 	Router       bool           // on for every client the SNI proxy sees
 	Policies     map[int]bool   // on for these policies' clients
 	Nets         []netip.Prefix // on for clients with an address in these networks
+	// Redirects are the policies' redirect: rules (Request.To). When they
+	// change, what was noted about sites that failed is forgotten.
+	Redirects []string
 }
 
 // Proxy intercepts connections handed over by the SNI proxy. It is made by
@@ -79,6 +82,8 @@ func New(dir string, roots *x509.CertPool) *Proxy {
 	e := &m.engine
 	e.Roots = roots
 	e.ManyPrograms = true // the router tells devices apart, not programs
+	// The list and the redirect: rules are both set on this router.
+	e.LeadAll = true
 	e.Load = func() (*CA, error) { return LoadCA(dir) }
 	e.Create = func(now time.Time) (*CA, error) {
 		ca, err := CreateCA(dir, now)
@@ -125,6 +130,7 @@ func (m *Proxy) Configure(c Config) error {
 	}
 	c.Domains, c.SiteRules = slices.Clone(c.Domains), slices.Clone(c.SiteRules)
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
+	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
 	m.cfg.Store(&c)
 	return m.engine.Configure(config.MITM{On: c.Enabled, Domains: c.Domains, SiteRules: c.SiteRules, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, nil)
@@ -213,7 +219,12 @@ type Request struct {
 	// Redial opens another connection to the site the same way (same
 	// tunnel), for a second handshake.
 	Redial func(ctx context.Context) (net.Conn, error)
-	DNS    DNS
+	DNS    DNS // without Dial: nobody is asked about Name
+	// To is where a redirect: rule leads this device's connections to Name (a
+	// name or an address), and ToDNS the resolver that is asked about it. If
+	// the site cannot prove to be Name, it is asked for as To. "": no rule.
+	To    string
+	ToDNS DNS
 }
 
 // Intercept tries to take the connection over. done: it did, or refused it,
@@ -228,8 +239,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	q := intercept.Request{App: who(r.ClientAddr, id), Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
-		Up:     r.Up, Redial: r.Redial, Ask: r.DNS.ask,
+		Up:     r.Up, Redial: r.Redial,
 		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.Dst) }}
+	if r.DNS.Dial != nil {
+		q.Ask = r.DNS.ask
+	}
+	if r.To != "" {
+		q.To, q.AskTo = r.To, r.ToDNS.ask
+	}
 	if r.Content != nil {
 		q.Rules = &rules.Set{Rules: r.Content.Rules}
 	}

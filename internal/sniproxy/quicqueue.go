@@ -410,7 +410,7 @@ func (q *quicState) sweepLocked(now time.Time) {
 // drop: the kernel could not be told, the packets must not go on.
 func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.Hello) (refused, drop bool) {
 	refuse := p.refuseQUIC.Load()
-	if refuse == nil || *refuse == nil || !p.wantsMITM(client.Addr(), dst, hello) ||
+	if refuse == nil || *refuse == nil || !p.wantsMITM(client.Addr(), dst, hello, 0) ||
 		hello.ECH && p.echKnown(hello.ServerName, dst) == echHides ||
 		!p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
 		return false, false

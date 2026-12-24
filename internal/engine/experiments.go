@@ -127,6 +127,7 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 			c.Policies[id] = true
 		}
 		c.Nets = fwnet.Prefixes(sc.Networks, live)
+		c.Redirects = e.redirectsOf(cfg)
 	}
 	// An error (no authority could be created) is kept in the proxy's
 	// stats; nothing is intercepted then.

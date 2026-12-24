@@ -53,6 +53,7 @@ func NewBlocker() *Blocker { return &Blocker{tcp: tcpTracker{lim: queryLimits}} 
 // BlockPolicy is a policy with a blockdns=1 or redirect: rule, or one whose
 // rules come before those of such a policy.
 type BlockPolicy struct {
+	ID   int
 	Name string
 	Set  *match.Set
 	Devices

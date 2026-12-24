@@ -189,6 +189,14 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 	if err != nil || len(ans.IPs) == 0 {
 		return nil, ttl, err
 	}
+	from, wanted := l.e.ledWants(l.st, client, name)
+	if wanted && from.Is6() != v6 {
+		// Intercepted by the device's address, which is known for the family
+		// it asks over: that one alone, if the site has it.
+		if o, _, err := l.find(to, !v6); err == nil && len(o.IPs) > 0 {
+			return nil, ttl, nil
+		}
+	}
 	if err := l.e.dns.Led(l.st.Policy.ID, rule, name, net.ParseIP(client), ans); err != nil {
 		return nil, 0, err
 	}
@@ -197,6 +205,9 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 		if a, ok := netip.AddrFromSlice(ip); ok {
 			out = append(out, a.Unmap())
 		}
+	}
+	if wanted {
+		l.e.noteLed(l.st.Policy.ID, from, name, out)
 	}
 	return out, ttl, nil
 }
