@@ -469,7 +469,8 @@ func TestQUICMadeUpECH(t *testing.T) {
 func TestUnknownECHKeepsNamesList(t *testing.T) {
 	first := Policy{ID: 1, Name: "first", ECH: ECHRoute, Mark: 0x10000, Set: match.MustCompile([]string{"one.example"})}
 	second := Policy{ID: 2, Name: "second", Mark: 0x20000, Set: match.MustCompile([]string{"two.example"})}
-	lists := map[int]string{0: "other.example", 2: "two.example"}
+	third := Policy{ID: 3, Name: "conditions", Mark: 0x30000, Set: match.MustCompile([]string{"if:x.example;then:route:cond.example"})}
+	lists := map[int][]string{0: {"other.example", "cond.example"}, 2: {"two.example"}}
 	site, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -484,7 +485,7 @@ func TestUnknownECHKeepsNamesList(t *testing.T) {
 			go func() { _, _ = io.Copy(c, c); c.Close() }()
 		}
 	}()
-	for name, listed := range map[string]bool{"two.example": true, "other.example": true, "free.example": false} {
+	for name, listed := range map[string]bool{"two.example": true, "other.example": true, "cond.example": true, "free.example": false} {
 		tcp := &Proxy{Sets: &fakeSets{}, MITM: &fakeMITM{lists: lists, plain: true, blocks: true},
 			origDst: func(*net.TCPConn) (netip.AddrPort, error) { return netip.MustParseAddrPort("203.0.113.9:443"), nil },
 			askSite: func(context.Context, func(context.Context) (net.Conn, error), string, *x509.CertPool) (bool, error) {
@@ -494,7 +495,7 @@ func TestUnknownECHKeepsNamesList(t *testing.T) {
 				var d net.Dialer
 				return d.DialContext(ctx, "tcp", site.Addr().String())
 			}}
-		if err := tcp.Configure(Config{Policies: []Policy{first, second}}); err != nil {
+		if err := tcp.Configure(Config{Policies: []Policy{first, second, third}}); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(tcp.Stop)
@@ -505,7 +506,7 @@ func TestUnknownECHKeepsNamesList(t *testing.T) {
 
 		p, q, _ := quicProxy()
 		noDial(t, p)
-		if err := p.Configure(Config{Policies: []Policy{first, second}, RefuseQUIC: func(netip.AddrPort, netip.Addr) (bool, error) { return true, errors.New("not here") }}); err != nil {
+		if err := p.Configure(Config{Policies: []Policy{first, second, third}, RefuseQUIC: func(netip.AddrPort, netip.Addr) (bool, error) { return true, errors.New("not here") }}); err != nil {
 			t.Fatal(err)
 		}
 		p.MITM = &fakeMITM{lists: lists, plain: true}

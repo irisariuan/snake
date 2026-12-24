@@ -613,11 +613,10 @@ type decision struct {
 	// dropKernel: a refused connection's destination is in the policy's
 	// drop set (or a drop session started), so the router rejects it.
 	dropKernel bool
-	// unsure: an ech: route policy took the connection and it is not known
-	// whether its ECH is made up. If it is, the policy byName would have
-	// taken it (0: none).
-	unsure bool
-	byName int
+	// byName: an ech: route policy took the connection and it is not known
+	// whether its ECH is made up. If it is, one of these would have taken it
+	// (0: none).
+	byName []int
 }
 
 // taker is the policy that takes the connection (0: none, it goes via WAN).
@@ -680,7 +679,10 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 				// must hold it): as the rule says, for this connection only.
 				d.pol, d.res, d.echAll, ok, outcome = pol, res, true, true, echMadeUp
 			case answer == echUnknown && outcome == echRouteAll:
-				d.unsure, d.byName = true, pol.ID
+				d.byName = []int{pol.ID}
+				if res.Route {
+					d.byName = append(d.byName, 0) // its condition may not hold
+				}
 			}
 		}
 		switch outcome {
@@ -989,10 +991,12 @@ func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello
 		return 0, false
 	}
 	ids := p.policyIDs(client)
-	if p.MITM.Wants(client, ids, d.taker(), hello.ServerName) {
-		return d.taker(), true
+	for _, list := range append([]int{d.taker()}, d.byName...) {
+		if p.MITM.Wants(client, ids, list, hello.ServerName) {
+			return list, true
+		}
 	}
-	return d.byName, d.unsure && p.MITM.Wants(client, ids, d.byName, hello.ServerName)
+	return 0, false
 }
 
 // PoliciesOf lists the policies that sniff and apply to the client.

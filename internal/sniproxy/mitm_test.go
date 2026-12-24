@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ type fakeMITM struct {
 	plain  bool // sites without ECH are intercepted too
 	mu     sync.Mutex
 	want   map[string]bool
-	lists  map[int]string // instead of want: the site of each policy's list
+	lists  map[int][]string // instead of want: the sites of each policy's list
 	asked  [][]int
 	takers []int
 	reqs   []mitm.Request
@@ -52,7 +53,7 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, taker int, name stri
 	defer f.mu.Unlock()
 	f.asked, f.takers = append(f.asked, policies), append(f.takers, taker)
 	if f.lists != nil {
-		return f.lists[taker] == name
+		return slices.Contains(f.lists[taker], name)
 	}
 	return f.want[name]
 }
