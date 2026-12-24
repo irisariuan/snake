@@ -53,7 +53,7 @@ func (e *Engine) SnakeyPairWait() (snakey.PairStatus, error) {
 	}
 	name := host
 	if name == "" {
-		name = "snake router"
+		name = "Snake router"
 	}
 	name, _, _ = strings.Cut(name, ".")
 	w, err := snakey.WaitForDevice(pairListen, name, addrs, e.addPairedDevice)

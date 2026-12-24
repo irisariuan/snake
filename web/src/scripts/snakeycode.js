@@ -50,7 +50,7 @@ export function parseDeviceCode(s) {
   var c;
   try { c = JSON.parse(unb64url(s.slice(DEVICE_CODE_PREFIX.length))); } catch (e) { return { error: tx`The device code is damaged: copy the whole line` }; }
   if (!c || typeof c !== 'object') return { error: tx`The device code is damaged: copy the whole line` };
-  if (c.v !== 1) return { error: tx`This device code is version ${c.v}; snake understands version 1` };
+  if (c.v !== 1) return { error: tx`This device code is version ${c.v}; Snake understands version 1` };
   if (typeof c.pin !== 'string' || !PIN_RE.test(c.pin)) return { error: tx`The device code has no valid pin` };
   if (c.mamba_key != null && (typeof c.mamba_key !== 'string' || !MAMBA_RE.test(c.mamba_key))) return { error: tx`The device code has no valid Mamba key` };
   return { name: typeof c.name === 'string' ? c.name : '', pin: c.pin, mamba_key: c.mamba_key || '' };

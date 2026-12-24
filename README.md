@@ -479,13 +479,20 @@ Limits:
   that refused the certificate are kept on the helper, and start empty
   when it restarts.
 
-## The snake app on devices (connected mode)
+## The Snake App on devices
 
-The snake app on a computer or phone can see what the router cannot: which
+The Snake App has two modes. A **Snake Server** lets devices connect and
+routes their traffic; a **Snake Client** routes its own device's traffic and
+connects to a Snake Server. A router is both: a Snake Server for your devices,
+and a Snake Client that connects through its tunnels. Both modes support
+Snakey. All names are in snake-app's
+[GLOSSARY.md](https://github.com/irisariuan/snake-app/blob/main/GLOSSARY.md).
+
+As a Snake Client, the Snake App on a computer or phone can see what the router cannot: which
 application opens a connection. At home it leaves routing to the router and
 only tells it, per connection, which policy the connection belongs to.
 
-Turn on **Offer to the snake app on devices** in a policy. The policy gets a
+Turn on **Offer to the Snake App on devices** in a policy. The policy gets a
 tag (a DSCP value, one of 3, 5, 7, 25, 27, 29, 31, so at most seven policies).
 A policy can be offered and have no rules of its own: then only connections
 an app chose go through it.
@@ -513,13 +520,13 @@ own connections of the policy through a ticked tunnel while the policy uses
 another one. The policy and the other devices stay as they are, and the
 policy's device list, kill switch and expected country still count. The tunnel
 in use needs no tick: it is what a device that picks nothing gets. Any kind of
-tunnel can be picked; for a connected snakey tunnel the app can go straight to
+tunnel can be picked; for a connected Snakey tunnel the app can go straight to
 its server, unless the policy lists devices. While a picked tunnel is not
 usable, the device follows the policy's own tunnel. These connections are always registered, never tagged, so they take no
 tag, and they need a router kernel that can register connections. Without one
 the list is not offered to the app.
 
-**Several servers in a row.** The server of a snakey tunnel can pass traffic on
+**Several servers in a row.** The server of a Snakey tunnel can pass traffic on
 to another server, and that one to a third (`snakey next` there):
 
 ```
@@ -532,8 +539,8 @@ skips the router and the servers between. Each step needs the pass right at the
 next one: B must let this router hand out passes, and C must let B. The app can
 show the way and what stops it (`POST /api/client/path`).
 
-This router can also be a step in the middle. A device of its own snakey server
-that may hand out passes can go straight to the server behind an outbound snakey
+This router can also be a step in the middle. A device of its own Snakey server
+that may hand out passes can go straight to the server behind an outbound Snakey
 tunnel, while **one policy sends everything of that device there**. It does not
 while a policy that covers the device picks only some sites, or blocks some, or
 while DNS over TLS or HTTPS is blocked for everybody, because the device's
@@ -550,8 +557,8 @@ connections would go past those rules. The home network stays with this router.
   servers behind it.
 
 **One tunnel for the router and all devices.** With **Keep the router and all
-devices on one snakey tunnel** (`client_sync`), the policy switches to one of
-its snakey tunnels when a device's app connects straight to that tunnel's
+devices on one Snakey tunnel** (`client_sync`), the policy switches to one of
+its Snakey tunnels when a device's app connects straight to that tunnel's
 server, and stays there while any device is connected. Five minutes after the
 last one left it chooses anew by its normal order. The switch happens only
 once the server has let the device in, so a server that refuses moves
@@ -559,9 +566,9 @@ nothing.
 
 * A tunnel [chosen by hand](#choosing-again-and-choosing-by-hand) comes first:
   while it is usable, the policy and all devices stay on it, through the
-  router when it is not a snakey tunnel.
-* If that snakey tunnel fails, the policy moves to its next snakey tunnel, and
-  to its other tunnels when none is left. From those it returns once a snakey
+  router when it is not a Snakey tunnel.
+* If that Snakey tunnel fails, the policy moves to its next Snakey tunnel, and
+  to its other tunnels when none is left. From those it returns once a Snakey
   tunnel has been healthy for `failback_hold`.
 * Devices cannot pick a tunnel of their own in this mode.
 * Any device on the network can cause the switch. A policy that lists devices
@@ -574,7 +581,7 @@ policy. To limit that, list devices in the policy: then only they can.
 
 ### Devices that follow the policies
 
-The snake app can take over the policies as a profile of its own, use them
+The Snake App can take over the policies as a profile of its own, use them
 away from home too, and keep up with later changes. The device asks, and shows
 up on the **Policies** tab with a code; allow it if the app shows the same one.
 
@@ -735,9 +742,9 @@ configuration the firmware wrote when it last started the client
 inline; a client that was never started since boot must be started once
 first. A client taken over twice is not copied twice.
 
-## snakey tunnels (experimental)
+## Snakey tunnels (experimental)
 
-[snakey](https://github.com/irisariuan/snakey-protocol) is a family of
+[Snakey](https://github.com/irisariuan/snakey-protocol) is a family of
 five tunnel protocols, named after snakes. snake carries it inside the
 daemon, in both directions, on the Tunnels tab.
 
@@ -749,12 +756,12 @@ daemon, in both directions, on the Tunnels tab.
 | **Viper** | HTTP/3 (QUIC) over UDP | looking like ordinary web traffic |
 | **Boa** | a WebSocket over TLS, on TCP | networks that block UDP; slower |
 
-**Out: the router connects to a snakey server.** Up to 4 saved tunnels
+**Out: the router connects to a Snakey server.** Up to 4 saved tunnels
 (`skx1`–`skx4`). Paste the server's invite line (`snakey-invite:...`) as
 the configuration and save: the router makes its own key pair and shows
 its **device code** (its pin and, when the server offers Mamba, its
 Mamba key), which the server's owner adds (`snakey device add` there,
-which asks for the code; on another snake router "+ Add device"). **Protocol** picks what the tunnel uses:
+which asks for the code; on another Snake router "+ Add device"). **Protocol** picks what the tunnel uses:
 **Automatic** tries what the server offers in its order, or one protocol
 only. A policy then uses the tunnel like any saved tunnel. While it is not connected its health is "down", so a policy's
 fallbacks take over. Add `"congestion": "bbr"` to the configuration for
@@ -789,12 +796,12 @@ handshake once its packets go unanswered). **UDP offload** (on by
 default, also on each outgoing tunnel that has Mamba) lets the kernel
 join and split Mamba's packets (UDP GSO/GRO), about 20% faster. The
 server card shows what the kernel took: the RT-AX models' Linux 4.19
-can join outgoing packets but not incoming ones, and snakey falls back
+can join outgoing packets but not incoming ones, and Snakey falls back
 by itself.
 
 Limits: tunnels live inside the daemon, so they reconnect when it
 restarts or updates, and a one-shot `snake apply` does not run them.
-The server is IPv4 only inside the tunnel. snakey runs in userspace and
+The server is IPv4 only inside the tunnel. Snakey runs in userspace and
 costs far more CPU per megabit than kernel WireGuard.
 
 
