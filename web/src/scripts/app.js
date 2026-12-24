@@ -3036,9 +3036,15 @@ function mitmOverview(x) {
       el('span', null, tx`QUIC dropped (falls back to TCP)`), el('span', null, String(st.quic_dropped || 0))));
     if (st.last_error) box.appendChild(el('div', { class: 'small muted' }, tx`Last problem (${ago(st.last_error_at)}): ${st.last_error}`));
   }
-  if ((st.bypass || []).length) {
-    box.appendChild(el('details', null, el('summary', { class: 'small' }, st.block_refused ? tx`${st.bypass.length} device and site pairs dropped (the device refused the certificate)` : tx`${st.bypass.length} device and site pairs passed through untouched`),
-      el('ul', { class: 'small' }, st.bypass.map(function (y) { return el('li', null, tx`${y.client} → ${y.name}: ${y.reason} (until ${new Date(y.until).toLocaleString()})`); })),
+  var pairs = function (title, list) {
+    return list.length ? el('details', null, el('summary', { class: 'small' }, title),
+      el('ul', { class: 'small' }, list.map(function (y) { return el('li', null, tx`${y.client} → ${y.name}: ${y.reason} (until ${new Date(y.until).toLocaleString()})`); }))) : null;
+  };
+  var dropped = (st.bypass || []).filter(function (y) { return y.dropped; }), passed = (st.bypass || []).filter(function (y) { return !y.dropped; });
+  if (dropped.length || passed.length) {
+    box.appendChild(el('div', null,
+      pairs(tx`${dropped.length} device and site pairs dropped (the device refused the certificate)`, dropped),
+      pairs(tx`${passed.length} device and site pairs passed through untouched`, passed),
       btn(tx`Try them again`, function () { mitmAction('/api/mitm/bypass/clear', tx`Cleared`); }, 'btn-sm')));
   }
   box.appendChild(el('div', { class: 'row' }, btn(tx`Refresh`, loadExperiments, 'btn-sm')));

@@ -11,12 +11,11 @@ import (
 	"io"
 	"net"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/cryptobyte"
 	"golang.org/x/net/dns/dnsmessage"
 
-	shared "github.com/irisariuan/snake-core/shared/mitm"
+	"github.com/irisariuan/snake/internal/logx"
 )
 
 // DNS is how to reach a resolver: Dial opens the connection (through a
@@ -27,26 +26,21 @@ type DNS struct {
 	Server string
 }
 
-// lookupECH returns the ECHConfigList a site publishes in DNS (nil: none),
-// and for how long that holds.
-func lookupECH(ctx context.Context, d DNS, name string) ([]byte, time.Duration, error) {
-	var failed error // why there was no answer, for the log
-	cfg, ttl, err := shared.LookupECH(ctx, func(ctx context.Context, network string, q []byte) []byte {
-		resp, err := exchange(ctx, d, network, q)
-		if err != nil && network == "udp" {
-			// Once more over TCP. If that fails too, the first reason counts.
-			var terr error
-			if resp, terr = exchange(ctx, d, "tcp", q); terr == nil {
-				err = nil
-			}
+// ask sends a question over UDP, and once more over TCP when that fails: "no
+// answer" would send the site's name in clear. nil: no answer.
+func (d DNS) ask(ctx context.Context, network string, q []byte) []byte {
+	resp, err := exchange(ctx, d, network, q)
+	if err != nil && network == "udp" {
+		var terr error
+		if resp, terr = exchange(ctx, d, "tcp", q); terr == nil {
+			return resp
 		}
-		failed = err
-		return resp
-	}, name)
-	if err != nil && failed != nil {
-		err = failed
 	}
-	return cfg, ttl, err
+	if err != nil {
+		logx.Debugf("mitm: asking %s: %v", d.Server, err)
+		return nil
+	}
+	return resp
 }
 
 // exchange sends a query and returns the answer to it, nil with an error.

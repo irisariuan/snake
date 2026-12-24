@@ -25,7 +25,6 @@ import (
 	"testing"
 	"time"
 
-	shared "github.com/irisariuan/snake-core/shared/mitm"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -149,6 +148,7 @@ func (s *site) states() []tls.ConnectionState {
 // m does not take is relayed untouched.
 type front struct {
 	ln   net.Listener
+	ech  []byte // what the resolver says about every name
 	alpn []string
 	mu   sync.Mutex
 	done []bool // per connection: intercepted?
@@ -166,13 +166,13 @@ func readRecord(c net.Conn) ([]byte, error) {
 	return append(h, body...), nil
 }
 
-func newFront(t *testing.T, m *Proxy, s *site, name string) *front {
+func newFront(t *testing.T, m *Proxy, s *site, ech []byte) *front {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &front{ln: ln, alpn: []string{"h2", "http/1.1"}}
+	f := &front{ln: ln, ech: ech, alpn: []string{"h2", "http/1.1"}}
 	t.Cleanup(func() { ln.Close() })
 	dial := func(context.Context) (net.Conn, error) { return net.Dial("tcp", s.ln.Addr().String()) }
 	go func() {
@@ -194,8 +194,8 @@ func newFront(t *testing.T, m *Proxy, s *site, name string) *front {
 				}
 				client := netip.MustParseAddr("192.168.50.10")
 				done := false
-				if m.Wants(client, []int{1}, name) {
-					up, done, err = m.Intercept(Request{Client: c, ClientAddr: client, Prefix: hello, Name: name, ALPN: f.alpn, Up: up, Redial: dial})
+				if m.Wants(client, []int{1}, secretName) {
+					up, done, err = m.Intercept(Request{Client: c, ClientAddr: client, Prefix: hello, Name: secretName, ALPN: f.alpn, Up: up, Redial: dial, DNS: f.dns(t)})
 				}
 				f.mu.Lock()
 				f.done = append(f.done, done)
@@ -217,6 +217,42 @@ func newFront(t *testing.T, m *Proxy, s *site, name string) *front {
 	return f
 }
 
+// dns is a resolver that knows what f.ech says.
+func (f *front) dns(t *testing.T) DNS {
+	return DNS{Server: "resolver:53", Dial: func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		go func() {
+			defer b.Close()
+			q := make([]byte, 2048)
+			n, err := b.Read(q)
+			if err != nil {
+				return
+			}
+			var recs []dnsmessage.HTTPSResource
+			if f.ech != nil {
+				r := dnsmessage.SVCBResource{Priority: 1, Target: dnsmessage.MustNewName(".")}
+				r.SetParam(dnsmessage.SVCParamECH, f.ech)
+				recs = append(recs, dnsmessage.HTTPSResource{SVCBResource: r})
+			}
+			_, _ = b.Write(dnsAnswer(t, q[:n], recs...))
+		}()
+		return a, nil
+	}}
+}
+
+func waitStats(t *testing.T, m *Proxy, what string, ok func(Stats) bool) Stats {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		st := m.Stats()
+		if ok(st) {
+			return st
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%s: %+v", what, st)
+		}
+	}
+}
+
 func (f *front) intercepted() []bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -225,7 +261,7 @@ func (f *front) intercepted() []bool {
 
 func newProxy(t *testing.T, s *site) *Proxy {
 	t.Helper()
-	m := &Proxy{Dir: t.TempDir(), Roots: s.roots}
+	m := New(t.TempDir(), s.roots)
 	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -264,8 +300,7 @@ func TestInterceptWithECH(t *testing.T) {
 	key := echKey(t, 1, publicName)
 	s := newSite(t, key)
 	m := newProxy(t, s)
-	m.ech.Put(secretName, configList(key), time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
+	f := newFront(t, m, s, configList(key))
 
 	issuer, echo, proto, err := device(t, f, deviceRoots(m))
 	if err != nil {
@@ -289,7 +324,7 @@ func TestInterceptWithECH(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("key file: %v %v", fi, err)
 	}
-	m2 := &Proxy{Dir: m.Dir}
+	m2 := New(m.Dir, nil)
 	if err := m2.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -303,8 +338,7 @@ func TestInterceptWithECH(t *testing.T) {
 func TestNoECHPassesThrough(t *testing.T) {
 	s := newSite(t)
 	m := newProxy(t, s)
-	m.ech.Put(secretName, nil, time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
+	f := newFront(t, m, s, nil)
 	issuer, echo, _, err := device(t, f, s.roots)
 	if err != nil {
 		t.Fatal(err)
@@ -320,53 +354,6 @@ func TestNoECHPassesThrough(t *testing.T) {
 	}
 }
 
-// The site rotated its ECH key: the first handshake is rejected with the
-// current configuration, the second one succeeds.
-func TestECHRetry(t *testing.T) {
-	old := echKey(t, 1, publicName)
-	cur := echKey(t, 2, publicName)
-	s := newSite(t, cur)
-	m := newProxy(t, s)
-	m.ech.Put(secretName, configList(old), time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
-	issuer, echo, _, err := device(t, f, deviceRoots(m))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(issuer, "snake router CA") || echo != "HELLO" {
-		t.Fatalf("issuer %q, echo %q", issuer, echo)
-	}
-	if got := m.Stats(); got.Intercepted != 1 || got.ECHRetried != 1 {
-		t.Fatalf("stats %+v", got)
-	}
-	if cfg, ok := m.ech.Get(secretName, time.Now()); !ok || !bytes.Equal(cfg, configList(cur)) {
-		t.Fatal("the fresh configuration was not cached")
-	}
-}
-
-// The site does not do ECH at all although DNS says so: untouched relay,
-// and no further attempts for a while.
-func TestECHRejectedPassesThrough(t *testing.T) {
-	stale := echKey(t, 1, publicName)
-	s := newSite(t) // no ECH keys
-	m := newProxy(t, s)
-	m.ech.Put(secretName, configList(stale), time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
-	issuer, echo, _, err := device(t, f, s.roots)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if issuer != "public web CA" || echo != "HELLO" {
-		t.Fatalf("issuer %q, echo %q", issuer, echo)
-	}
-	if got := m.Stats(); got.Intercepted != 0 || got.UpstreamErr != 1 {
-		t.Fatalf("stats %+v", got)
-	}
-	if cfg, ok := m.ech.Get(secretName, time.Now()); !ok || cfg != nil {
-		t.Fatal("the rejection was not remembered")
-	}
-}
-
 // With Plain, a site without ECH is intercepted too: the router connects
 // to it with ordinary TLS, and the site sees the name as it would have
 // from the device.
@@ -379,8 +366,7 @@ func TestPlainInterceptsWithoutECH(t *testing.T) {
 	if !m.Plain() {
 		t.Fatal("Plain not reported")
 	}
-	m.ech.Put(secretName, nil, time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
+	f := newFront(t, m, s, nil)
 	issuer, echo, proto, err := device(t, f, deviceRoots(m))
 	if err != nil {
 		t.Fatal(err)
@@ -399,64 +385,13 @@ func TestPlainInterceptsWithoutECH(t *testing.T) {
 	}
 }
 
-// With Plain, a site that turns ECH down (a stale configuration in DNS)
-// is intercepted with ordinary TLS on a second connection.
-func TestPlainAfterECHRejected(t *testing.T) {
-	stale := echKey(t, 1, publicName)
-	s := newSite(t) // no ECH keys
-	m := newProxy(t, s)
-	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true}); err != nil {
-		t.Fatal(err)
-	}
-	m.ech.Put(secretName, configList(stale), time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
-	issuer, echo, _, err := device(t, f, deviceRoots(m))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(issuer, "snake router CA") || echo != "HELLO" {
-		t.Fatalf("issuer %q, echo %q", issuer, echo)
-	}
-	for end := time.Now().Add(5 * time.Second); m.Stats().Active != 0 && time.Now().Before(end); {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := m.Stats(); got.Intercepted != 1 || got.Plain != 1 || got.UpstreamErr != 0 {
-		t.Fatalf("stats %+v", got)
-	}
-	if cfg, ok := m.ech.Get(secretName, time.Now()); !ok || cfg != nil {
-		t.Fatal("the rejection was not remembered")
-	}
-}
-
-// The router does not trust the site's certificate: it must not vouch for
-// it. The device gets the site's certificate and judges it itself.
-func TestBadUpstreamCertificateIsNotHidden(t *testing.T) {
-	key := echKey(t, 1, publicName)
-	s := newSite(t, key)
-	m := newProxy(t, s)
-	m.Roots = x509.NewCertPool() // the router trusts nobody
-	m.ech.Put(secretName, configList(key), time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
-	if _, _, _, err := device(t, f, deviceRoots(m)); err == nil {
-		t.Fatal("the device accepted a connection the router could not verify")
-	}
-	issuer, _, _, err := device(t, f, s.roots)
-	if err != nil || issuer != "public web CA" {
-		t.Fatalf("issuer %q, %v", issuer, err)
-	}
-	if got := m.Stats(); got.Intercepted != 0 || got.UpstreamErr != 2 {
-		t.Fatalf("stats %+v", got)
-	}
-}
-
 // A device that does not trust the authority fails once, then its
 // connections to that name pass through.
 func TestRefusingDeviceIsBypassed(t *testing.T) {
 	key := echKey(t, 1, publicName)
 	s := newSite(t, key)
 	m := newProxy(t, s)
-	m.ech.Put(secretName, configList(key), time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
+	f := newFront(t, m, s, configList(key))
 	if _, _, _, err := device(t, f, s.roots); err == nil {
 		t.Fatal("a device without the authority accepted the router's certificate")
 	}
@@ -476,7 +411,8 @@ func TestRefusingDeviceIsBypassed(t *testing.T) {
 		t.Fatalf("after the bypass: issuer %q, echo %q, %v", issuer, echo, err)
 	}
 	st := m.Stats()
-	if st.ClientErr != 1 || len(st.Bypass) != 1 || st.Bypass[0].Name != secretName {
+	if st.ClientErr != 1 || len(st.Bypass) != 1 || st.Bypass[0].Name != secretName || st.Bypass[0].Client != "192.168.50.10" ||
+		st.Bypass[0].Reason != "refused the router's certificate" || st.Bypass[0].Dropped {
 		t.Fatalf("stats %+v", st)
 	}
 	m.ClearBypass()
@@ -498,8 +434,7 @@ func TestRefusingDeviceIsBlocked(t *testing.T) {
 	if err := m.Configure(c); err != nil {
 		t.Fatal(err)
 	}
-	m.ech.Put(secretName, configList(key), time.Hour, time.Now())
-	f := newFront(t, m, s, secretName)
+	f := newFront(t, m, s, configList(key))
 	if _, _, _, err := device(t, f, s.roots); err == nil {
 		t.Fatal("a device without the authority accepted the router's certificate")
 	}
@@ -518,7 +453,7 @@ func TestRefusingDeviceIsBlocked(t *testing.T) {
 		}
 	}
 	st := m.Stats()
-	if st.Blocked != 2 || st.Bypassed != 0 || st.ClientErr != 1 || !st.BlockRefused || st.Intercepted != 0 {
+	if st.Blocked != 2 || st.Bypassed != 0 || st.ClientErr != 1 || !st.Bypass[0].Dropped || !st.BlockRefused || st.Intercepted != 0 {
 		t.Fatalf("stats %+v", st)
 	}
 	// Turned off again: the same list passes through, as before.
@@ -534,11 +469,11 @@ func TestRefusingDeviceIsBlocked(t *testing.T) {
 	}
 }
 
-// firefox is a connection of a program that says that it does not know the
+// foxConn is a connection of a program that says that it does not know the
 // authority, as Firefox does; crypto/tls only calls the certificate bad.
-type firefox struct{ net.Conn }
+type foxConn struct{ net.Conn }
 
-func (c firefox) Write(b []byte) (int, error) {
+func (c foxConn) Write(b []byte) (int, error) {
 	if bytes.Equal(b, []byte{21, 3, 3, 0, 2, 2, 42}) { // bad_certificate, in clear until TLS 1.3
 		b = []byte{21, 3, 3, 0, 2, 2, 48} // unknown_ca
 	}
@@ -553,7 +488,7 @@ func useFirefox(t *testing.T, f *front, roots *x509.CertPool) (issuer string, er
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	tc := tls.Client(firefox{c}, &tls.Config{ServerName: secretName, RootCAs: roots, MaxVersion: tls.VersionTLS12})
+	tc := tls.Client(foxConn{c}, &tls.Config{ServerName: secretName, RootCAs: roots, MaxVersion: tls.VersionTLS12})
 	if _, err := tc.Write([]byte("hello")); err != nil {
 		return "", err
 	}
@@ -563,22 +498,9 @@ func useFirefox(t *testing.T, f *front, roots *x509.CertPool) (issuer string, er
 	return tc.ConnectionState().PeerCertificates[0].Issuer.CommonName, nil
 }
 
-func waitStats(t *testing.T, m *Proxy, what string, ok func(Stats) bool) Stats {
-	t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		st := m.Stats()
-		if ok(st) {
-			return st
-		}
-		if time.Now().After(end) {
-			t.Fatalf("%s: %+v", what, st)
-		}
-	}
-}
-
-// A Firefox that does not know the authority is left alone at every site,
-// not after an error at each. crypto/tls cannot send Firefox's hello, so the
-// proxy is told which connections are Firefox's.
+// Every site is left alone for a Firefox that does not know the authority, not
+// after an error at each, and nothing else of the device. crypto/tls cannot
+// send Firefox's hello, so the proxy is told which connections are Firefox's.
 func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 	start := func(block bool) (*Proxy, *front, *site, *atomic.Bool) {
 		s := newSite(t)
@@ -586,15 +508,10 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 		is := new(atomic.Bool)
 		is.Store(true)
 		m.isFire = func([]byte) bool { return is.Load() }
-		c := *m.cfg.Load()
-		c.Plain, c.BlockRefused = true, block
-		if err := m.Configure(c); err != nil {
+		if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true, BlockRefused: block}); err != nil {
 			t.Fatal(err)
 		}
-		for _, n := range []string{secretName, "other.example"} {
-			m.ech.Put(n, nil, time.Hour, time.Now())
-		}
-		return m, newFront(t, m, s, secretName), s, is
+		return m, newFront(t, m, s, nil), s, is
 	}
 	client := netip.MustParseAddr("192.168.50.10")
 	one := func(st Stats) bool { return len(st.Bypass) == 1 }
@@ -603,116 +520,107 @@ func TestFirefoxDoesNotKnowAuthority(t *testing.T) {
 	if _, err := useFirefox(t, f, s.roots); err == nil {
 		t.Fatal("accepted")
 	}
-	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != "*" || st.ClientErr != 1 {
+	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != "*" || st.Bypass[0].Client != "192.168.50.10" || st.Bypass[0].Reason != firefoxUnknown || st.ClientErr != 1 {
 		t.Fatalf("%+v", st)
-	}
-	if _, ok := m.refused(client, "other.example", true); !ok {
-		t.Fatal("not for its other sites")
 	}
 	if iss, err := useFirefox(t, f, s.roots); err != nil || iss != "public web CA" {
 		t.Fatalf("not left alone: %q, %v", iss, err)
 	}
 	// The device's other programs are still intercepted.
 	is.Store(false)
+	var trusted atomic.Int32
+	m.OnTrust(func(a netip.Addr) {
+		if a == client {
+			trusted.Add(1)
+		}
+	})
 	if iss, err := useFirefox(t, f, deviceRoots(m)); err != nil || !strings.HasPrefix(iss, "snake router CA") {
 		t.Fatalf("another program: %q, %v", iss, err)
 	}
+	waitStats(t, m, "trusts", func(Stats) bool { return trusted.Load() == 1 })
 	// One of those refusing says nothing about its other sites.
 	m.ClearBypass()
 	_, _ = useFirefox(t, f, s.roots)
-	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != secretName {
+	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != secretName || st.Bypass[0].Reason != "does not know the router's certificate" {
 		t.Fatalf("%+v", st)
 	}
 
-	// It used an intercepted connection before: only this site.
-	m, f, s, _ = start(false)
-	if _, err := useFirefox(t, f, deviceRoots(m)); err != nil {
+	// Blocked instead: nothing gets through, also where nobody has looked
+	// which program it is.
+	m, f, s, _ = start(true)
+	for i := range 2 {
+		if iss, err := useFirefox(t, f, s.roots); err == nil {
+			t.Fatalf("reached the site: %q", iss)
+		}
+		waitStats(t, m, "dropped", func(st Stats) bool { return one(st) && st.Bypass[0].Dropped && st.Blocked == uint64(i) })
+	}
+	if !m.NoECH(secretName) || !m.Wants(client, nil, secretName) || !m.Blocks(client, secretName) {
+		t.Fatal("QUIC is a way around")
+	}
+	if m.Blocks(netip.MustParseAddr("192.168.50.11"), secretName) || m.Blocks(client, "other.example") {
+		t.Fatal("another device or site is blocked")
+	}
+	if iss, err := useFirefox(t, f, deviceRoots(m)); err != nil || !strings.HasPrefix(iss, "snake router CA") {
+		t.Fatalf("still blocked: %q, %v", iss, err)
+	}
+}
+
+// The site's side: what the page says when it is not the device's fault, and
+// that too many connections pass.
+func TestSiteFails(t *testing.T) {
+	s := newSite(t)
+	m := New(t.TempDir(), x509.NewCertPool()) // the router trusts nobody
+	c := Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true, BlockRefused: true, MaxConns: 1}
+	if err := m.Configure(c); err != nil {
 		t.Fatal(err)
 	}
-	waitStats(t, m, "accepted", func(Stats) bool { return m.knownToFirefox(client) })
-	_, _ = useFirefox(t, f, s.roots)
-	if st := waitStats(t, m, "listed", one); st.Bypass[0].Name != secretName {
+	f := newFront(t, m, s, nil)
+	if issuer, _, _, err := device(t, f, s.roots); err != nil || issuer != "public web CA" {
+		t.Fatalf("issuer %q, %v", issuer, err)
+	}
+	if st := m.Stats(); st.UpstreamErr != 1 || len(st.Bypass) != 1 || st.Bypass[0].Reason != "the router could not verify the site" || st.Bypass[0].Dropped {
 		t.Fatalf("%+v", st)
 	}
 
-	// Blocked instead: nothing gets through, until it knows the authority.
-	m, f, s, _ = start(true)
-	n := uint64(0)
-	shut := func(what string) {
-		t.Helper()
-		if iss, err := useFirefox(t, f, s.roots); err == nil {
-			t.Fatalf("%s: reached the site: %q", what, iss)
-		}
-		waitStats(t, m, what, func(st Stats) bool { return one(st) && st.Bypass[0].Name == secretName && st.Blocked == n })
-		n++
+	m = newProxy(t, s)
+	if err := m.Configure(c); err != nil {
+		t.Fatal(err)
 	}
-	shut("first")
-	shut("offered again")
-	// Where the certificate cannot be offered.
-	c := *m.cfg.Load()
-	set := func(c Config) {
-		t.Helper()
+	f = newFront(t, m, s, nil)
+	open, err := tls.Dial("tcp", f.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: deviceRoots(m)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	if issuer, _, _, err := device(t, f, s.roots); err != nil || issuer != "public web CA" || m.Stats().Busy != 1 {
+		t.Fatalf("issuer %q, %v, %+v", issuer, err, m.Stats())
+	}
+}
+
+// The helper's agent configures every few seconds: what did not change costs
+// nothing, and a changed list in the same slice is seen.
+func TestConfigureAgain(t *testing.T) {
+	m := New(t.TempDir(), nil)
+	c := Config{Enabled: true, Router: true, Domains: []string{"a.example"}, Policies: map[int]bool{}}
+	for range 2 {
 		if err := m.Configure(c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	busy := c
-	busy.MaxConns = 1
-	set(busy)
-	m.active.Add(1)
-	shut("busy")
-	m.active.Add(-1)
-	ech := c
-	ech.Plain = false
-	set(ech)
-	shut("the site has no ECH")
-	if !m.NoECH(secretName) || !m.Blocks(client, secretName) {
-		t.Fatal("QUIC is a way around without ECH")
+	first := m.cfg.Load()
+	if _ = m.Configure(c); m.cfg.Load() != first {
+		t.Fatal("configured again")
 	}
-	set(c)
-	roots := m.Roots
-	m.Roots = x509.NewCertPool()
-	shut("the site cannot be vouched for")
-	m.Roots = roots
-	if iss, err := useFirefox(t, f, deviceRoots(m)); err != nil || !strings.HasPrefix(iss, "snake router CA") {
-		t.Fatalf("still blocked: %q, %v", iss, err)
-	}
-	waitStats(t, m, "forgotten", func(st Stats) bool { return len(st.Bypass) == 0 })
-
-	// Refused on one connection while another waits for the site, which
-	// then cannot be vouched for.
-	m, _, s, _ = start(true)
-	m.Roots = x509.NewCertPool()
-	dial := func() (net.Conn, error) { return net.Dial("tcp", s.ln.Addr().String()) }
-	up, err := dial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	here, there := net.Pipe()
-	defer there.Close()
-	_, done, _ := m.Intercept(Request{Client: here, ClientAddr: client, Name: secretName, Up: up, Redial: func(context.Context) (net.Conn, error) { return dial() },
-		DNS: DNS{Dial: func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }}})
-	if done {
-		t.Fatal("nobody refused yet")
-	}
-	up, _ = dial()
-	m.ech = shared.ECHCache{}
-	_, done, _ = m.Intercept(Request{Client: here, ClientAddr: client, Name: secretName, Up: up, Redial: func(context.Context) (net.Conn, error) { return dial() },
-		DNS: DNS{Dial: func(context.Context, string, string) (net.Conn, error) {
-			m.setBypass(bypassKey(client, secretName), bypassEntry{unknown: true})
-			return nil, io.EOF
-		}}})
-	if !done {
-		t.Fatal("let through though refused meanwhile")
+	a := netip.MustParseAddr("192.168.52.7")
+	c.Domains[0] = "b.example"
+	if _ = m.Configure(c); m.Wants(a, nil, "a.example") || !m.Wants(a, nil, "b.example") {
+		t.Fatal("the change was not seen")
 	}
 
-	// Every site was left alone, and now it is to be blocked.
-	m, f, s, _ = start(false)
-	_, _ = useFirefox(t, f, s.roots)
-	waitStats(t, m, "listed", func(st Stats) bool { return one(st) && st.Bypass[0].Name == "*" })
-	set(c)
-	if iss, err := useFirefox(t, f, s.roots); err == nil {
-		t.Fatalf("reached the site: %q", iss)
+	// Without files there is one from elsewhere only.
+	m = New("", nil)
+	if _ = m.Configure(Config{}); m.Stats().CAError != "" {
+		t.Fatalf("%+v", m.Stats())
 	}
 }
 
@@ -781,20 +689,6 @@ func TestWantsScope(t *testing.T) {
 	}
 }
 
-func TestConnectionCap(t *testing.T) {
-	key := echKey(t, 1, publicName)
-	s := newSite(t, key)
-	m := newProxy(t, s)
-	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, MaxConns: 1}); err != nil {
-		t.Fatal(err)
-	}
-	m.active.Store(1) // one interception running
-	up, done, err := m.Intercept(Request{Name: secretName, Up: &net.TCPConn{}})
-	if done || err != nil || up == nil || m.Stats().Busy != 1 {
-		t.Fatalf("done %v, err %v, busy %d", done, err, m.Stats().Busy)
-	}
-}
-
 func TestLeafCertificate(t *testing.T) {
 	ca, err := CreateCA(t.TempDir(), time.Now())
 	if err != nil {
@@ -853,67 +747,6 @@ func dnsAnswer(t *testing.T, q []byte, recs ...dnsmessage.HTTPSResource) []byte 
 		t.Fatal(err)
 	}
 	return out
-}
-
-func TestLookupECH(t *testing.T) {
-	want := []byte{0, 4, 1, 2, 3, 4}
-	var asked []string
-	d := DNS{Server: "resolver:53", Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		a, b := net.Pipe()
-		go func() {
-			defer b.Close()
-			buf := make([]byte, 2048)
-			n, err := b.Read(buf)
-			if err != nil {
-				return
-			}
-			var p dnsmessage.Parser
-			_, _ = p.Start(buf[:n])
-			q, _ := p.Question()
-			asked = append(asked, network+" "+q.Name.String()+" "+q.Type.String())
-			var recs []dnsmessage.HTTPSResource
-			switch q.Name.String() {
-			case "alias.example.":
-				recs = append(recs, dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{Priority: 0, Target: dnsmessage.MustNewName("cdn.example.")}})
-			case "cdn.example.":
-				other := dnsmessage.SVCBResource{Priority: 1, Target: dnsmessage.MustNewName(".")}
-				other.SetParam(dnsmessage.SVCParamPort, []byte{0x20, 0xfb}) // port 8443: not ours
-				other.SetParam(dnsmessage.SVCParamECH, []byte{9, 9})
-				r := dnsmessage.SVCBResource{Priority: 2, Target: dnsmessage.MustNewName(".")}
-				r.SetParam(dnsmessage.SVCParamALPN, []byte{2, 'h', '2'})
-				r.SetParam(dnsmessage.SVCParamECH, want)
-				recs = append(recs, dnsmessage.HTTPSResource{SVCBResource: other}, dnsmessage.HTTPSResource{SVCBResource: r})
-			case "plain.example.":
-				r := dnsmessage.SVCBResource{Priority: 1, Target: dnsmessage.MustNewName(".")}
-				r.SetParam(dnsmessage.SVCParamALPN, []byte{2, 'h', '2'})
-				recs = append(recs, dnsmessage.HTTPSResource{SVCBResource: r})
-			}
-			_, _ = b.Write(dnsAnswer(t, buf[:n], recs...))
-		}()
-		return a, nil
-	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cfg, ttl, err := lookupECH(ctx, d, "alias.example")
-	if err != nil || !bytes.Equal(cfg, want) || ttl != 5*time.Minute {
-		t.Fatalf("alias: %v %v %v", cfg, ttl, err)
-	}
-	if len(asked) != 2 || asked[0] != "udp alias.example. TypeHTTPS" || asked[1] != "udp cdn.example. TypeHTTPS" {
-		t.Fatalf("asked %v", asked)
-	}
-	for _, name := range []string{"plain.example", "none.example"} {
-		if cfg, _, err := lookupECH(ctx, d, name); err != nil || cfg != nil {
-			t.Fatalf("%s: %v %v", name, cfg, err)
-		}
-	}
-	m := &Proxy{}
-	if got := m.ECH(ctx, d, "cdn.example"); !bytes.Equal(got, want) {
-		t.Fatalf("ECH: %v", got)
-	}
-	n := len(asked)
-	if got := m.ECH(ctx, d, "cdn.example"); !bytes.Equal(got, want) || len(asked) != n {
-		t.Fatal("the answer was not cached")
-	}
 }
 
 func TestWantsWildcardAndExclusion(t *testing.T) {

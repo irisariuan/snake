@@ -298,7 +298,10 @@ relayed untouched, exactly as without the experiment:
   for a certificate it could not verify. If the site answers an ECH
   rejection with a fresh configuration, the handshake is repeated once
   with it; if it turns ECH down altogether, the connection is made again
-  with ordinary TLS (with `mitm.ech_only`: relayed untouched);
+  with ordinary TLS (with `mitm.ech_only`: relayed untouched). A site
+  that fails is not tried again for each connection: the device's
+  connections to it pass through for five minutes (30 seconds if it could
+  not be reached, a day if it asks for a client certificate);
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
