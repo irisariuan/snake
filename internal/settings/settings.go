@@ -383,11 +383,21 @@ func Take(b []byte, but ...string) (*config.Config, error) {
 		if n, ok := m["network"].(map[string]any); ok {
 			delete(n, "tunnels") // To takes them from the policies
 		}
+		if t, ok := m["tunnels"].([]any); ok { // the router keeps them by type
+			slices.SortStableFunc(t, func(a, b any) int { return typeRank(a) - typeRank(b) })
+		}
 	}
 	if where := firstLost("", sent, have); where != "" {
 		return nil, fmt.Errorf("%w: %s", ErrUnknown, where)
 	}
 	return c, nil
+}
+
+// typeRank is where To puts a tunnel, parsed from JSON, by its type.
+func typeRank(tunnel any) int {
+	t, _ := tunnel.(map[string]any)
+	kind, _ := t["type"].(string)
+	return slices.Index([]string{shared.TypeWireGuard, shared.TypeOpenVPN, shared.TypeSnakey}, kind)
 }
 
 // firstLost names the first setting of sent that says something and is not the

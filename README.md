@@ -2330,6 +2330,9 @@ be kept in the new format, and is read only with the experiment `settings`. Do
 not edit it; you may delete it. It holds your tunnels' keys, as `config.json`
 does, and is left out when it would be larger than 256 KB.
 
+The router's page also reads and saves the settings in that format
+(`/api/settings`). `/api/config` still has them as in `config.json`.
+
 ## Caveats
 
 * Streaming services block known VPN/datacenter IP ranges. snake controls

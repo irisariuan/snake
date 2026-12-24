@@ -236,6 +236,16 @@ func TestShowTake(t *testing.T) {
 	if err != nil || len(c.Policies) != 3 || c.Policies[0].Name != "New" {
 		t.Error(err)
 	}
+	// The page adds a tunnel at the end, whatever its type.
+	mixed := config.Default()
+	mixed.Snakey = []config.Snakey{{ID: "skx1", Conf: "a"}}
+	mixed.OpenVPN = []config.OpenVPN{{ID: "ovx1", Conf: "b"}}
+	ms, _ := Show(mixed)
+	ms.Tunnels = append(ms.Tunnels, shared.Tunnel{ID: "wgx1", Type: shared.TypeWireGuard, Conf: "c"}, shared.Tunnel{ID: "ovx2", Type: shared.TypeOpenVPN, Conf: "d"})
+	mb, _ := json.Marshal(ms)
+	if c, err = Take(mb); err != nil || len(c.WireGuard) != 1 || len(c.OpenVPN) != 2 || c.OpenVPN[1].ID != "ovx2" || len(c.Snakey) != 1 {
+		t.Error(c, err)
+	}
 	for what, l := range map[string][2]string{
 		"policies[0].action":       {`"policies":[{`, `"policies":[{"action":"block",`},
 		"folders":                  {`"policies":[`, `"folders":[{"name":"x"}],"policies":[`},

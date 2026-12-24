@@ -105,15 +105,18 @@ func (s *Server) routes(authed bool) http.Handler {
 	mux := http.NewServeMux()
 	s.clientRoutes(mux)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Status()) })
-	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
+	getConfig := func(w http.ResponseWriter, r *http.Request) {
 		v, err := shown(r, s.E.Config())
 		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
 		writeJSON(w, v)
-	})
+	}
+	mux.HandleFunc("GET /api/config", getConfig)
 	mux.HandleFunc("PUT /api/config", s.putConfig)
+	mux.HandleFunc("GET /api/settings", getConfig)
+	mux.HandleFunc("PUT /api/settings", s.putConfig)
 	mux.HandleFunc("GET /api/presets/doh", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, config.DefaultDoHPresets()) })
 	mux.HandleFunc("POST /api/apply", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.E.Apply("manual"); err != nil {
@@ -440,9 +443,13 @@ type savedSettings struct {
 	Revision string `json:"revision,omitempty"`
 }
 
-// inAppsFormat: the page wants the configuration, wherever it is in an answer,
-// in the format of the Snake Apps (package settings), and sends it so.
-func inAppsFormat(r *http.Request) bool { return r.URL.Query().Get("format") == "apps" }
+// inAppsFormat: the page wants the configuration of the answer in the format of
+// the Snake Apps (package settings), and sends it so. That has a path of its
+// own, which older versions refuse: read as /api/config, it would be a
+// configuration whose policies name no devices.
+func inAppsFormat(r *http.Request) bool {
+	return r.URL.Path == "/api/settings" || r.URL.Query().Get("format") == "apps"
+}
 
 // shown is c as the page asked for it.
 func shown(r *http.Request, c *config.Config) (any, error) {
