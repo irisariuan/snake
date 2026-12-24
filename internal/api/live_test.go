@@ -108,7 +108,7 @@ func TestAgainRoutes(t *testing.T) {
 	want("POST", "/api/mitm/live/5/go", `{}`, 400, "no longer waiting")
 	want("GET", "/api/mitm/live/5/request", "", 404, "no longer kept")
 	e.Hub().Remote(inspect.Event{ID: 5, Client: "192.168.50.9", Host: "example.com", Method: "GET", Path: "/a", Proto: "h2", HasContent: true, ReqHeaders: []string{"cookie: a=b"}, Done: true})
-	id := strconv.FormatUint(e.Hub().Whole(nil)[0].ID, 10)
+	id := strconv.FormatUint(e.Hub().Has(nil)[0], 10)
 	want("GET", "/api/mitm/live/"+id+"/request", "", 200, `"url":"https://example.com/a"`)
 	want("GET", "/api/mitm/live/"+id+"/curl", "", 200, "curl ")
 	want("POST", "/api/mitm/send", `{"method":"GET","url":"https://example.com/a","from":`+id+`}`, 400, "")

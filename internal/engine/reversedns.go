@@ -14,7 +14,6 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/rdns"
-	"github.com/irisariuan/snake-core/shared/sendon"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -32,7 +31,7 @@ func (e *Engine) configureReverseDNS(cfg *config.Config, states []netfilter.Poli
 	c := reversedns.Config{Answered: e.dns.Answered, Refuses: e.dnsBlock.Refuses, Decided: func(policy int, client, addr string) bool {
 		return e.sessionLoaded(policy, client, addr)
 	}, Matched: e.reverseAction, Local: func(a netip.Addr) bool {
-		return a == sendon.Addr || e.localNets.has(a) // Snake answers there itself
+		return e.localNets.has(a)
 	}}
 	for _, st := range states {
 		p := st.Policy

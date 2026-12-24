@@ -2,29 +2,17 @@ package mitm
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
-	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
-	"time"
+	"sync"
 
-	shared "github.com/irisariuan/snake-core/shared/mitm"
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/intercept"
 
 	"github.com/irisariuan/snake/internal/inspect"
 )
-
-// site opens connections to a site whose devices' connections are
-// intercepted: its certificate is checked and its name hidden as for those.
-// dial goes the way of the device's connection.
-func (m *Proxy) site(name string, alpn []string, dns DNS, dial func(context.Context) (net.Conn, error)) shared.Site {
-	c := m.cfg.Load()
-	return shared.Site{Name: name, ALPN: alpn, Roots: m.Roots, Dial: dial, ECHOnly: c == nil || !c.Plain,
-		Lookup: func(ctx context.Context) []byte { return m.ECH(ctx, dns, name) },
-		Told:   func(cfg []byte, ttl time.Duration) { m.ech.Put(name, cfg, ttl, m.clock()) }}
-}
 
 // Route is how a device's connection to a site goes.
 type Route struct {
@@ -42,39 +30,61 @@ var (
 	errNoAddress = errors.New("the address of the site is not known")
 )
 
-// reopen opens another connection to the site for a request that was held
+// open opens a connection that goes this way. It counts for the policy until
+// it is closed.
+func (r Route) open(ctx context.Context) (net.Conn, error) {
+	c, err := r.Dial(ctx)
+	if err != nil {
+		r.Done()
+		return nil, err
+	}
+	return &counted{Conn: c, done: sync.OnceFunc(r.Done)}, nil
+}
+
+type counted struct {
+	net.Conn
+	done func()
+}
+
+func (c *counted) Close() error {
+	defer c.done()
+	return c.Conn.Close()
+}
+
+// later opens another connection to the site for a request that was held
 // until the first one had ended. Meanwhile the policies may have changed.
-func (m *Proxy) reopen(ctx context.Context, r Request, alpn []string) (*tls.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*handshakeTimeout)
-	defer cancel()
+func (r Request) later(ctx context.Context) (net.Conn, error) {
 	way, err := r.Later()
 	if err != nil {
 		return nil, err
 	}
-	defer way.Done() // the first connection still counts for its policy
 	if way.Policy != r.Policy {
+		way.Done()
 		return nil, errOtherWay
 	}
-	return m.site(r.Name, alpn, way.DNS, way.Dial).Open(ctx)
+	return way.open(ctx)
 }
 
 // Send sends a request in the name of the device that made the one it was
-// edited from (Hub.Send), to the same site at the same address. route says how
-// a connection of the device goes there now; an error, why it does not.
+// edited from, to the same site at the same address. route says how a
+// connection of the device goes there now; an error, why it does not.
 func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, dst netip.AddrPort, name string) (Route, error)) (id uint64, err error) {
 	if c := m.cfg.Load(); c == nil || !c.Enabled {
 		return 0, errOff
 	}
-	from, err := m.Hub.Origin(d)
+	from, err := m.Hub().Origin(d)
 	if err != nil {
 		return 0, err
 	}
 	if from.Remote {
 		return 0, errHelper
 	}
-	d.URL = strings.TrimSpace(d.URL)
-	// One that cannot be read is refused below.
-	if u, err := url.Parse(d.URL); err == nil && u.Host != "" && (!strings.EqualFold(u.Hostname(), from.Host) || u.Port() != "" && u.Port() != "443") {
+	u, err := d.Address()
+	if err != nil {
+		return 0, err
+	}
+	name := strings.ToLower(strings.TrimSuffix(from.Host, "."))
+	if u.Hostname() != name || u.Port() != "" && u.Port() != "443" {
 		return 0, errOtherSite
 	}
 	client, cerr := netip.ParseAddr(from.Client)
@@ -83,18 +93,25 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, 
 		return 0, errNoAddress
 	}
 	mac, _ := from.App.(string)
-	return m.Hub.Send(d, inspect.Options{App: mac, Client: from.Client, Dst: from.Dst, Decoder: inspect.Decoder, AllEncodings: true}, func(req *http.Request) (*http.Response, error) {
-		way, err := route(client, mac, netip.AddrPortFrom(dst, 443), from.Host)
-		if err != nil {
-			return nil, err
-		}
-		context.AfterFunc(req.Context(), way.Done) // Hub.Send ends it with the answer
-		ctx, cancel := context.WithTimeout(req.Context(), 2*handshakeTimeout)
-		defer cancel()
-		c, err := m.site(from.Host, []string{"h2", "http/1.1"}, way.DNS, way.Dial).Open(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return shared.Once(c).RoundTrip(req)
-	})
+	way := &again{route: func() (Route, error) { return route(client, mac, netip.AddrPortFrom(dst, 443), name) }}
+	return m.engine.Send(d, way, func(o *inspect.Options) { (*inspect.Set)(nil).Describe(o, client, mac, dst) })
 }
+
+// again is the way of one request that is sent again: that of the device's
+// own connections to the site. The engine dials before it asks.
+type again struct {
+	route func() (Route, error)
+	dns   DNS
+}
+
+func (a *again) Dial(ctx context.Context, _ config.App, _ string, _ uint16) (net.Conn, intercept.Led, error) {
+	r, err := a.route()
+	if err != nil {
+		return nil, intercept.Led{}, err
+	}
+	a.dns = r.DNS
+	c, err := r.open(ctx)
+	return c, intercept.Led{Policy: r.Policy}, err
+}
+
+func (a *again) Asker(config.App, string) intercept.Ask { return a.dns.ask }

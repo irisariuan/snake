@@ -298,14 +298,21 @@ relayed untouched, exactly as without the experiment:
   for a certificate it could not verify. If the site answers an ECH
   rejection with a fresh configuration, the handshake is repeated once
   with it; if it turns ECH down altogether, the connection is made again
-  with ordinary TLS (with `mitm.ech_only`: relayed untouched);
+  with ordinary TLS (with `mitm.ech_only`: relayed untouched). A site
+  that fails is not tried again for each connection: the device's
+  connections to it pass through for five minutes (30 seconds if it could
+  not be reached, a day if it asks for a client certificate). With
+  `mitm.block_refused` that holds only for connections to the same
+  address that offer the same protocols (ALPN) as the one that failed, so
+  that one program does not open the site to the others, and QUIC to it
+  stays refused;
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
   name pass through. A Firefox that does not know the authority is left
-  alone at every site after the first. Apps that complete the handshake and hang up at once
-  three times in a row are treated the same way. Settings lists these
-  pairs and can clear them;
+  alone at every site after the first. Apps that hang up without a word
+  during the handshake or right after it, three times in a row, are treated
+  the same way. Settings lists these pairs and can clear them;
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
 
@@ -383,9 +390,19 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 
 Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
 `in=` is `upload` or `download`, `part=` is `url`, `headers` or `body`,
-`regex=true` takes the text as a regular expression. The text goes on to
-the end of the line, a `#` in it included. A command that names a site also
-opens it. The commands count for every device the experiment is on for and
+`regex=true` takes the text as a regular expression.
+
+A value with a space, a colon, a semicolon or a quotation mark in it goes in
+`""` or `''`: `replace:example.com;text:old;to:"new text"`. Without them the
+line is refused. A backslash takes away the meaning of the character behind
+it (`\"`, `\\`), and `\n`, `\r` and `\t` are a new line, a return and a tab; a
+regular expression keeps its backslashes. Lines saved by an older version are
+written the new way when the settings are loaded; an older version, also on a
+helper device, reads the quotation marks as part of the text. If you save
+the settings with an older version, check these lines after the next update:
+they then have the quotation marks twice.
+
+A command that names a site also opens it. The commands count for every device the experiment is on for and
 come after the content rules of its policy; at most 64 lines can have one.
 
 In the settings file, a list of plain names, `*` and `!name` is in
@@ -454,8 +471,12 @@ own) fails that one connection, and its connections to that site then
 pass through untouched for 24 hours: they work, but content rules and
 the live viewer do not see them. With `mitm.block_refused` ("Drop the
 connections of apps that refuse the certificate" under Sites) they are
-dropped for those 24 hours instead, QUIC included, so nothing on the
-listed sites leaves a device unread. That breaks every pinning app
+dropped for those 24 hours instead, QUIC included, so no such app
+reaches a listed site unread. What still passes unread: a site that
+could not be verified or reached, or asks for a client certificate (see
+the conditions above for how long), connections above `mitm.max_conns`,
+those of which the router could not find out whether they hide the site's
+name, and with `mitm.ech_only` sites without ECH. The option breaks every pinning app
 (banking, app stores, system updates, much of Apple's and Google's own
 services) and every device without the authority; exclude what you still
 need with `!name`. "Try them again" on the Overview lifts the block until
@@ -477,7 +498,13 @@ filters. "Show content" also keeps headers and the first 64 KB of text
 bodies. Everything is in the router's memory only (the last 200
 requests, and at most 4 MB of content, the oldest going first). Content is
 dropped when the option is turned off, and 10 minutes after the last viewer
-closed.
+closed; turning interception off drops the requests too.
+
+A changed list of sites, with its command lines, also counts for
+connections that are open and whose requests are read: they end when their
+site is no longer on the list. One that is only passed on as bytes ends when
+such a line now applies to it, and otherwise stays until it closes. A
+policy's content rules count for new connections.
 
 While content is kept, requests can be used:
 
@@ -1132,16 +1159,11 @@ One rule per line:
   * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
     given only while the policy carries IPv6. On a router without a raw table
     for IPv6, lookups sent over IPv6 are not redirected.
-  * `redirect[mode=browser]:old.example.com;to:new.example.com` sends the
-    browser itself on to the same page of the other site, so the address bar
-    changes. The lookup is answered with 198.19.0.1, where the router answers
-    web requests with "the page is there" (307) and refuses everything else;
-    nothing of it leaves the router. `http://` pages work as they are.
-    `https://` ones need [HTTPS interception](#experiment-mitm-tls-interception-with-encrypted-client-hello-upstream) on for the device,
-    with the old site in its list; without it the browser shows an error. The
-    port after the drop sink's (5342) is used for this. The browser then looks
-    the new site up itself, and that goes the way your other rules say: add a
-    rule for the new site too if it is to take the tunnel.
+  * `redirect[mode=connect]:` is the same rule. `mode=browser`, which sent the
+    browser itself to the other site, is gone. A rule that still has it is kept
+    and blocks its site, but not the one it led to, like a
+    `drop[blockDNS=true]:` rule (so before other `redirect:` rules); the
+    editor says so.
   * `redirect:203.0.113.7;to:192.0.2.10` starts from an address or a range
     (`203.0.113.0/24`) and leads to an address or a site. The policy takes the
     connections to it as if they were in its IP ranges, and the firewall then
@@ -1149,9 +1171,7 @@ One rule per line:
     kill switch. A site behind `to:` is looked up again about every minute (only
     every 15 minutes, or not at all once its address is known, while the policy's
     tunnel is disconnected because nothing uses it); while its
-    address is not known, the connections are refused. With `[mode=browser]`
-    web requests get the new address of the page and everything else is refused
-    (the new site must then be at another address). Both must be internet
+    address is not known, the connections are refused. Both must be internet
     addresses, of the same kind (IPv4 or IPv6), and IPv6 needs a policy that
     carries it: while IPv6 is *off* there, or no tunnel is up and the kill switch
     is off, IPv6 connections go to the old address directly. The firewall sees no
@@ -2073,6 +2093,10 @@ Use **Import** in the UI, or `snake import-dvr`. It reads
 
 `/jffs/addons/snake/config.json` is edited by the UI. You can also edit it by
 hand and run `snake reload`. See `testdata/config.json` for an example.
+If you write interception commands with quotation marks there, put
+`"quoted_sites": true` next to them under `mitm`. Without it, Snake takes the
+lines for ones saved by an older version and reads the marks as part of the
+text.
 
 ## Caveats
 
@@ -2097,7 +2121,7 @@ older `go` downloads it) and, for the web UI, Node.js 22.
 Code that the router and the Snake client apps both need is in the Go module
 [`shared`](https://github.com/irisariuan/snake-core/tree/main/shared) of the
 `snake-core` repository: rule matching, the rule file format, WireGuard
-configuration files, reading server names, content rules and the common half
+configuration files, reading server names, content rules and the engine
 of HTTPS interception. `go.mod` pins one commit of it; after a change there,
 run `go get github.com/irisariuan/snake-core/shared@<commit>`. Everything else
 is in `internal/`.

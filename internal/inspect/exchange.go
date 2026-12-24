@@ -15,14 +15,11 @@ type (
 	Draft    = inspect.Draft
 	Answer   = inspect.Answer
 	Options  = inspect.Options
+	Origin   = inspect.Origin
 )
 
 // ErrGone: an event is no longer kept.
 var ErrGone = inspect.ErrGone
-
-// NewHub returns the hub of a program that intercepts. The page also shows
-// the requests to sites with rules from before it was opened.
-func NewHub() *Hub { return &Hub{KeepAll: true} }
 
 // Counters are the rules' matches since the daemon started.
 type Counters struct {
@@ -40,15 +37,20 @@ func Stats(h *Hub) Counters {
 	return Counters{Recorded: c.Recorded, Blocked: c.Blocked, Replaced: c.Replaced, Routed: c.Routed, Viewers: h.Viewers(), Content: h.Content()}
 }
 
-// Begin starts an exchange of a device with a site at dst. mac is the
-// device's, "" when not known. set may be nil (viewer only); hub may be nil.
-func Begin(set *Set, hub *Hub, client netip.Addr, mac string, dst netip.Addr, host, proto string) *Exchange {
-	o := Options{Hub: hub, App: mac, Client: client.Unmap().String(), Host: host, Dst: dst.Unmap().String(), Proto: proto, Decoder: Decoder, AllEncodings: true}
-	if set != nil {
-		o.Rules, o.Policy = set.Rules, set.PolicyName
-		if set.Learn != nil && dst.IsValid() {
-			o.Route = func() { set.Learn(dst) }
-		}
+// Describe adds what the router knows of an exchange of a device with a site
+// at dst: the policy whose rules s are (nil: none), and what else a router can
+// do that a phone cannot. mac is the device's hardware address ("": not known).
+func (s *Set) Describe(o *Options, client netip.Addr, mac string, dst netip.Addr) {
+	o.App, o.Client = mac, client.Unmap().String()
+	if dst.IsValid() {
+		o.Dst = dst.Unmap().String()
 	}
-	return inspect.Begin(o)
+	o.Decoder, o.AllEncodings = decoder, true
+	if s == nil {
+		return
+	}
+	o.Policy = s.PolicyName
+	if s.Learn != nil && dst.IsValid() {
+		o.Route = func() { s.Learn(dst) }
+	}
 }

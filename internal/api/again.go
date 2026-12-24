@@ -106,10 +106,18 @@ func (s *Server) againRoutes(mux *http.ServeMux) {
 			}
 			ids = []uint64{n}
 		}
-		evs := s.E.Hub().Whole(ids)
-		if len(evs) == 0 {
+		h := s.E.Hub()
+		if ids = h.Has(ids); len(ids) == 0 {
 			bad(w, inspect.ErrGone)
 			return
+		}
+		// One at a time: together they take a lot of memory.
+		evs := func(yield func(*inspect.Event) bool) {
+			for _, id := range ids {
+				if e, ok := h.Event(id); ok && !yield(&e) {
+					return
+				}
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")

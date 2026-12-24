@@ -200,11 +200,11 @@ func (e *Engine) configurePortal(cfg *config.Config, sniPort int, sniIfaces []st
 		e.portal.Strict = e.portalStrict
 		// A device seen using an intercepted connection trusts the
 		// authority: no window for it.
-		e.mitm.OnTrust = func(ip netip.Addr) {
+		e.mitm.OnTrust(func(ip netip.Addr) {
 			if e.portal.Running() {
 				e.portal.Trusted(ip)
 			}
-		}
+		})
 	})
 	if err := e.portal.Start(port); err != nil {
 		// Without the page nothing may be redirected to it.
@@ -372,7 +372,7 @@ func (e *Engine) strictSync() {
 }
 
 // Hub returns the live viewer's event hub.
-func (e *Engine) Hub() *inspect.Hub { return e.mitm.Hub }
+func (e *Engine) Hub() *inspect.Hub { return e.mitm.Hub() }
 
 // contentPolicies returns the policies with content rules, in policy
 // order, with the clients they apply to: what the SNI proxy resolves a

@@ -1,23 +1,23 @@
 package mitm
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"io"
+	"maps"
 	"net"
-	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
 	"time"
 
-	"golang.org/x/net/dns/dnsmessage"
+	shared "github.com/irisariuan/snake-core/shared/mitm"
 
-	"github.com/irisariuan/snake/internal/inspect"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // A resolver that does not answer over UDP, or answers something else, is
@@ -62,7 +62,7 @@ func TestLookupECHOverTCP(t *testing.T) {
 			return a, nil
 		}}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if cfg, _, err := lookupECH(ctx, d, "a.example"); err != nil || !bytes.Equal(cfg, want) {
+		if cfg, _, err := shared.LookupECH(ctx, d.ask, "a.example"); err != nil || !bytes.Equal(cfg, want) {
 			t.Errorf("%s: %v %v", name, cfg, err)
 		}
 		cancel()
@@ -70,114 +70,24 @@ func TestLookupECHOverTCP(t *testing.T) {
 	d := DNS{Dial: func(_ context.Context, network, _ string) (net.Conn, error) {
 		return nil, errors.New(network + " refused")
 	}}
-	if _, _, err := lookupECH(context.Background(), d, "a.example"); err == nil || err.Error() != "udp refused" {
+	if _, _, err := shared.LookupECH(context.Background(), d.ask, "a.example"); err == nil {
 		t.Errorf("neither answers: %v", err)
 	}
 }
 
-// An answer that the site's side cut off reaches the device as cut off, not
-// as a whole one.
-func TestCutOffAnswer(t *testing.T) {
-	s := newSite(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	cfg := s.cfg.Clone()
-	cfg.NextProtos = []string{"http/1.1"}
-	go func() {
-		for {
-			raw, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer raw.Close() // without TLS's goodbye
-				c := tls.Server(raw, cfg)
-				if _, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
-					_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhalf")
-				}
-			}()
-		}
-	}()
-	m := newProxy(t, s)
-	if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true}); err != nil {
-		t.Fatal(err)
-	}
-	m.Hub = &inspect.Hub{}
-	cancel := m.Hub.Subscribe().Close // relayed as HTTP
-	defer cancel()
-	m.ech.Put(secretName, nil, time.Hour, time.Now())
-	f := newFront(t, m, &site{ln: ln, roots: s.roots}, secretName)
-	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: deviceRoots(m)},
-		DialContext: func(context.Context, string, string) (net.Conn, error) { return net.Dial("tcp", f.ln.Addr().String()) }}
-	defer tr.CloseIdleConnections()
-	resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Get("https://" + secretName + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if b, err := io.ReadAll(resp.Body); string(b) != "half" || err == nil {
-		t.Errorf("the device got %q, %v", b, err)
-	}
-}
-
-// A site that ends connections nobody used is not a device that refuses the
-// certificate, whether they are relayed as bytes or, with the viewer open, as
-// HTTP.
-func TestSiteEndsUnusedConnections(t *testing.T) {
-	s := newSite(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for {
-			raw, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() { _ = tls.Server(raw, s.cfg).Handshake(); raw.Close() }()
-		}
-	}()
-	for _, viewer := range []bool{false, true} {
-		m := newProxy(t, s)
-		if err := m.Configure(Config{Enabled: true, Domains: []string{"example"}, Router: true, Plain: true}); err != nil {
-			t.Fatal(err)
-		}
-		m.Hub = &inspect.Hub{}
-		if viewer {
-			cancel := m.Hub.Subscribe().Close
-			defer cancel()
-		}
-		m.ech.Put(secretName, nil, time.Hour, time.Now())
-		f := newFront(t, m, &site{ln: ln, roots: s.roots}, secretName)
-		for range silentStrikes + 1 {
-			c, err := tls.Dial("tcp", f.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: deviceRoots(m), NextProtos: []string{"h2"}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-			if viewer { // what a browser says first; as bytes it would count as use
-				_, _ = c.Write([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00"))
-			}
-			if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
-				t.Fatal("the device does not hear that the site ended the connection")
-			}
-			c.Close()
-		}
-		for end := time.Now().Add(5 * time.Second); m.Stats().Active != 0 && time.Now().Before(end); {
-			time.Sleep(5 * time.Millisecond)
-		}
-		if st := m.Stats(); len(st.Bypass) != 0 || st.Intercepted != silentStrikes+1 {
-			t.Errorf("viewer %v: taken to refuse: %+v", viewer, st)
-		}
-	}
-}
-
 // The page translates these texts by their exact words.
+func TestReasonTexts(t *testing.T) {
+	list, err := os.ReadFile("../../web/i18n/daemon.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append(slices.Collect(maps.Values(reasons)), firefoxUnknown, noAuthority) {
+		if !strings.Contains("\n"+string(list), "\n"+s+"\n") {
+			t.Errorf("not in daemon.txt: %q", s)
+		}
+	}
+}
+
 func TestAuthorityTexts(t *testing.T) {
 	list, err := os.ReadFile("../../web/i18n/daemon.txt")
 	if err != nil {

@@ -353,7 +353,7 @@ func (e *Engine) HelperBundle(hl helper.Health) (helper.Bundle, error) {
 		return b, errors.New("the router has no certificate authority yet")
 	}
 	b.CACert, b.CAKey = cert, key
-	b.SiteRules = cfg.MITM.SiteRules
+	b.SiteRules, b.QuotedSites = cfg.MITM.SiteRules, true
 	b.Domains, b.MaxConns, b.Plain, b.BlockRefused = cfg.MITM.Domains, cfg.MITM.Max(), !cfg.MITM.ECHOnly, cfg.MITM.BlockRefused
 	if lan := e.lanAddr(); lan != "" {
 		b.DNS = lan + ":53"
@@ -370,7 +370,7 @@ func (e *Engine) HelperBundle(hl helper.Health) (helper.Bundle, error) {
 			}
 		}
 	}
-	b.Watching, b.KeepContent = e.mitm.Hub.Watching(), e.mitm.Hub.Content()
+	b.Watching, b.KeepContent = e.Hub().Watching(), e.Hub().Content()
 	return b, nil
 }
 
@@ -412,7 +412,7 @@ func (e *Engine) HelperReport(r helper.Report) {
 		}
 	}
 	for _, ev := range r.Events {
-		e.mitm.Hub.Remote(ev)
+		e.Hub().Remote(ev)
 	}
 }
 

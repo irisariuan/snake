@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/inspect"
+
 	"github.com/irisariuan/snake/internal/inspect"
 )
 
@@ -29,21 +31,21 @@ func TestSendAgain(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 	m := newProxy(t, keys)
-	m.Hub = inspect.NewHub()
 	cfg := *m.cfg.Load()
 	cfg.Plain = true
 	if err := m.Configure(cfg); err != nil {
 		t.Fatal(err)
 	}
-	m.ech.Put(secretName, nil, time.Hour, time.Now())
-	m.Hub.SetContent(true)
-	defer m.Hub.Subscribe().Close()
+	m.Hub().SetContent(true)
+	defer m.Hub().Subscribe().Close()
 
-	x := inspect.Begin(nil, m.Hub, netip.MustParseAddr("192.168.52.9"), "aa:bb:cc:00:00:01", netip.MustParseAddr("203.0.113.5"), secretName, "h2")
+	o := inspect.Options{Hub: m.Hub(), Host: secretName, Proto: "h2"}
+	(*inspect.Set)(nil).Describe(&o, netip.MustParseAddr("192.168.52.9"), "aa:bb:cc:00:00:01", netip.MustParseAddr("203.0.113.5"))
+	x := shared.Begin(o)
 	req, _ := http.NewRequest("GET", "https://"+secretName+"/a", nil)
 	x.Request(req, secretName)
 	x.Finish(nil)
-	d, err := m.Hub.Draft(m.Hub.Whole(nil)[0].ID)
+	d, err := m.Hub().Draft(m.Hub().Has(nil)[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +58,7 @@ func TestSendAgain(t *testing.T) {
 		if client, dst, mac = c, to, m; no != nil {
 			return Route{}, no
 		}
-		return Route{Done: func() { done <- struct{}{} }, Dial: func(ctx context.Context) (net.Conn, error) {
+		return Route{DNS: (&front{}).dns(t), Done: func() { done <- struct{}{} }, Dial: func(ctx context.Context) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 		}}, nil
 	}
@@ -67,8 +69,8 @@ func TestSendAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
-			if evs := m.Hub.Whole([]uint64{id}); len(evs) == 1 && evs[0].Done {
-				return evs[0]
+			if ev, _ := m.Hub().Event(id); ev.Done {
+				return ev
 			}
 		}
 		t.Fatal("no answer")
@@ -105,12 +107,13 @@ func TestSendAgain(t *testing.T) {
 		t.Error(err)
 	}
 	// The helper device made it.
-	m.Hub.Remote(inspect.Event{ID: 5, Client: "192.168.52.9", Host: secretName, Method: "GET", Path: "/"})
-	for _, ev := range m.Hub.Whole(nil) {
+	m.Hub().Remote(inspect.Event{ID: 5, Client: "192.168.52.9", Host: secretName, Method: "GET", Path: "/"})
+	for _, id := range m.Hub().Has(nil) {
+		ev, _ := m.Hub().Event(id)
 		if ev.ID == d.From || ev.Again {
 			continue
 		}
-		_, _ = m.Hub.Draft(ev.ID) // remembers whose it is
+		_, _ = m.Hub().Draft(ev.ID) // remembers whose it is
 		if _, err := m.Send(inspect.Draft{Method: "GET", URL: "https://" + secretName + "/", From: ev.ID}, route); err == nil || !strings.Contains(err.Error(), "helper") {
 			t.Error(err)
 		}
@@ -123,43 +126,41 @@ func TestSendAgain(t *testing.T) {
 	}
 }
 
-// A request that waited goes by the policies of now, or not at all.
-func TestReopen(t *testing.T) {
-	s := newSite(t)
-	m := newProxy(t, s)
-	cfg := *m.cfg.Load()
-	cfg.Plain = true
-	if err := m.Configure(cfg); err != nil {
-		t.Fatal(err)
-	}
-	m.ech.Put(secretName, nil, time.Hour, time.Now())
-	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
-	srv.TLS = &tls.Config{Certificates: s.cfg.Certificates}
-	srv.StartTLS()
-	defer srv.Close()
+// A request that waited goes by the policies of now, or not at all. The
+// connection counts for the policy until it is closed.
+func TestLater(t *testing.T) {
 	policy, dials, open := 7, 0, 0
-	var no error
-	r := Request{Name: secretName, Policy: 7, Later: func() (Route, error) {
+	var no, failed error
+	r := Request{Policy: 7, Later: func() (Route, error) {
 		if no != nil {
 			return Route{}, no
 		}
 		open++
-		return Route{Policy: policy, Done: func() { open-- }, Dial: func(ctx context.Context) (net.Conn, error) {
+		return Route{Policy: policy, Done: func() { open-- }, Dial: func(context.Context) (net.Conn, error) {
 			dials++
-			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+			c, _ := net.Pipe()
+			return c, failed
 		}}, nil
 	}}
-	c, err := m.reopen(t.Context(), r, []string{"http/1.1"})
-	if err != nil || dials != 1 {
-		t.Fatalf("%v, %d dials", err, dials)
+	c, err := r.later(t.Context())
+	if err != nil || dials != 1 || open != 1 {
+		t.Fatalf("%v, %d dials, %d counted", err, dials, open)
 	}
 	_ = c.Close()
+	_ = c.Close()
+	if open != 0 {
+		t.Errorf("%d counted", open)
+	}
 	policy = 0
-	if _, err := m.reopen(t.Context(), r, nil); !errors.Is(err, errOtherWay) || dials != 1 {
+	if _, err := r.later(t.Context()); !errors.Is(err, errOtherWay) || dials != 1 {
 		t.Errorf("another way: %v, %d dials", err, dials)
 	}
+	policy, failed = 7, errors.New("no route")
+	if _, err := r.later(t.Context()); !errors.Is(err, failed) {
+		t.Error(err)
+	}
 	no = errors.New("blocked")
-	if _, err := m.reopen(t.Context(), r, nil); !errors.Is(err, no) || dials != 1 {
+	if _, err := r.later(t.Context()); !errors.Is(err, no) || dials != 2 {
 		t.Errorf("blocked: %v, %d dials", err, dials)
 	}
 	if open != 0 {

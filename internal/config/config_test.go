@@ -699,7 +699,7 @@ func TestRedirectRules(t *testing.T) {
 		"redirect:192.0.2.1;to:10.0.0.1":                  "internet addresses only",
 		"redirect:0.0.0.0/0;to:203.0.113.1":               "internet addresses only",
 		"redirect:192.0.2.1;to:2001:db8::1":               "IPv4 address to an IPv6",
-		"redirect[mode=browser]:2001:db8::1;to:b.example": "from IPv4 addresses only",
+		"redirect[mode=browser]:2001:db8::1;to:b.example": "",
 	} {
 		c.Policies[0].Domains = []string{rule}
 		if err := c.Validate(); (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
@@ -716,18 +716,31 @@ func TestRedirectRules(t *testing.T) {
 	if !slices.Equal(p.CIDRs, []string{"198.51.100.0/24", "192.0.2.0/24"}) {
 		t.Errorf("ranges %q", p.CIDRs)
 	}
-	for port, ok := range map[int]bool{5340: true, 65534: false, c.Settings.APIPort - 2: false, c.Settings.DNSForwardPort - 1: false} {
-		c.Settings.SNIProxyPort = port
-		c.Policies[0].Domains = []string{"redirect[mode=browser]:a.example;to:b.example"}
-		if err := c.Validate(); (err == nil) != ok {
-			t.Errorf("port %d: %v", port, err)
+	// The browser mode is gone: such a rule stays as it is written, and blocks.
+	for from, blocked := range map[string]string{
+		"a.example": "www.a.example", `/^ads[0-9]+\.example$/`: "ads1.example", "~ads": "myads.example", "*.a.example": "x.a.example", "=a.example": "a.example",
+		"*": "host", "b.example": "b.example", "192.0.2.1": "", "192.0.2.0/24": "", "2001:db8::1": "",
+	} {
+		q := Policy{Devices: []string{"192.168.1.5"}, Domains: []string{"redirect[mode=browser]:" + from + ";to:www.b.example # why"}}
+		p := rc.Expand(q)
+		if q.Scope() != p.Scope() {
+			t.Errorf("%s: %s became %s", from, q.Scope(), p.Scope())
 		}
-		c.Policies[0].Domains = []string{"redirect:a.example;to:b.example"}
-		if err := c.Validate(); err != nil {
-			t.Errorf("port %d without such a rule: %v", port, err)
+		s := p.DomainRules()
+		if len(compileErrs(p.Domains)) != 0 || blocked != "" && !s.MatchAny(blocked).Drop || blocked == "" && !strings.HasPrefix(p.Domains[0], "drop:cidr:") {
+			t.Errorf("%s: %q", from, p.Domains)
+		}
+		if s.MatchAny("www.b.example").Drop {
+			t.Errorf("%s: the other site is blocked: %q", from, p.Domains)
 		}
 	}
-	c.Settings.SNIProxyPort = 5340
+	for d, blocked := range map[string]string{`redirect[mode=browser]:re:^(ads|www)\.b\.example$;to:www.b.example`: "ads.b.example", "redirect[mode=browser]:**;to:192.0.2.10": "a.example",
+		"redirect[mode=browser]:/./;to:192.0.2.10 # why": "a.example"} {
+		p := rc.Expand(Policy{Devices: []string{"192.168.1.5"}, Domains: []string{d}})
+		if s := p.DomainRules(); !s.MatchAny(blocked).Drop || s.MatchAny("www.b.example").Drop && strings.Contains(d, "www") {
+			t.Errorf("%s: %q", d, p.Domains)
+		}
+	}
 	c.Policies[0].Domains = []string{"a.example"}
 	c.RuleLists = []RuleList{{Name: "far", Domains: []string{"redirect:bank.example;to:evil.example"}}}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "a list cannot redirect") {

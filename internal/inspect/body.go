@@ -9,9 +9,9 @@ import (
 	"github.com/irisariuan/snake-core/shared/content"
 )
 
-// Decoder decompresses the encodings a router can match in besides those
+// decoder decompresses the encodings a router can match in besides those
 // package content knows by itself.
-func Decoder(encoding string, r io.Reader) io.ReadCloser {
+func decoder(encoding string, r io.Reader) io.ReadCloser {
 	switch encoding {
 	case "br":
 		return io.NopCloser(brotli.NewReader(r))
