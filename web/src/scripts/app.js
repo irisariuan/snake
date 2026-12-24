@@ -3138,13 +3138,16 @@ function mitmSites(x) {
       el('tr', null, el('th', null, tx`Policy`), el('th', null, tx`Sites`), el('th')),
       state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, p.mitm, function () { toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
       row(tx`No policy`, mitmList(m), function () { toPolicies('mitm-rest', null); }))),
-    more(tx`For a network ticked under Networks and certificate, all of its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A connection is taken only if the device is not already using ECH itself; see the option below for sites that do not publish ECH.`));
+    more(tx`For a network ticked under Networks and certificate, all of its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A connection is taken only if the device is not already using ECH itself.`));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
     numberInput({ id: 'mitm-max-conns', min: 0, max: 4096, value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));
+  if (m.ech_only) box.appendChild(el('div', { class: 'row', id: 'mitm-ech-only' },
+    el('span', { class: 'small' }, tx`Only sites whose name can be hidden are intercepted, because of an earlier setting. All listed sites can be intercepted now.`),
+    btn(tx`Intercept all listed sites`, function () { delete m.ech_only; delete m.ech_as_sent; markDirty(); render(); }, 'btn-sm')));
   box.appendChild(el('label', { class: 'chk' },
-    checkbox({ id: 'mitm-ech-only', checked: !!m.ech_only, onchange: function (e) { m.ech_only = e.target.checked; markDirty(); } }),
-    tx` Only intercept sites that publish Encrypted Client Hello`));
-  box.appendChild(more(tx`Unticked (the default), every listed site is intercepted for devices that accept the certificate: the router hides the site's name upstream with ECH where the site offers it, and connects with ordinary TLS where it does not. Ticked, sites without ECH pass through untouched and are not seen by content rules or the live viewer. Either way, a connection in which the device itself already uses ECH cannot be intercepted.`));
+    checkbox({ id: 'mitm-ech', checked: !m.ech_as_sent || m.ech_only, disabled: m.ech_only, onchange: function (e) { m.ech_as_sent = !e.target.checked; markDirty(); } }),
+    tx` Upgrade connections to ECH`));
+  box.appendChild(el('div', { class: 'small muted' }, tx`The router hides the site's name from the network (ECH) where the site can do that, also when the device does not. Unticked, the name goes on as the device sent it. The list of sites to intercept stays the same.`));
   box.appendChild(el('label', { class: 'chk' },
     checkbox({ id: 'mitm-block-refused', checked: !!m.block_refused, onchange: function (e) { m.block_refused = e.target.checked; markDirty(); } }),
     tx` Drop the connections of apps that refuse the certificate`));

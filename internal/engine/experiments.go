@@ -126,7 +126,7 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 			}
 		}
 		c.MaxConns = cfg.MITM.Max()
-		c.Plain = !cfg.MITM.ECHOnly
+		c.Plain, c.AsSent = !cfg.MITM.ECHOnly, cfg.MITM.ECHAsSent
 		c.BlockRefused = cfg.MITM.BlockRefused
 		c.Router = sc.Router
 		c.Policies = map[int]bool{}

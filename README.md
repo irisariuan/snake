@@ -309,16 +309,10 @@ relayed untouched, exactly as without the experiment:
 - the device does not hide the name itself with ECH already. (The made-up
   ECH extension that Chrome and Firefox send to every site without ECH does
   not count: see *Encrypted Client Hello* under the SNI proxy);
-- with `mitm.ech_only` on: the site publishes an ECH configuration in its
-  HTTPS DNS record (asked through the policy's resolver and tunnel for
-  routed connections, otherwise the router's resolver). By default every
-  listed site is intercepted: the router uses ECH upstream where the
-  site offers it and ordinary TLS where it does not, in which case the
-  network beyond the router sees the site's name exactly as it would
-  have from the device, and the interception only serves content rules
-  and the live viewer;
+- with `mitm.ech_only` on: the site publishes an ECH configuration. This
+  is a choice from older versions; the page only offers to take it back;
 - the router's own handshake with the site succeeded (TLS 1.3 with ECH
-  accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
+  accepted, or ordinary TLS 1.2 or later for a site without ECH, or with *Upgrade connections to ECH* off) with a
   certificate valid for the name under the firmware's CA bundle. This
   happens before the device gets any answer. If it fails (bad
   certificate), the device's connection is relayed untouched and the
@@ -347,6 +341,31 @@ relayed untouched, exactly as without the experiment:
   the same way. Settings lists these pairs and can clear them;
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
+
+**Upgrade connections to ECH** (on by default, off with
+`mitm.ech_as_sent`). The router asks for the site's ECH configuration in its
+HTTPS DNS record, through the policy's resolver and tunnel for routed
+connections, otherwise through its own resolver.
+
+| The site | Switch on | Switch off |
+|---|---|---|
+| publishes ECH | its name is hidden from the network beyond the router (exceptions below) | its name goes out as the device sent it |
+| does not | its name goes out as the device sent it | the same |
+
+With the switch on, the name is still readable in some cases:
+
+- the router's lookup of the ECH configuration failed (for 30 seconds);
+- the router first asks the site whether a browser's ECH extension is a made-up
+  one (about once an hour for each site and address);
+- the site refuses ECH and sends no new configuration: the router then connects
+  without it;
+- the ECH connection fails, for example because a network blocks ECH: the site
+  is then left alone for a while, like any other that fails, and its name goes
+  out as the device sends it;
+- the router's resolver is not an encrypted one: the lookup shows the name.
+
+The switch says nothing about which sites are on the lists. With `mitm.ech_only` it
+counts as on. A helper of an older version always hides the names.
 
 **A dedicated network.** The simplest setup: create a network (guest /
 IoT / VLAN) in the firmware, switch the experiment on for that network

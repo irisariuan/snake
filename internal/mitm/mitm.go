@@ -1,7 +1,7 @@
 // Package mitm is the "mitm" experiment: for chosen domains the router
 // terminates a client's TLS connection with a certificate from its own
 // authority and opens its own TLS connection to the site, with Encrypted
-// Client Hello (ECH) where the site offers it, so the site name does not
+// Client Hello (ECH) where the site offers it (unless AsSent), so the site name does not
 // appear in clear between the router and the site.
 //
 // The engine is the client apps' (snake-core, shared/intercept): it says when
@@ -53,6 +53,9 @@ type Config struct {
 	// connection to them is ordinary TLS, with the server name visible
 	// as it was from the device.
 	Plain bool
+	// AsSent does not hide the names of sites that offer ECH either, if
+	// Plain (config.MITM.ECHAsSent).
+	AsSent bool
 	// BlockRefused drops, for as long as it would otherwise be passed
 	// through, the connections of a device to a site whose certificate
 	// from the router it refused.
@@ -138,7 +141,7 @@ func (m *Proxy) Configure(c Config) error {
 	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
 	was := m.cfg.Swap(&c)
-	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, lists)
+	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, ECHAsSent: c.AsSent, BlockRefused: c.BlockRefused}, lists)
 	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
 		m.EndFakes()
 	}
@@ -355,7 +358,7 @@ type Stats struct {
 	CAError      string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
 	Active       int64    `json:"active"`
 	Intercepted  uint64   `json:"intercepted"`     // connections terminated and re-originated
-	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH)
+	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH, or AsSent)
 	Alone        uint64   `json:"alone,omitempty"` // of intercepted: answered by fake: lines, without a connection to the site
 	NoECH        uint64   `json:"no_ech"`          // passed through: the site publishes no ECH configuration
 	UpstreamErr  uint64   `json:"upstream_err"`    // passed through: the router's handshake with the site failed or ECH was rejected
