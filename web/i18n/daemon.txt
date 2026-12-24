@@ -827,6 +827,9 @@ redirect: takes one site or address; write a line for each
 redirect: must be followed by a site or an address
 mode must be connect, not "{0}"
 write the option as in redirect[mode=connect]:old.example.com;to:new.example.com
+the router cannot run extensions yet: take this rule out
+a list from elsewhere cannot use your extensions: write the rule in the policy itself
+drop: and extension: cannot be combined; the extension blocks by its answer "block"
 the browser mode is gone, and this line now blocks the site: delete it
 connect to the other server, unseen by the app (the default)
 redirect: takes the option mode= only, not "{0}"

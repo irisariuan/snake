@@ -1644,8 +1644,18 @@ func (c *Config) Validate() error {
 
 func compileErrs(rules []string) []match.LineError {
 	_, errs := match.Compile(rules)
+	errs = slices.DeleteFunc(errs, func(e match.LineError) bool { return match.IsExtension(e.Rule) })
+	for i, r := range rules {
+		if match.IsExtension(r) {
+			errs = append(errs, match.LineError{Index: i, Rule: r, Error: ErrExtension})
+		}
+	}
 	return errs
 }
+
+// ErrExtension is said of an extension: rule: nothing on the router asks
+// extensions, so it would never decide anything.
+const ErrExtension = "the router cannot run extensions yet: take this rule out"
 
 // ResolveDevices expands groups into device entries: MAC addresses, IP
 // addresses and subnets.

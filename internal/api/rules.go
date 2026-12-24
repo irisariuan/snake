@@ -41,6 +41,21 @@ type parseReq struct {
 	Sites bool `json:"sites"`
 }
 
+// noExtensions makes errors of the text's extension: rules.
+func noExtensions(res *rulefile.Result, text string) {
+	lines := strings.Split(text, "\n")
+	res.File.Domains = slices.DeleteFunc(res.File.Domains, match.IsExtension)
+	res.Errors = slices.DeleteFunc(res.Errors, func(e rulefile.Issue) bool {
+		return e.Line >= 1 && e.Line <= len(lines) && match.IsExtension(lines[e.Line-1])
+	})
+	for i, l := range lines {
+		if match.IsExtension(l) {
+			res.Errors = append(res.Errors, rulefile.Issue{Line: i + 1, Text: strings.TrimSpace(l), Message: config.ErrExtension})
+		}
+	}
+	slices.SortStableFunc(res.Errors, func(a, b rulefile.Issue) int { return a.Line - b.Line })
+}
+
 // parseRuleFile validates rule-file text for the editor: per-line errors,
 // counts, the canonical form and an optional match test.
 func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +69,9 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := rulefile.Parse(req.Text, req.Convert)
+	if !req.Convert {
+		noExtensions(&res, req.Text)
+	}
 	set := match.MustCompile(res.File.Domains)
 	kinds := map[string]int{}
 	for _, d := range res.File.Domains {
