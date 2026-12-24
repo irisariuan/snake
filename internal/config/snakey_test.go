@@ -216,6 +216,16 @@ func TestSnakeyServerMamba(t *testing.T) {
 	if conf.MambaPort != DefaultMambaPort || conf.MambaKey != c.SnakeyServer.MambaKey || conf.Devices[0].MambaKey != k {
 		t.Fatalf("conf: %+v", conf)
 	}
+	// The port of Viper and Boa counts only with one of them on.
+	c.SnakeyServer.Port = -5
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "Viper/Boa port -5") {
+		t.Fatalf("port -5: %v", err)
+	}
+	c.SnakeyServer.NoViper, c.SnakeyServer.WS = true, false
+	c.Normalize()
+	if err := c.Validate(); err != nil || c.SnakeyServer.Port != DefaultSnakeyPort {
+		t.Fatalf("port -5 with Mamba alone: %v, port %d", err, c.SnakeyServer.Port)
+	}
 	// Nothing offered.
 	c.SnakeyServer.Mamba, c.SnakeyServer.NoViper, c.SnakeyServer.WS = false, true, false
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "at least one protocol") {
