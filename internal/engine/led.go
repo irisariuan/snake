@@ -232,15 +232,20 @@ func (e *Engine) ledPolicies(cfg *config.Config, states []netfilter.PolicyState)
 		if !st.Led {
 			continue
 		}
-		p := st.Policy
-		sp := sniproxy.Policy{ID: p.ID, Name: p.Name, Mark: cfg.Settings.PolicyMark(p.ID), DNSServer: p.Leak.DNSServer}
-		sp.V6Block, sp.V6Off = st.IPv6Mode == netfilter.V6Block, st.IPv6Mode == netfilter.V6Off
-		if p.Leak.Encrypted() {
-			sp.DNSForwarder = func() string { return e.fwd.Endpoint(p.ID) }
-		}
-		out = append(out, ledPolicy{Policy: sp, key: e.ledKey(st)})
+		out = append(out, ledPolicy{Policy: e.wayOf(cfg, st), key: e.ledKey(st)})
 	}
 	return out
+}
+
+// wayOf is how the proxy connects for a policy that has claimed a connection.
+func (e *Engine) wayOf(cfg *config.Config, st netfilter.PolicyState) sniproxy.Policy {
+	p := st.Policy
+	sp := sniproxy.Policy{ID: p.ID, Name: p.Name, Mark: cfg.Settings.PolicyMark(p.ID), DNSServer: p.Leak.DNSServer}
+	sp.V6Block, sp.V6Off = st.IPv6Mode == netfilter.V6Block, st.IPv6Mode == netfilter.V6Off
+	if p.Leak.Encrypted() {
+		sp.DNSForwarder = func() string { return e.fwd.Endpoint(p.ID) }
+	}
+	return sp
 }
 
 // ledKey is what the pairs of a policy depend on: its devices and rules.

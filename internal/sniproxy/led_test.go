@@ -3,6 +3,7 @@ package sniproxy
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -149,6 +150,78 @@ func TestRecheckLeads(t *testing.T) {
 	to.Store("")
 	if p.RecheckLeads(); !ended(c) {
 		t.Error("goes on after the rule is gone")
+	}
+}
+
+// A connection on a policy's own port is that policy's: nothing is decided or
+// learned, and its list counts.
+func TestTaken(t *testing.T) {
+	f := &fakeMITM{lists: map[int][]string{9: {"www.example.com"}}, take: true}
+	p, marks := mitmHarness(t, f)
+	sets := p.Sets.(*fakeSets)
+	cfg := p.cfg
+	p.Stop()
+	l, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	busy, _ := net.Listen("tcp4", "0.0.0.0:0")
+	defer busy.Close()
+	other := busy.Addr().(*net.TCPAddr).Port
+	l.Close()
+	cfg.Taken = []Taken{{Policy: Policy{ID: 9, Mark: 0x90000}, Port: port}, {Policy: Policy{ID: 8, Mark: 0x80000}, Port: other}}
+	if err := p.Configure(cfg); err == nil {
+		t.Error("nothing said about a port that is taken")
+	}
+	if got := p.TakenPorts(); len(got) != 1 || !got[port] {
+		t.Errorf("served: %v", got)
+	}
+	send := func(hello []byte) string {
+		c, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			return err.Error()
+		}
+		defer c.Close()
+		_, _ = c.Write(hello)
+		_ = c.(*net.TCPConn).CloseWrite()
+		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		b, _ := io.ReadAll(c)
+		return string(b)
+	}
+	if got := send(helloWithALPN(t, "www.example.com", "h2")); got != "TAKEN" {
+		t.Fatalf("got %q", got)
+	}
+	if m := <-marks; m != 0x90000 || f.reqs[0].Policy != 9 {
+		t.Errorf("mark %#x, %+v", m, f.reqs[0])
+	}
+	hello := helloWithALPN(t, "other.example.net")
+	if got := send(hello); got != string(hello) {
+		t.Errorf("relayed %d bytes of %d", len(got), len(hello))
+	}
+	if m := <-marks; m != 0x90000 {
+		t.Errorf("another name: mark %#x", m)
+	}
+	sets.mu.Lock()
+	if len(sets.add) != 0 || p.Stats().Matched != 0 {
+		t.Errorf("learned %v", sets.add)
+	}
+	sets.mu.Unlock()
+	cfg.Taken = nil
+	if err := p.Configure(cfg); err != nil {
+		t.Error(err)
+	}
+	if got := send(hello); got != string(hello) { // until the kernel has the new rules
+		t.Errorf("closed too early: %q", got)
+	}
+	if m := <-marks; m != 0x90000 {
+		t.Errorf("ending: mark %#x", m)
+	}
+	if p.Settled(); len(p.TakenPorts()) != 0 {
+		t.Errorf("still served: %v", p.TakenPorts())
+	}
+	if got := send(hello); got == string(hello) {
+		t.Error("still served")
 	}
 }
 

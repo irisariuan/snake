@@ -215,8 +215,8 @@ except socket.timeout: print("no answer")
 	if err := e.Apply("rules back"); err != nil {
 		t.Fatal(err)
 	}
-	if during != "vpn 203.0.113.80" {
-		t.Errorf("while the rules were gone: got %q, want the policy's tunnel", during)
+	if during != "refused" { // the policy has a list, so its own rule refuses it
+		t.Errorf("while the rules were gone: got %q", during)
 	}
 	sh(t, "ipset flush "+netfilter.SetName(c.Policies[len(c.Policies)-1].ID+1, netfilter.KindDomain, false)+"; conntrack -D -p udp >/dev/null 2>&1; true")
 	site("the rules are back", "refused")

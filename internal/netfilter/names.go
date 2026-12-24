@@ -175,6 +175,8 @@ const (
 	ChainDNS     = "SNAKE_DNS"
 	ChainSNI     = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
 	ChainLed     = "SNAKE_LED"    // nat: HTTPS that a redirect: rule leads elsewhere and that is intercepted -> SNI proxy
+	chainTaken   = "SNAKE_I"      // nat: HTTPS a policy claimed that may be intercepted -> SNI proxy (TakenChain)
+	chainKept    = "SNAKE_J"      // nat: what a drop session blocks stays with the filter rules (KeptChain)
 	ChainPortal  = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page
 	ChainStrict  = "SNAKE_STRICT" // filter: networks that require the certificate: nothing for devices that have not passed
 	ChainQUIC    = "SNAKE_QUIC"   // filter: QUIC whose TCP twin would be intercepted: refused unless claimed
@@ -217,6 +219,15 @@ func SinkChain(id int) string { return fmt.Sprintf("SNAKE_K%d", id) }
 // SessionChain is a policy's session chain: one rule per device + address
 // routed for that device only (session: rules, WebRTC peers).
 func SessionChain(id int) string { return fmt.Sprintf("SNAKE_Q%d", id) }
+
+// TakenChain (nat) sends the HTTPS connections that a policy has claimed to the
+// SNI proxy, on the policy's own port (PolicyState.TakenPort).
+func TakenChain(id int) string { return fmt.Sprintf("%s%d", chainTaken, id) }
+
+// KeptChain (nat) holds the pairs of a policy's drop sessions while a TakenChain
+// exists: these connections are not sent to the SNI proxy, so that
+// DropSessionChain refuses and counts them.
+func KeptChain(id int) string { return fmt.Sprintf("%s%d", chainKept, id) }
 
 // GuardChain is a policy's chain for one feature (drop, dns, dot, doh,
 // quic, sni, sniq) when it excludes devices: it returns for them first.

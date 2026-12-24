@@ -1092,6 +1092,26 @@ func (s Settings) probeValue(idx int) uint32 {
 	return s.MaxMarkValue() - uint32(idx)
 }
 
+// InterceptPort is the port on which the SNI proxy gets the connections that the
+// firewall sorted into a policy with a list of sites to intercept: after those
+// of the policies' DoT/DoH forwarders. If it is taken, that policy's
+// connections stay closed.
+func (s Settings) InterceptPort(id int) int { return s.DNSForwardPort + s.MaxPolicyID() + id }
+
+// UsesPort names what else of snake listens on a TCP port ("": nothing).
+func (c *Config) UsesPort(port int) string {
+	s, sv := c.Settings, c.SnakeyServer
+	switch {
+	case port >= s.APIPort && port <= s.PortalPort()+1:
+		return "the web interface"
+	case port == s.SNIProxyPort || port == s.SinkPort():
+		return "the SNI proxy"
+	case sv.Enabled && (sv.WS && port == sv.Port || sv.Cobra && port == sv.CobraPort):
+		return "the snakey server"
+	}
+	return ""
+}
+
 // QUICQueue is the NFQUEUE number the SNI proxy reads QUIC on: past the
 // DNS inspector's (QueueBase) and the policies' WebRTC queues
 // (QueueBase+id, ids up to 200).

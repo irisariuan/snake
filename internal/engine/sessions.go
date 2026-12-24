@@ -109,6 +109,8 @@ type sessionChains struct {
 	// the policy's drop session chain too, for the sessions that pretend
 	// (0: none).
 	Sink [2]int
+	// Kept: its drop sessions are also in a netfilter.KeptChain.
+	Kept [2]bool
 }
 
 func (s *sessionStore) init() {
@@ -576,6 +578,13 @@ func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 					nt.WriteString(":" + dc + " - [0:0]\n")
 					for _, r := range netfilter.SinkSessionRules(pairs, port) {
 						nt.WriteString("-A " + dc + " " + r + "\n")
+					}
+				}
+				if ch.Kept[b2i(v6)] {
+					kc := netfilter.KeptChain(id)
+					nt.WriteString(":" + kc + " - [0:0]\n")
+					for _, r := range netfilter.KeptRules(ch.Excluded, pairs, v6) {
+						nt.WriteString("-A " + kc + " " + r + "\n")
 					}
 				}
 				e.resetDropHits(id, v6) // counters restart with the chain

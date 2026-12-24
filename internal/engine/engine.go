@@ -777,7 +777,7 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 	sc, mitmOn := mitmScope(cfg)
 	sniff := mitmOn && len(sc.Networks) > 0
 	for _, st := range states {
-		sniff = sniff || st.Policy.Sniffs() || st.Led
+		sniff = sniff || st.Policy.Sniffs() || st.Led || takenScope(cfg, st.Policy)
 	}
 	if sniff {
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet4, Type: "hash:net", Timeout: netfilter.SNIAliveTimeout})
@@ -998,6 +998,7 @@ func (e *Engine) Apply(reason string) error {
 		}
 		if st.DropSessions {
 			ch.Drop = [2]bool{true, caps.IPv6}
+			ch.Kept = [2]bool{netfilter.Takes(states, false, false), caps.IPv6 && netfilter.Takes(states, true, caps.IPv6NAT)}
 			if st.HoldSessions && sinkPort > 0 {
 				ch.Sink[0] = sinkPort
 				if caps.IPv6 && caps.IPv6NAT {
@@ -1058,6 +1059,7 @@ func (e *Engine) Apply(reason string) error {
 
 	if applied {
 		e.led.settled()
+		e.sni.Settled()
 	}
 
 	// 5. dnsmasq
@@ -1534,7 +1536,7 @@ func splitClients(clients []string) (map[string]bool, []netip.Prefix) {
 // configureSNI starts, updates or stops the SNI proxy and its QUIC queue
 // (when quic) and returns the port the rules may redirect to and the queue
 // they may send QUIC to (0: none). The states lose their Led where nothing can
-// be intercepted.
+// be intercepted, and get their TakenPort.
 //
 // ifaces are the networks whose HTTPS is redirected to the proxy as a
 // whole, for the mitm experiment (nil: none, or the experiment cannot
@@ -1546,11 +1548,12 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	s := cfg.Settings
 	port = s.SNIProxyPort
 	led := e.ledPolicies(cfg, states)
+	taken := e.takenPolicies(cfg, states, ifaces, errs)
 	if quic {
 		queue = s.QUICQueue()
 	}
 	if e.DryRun {
-		if len(pols) == 0 && len(ifaces) == 0 && len(led) == 0 {
+		if len(pols) == 0 && len(ifaces) == 0 && len(led) == 0 && len(taken) == 0 {
 			return 0, 0, nil
 		}
 		return port, queue, ifaces // show the rules in plans
@@ -1558,17 +1561,24 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if !e.isDaemon() {
 		// One-shot applies (firewall hooks) have no proxy to redirect to;
 		// the daemon re-applies within 30 seconds.
+		for i := range states {
+			states[i].TakenPort = 0
+		}
 		return 0, 0, nil
 	}
 	if !e.configureMITM(cfg, live) {
 		ifaces, led = nil, nil // nothing would be intercepted: do not redirect whole networks for it
 		noLed(states)
+		taken = nil
+		for i := range states {
+			states[i].TakenPort = 0
+		}
 	}
 	if err := e.syncLed(led, states); err != nil {
 		*errs = append(*errs, err.Error())
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
-		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0 || len(led) > 0, Hold: e.sink.Hold,
+		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0 || len(led) > 0 || len(taken) > 0, Taken: taken, Hold: e.sink.Hold,
 		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC, Kernel: e.kernelPolicies(cfg, states)})
 	e.mu.Lock()
 	e.sniErr = ""
@@ -1579,7 +1589,13 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if err != nil {
 		*errs = append(*errs, err.Error())
 	}
-	if len(pols) == 0 && len(ifaces) == 0 && len(led) == 0 {
+	ports := e.sni.TakenPorts()
+	for i := range states {
+		if !ports[states[i].TakenPort] || !e.sni.Running() {
+			states[i].TakenPort = 0
+		}
+	}
+	if len(pols) == 0 && len(ifaces) == 0 && len(led) == 0 && len(taken) == 0 {
 		return 0, 0, nil
 	}
 	if !e.sni.Running() {
