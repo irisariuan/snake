@@ -382,7 +382,8 @@ func (c *Comparer) Scan(table io.Reader) {
 	c.in.answers, c.in.proxied, c.in.lost = nil, nil, false
 	c.in.mu.Unlock()
 	if lost {
-		clear(c.names)
+		clear(c.names) // and the answers kept are the older ones
+		answers = nil
 	}
 	macs := map[netip.Addr]string{}
 	c.file(answers, macs)
@@ -551,7 +552,8 @@ func (c *Comparer) dropOldest() {
 // order: the first that refuses or routes. (The router's firewall refuses what
 // a drop: rule of any of the device's policies names, also after a policy that
 // routes. Such connections are not seen here.) blind: a rule for a name could
-// have decided otherwise, but no name is known.
+// have decided otherwise, but no name is known. (Excludes also tells of
+// excluded addresses, so a little less is compared than could be.)
 func (c *Comparer) decide(client netip.Addr, mac string, dst netip.Addr, looked []string, sni string) (w way, rule string, blind bool) {
 	for i := range c.cfg.Policies {
 		p := &c.cfg.Policies[i]

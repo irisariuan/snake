@@ -249,6 +249,11 @@ func TestNotCertain(t *testing.T) {
 	if s := c.Stats(); s.Same+s.NoName != 0 {
 		t.Errorf("%+v", s)
 	}
+	scan(c, tab.add(phone, "198.51.100.1", 0)) // its lookup was before the loss
+	if s := c.Stats(); s.NoName != 1 {
+		t.Errorf("%+v", s)
+	}
+	answer1(c, phone, "198.51.100.1", "b.example")
 	scan(c, tab.add(phone, "198.51.100.1", 0))
 	if s := c.Stats(); s.Same != 1 {
 		t.Errorf("%+v", s)
