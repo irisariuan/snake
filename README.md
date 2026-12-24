@@ -164,6 +164,34 @@ release.
 "mitm": { "domains": ["example.com"] }
 ```
 
+### Experiment `compare`: compare decisions with the apps' engine
+
+The router and the snake apps each have code that decides what a policy's
+rules do with a connection. This experiment prepares one engine for both:
+for each new connection the router also asks the apps' engine
+(`shared/ruleset` in snake-core) and counts where the two disagree. It
+changes nothing about where traffic goes. It is on for the whole router
+or off.
+
+Settings → Experiments shows how many connections agree and a list of the
+sites where they do not, with what each side would do and the rule. The list
+names visited sites but no devices, is kept in memory only (up to 200
+entries) and is gone when the experiment is turned off or snake restarts.
+
+```
+new connections ──► kernel table (every 20 s) ──┐
+                ──► SNI proxy ──────────────────┴► what the router did ─┐
+answers of lookups ──► names per device ──► the apps' engine ───────────┴► same / different
+```
+
+The counts start again when the rules change. Connections of a device whose
+lookup was not seen (for example with DNS over HTTPS) are not compared.
+Where the two differ, but maybe for another reason than the rules, the
+connection is counted apart: rules that remember (`session:`, `if:`,
+`route:`, `drop[...]:`), calls (WebRTC), Encrypted Client Hello, and
+connections an app chose a policy for. Connections the router blocks are not in the kernel's table, so
+they are only seen when the SNI proxy refuses them.
+
 ### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
 
 A device that sends the site name in clear (plain SNI) cannot be given

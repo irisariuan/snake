@@ -22,6 +22,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/asn"
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -199,6 +200,8 @@ type Engine struct {
 	helperHealth func(context.Context, helper.Key, string) (helper.Health, error) // tests replace it
 	routerBench  float64                                                          // this router's interception throughput, MB/s (guarded by mu)
 	asnCache     *asn.Cache
+	compare      compare.Comparer // the compare experiment
+	comparing    comparing
 	active       map[int]string
 	cands        map[int][]Candidate
 	activeSince  map[int]time.Time // when the active tunnel was chosen
@@ -274,6 +277,7 @@ func New(p Paths, r system.Runner) *Engine {
 		}
 		e.Kick() // check its health now, not at the next interval
 	}
+	e.sni.Decided = e.compare.Proxied
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
 	e.rtc.OnServer = e.onServer
@@ -946,6 +950,7 @@ func (e *Engine) Apply(reason string) error {
 	}
 	// SNI proxy: started before the rules redirect to it. If it cannot
 	// listen, no redirect is installed (HTTPS would otherwise break).
+	e.compare.Pause()
 	sniPort, quicQueue, sniIfaces := e.configureSNI(cfg, states, caps, quicOK, &errs)
 	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
@@ -999,11 +1004,14 @@ func (e *Engine) Apply(reason string) error {
 	if e.quicRefuse6.Load() && (!refuses6 || !nf.RefusesQUIC(true)) {
 		e.quicRefuse6.Store(false)
 	}
+	wan := e.noteWAN(e.wanAddrs())
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.noteWAN(e.wanAddrs()), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, SenderPort: senderPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, SenderPort: senderPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
+	applied := true
 	if err := nf.Apply(plan); err != nil {
+		applied = false
 		errs = append(errs, err.Error())
 		e.leadIn = leadsApplied{}
 		e.quicRefuse4.Store(false)
@@ -1017,6 +1025,8 @@ func (e *Engine) Apply(reason string) error {
 			_ = e.writeSessionChains(sessIDs...)
 		}
 	}
+
+	e.configureCompare(cfg, states, wan, applied)
 
 	// 4. stale sets (now unreferenced)
 	// A "_t" set is the scratch copy of a set being replaced: keep those

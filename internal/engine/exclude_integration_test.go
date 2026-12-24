@@ -60,6 +60,7 @@ while True:
 		Domains: []string{"drop:cidr:203.0.113.81"}, CIDRs: []string{"203.0.113.80/32"},
 		ExcludeDevices: []string{"192.168.77.2"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
+	c.Experiments = map[string]config.FlagScope{config.FlagCompare: {Router: true}}
 	c.Settings.LANInterfaces = "br0"
 	c.Normalize()
 	if err := c.Validate(); err != nil {
@@ -69,6 +70,7 @@ while True:
 		t.Fatal(err)
 	}
 	e := New(DefaultPaths(dir), fakeMerlin{})
+	e.daemon = true
 	if err := e.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +81,7 @@ while True:
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
+	e.compareNow() // the connections there are already
 
 	get := func(ns, ip string) bool {
 		return exec.Command("ip", "netns", "exec", ns, "python3", "-c",
@@ -95,5 +98,11 @@ while True:
 	}
 	if get("snakeb", "203.0.113.81") {
 		t.Error("drop: rule did not block the included device")
+	}
+	// snake-core's code says the same of the connections in the kernel's
+	// table: two of A, one of B (its blocked one is not there).
+	e.compareNow()
+	if s := e.compare.Stats(); s == nil || s.Same != 3 || s.Differ+s.NoName != 0 {
+		t.Errorf("compared: %+v", s)
 	}
 }

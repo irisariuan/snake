@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/inspect"
@@ -42,6 +43,7 @@ type ExperimentsInfo struct {
 	Portal       *PortalInfo       `json:"portal,omitempty"`
 	Helper       *HelperInfo       `json:"helper,omitempty"`
 	Content      *inspect.Counters `json:"content,omitempty"`
+	Compare      *compare.Stats    `json:"compare,omitempty"` // while it is on
 }
 
 // Networks lists the router's client networks.
@@ -62,6 +64,7 @@ func (e *Engine) Experiments() ExperimentsInfo {
 		cs := inspect.Stats(e.Hub())
 		in.Content = &cs
 	}
+	in.Compare = e.compare.Stats()
 	return in
 }
 

@@ -231,6 +231,10 @@ type Proxy struct {
 	Sets SetAdder
 	// MITM is the mitm experiment (nil: not part of this proxy).
 	MITM Interceptor
+	// Decided, when set, is told what was decided for a connection by its
+	// server name: through policy's tunnel, refused by it (drop), or policy
+	// 0, directly. It must return soon.
+	Decided func(client, dst netip.Addr, name string, policy int, drop bool)
 	// Roots verify the sites asked about ECH (nil: the system's).
 	Roots *x509.CertPool
 
@@ -857,6 +861,13 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		dst = netip.AddrPortFrom(a.Unmap(), 443)
 	}
 	d := p.decide(client, dst, hello, "sni proxy", true)
+	if p.Decided != nil && hello.ServerName != "" && !hello.ECH { // with ECH the name may not be the site's
+		id := 0
+		if d.routed || d.reset {
+			id = d.pol.ID
+		}
+		p.Decided(client, dst.Addr(), hello.ServerName, id, d.reset)
+	}
 	var mark uint32
 	routed := d.routed
 	v4Fallback := false

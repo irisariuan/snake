@@ -2859,6 +2859,7 @@ function viewFlag(f, x) {
     return el('label', { class: 'chk', title: title || '' }, checkbox({ checked: !!checked, disabled: !!disabled, onchange: function (e) { fn(e.target.checked); markDirty(); render(); } }), el('span', null, label));
   }
   box.appendChild(cb(sc.router, tx`Whole router`, function (v) { sc.router = v; }));
+  if (f.router_only) return box;
   var pols = state.cfg.policies || [];
   if (pols.length) box.appendChild(el('div', { class: 'small' }, el('div', { class: 'muted' }, tx`Clients of these policies:`),
     el('div', { class: 'row' }, pols.map(function (p) {
@@ -3103,6 +3104,29 @@ function viewInterception(b) {
     else add(body, mitmOverview(x));
   }));
 }
+// The compare experiment: how often the apps' engine agrees with the router,
+// and where it does not.
+function viewCompare(c) {
+  var all = c.same + c.differ;
+  function way(policy, drop) { return drop ? tx`blocked by ${policy}` : policy || tx`no tunnel`; }
+  function row(label, n) { return [el('span', null, label), el('span', null, String(n))]; }
+  var skipped = [[tx`the device's lookup was not seen`, c.no_name], [tx`a rule that remembers may have decided (session:, if:, route:, drop[...]:)`, c.sessions],
+    [tx`it may belong to a call`, c.calls], [tx`its site name may be hidden (ECH)`, c.ech], [tx`an app chose the policy`, c.apps], [tx`too many new connections at once`, c.skipped]].filter(function (s) { return s[1]; });
+  var diffs = c.diffs || [];
+  return el('div', { class: 'small tw:my-1.5', id: 'compare' },
+    el('div', null, el('b', null, !all ? tx`No connections compared yet` : tx`Both agree: ${c.same} of ${all}`), ' ',
+      el('span', { class: 'muted' }, tx`since ${new Date(c.since).toLocaleString()}`)),
+    el('div', { class: 'muted' }, tx`New connections are looked at every 20 seconds. Those the router blocks are mostly not seen.`),
+    skipped.length ? el('details', null, el('summary', null, tx`Not compared`), el('div', { class: 'kv' }, skipped.map(function (s) { return row(s[0], s[1]); }))) : null,
+    diffs.length ? el('div', { class: 'scroll' }, el('table', null,
+      el('tr', null, el('th', null, tx`Site`), el('th', null, tx`Router`), el('th', null, tx`Apps' engine`), el('th', null, tx`Connections`), el('th', null, tx`Last seen`)),
+      diffs.map(function (d) {
+        return el('tr', null, el('td', { class: 'mono' }, d.site), el('td', null, way(d.router, d.router_drop)),
+          el('td', null, way(d.core, d.core_drop), d.rule ? el('div', { class: 'mono muted' }, d.rule) : null,
+            d.shared ? el('div', { class: 'muted' }, tx`This address was also looked up under another name, and the router went by that one.`) : null),
+          el('td', null, String(d.count)), el('td', null, ago(d.last)));
+      }))) : null);
+}
 function viewExperiments() {
   var x = state.exp;
   if (!x && !state.expLoading) loadExperiments();
@@ -3114,7 +3138,11 @@ function viewExperiments() {
     return card;
   }
   card.appendChild(el('p', { class: 'small muted' }, tx`${x.experimental ? tx`Features of this experimental build (${x.version}), some of them unfinished. ` : tx`Features that change how traffic is handled more deeply than the rest of snake. `}Each is off until you turn it on here: for the whole router, for the clients of chosen policies, or for chosen networks. Changes apply with "Save & apply".`));
-  (x.flags || []).forEach(function (f) { card.appendChild(viewFlag(f, x)); });
+  (x.flags || []).forEach(function (f) {
+    var box = viewFlag(f, x);
+    if (f.name === 'compare' && x.compare) box.appendChild(viewCompare(x.compare));
+    card.appendChild(box);
+  });
   card.appendChild(el('div', { class: 'small', id: 'exp-to-mitm' }, txn`The sites, networks, certificate and live viewer of TLS interception are on the ${
     el('button', { type: 'button', class: 'more', onclick: function () { setNav('mitm', 'overview'); render(); window.scrollTo(0, 0); } }, tx`Interception tab`)}.`));
   card.appendChild(el('div', { class: 'row' }, btn(tx`Refresh`, loadExperiments, 'btn-sm')));

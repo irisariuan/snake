@@ -201,6 +201,26 @@ type Inspector struct {
 	// answered are the addresses devices were answered, until when they
 	// count (Remember); nil: not kept.
 	answered map[netip.Addr]time.Time
+
+	note func(client netip.Addr, names []string, addrs []net.IP) // SetNote
+}
+
+// SetNote has every answer to a device told to fn: the queried name, its
+// CNAMEs, and the addresses. The answer waits for it. nil: no longer.
+func (i *Inspector) SetNote(fn func(client netip.Addr, names []string, addrs []net.IP)) {
+	i.mu.Lock()
+	i.note = fn
+	i.mu.Unlock()
+}
+
+// tell passes an answer to the SetNote function.
+func (i *Inspector) tell(dst net.IP, ans Answer) {
+	i.mu.Lock()
+	fn := i.note
+	i.mu.Unlock()
+	if a, ok := netip.AddrFromSlice(dst); ok && fn != nil && !dst.IsLoopback() {
+		fn(a.Unmap(), append([]string{ans.Question}, ans.Chain...), ans.IPs)
+	}
 }
 
 // An address counts as looked up for a day after the last answer that had
@@ -543,6 +563,7 @@ func (i *Inspector) Led(policy int, rule, name string, dst net.IP, ans Answer) e
 	}
 	r := rules[at]
 	recordConds(rules, Answer{Question: name, IPs: ans.IPs}) // if: rules about the site in front
+	i.tell(dst, Answer{Question: name, IPs: ans.IPs})
 	for _, ip := range ans.IPs {
 		if v6 := ip.To4() == nil; v6 && r.Set6 == "" || !v6 && r.Set4 == "" {
 			return fmt.Errorf("the policy has no set for %s", ip)
@@ -569,6 +590,7 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 		i.rememberLocked(ans.IPs)
 	}
 	i.mu.Unlock()
+	i.tell(dst, ans)
 	// Addresses of route: rules' if: atoms count for their conditions,
 	// whatever routes the answer (negated atoms are not routed at all).
 	recordConds(rules, ans)
