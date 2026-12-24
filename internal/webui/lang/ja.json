@@ -494,7 +494,7 @@
   "It stops this message.": "このメッセージを止めます。",
   "It was sent. The answer is at the top of the list.": "送信しました。応答は一覧の一番上にあります。",
   "Items": "項目",
-  "Its Snake App then uses the policies that apply to it as a profile, also away from home. It learns their sites and options and the names of their tunnels, never the tunnels' keys. Allow it only if it shows the same code: {0}": "許可すると、そのデバイスの Snake アプリは、自分に適用されるポリシーをプロファイルとして外出先でも使います。ポリシーのサイトとオプション、トンネルの名前は伝わりますが、トンネルの鍵は決して伝わりません。同じコードが表示されている場合にだけ許可してください：{0}",
+  "Its Snake App then uses the policies that apply to it as a profile, also away from home. It learns their sites and options, the names of their tunnels and the code of the extensions that they use, never the tunnels' keys. Allow it only if it shows the same code: {0}": "許可すると、そのデバイスの Snake アプリは、自分に適用されるポリシーをプロファイルとして外出先でも使います。ポリシーのサイトとオプション、トンネルの名前、ポリシーが使う拡張機能のコードは伝わりますが、トンネルの鍵は決して伝わりません。同じコードが表示されている場合にだけ許可してください：{0}",
   "Its answer": "拡張機能の応答",
   "Its code changed since you allowed it on this router. Read what is new before you allow it again.": "このルーターで許可した後にコードが変わりました。もう一度許可する前に、新しい部分を読んでください。",
   "JSON field with IP": "IP の JSON フィールド",

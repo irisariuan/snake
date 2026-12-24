@@ -299,8 +299,11 @@ function connection(c) {
   changes, is reset for these devices, so the program connects again; of such a
   UDP flow, or one that paused, a packet is lost before the script is asked. Nobody
   asks while snake is stopped or starting, or when thousands of packets wait.
-* **Snake Apps that follow the router** do not get `extension:` rules of its
-  policies: they do not have the scripts.
+* **Snake Apps that follow the router** get the code of the scripts that its
+  policies' rules name. Each device asks its own person before it runs one, and
+  again when the code changes. Apps older than extensions get the policies
+  without these rules, and so does every app while `decide` is off here: the
+  router does not ask the scripts then either.
 * **Blocked** by a policy's script means that the packets are dropped: the
   program gets no answer, where a refusal would tell it at once.
 * A list of intercepted sites with an `extension:` line is not handed to a
@@ -966,8 +969,8 @@ The Snake App can take over the policies as a profile of its own, use them
 away from home too, and keep up with later changes. The device asks, and shows
 up on the **Policies** tab with a code; allow it if the app shows the same one.
 
-- It gets the policies that apply to it: their sites, lists and options, and
-  the names of their tunnels. Tunnel settings and keys never leave the router,
+- It gets the policies that apply to it: their sites, lists and options, the
+  names of their tunnels, and the code of the extensions that their rules name. Tunnel settings and keys never leave the router,
   and policies for other devices are only counted. Rules are sent as written,
   so a `share=` option shows the devices or group it names.
 - **May change these policies** lets the device change their names,

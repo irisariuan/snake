@@ -1724,7 +1724,7 @@ function followersBox() {
     v.waiting.forEach(function (d) {
       box.appendChild(el('div', { class: 'card tw:mb-2.5', 'data-asks': d.device },
         el('b', null, tx`“${d.name || d.ip}” asks to follow these policies.`),
-        el('div', { class: 'small muted' }, tx`Its Snake App then uses the policies that apply to it as a profile, also away from home. It learns their sites and options and the names of their tunnels, never the tunnels' keys. Allow it only if it shows the same code: ${d.code}`),
+        el('div', { class: 'small muted' }, tx`Its Snake App then uses the policies that apply to it as a profile, also away from home. It learns their sites and options, the names of their tunnels and the code of the extensions that they use, never the tunnels' keys. Allow it only if it shows the same code: ${d.code}`),
         el('div', { class: 'row tw:mt-2.5' },
           btn(tx`Allow`, function () { send(d.device, 'allow'); }, 'pri'),
           btn(tx`Refuse`, function () { send(d.device, 'refuse'); }),

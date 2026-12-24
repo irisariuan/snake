@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 
 	shared "github.com/irisariuan/snake-core/shared/config"
@@ -23,7 +24,8 @@ import (
 // FollowPolicies are the policies that apply to the device with this MAC
 // address ("" when it is not known) and address, in order. Of a tunnel only
 // its name is told, and of the device lists nothing: a policy for other
-// devices is left out and counted.
+// devices is left out and counted. The code of the extensions that their rules
+// name goes along; it is as follow.Policies.Sent makes it for all devices.
 //
 // The devices ask often: the answer is kept, and shared, until the
 // configuration changes. It must not be changed.
@@ -39,7 +41,7 @@ func (e *Engine) FollowPolicies(mac string, ip netip.Addr) *follow.Policies {
 	}
 	k := mac + " " + ip.String()
 	if f.made[k] == nil {
-		p := followPolicies(f.cfg, mac, ip)
+		p := followPolicies(f.cfg, mac, ip, f.cfg.Experiment(config.FlagDecide, Experimental()).Router)
 		f.made[k] = &p
 	}
 	return f.made[k]
@@ -55,15 +57,14 @@ type followed struct {
 
 const followedMax = 64
 
-func followPolicies(cfg *config.Config, mac string, ip netip.Addr) follow.Policies {
+// followPolicies with scripts false: this router asks no extensions, so neither
+// are the devices to. They get what one gets that does not know of them.
+func followPolicies(cfg *config.Config, mac string, ip netip.Addr, scripts bool) follow.Policies {
 	out := follow.Policies{Policies: []follow.Policy{}}
-	used := map[string]bool{}
+	used, asked := map[string]bool{}, map[string]bool{}
 	for _, p := range cfg.Policies {
 		if cfg.Expand(p).TagOnly() {
 			continue // matches nothing by itself
-		}
-		if p.HasDomains() && len(withoutExtensions(p.Domains))+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) == 0 {
-			continue // nor without the router's scripts
 		}
 		if !appliesTo(cfg, p, mac, ip) {
 			out.Others++
@@ -78,6 +79,20 @@ func followPolicies(cfg *config.Config, mac string, ip netip.Addr) follow.Polici
 		if used[l.Name] {
 			out.Lists = append(out.Lists, follow.List{Name: l.Name, Description: l.Description, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
 		}
+	}
+	for _, p := range out.Policies {
+		for _, n := range match.Extensions(p.Domains) {
+			asked[match.ExtensionKey(n)] = true
+		}
+	}
+	for _, x := range cfg.Extensions {
+		if asked[match.ExtensionKey(x.Name)] {
+			out.Extensions = append(out.Extensions, follow.Extension{Name: x.Name, Code: x.Code})
+		}
+	}
+	out = out.Sent()
+	if !scripts {
+		out.Extensions, out.Scripted, out.Order = nil, nil, nil
 	}
 	return out
 }
@@ -105,20 +120,11 @@ func namesDevice(list []string, mac string, ip netip.Addr) bool {
 	})
 }
 
-// withoutExtensions: the devices do not have the router's scripts. To them such
-// a rule would be one whose extension fails, which can take all connections.
-func withoutExtensions(rules []string) []string {
-	if !slices.ContainsFunc(rules, match.IsExtension) {
-		return rules
-	}
-	return slices.DeleteFunc(slices.Clone(rules), match.IsExtension)
-}
-
 func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 	f := follow.Policy{
 		ID: p.ID, Name: p.Name, Enabled: p.Enabled, Tunnels: []follow.Tunnel{},
 		Selection: p.Selection, KillSwitch: p.KillSwitch, DropMode: p.DropMode, Country: p.ExpectedCountry,
-		Domains: withoutExtensions(p.Domains), ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists,
+		Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists,
 		Leak: follow.Leak{
 			BlockDoT: cfg.Settings.DoTBlocked(p), BlockDoH: cfg.Settings.DoHBlocked(p), BlockQUIC: p.Leak.BlockQUIC,
 			WebRTC: p.Leak.WebRTC != config.WebRTCOff, BlockIPv6: p.Leak.IPv6 == config.IPv6Block,
@@ -143,21 +149,31 @@ func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 // check is asked about the new rules.
 func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name string, check func(config.Policy) error) error {
 	policy := ""
-	seen := e.FollowPolicies(mac, ip).Lists
+	seen := e.FollowPolicies(mac, ip)
 	_, err := e.UpdateConfig(func(c *config.Config) error {
 		i := slices.IndexFunc(c.Policies, func(p config.Policy) bool { return p.ID == ed.Base.ID })
 		if i < 0 || !appliesTo(c, c.Policies[i], mac, ip) {
 			return errors.New("the router does not have this policy any more")
 		}
 		p := &c.Policies[i]
-		if !followPolicy(c, *p).Same(ed.Base) {
+		// A device that is older than extensions does not know of these rules.
+		if is := followPolicy(c, *p); !is.Same(ed.Base) && !is.WithoutExtensions().Same(ed.Base) {
 			return errors.New("the policy was changed on the router meanwhile: look at it again and redo the change")
 		}
 		policy = p.Name
 		// It must not learn of lists that only other devices' policies use.
 		for _, n := range ed.New.Lists {
-			if !slices.ContainsFunc(seen, func(l follow.List) bool { return l.Name == n }) {
+			if !slices.ContainsFunc(seen.Lists, func(l follow.List) bool { return l.Name == n }) {
 				return fmt.Errorf("unknown rule list %q", n)
+			}
+		}
+		// Nor of extensions: also not when a rule of several lines is taken
+		// apart later, in the page's editor.
+		lines := strings.FieldsFunc(strings.Join(ed.New.Domains, "\n"), func(r rune) bool { return r == '\n' || r == '\r' })
+		for _, n := range match.Extensions(lines) {
+			same := func(o string) bool { return match.ExtensionKey(o) == match.ExtensionKey(n) }
+			if !slices.ContainsFunc(match.Extensions(ed.Base.Domains), same) && !slices.ContainsFunc(seen.Extensions, func(x follow.Extension) bool { return same(x.Name) }) {
+				return fmt.Errorf("unknown extension %q", n)
 			}
 		}
 		editPolicy(p, ed)
@@ -202,8 +218,8 @@ func editPolicy(p *config.Policy, ed follow.Edit) {
 	set(&p.ExpectedCountry, old.Country, want.Country)
 	scripts := slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) })
 	setList(&p.Domains, old.Domains, want.Domains)
-	if len(scripts) > 0 && !slices.ContainsFunc(p.Domains, match.IsExtension) {
-		p.Domains = append(p.Domains, scripts...)
+	if !slices.ContainsFunc(old.Domains, match.IsExtension) && !slices.Equal(old.Domains, want.Domains) {
+		p.Domains = append(p.Domains, scripts...) // the device did not see them
 	}
 	setList(&p.ASNs, old.ASNs, want.ASNs)
 	setList(&p.CIDRs, old.CIDRs, want.CIDRs)
