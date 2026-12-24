@@ -27,6 +27,7 @@ var (
 	errOtherSite = errors.New("a request can only be sent again to the site it was made for")
 	errHelper    = errors.New("the helper made this request, and only it knows the way: requests of a device on its network cannot be sent again")
 	errOtherWay  = errors.New("your policies lead this site another way now: send the request again")
+	errMoved     = errors.New("a redirect: rule led this request elsewhere, so it cannot be sent again")
 	errNoAddress = errors.New("the address of the site is not known")
 )
 
@@ -64,8 +65,16 @@ func (r Request) later(ctx context.Context) (net.Conn, intercept.Ask, error) {
 		return nil, nil, errOtherWay
 	}
 	c, err := way.open(ctx)
+	if way.DNS.Dial == nil {
+		return c, nil, err // those that it asked before
+	}
 	return c, way.DNS.ask, err
 }
+
+// elsewhere is the Origin.Way of a request that went where a redirect: rule
+// led. It is not sent again there, also when the rule is gone: the device
+// itself would go to the site.
+type elsewhere struct{}
 
 // Send sends a request in the name of the device that made the one it was
 // edited from, to the same site at the same address. route says how a
@@ -80,6 +89,9 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, 
 	}
 	if from.Remote {
 		return 0, errHelper
+	}
+	if from.Way == (elsewhere{}) {
+		return 0, errMoved
 	}
 	u, err := d.Address()
 	if err != nil {

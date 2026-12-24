@@ -124,7 +124,7 @@ func TestRecheckLeads(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, _ := ln.Accept()
-		p.track(s.(*net.TCPConn), &ledConn{netip.MustParseAddr("127.0.0.1"), "old.example.org", to.Load().(string)})
+		p.track(s.(*net.TCPConn), &ledConn{lead: lead{netip.MustParseAddr("127.0.0.1"), "old.example.org", to.Load().(string)}})
 		t.Cleanup(func() { c.Close(); s.Close() })
 		return c
 	}

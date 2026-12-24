@@ -552,13 +552,14 @@ While content is kept, requests can be used:
 
 - **Pause requests** to the sites you name (`example.com`, `*` for all): each
   waits until you send it, change it or stop it. It goes on by itself after 5
-  minutes, or soon after no viewer is open. A paused request stays at its site.
+  minutes, or soon after no viewer is open. A paused request stays at its site,
+  and ends when a `redirect:` rule that led it changes.
   A body goes as it is when it is compressed, binary or above 256 KB.
 - **Send again**, changed or not: only to the site it was made for, from the
   router, the way the device's own request would go now. A policy that blocks
   the site also blocks this. Content rules do not change it.
-  A site that a `redirect:` rule leads elsewhere is refused: its address may be
-  that of the old place.
+  A site that a `redirect:` rule leads elsewhere is refused, and so is a request
+  that such a rule led, also when the rule is gone.
 - **Copy as cURL** and **Save as HAR**. A HAR file leaves out cookies and login
   headers unless you ask for them; bodies stay as they are.
 

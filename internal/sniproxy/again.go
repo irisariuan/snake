@@ -22,6 +22,34 @@ import (
 // is learned from it. (A rule that only the name's CNAME matches counts while
 // the address is in its set.)
 func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name string) (mitm.Route, error) {
+	r, _, err := p.again(client, mac, dst, name, false)
+	return r, err
+}
+
+// ledAgain is Again for a request that waited on a connection which a
+// redirect: rule leads, for as long as it leads there. claimed: dst is the new
+// place, so that only this address will do.
+func (p *Proxy) ledAgain(l *ledConn, mac string, dst netip.AddrPort, claimed bool) (mitm.Route, error) {
+	if to, _, still := p.Leads(l.client, mac, l.name); !still || to != l.to || l.ended() {
+		return mitm.Route{}, errLeadGone
+	}
+	r, by, err := p.again(l.client, mac, dst, l.name, true)
+	if err != nil {
+		return r, err
+	}
+	name := l.name
+	if claimed {
+		name = ""
+	}
+	dial := func(ctx context.Context) (net.Conn, error) { return p.dialSite(ctx, by, name, dst) }
+	r.Dial = func(ctx context.Context) (net.Conn, error) { return l.site(dial(ctx)) }
+	r.DNS = mitm.DNS{} // those of the connection
+	return r, nil
+}
+
+// again also gives the decision. known: that a rule for the name leads
+// elsewhere is known.
+func (p *Proxy) again(client netip.Addr, mac string, dst netip.AddrPort, name string, known bool) (mitm.Route, decision, error) {
 	client = client.Unmap()
 	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
 	v6 := dst.Addr().Is6()
@@ -31,7 +59,7 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 		led := false
 		takes, blocks, err := pol.Claims(client, dst.Addr())
 		if err != nil {
-			return mitm.Route{}, err
+			return mitm.Route{}, decision{}, err
 		}
 		if pol.Set != nil {
 			res := pol.Set.MatchAny(name)
@@ -52,16 +80,16 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 				asked = true
 				act, err := pol.Route(client, dst.Addr(), res.Rule, name)
 				if err != nil {
-					return mitm.Route{}, err
+					return mitm.Route{}, decision{}, err
 				}
 				takes, blocks = takes || act == match.ActRoute, blocks || act == match.ActDrop
 			}
 		}
 		if blocks {
-			return mitm.Route{}, fmt.Errorf("the policy %q blocks this site", pol.Name)
+			return mitm.Route{}, decision{}, fmt.Errorf("the policy %q blocks this site", pol.Name)
 		}
-		if led {
-			return mitm.Route{}, fmt.Errorf("the policy %q redirects this address", pol.Name)
+		if led && !known {
+			return mitm.Route{}, decision{}, fmt.Errorf("the policy %q redirects this address", pol.Name)
 		}
 		// What leaves IPv6 alone does not route it.
 		if takes && !routed && !(v6 && pol.V6Off) {
@@ -70,7 +98,7 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 	}
 	for _, from := range by.Leads {
 		if from.Contains(dst.Addr()) {
-			return mitm.Route{}, fmt.Errorf("the policy %q redirects this address", by.Name)
+			return mitm.Route{}, decision{}, fmt.Errorf("the policy %q redirects this address", by.Name)
 		}
 	}
 	d := decision{pol: by, routed: routed}
@@ -80,5 +108,5 @@ func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name st
 		p.open(by.ID, 1)
 		r.Done = func() { p.open(by.ID, -1) }
 	}
-	return r, nil
+	return r, d, nil
 }

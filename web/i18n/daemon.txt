@@ -19,6 +19,8 @@
 a message that is not what it should be
 a name and password do not go in the address: use an Authorization header
 a paused request can only go to the site it was made for
+a redirect: rule led this request elsewhere, so it cannot be sent again
+the redirect: rule for this site has changed
 a request can only be sent again to the site it was made for
 a STUN server is host:port, not "{0}"
 another file is being uploaded

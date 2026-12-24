@@ -311,7 +311,7 @@ type Proxy struct {
 	v4Cache map[string]v4CacheEntry
 
 	ledMu sync.Mutex
-	led   map[*net.TCPConn]ledConn // connections being intercepted that a rule leads elsewhere
+	led   map[*net.TCPConn]*ledConn // connections being intercepted that a rule leads elsewhere
 
 	active  atomic.Int64
 	conns   atomic.Uint64
@@ -1041,12 +1041,24 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		mac := p.neigh.mac(client)
 		dns := p.mitmDNS(pol, ok)
+		again := func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }
 		if led {
 			if claimed {
 				dns = mitm.DNS{} // as for the lookup: nobody is asked for this name
 			}
-			p.track(c, &ledConn{client, hello.ServerName, to})
-			defer p.track(c, nil)
+			l := &ledConn{lead: lead{client, hello.ServerName, to}, sites: []net.Conn{up}}
+			p.track(c, l)
+			defer func() { p.track(c, nil); l.end() }()
+			open := redial
+			redial = func(ctx context.Context) (net.Conn, error) { return l.site(open(ctx)) }
+			again = func() (mitm.Route, error) { return p.ledAgain(l, mac, dst, claimed) }
+			toDNS.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				now, dns, still := p.Leads(client, mac, hello.ServerName) // a request may have waited
+				if !still || now != to {
+					return nil, errLeadGone
+				}
+				return dns.Dial(ctx, network, dns.Server)
+			}
 			// The rule may have changed since it was asked (dialing takes a
 			// while), when RecheckLeads did not know this connection yet.
 			if now, _, still := p.Leads(client, mac, hello.ServerName); !still || now != to {
@@ -1060,8 +1072,8 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		// on it, and the relay below goes on as without it.
 		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: mac, Prefix: buf, Name: hello.ServerName,
 			ALPN: hello.ALPN, Ended: ended, Up: up, Redial: redial, Policy: id,
-			Later: func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }, DNS: dns,
-			Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), To: to, ToDNS: toDNS})
+			Later: again, DNS: dns, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), Elsewhere: led && claimed,
+			To: to, ToDNS: toDNS})
 		if done {
 			return
 		}
@@ -1103,10 +1115,54 @@ func (p *Proxy) policiesFor(client netip.Addr, policy int) []int {
 	return ids
 }
 
-// ledConn is a connection that is intercepted where a redirect: rule leads it.
-type ledConn struct {
+// lead is where a redirect: rule leads a device's connections to a name.
+type lead struct {
 	client   netip.Addr
 	name, to string
+}
+
+// ledConn is a connection that is intercepted where a redirect: rule leads it.
+type ledConn struct {
+	lead
+	mu    sync.Mutex
+	over  bool       // the rule leads elsewhere now, or the device's connection has ended
+	sites []net.Conn // all that were opened to the site for it
+}
+
+var errLeadGone = errors.New("the redirect: rule for this site has changed")
+
+// site notes a connection to the site. It is closed at once if the rule does
+// not count any more.
+func (l *ledConn) site(c net.Conn, err error) (net.Conn, error) {
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.over {
+		_ = c.Close()
+		return nil, errLeadGone
+	}
+	l.sites = append(l.sites, c)
+	return c, nil
+}
+
+// end closes the connections to the site: a request may be waiting that does
+// not notice when only the device's ends.
+func (l *ledConn) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.over = true
+	for _, c := range l.sites {
+		_ = c.Close()
+	}
+	l.sites = nil
+}
+
+func (l *ledConn) ended() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.over
 }
 
 // track notes such a connection until it ends (nil).
@@ -1118,9 +1174,9 @@ func (p *Proxy) track(c *net.TCPConn, l *ledConn) {
 		return
 	}
 	if p.led == nil {
-		p.led = map[*net.TCPConn]ledConn{}
+		p.led = map[*net.TCPConn]*ledConn{}
 	}
-	p.led[c] = *l
+	p.led[c] = l
 }
 
 // RecheckLeads ends the connections whose rule leads elsewhere now, or is gone:
@@ -1129,15 +1185,16 @@ func (p *Proxy) RecheckLeads() {
 	p.ledMu.Lock()
 	open := maps.Clone(p.led)
 	p.ledMu.Unlock()
-	known := map[ledConn]bool{} // whether it still counts
+	known := map[lead]bool{} // whether it still counts
 	for c, l := range open {
-		still, ok := known[l]
+		still, ok := known[l.lead]
 		if !ok {
 			to, _, led := p.Leads(l.client, p.neigh.mac(l.client), l.name)
 			still = led && to == l.to
-			known[l] = still
+			known[l.lead] = still
 		}
 		if !still {
+			l.end()
 			reset(c)
 		}
 	}

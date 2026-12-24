@@ -265,6 +265,8 @@ type Request struct {
 	// the site cannot prove to be Name, it is asked for as To. "": no rule.
 	To    string
 	ToDNS DNS
+	// Elsewhere: Dst is the address of To, not of Name.
+	Elsewhere bool
 }
 
 // Intercept tries to take the connection over. done: it did, or refused it,
@@ -280,7 +282,11 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	q := intercept.Request{App: who(r.ClientAddr, id), Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
 		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
-		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst) }}
+		Exchange: func(o *inspect.Options) {
+			if r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst); r.Elsewhere {
+				o.Way = elsewhere{}
+			}
+		}}
 	if r.Later != nil {
 		q.Later = r.later
 	}
