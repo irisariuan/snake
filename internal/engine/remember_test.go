@@ -262,6 +262,20 @@ func TestRememberReload(t *testing.T) {
 	}
 }
 
+// An address with a zone, which ip6tables would refuse with all others.
+func TestRememberZone(t *testing.T) { bothEngines(t, rememberZoneWith) }
+
+func rememberZoneWith(t *testing.T, core bool) {
+	e, _ := sessionEngine(t)
+	e.configureRemember(core)
+	if err := e.AddSessions(1, "fd00::23", []string{"fe80::2%eth0", "2001:DB8::1"}, SessionRule, "x", "a.example", match.Opts{}); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.Sessions(1); len(l) != 1 || l[0].Addr != "2001:db8::1" {
+		t.Errorf("%+v", l)
+	}
+}
+
 // With too many sessions those that end soonest give way, not one in use.
 func TestRememberMany(t *testing.T) {
 	e, _ := sessionEngine(t)
@@ -275,7 +289,7 @@ func TestRememberMany(t *testing.T) {
 		}
 	}
 	add("203.0.113.1", time.Minute)
-	refreshAt(e, strings.NewReader(conn(device, "203.0.113.1")), now)
+	e.refreshSessions(strings.NewReader(conn(device, "203.0.113.1")), now)
 	now = now.Add(50 * time.Second) // 10 s would be left, without the connection
 	for i := range maxSessions + 100 {
 		add(fmt.Sprintf("198.18.%d.%d", i>>8, i&255), 30*time.Second)
