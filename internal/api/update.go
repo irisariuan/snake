@@ -74,6 +74,7 @@ func (s *Server) updateRoutes(mux *http.ServeMux) {
 		s.pinVersion(v)
 		s.restart(w, "updated", v)
 	})
+	s.uploadRoutes(mux)
 	mux.HandleFunc("POST /api/rollback", func(w http.ResponseWriter, r *http.Request) {
 		if s.U == nil {
 			writeErr(w, 501, errors.New("updates are not available"))

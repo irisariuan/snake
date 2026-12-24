@@ -52,6 +52,11 @@ import (
 // Version is set at build time.
 var Version = "dev"
 
+// ReleaseMark is the version as text that can be found in the file without
+// running it ("snake-release:vX.Y.Z:end", set at build time): an uploaded
+// file is run only after its checksum was compared (internal/update/upload.go).
+var ReleaseMark = ""
+
 // Paths are the on-router file locations.
 type Paths struct {
 	Base      string

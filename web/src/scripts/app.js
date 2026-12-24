@@ -2594,8 +2594,12 @@ function drawUpd() {
   var pct = updPercent(run), at = -1;
   UPD_STEPS.forEach(function (st, i) { if (st[0] === run.step) at = i; });
   if (run.step === 'reloading') at = UPD_STEPS.length;
-  // A rollback downloads nothing: it only installs and restarts.
-  var steps = UPD_STEPS.filter(function (st) { return !run.rollback || st[0] === 'installing' || st[0] === 'restarting'; });
+  // A rollback downloads nothing: it only installs and restarts. An
+  // uploaded file is there already.
+  var steps = UPD_STEPS.filter(function (st) {
+    if (run.upload) return st[0] !== 'checking' && st[0] !== 'downloading';
+    return !run.rollback || st[0] === 'installing' || st[0] === 'restarting';
+  });
   updEl.className = 'banner upd' + (run.step === 'failed' ? ' failed' : '');
   updEl.innerHTML = '';
   add(updEl, el('div', { class: 'upd-row' },
@@ -2661,7 +2665,7 @@ function updTick() {
     if (run.step === 'restarting') { next(500); return; }
     var p = r.progress;
     if (p) {
-      run.rollback = !!p.rollback; run.done = p.done || 0; run.total = p.total || 0;
+      run.rollback = !!p.rollback; run.upload = !!p.upload; run.done = p.done || 0; run.total = p.total || 0;
       if (p.version) run.version = p.version;
       if (p.step === 'restarting') updRestarting(run); else run.step = p.step;
     } else if (run.observed) { updEnd(); return; } // it stopped without installing anything
@@ -2710,13 +2714,14 @@ function watchUpdates(s) {
     return;
   }
   api('GET', '/api/update/progress').then(function (r) {
-    if (r.progress && !state.updRun) updStart({ from: s.version, observed: true, step: r.progress.step, version: r.progress.version, rollback: !!r.progress.rollback });
+    if (r.progress && !state.updRun) updStart({ from: s.version, observed: true, step: r.progress.step, version: r.progress.version, rollback: !!r.progress.rollback, upload: !!r.progress.upload });
   }).catch(function () {});
 }
-function updAction(path, question, rollback, version) {
+function updAction(path, question, rollback, version, upload) {
   ask(question, function () {
     if (state.updRun) return;
-    var run = { from: state.status && state.status.version, step: rollback ? 'installing' : 'checking', rollback: !!rollback, version: version || '' };
+    var run = { from: state.status && state.status.version, step: upload ? 'verifying' : rollback ? 'installing' : 'checking', rollback: !!rollback, upload: !!upload, version: version || '' };
+    if (upload) state.updFile = null;
     updStart(run);
     api('POST', path).then(function (r) {
       if (state.updRun !== run || run.step === 'reloading' || run.step === 'failed') return;
@@ -2780,6 +2785,110 @@ function viewVersions(u, busy) {
   if (pick && pick.notes) box.appendChild(el('details', null, el('summary', { class: 'small' }, tx`Release notes for ${pick.version}`), el('pre', null, pick.notes)));
   return box;
 }
+// ---------- update from a file ----------
+// For a router that cannot get a release from GitHub itself: the browser
+// sends the release's file, the router checks it (internal/update/upload.go)
+// and keeps it until it is installed. state.updFile holds it:
+// { sending, done, total, error, info (the router's answer) }.
+var MAX_UPLOAD = 100 * 1024 * 1024; // update.MaxUpload
+// sendFile posts a file as it is, telling how far it is (fetch cannot).
+function sendFile(path, file, progress) {
+  return new Promise(function (ok, fail) {
+    var x = new XMLHttpRequest();
+    x.open('POST', (CTX.apiBase || '') + path);
+    if (CTX.token) x.setRequestHeader('Authorization', 'Bearer ' + CTX.token);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.addEventListener('progress', function (e) { progress(e.loaded); });
+    x.addEventListener('error', function () { fail(new Error(tx`The connection to the router broke while the file was sent.`)); });
+    x.addEventListener('load', function () {
+      var j = {};
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      sayReply(path, j);
+      if (x.status === 401 && CTX.mode === 'standalone') askToken();
+      if (x.status !== 200) fail(new Error(j.error || ('HTTP ' + x.status))); else ok(j);
+    });
+    x.send(file);
+  });
+}
+function pickUpdateFiles() {
+  var inp = el('input', { type: 'file', multiple: true, class: 'tw:hidden', id: 'upd-files' });
+  inp.addEventListener('change', function () {
+    var files = Array.prototype.slice.call(inp.files);
+    inp.remove();
+    if (files.length) uploadUpdate(files);
+  });
+  var old = document.getElementById('upd-files');
+  if (old) old.remove(); // a choice that was cancelled
+  document.body.appendChild(inp); inp.click();
+}
+function uploadUpdate(files) {
+  var isSums = function (f) { return /sha256sums/i.test(f.name); };
+  var sums = files.filter(isSums)[0], bins = files.filter(function (f) { return !isSums(f); });
+  var waits = state.updFile && state.updFile.info;
+  if (!bins.length && !waits) { toast(tx`Choose the Snake file too, not only SHA256SUMS.`); return; }
+  if (bins.length > 1) { toast(tx`Choose one Snake file, for this router's processor.`); return; }
+  var bin = bins[0];
+  if (bin && (!bin.size || bin.size > MAX_UPLOAD)) { toast(tx`${bin.name} is not a Snake release file.`); return; }
+  var run = state.updFile = { sending: true, done: 0, total: bin ? bin.size : 0 };
+  render();
+  (bin ? sendFile('/api/update/upload', bin, function (n) { run.done = n; drawSending(run); }) : Promise.resolve(waits)).then(function (r) {
+    return r.confirmed || !sums ? r : sendFile('/api/update/upload/sums', sums, function () {});
+  }).then(function (r) {
+    if (state.updFile !== run) return;
+    state.updFile = { info: r }; render();
+    if (r.confirmed || r.whole) installUpload();
+  }, function (e) {
+    if (state.updFile === run) { state.updFile = { error: e.message }; render(); }
+  });
+}
+function sendingText(run) {
+  if (!run.total || run.done >= run.total) return tx`Checking the file…`;
+  return tx`Sending the file to the router: ${fmtBytes(run.done)} of ${fmtBytes(run.total)}`;
+}
+function drawSending(run) {
+  var at = document.getElementById('upd-sending');
+  if (at && state.updFile === run) at.textContent = sendingText(run);
+}
+function dropUpload() {
+  state.updFile = null; render();
+  api('DELETE', '/api/update/upload').catch(function () {}); // the router forgets it by itself later
+}
+function installUpload() {
+  var f = state.updFile && state.updFile.info, u = state.upd || {};
+  if (!f) return;
+  var q = tx`Install Snake ${f.version} from the uploaded file and restart the daemon?\n\nThe running version (${u.current}) is kept for "Roll back"; if ${f.version} does not start, Snake rolls back by itself.`;
+  if (!f.confirmed) q += tx`\n\nNOT CONFIRMED BY GITHUB. The file matches the SHA256SUMS file you added, so it is not damaged, but the router could not check that it is the published one. Install it only if you downloaded both files from the project's releases page yourself. A changed file could take over the router.`;
+  if (f.older) q += tx`\n\n${f.version} is older than ${u.current}: it ignores settings it does not know, and refuses a configuration that uses features it lacks (then Snake rolls back).${f.pins && state.cfg.settings.auto_update ? tx` Automatic updates are turned off, or the next check would install the latest release again.` : ''}`;
+  if (f.experimental && u.channel !== 'experimental') q += tx`\n\nEXPERIMENTAL BUILD. It contains unfinished features and may break routing on this router. ${state.cfg.settings.auto_update ? tx`While an experimental build runs, automatic updates install newer experimental builds, not releases. ` : ''}To go back, use "Roll back" or pick a release here.`;
+  updAction('/api/update/upload/install?sha256=' + encodeURIComponent(f.sha256) + (f.confirmed ? '' : '&unconfirmed=1'), q, false, f.version, true);
+}
+function viewUpload(u, busy) {
+  var box = el('div', { class: 'tw:my-2.5', id: 'upd-file' });
+  var f = state.updFile || {}, info = f.info;
+  if (f.sending) {
+    box.appendChild(el('div', { class: 'small', id: 'upd-sending', role: 'status' }, sendingText(f)));
+    return box;
+  }
+  if (info) {
+    box.appendChild(el('div', { class: 'small tw:my-1.5' }, el('b', null, tx`Uploaded: Snake ${info.version}`), ' ',
+      info.confirmed ? badge(tx`confirmed by GitHub`, 'ok') : badge(tx`not confirmed by GitHub`, 'warn')));
+    if (!info.confirmed) box.appendChild(el('div', { class: 'small tw:text-warn tw:my-1.5' }, info.whole
+      ? tx`The file is not damaged, but the router could not ask GitHub whether it is the published one (${info.reason}).`
+      : tx`The router could not ask GitHub about this file (${info.reason}). Add the SHA256SUMS file of the same release, to check that the file is not damaged.`));
+    var ready = info.confirmed || info.whole;
+    box.appendChild(el('div', { class: 'row' },
+      ready ? el('button', { type: 'button', class: 'btn ' + (info.confirmed && !info.older ? 'pri' : 'danger'), disabled: busy, onclick: installUpload }, tx`Install ${info.version}`)
+        : btn(tx`Add SHA256SUMS…`, pickUpdateFiles, 'pri'),
+      btn(tx`Discard`, dropUpload)));
+    return box;
+  }
+  var repo = state.cfg.settings.update_repo || 'irisariuan/snake';
+  box.appendChild(el('div', { class: 'row' },
+    el('button', { type: 'button', class: 'btn', disabled: busy, onclick: pickUpdateFiles }, tx`Upload a file…`),
+    el('span', { class: 'muted small' }, txn`For when this router cannot download from GitHub: get ${el('b', null, u.asset || 'snake-arm64')} and ${el('b', null, 'SHA256SUMS')} from the ${el('a', { href: 'https://github.com/' + encodeURI(repo) + '/releases', target: '_blank', rel: 'noopener', class: 'tw:text-info' }, tx`releases page`)} on this device, then choose both files here.`)));
+  if (f.error) box.appendChild(el('div', { class: 'small tw:text-warn tw:my-1.5', role: 'alert' }, f.error));
+  return box;
+}
 function viewUpdates(bool, txt) {
   var u = state.upd;
   if (!u && !state.updLoading) loadUpdate(false);
@@ -2810,6 +2919,7 @@ function viewUpdates(bool, txt) {
     } }, tx`Roll back to ${u.previous}`) : null));
   if (u.available && u.notes) card.appendChild(el('details', null, el('summary', { class: 'small' }, tx`Release notes`), el('pre', null, u.notes)));
   card.appendChild(viewVersions(u, busy));
+  card.appendChild(viewUpload(u, busy));
   card.appendChild(bool('auto_update', tx`Install updates automatically`, tx`${u.channel === 'experimental' ? tx`On an experimental build: newer experimental builds. ` : tx`Releases only, never experimental builds. `}Checked twice a day. The daemon restarts after an update and rolls back by itself if the new version does not start.`));
   card.appendChild(txt('update_repo', tx`Release repository (GitHub owner/name)`));
   card.appendChild(txt('update_notices', tx`Release notices (ntfy topic URL)`, tx`The daemon keeps a connection to this ntfy topic and checks for an update as soon as a release is announced there, instead of at the next twice-daily check. A notice only starts the normal check. Empty = the project's topic; "off" = no connection.`, 'url'));

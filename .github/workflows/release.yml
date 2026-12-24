@@ -151,7 +151,11 @@ jobs:
         run: make test
       - name: Build
         if: steps.pick.outputs.skip != 'true'
-        run: make arm64 armv7 VERSION="$TAG"
+        run: |
+          make arm64 armv7 VERSION="$TAG"
+          # Without this text the web UI refuses the file as an upload.
+          grep -aq "snake-release:$TAG:end" dist/snake-arm64
+          grep -aq "snake-release:$TAG:end" dist/snake-armv7
       # The interception helper (experimental builds) as Docker images for
       # `docker load`: a Raspberry Pi is arm64, a PC amd64. The amd64 one
       # is started once, so a broken image is not published.

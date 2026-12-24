@@ -15,6 +15,7 @@
 <{0}> is not closed
 a message that is not what it should be
 a STUN server is host:port, not "{0}"
+another file is being uploaded
 AS{0} refresh failed, using cache: {1}
 Address "{0}" invalid
 AllowedIPs "{0}" invalid
@@ -41,6 +42,7 @@ Encrypted Client Hello connections are refused
 Encrypted Client Hello connections are routed by their public name
 Endpoint "{0}" must be host:port
 For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. Sites that are not listed pass through untouched.
+GitHub has not confirmed this file
 GitHub answers no more questions from this network for now. Try again in {0} min.
 GitHub returned {0}
 HTTPS the domain sets miss is routed by TLS server name (SNI proxy {0}); {1}; {2}
@@ -75,6 +77,7 @@ Out interface {0} (WAN, the ISP sees this query)
 PersistentKeepalive "{0}" invalid
 Policy {0} resolves {1} through its tunnel
 Resolver {0}
+Snake {0} is running already
 SNI sniffing on but the proxy is not running
 SNI sniffing on but the proxy is not running: {0}
 Sent by the router itself, without a policy mark
@@ -85,17 +88,29 @@ TCP port {0} (Boa): {1}
 TCP port {0} (Cobra): {1}
 the answer is to another question
 the DNS server must be an IP address, not "{0}"
+the file does not match {0}: it is damaged, changed, or from another version
+the file does not say which Snake release it is: releases made before uploads existed cannot be uploaded
+the file is empty
+the file is not the {0} that {1} published as {2}: it is damaged or was changed
+the file names two versions
+the file says it is {0}, but runs as {1}
+the file was not compared with a checksum: add the release's {0} file
 the meeting point answered {0}
 the meeting point is a URL like https://meet.example.com
 the meeting point's URL must start with https://
+the new binary does not run on this router: {0}
 the server did not answer at the meeting point: it may have lost its connection
 the server did not answer in time
 the server is not at the meeting point: it is off, offline, or uses another one
 the server said no: it does not know this device, one of the two clocks is wrong, or it is busy
+the upload was cut off: {0}
 the way to the server is gone
 this code is for managing a computer, not for connecting through a server
 this device has no network
+this file is for another processor: this router needs {0}
 this is not a name DNS can look up
+this is not a Snake release file (choose {0})
+this is not the {0} file of a release: it has no checksum for {1}
 this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router
 Compare decisions with the apps' engine
 For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. The connection always goes the router's way. This prepares one engine for the router and the apps.
@@ -208,6 +223,7 @@ whether lookups of the name are blocked too
 while none is
 while one of the if: sites is open
 who else the rule holds for
+{0} has not published a version {1}: the file is not from there
 {0}: {1}[...]: matchreversedns= is for route actions
 blocked by a content rule
 blocked by a drop rule ({0}): devices of that policy cannot connect
@@ -278,7 +294,6 @@ domain rules matched by DNS inspection (wildcards, regexes, CNAME chains)
 domain set empty: no client has resolved these domains through the router yet
 download {0}: too large
 download {0}: {1}
-downloaded binary does not run on this router: {0}
 drop: must be followed by a domain rule, asn: or cidr:
 drop: needs a rule, e.g. drop:ads.example.com
 drop[...] session options need a domain rule (a drop session starts with a DNS lookup); drop:asn:/cidr: block for every device and take type= only
@@ -385,6 +400,7 @@ needs a remote line (the VPN server)
 needs at least one domain, ASN, CIDR, device or drop: rule, or a client tag
 new learning group "{0}" (#{1}): STUN/TURN server {2} from {3}
 no IPv4 address for {0} ({1})
+no uploaded file is waiting: upload it again
 no WAN DNS setting found on the router, so {0} is asked
 no address
 no answer from the server (is this router's pin allowed there, and the server reachable?): {0}

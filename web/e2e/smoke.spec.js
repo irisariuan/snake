@@ -1203,6 +1203,55 @@ test('An update shows its progress and reloads the page when the new version run
   }
 });
 
+test('A release file from this device is checked and installed', async ({ page, request }) => {
+  await request.post('/harness/reset');
+  try {
+    const file = async (v) => ({ name: 'snake-arm64', mimeType: 'application/octet-stream', buffer: await (await request.get('/harness/release-file?version=' + v)).body() });
+    const sums = async (v) => ({ name: 'SHA256SUMS.txt', mimeType: 'text/plain', buffer: await (await request.get('/harness/release-sums?version=' + v)).body() });
+    await open(page);
+    await go(page, 'Settings');
+    await section(page, 'updates');
+    const box = page.locator('#upd-file'), dialog = page.getByRole('alertdialog');
+    const choose = async (button, files) => {
+      const picker = page.waitForEvent('filechooser');
+      await box.getByRole('button', { name: button }).click();
+      await (await picker).setFiles(files);
+    };
+    // Not a program: refused, with the file to choose.
+    const refused = page.waitForResponse('**/api/update/upload');
+    await choose('Upload a file…', { name: 'notes.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(3 << 20, 'x') });
+    expect((await refused).status()).toBe(400);
+    await expect(box.getByRole('alert')).toContainText('this is not a Snake release file (choose snake-');
+    problems.length = 0; // the refusal above, which the browser logs
+
+    // GitHub does not answer: the checksums are asked for, then the user's word.
+    await choose('Upload a file…', await file('v1.3.0'));
+    await expect(box).toContainText('Uploaded: Snake v1.3.0 not confirmed by GitHub');
+    await expect(box).toContainText('GitHub returned 403 Forbidden');
+    await expect(box.getByRole('button', { name: 'Install v1.3.0' })).toHaveCount(0);
+    await choose('Add SHA256SUMS…', await sums('v1.3.0'));
+    await expect(dialog).toContainText('NOT CONFIRMED BY GITHUB');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(box.getByRole('button', { name: 'Install v1.3.0' })).toBeVisible();
+    await box.getByRole('button', { name: 'Discard' }).click();
+    await expect(box.getByRole('button', { name: 'Upload a file…' })).toBeVisible();
+
+    // Both files at once, and GitHub confirms: one question, then it installs.
+    await choose('Upload a file…', [await file('v1.2.0'), await sums('v1.2.0')]);
+    await expect(dialog).toContainText('Install Snake v1.2.0 from the uploaded file');
+    await expect(dialog).not.toContainText('NOT CONFIRMED');
+    const loaded = page.waitForEvent('load');
+    await dialog.getByRole('button', { name: 'Install', exact: true }).click();
+    const bar = page.locator('#upd-bar');
+    await expect(bar).toContainText('Snake v1.2.0 is installed. Restarting Snake');
+    await expect(bar.locator('.upd-steps')).not.toContainText('Download');
+    await loaded;
+    await expect(page.locator('#snake .toast')).toContainText('Snake v1.2.0 is running');
+  } finally {
+    await request.post('/harness/reset');
+  }
+});
+
 test('The snakey server lets chosen home networks connect to its devices', async ({ page }) => {
   // The harness router has the main network only: add a guest network and
   // one that shares the main network's bridge to what the API reports.
