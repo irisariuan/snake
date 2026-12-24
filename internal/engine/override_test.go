@@ -274,10 +274,10 @@ func TestReconsiderAutoSelect(t *testing.T) {
 		"wgc1": {Healthy: true, RTTMs: 50, HealthySince: now.Add(-time.Second)},
 		"wgc2": {Healthy: true, RTTMs: 45, HealthySince: now.Add(-time.Second)},
 	}
-	if got, _ := choose(p, "wgc1", "", false, now, st, s, now); got != "wgc1" {
+	if got, _ := chooseTunnel(p, "wgc1", "", false, now, st, s, now); got != "wgc1" {
 		t.Fatalf("moved to %s by itself", got)
 	}
-	if got, _ := choose(p, "wgc1", "", true, now, st, s, now); got != "wgc2" {
+	if got, _ := chooseTunnel(p, "wgc1", "", true, now, st, s, now); got != "wgc2" {
 		t.Fatalf("stayed on %s when asked", got)
 	}
 }

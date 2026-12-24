@@ -25,6 +25,7 @@ import (
 	nfqueue "github.com/florianl/go-nfqueue/v2"
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/irisariuan/snake-core/shared/dnsanswer"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
@@ -67,59 +68,23 @@ type Answer struct {
 	IPs      []net.IP `json:"ips"`
 }
 
+// maxNames bounds the names kept of an answer; real ones have a few.
+const maxNames = 64
+
 // ParseAnswer extracts the question, CNAME chain and A/AAAA addresses.
 func ParseAnswer(msg []byte) (Answer, bool) {
-	var a Answer
-	var p dnsmessage.Parser
-	h, err := p.Start(msg)
-	if err != nil || !h.Response || h.RCode != dnsmessage.RCodeSuccess {
-		return a, false
+	r, ok := dnsanswer.Parse(msg, maxNames)
+	if !ok || r.RCode != dnsmessage.RCodeSuccess {
+		return Answer{}, false
 	}
-	q, err := p.Question()
-	if err != nil {
-		return a, false
+	a := Answer{Question: r.Names[0], Chain: r.Names[1:]}
+	for _, ip := range r.Addrs {
+		a.IPs = append(a.IPs, ip.AsSlice())
 	}
-	a.Question = clean(q.Name.String())
-	if err := p.SkipAllQuestions(); err != nil {
-		return a, false
-	}
-	for {
-		rh, err := p.AnswerHeader()
-		if err == dnsmessage.ErrSectionDone {
-			break
-		}
-		if err != nil {
-			return a, len(a.IPs) > 0
-		}
-		switch rh.Type {
-		case dnsmessage.TypeA:
-			r, err := p.AResource()
-			if err != nil {
-				return a, len(a.IPs) > 0
-			}
-			a.IPs = append(a.IPs, net.IP(r.A[:]))
-		case dnsmessage.TypeAAAA:
-			r, err := p.AAAAResource()
-			if err != nil {
-				return a, len(a.IPs) > 0
-			}
-			a.IPs = append(a.IPs, net.IP(r.AAAA[:]))
-		case dnsmessage.TypeCNAME:
-			r, err := p.CNAMEResource()
-			if err != nil {
-				return a, len(a.IPs) > 0
-			}
-			a.Chain = append(a.Chain, clean(r.CNAME.String()))
-		default:
-			if err := p.SkipAnswer(); err != nil {
-				return a, len(a.IPs) > 0
-			}
-		}
-	}
-	return a, a.Question != ""
+	return a, len(a.IPs) > 0 || !r.Broken && a.Question != ""
 }
 
-func clean(n string) string { return strings.TrimSuffix(strings.ToLower(n), ".") }
+func clean(n string) string { return dnsanswer.Clean(n) }
 
 // Decide returns the first policy whose rules match the answer.
 func Decide(rules []Rules, a Answer) (Rules, match.Result, bool) {

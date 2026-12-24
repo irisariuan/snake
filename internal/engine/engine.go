@@ -587,7 +587,7 @@ func (e *Engine) decideFresh(fresh map[int]bool) []int {
 		}
 		synced, syncEnded := e.syncLocked(p, held[p.ID], left[p.ID], now)
 		anew := fresh[p.ID] || ended[p.ID] || fresh[p.ChoiceOf] || syncEnded
-		next, cands := choose(p, cur, pin, anew, e.activeSince[p.ID], snap, cfg.Settings, now)
+		next, cands := chooseTunnel(p, cur, pin, anew, e.activeSince[p.ID], snap, cfg.Settings, now)
 		if p.ChoiceOf != 0 && next != pin {
 			// Runtime lists it after its policy, which has decided.
 			next = e.active[p.ChoiceOf]
