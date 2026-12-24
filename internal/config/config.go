@@ -1092,6 +1092,12 @@ func (s Settings) probeValue(idx int) uint32 {
 	return s.MaxMarkValue() - uint32(idx)
 }
 
+// InterceptPort is the port on which the SNI proxy gets the connections that the
+// firewall sorted into a policy with a list of sites to intercept: after those
+// of the policies' DoT/DoH forwarders. If it is taken, that policy's
+// connections stay closed.
+func (s Settings) InterceptPort(id int) int { return s.DNSForwardPort + s.MaxPolicyID() + id }
+
 // QUICQueue is the NFQUEUE number the SNI proxy reads QUIC on: past the
 // DNS inspector's (QueueBase) and the policies' WebRTC queues
 // (QueueBase+id, ids up to 200).

@@ -162,6 +162,16 @@ type Config struct {
 	// their clients (ID, MACs, Nets, ExcludeMACs, ExcludeNets, Content):
 	// every such policy, sniffing or not.
 	Content []Policy
+	// Taken are policies whose connections come here after the kernel gave them
+	// to the policy, each on a port of its own: there is nothing to decide, only
+	// to intercept. One whose port cannot be had is not served (TakenPorts).
+	Taken []Taken
+}
+
+// Taken is a policy with its port.
+type Taken struct {
+	Policy
+	Port int
 }
 
 // Interceptor is the mitm experiment (package mitm): it may take over a
@@ -251,6 +261,9 @@ type Proxy struct {
 	// address where a redirect: rule leads it, and that come here all the same
 	// to be intercepted. They go its way whatever name they say.
 	Claimed func(client, dst netip.Addr) (Policy, bool)
+	// Refused reports whether a device's connections to an address are blocked,
+	// which the kernel no longer tells for those that it sent here (Taken).
+	Refused func(client, dst netip.Addr) bool
 	// Leads returns where a policy's redirect: rule leads a device's
 	// connections to a name, and the resolver for that. mac: the device's
 	// ("": not known).
@@ -267,6 +280,7 @@ type Proxy struct {
 	mu    sync.Mutex
 	cfg   Config
 	lns   []net.Listener
+	taken map[int][]net.Listener // by port
 	neigh neighbors
 
 	// The three below are for a proxy that is not on the router (the
@@ -281,6 +295,7 @@ type Proxy struct {
 	// DNSServer replaces the local resolver for ECH lookups ("ip:53").
 	DNSServer string
 	pol       atomic.Pointer[[]Policy]
+	takenPol  atomic.Pointer[[]Taken] // Config.Taken
 	// content: Config.Content.
 	content atomic.Pointer[[]Policy]
 	// hold: Config.Hold; held counts the connections handed to it.
@@ -341,6 +356,10 @@ func (p *Proxy) Configure(c Config) error {
 	if was := p.pol.Swap(&pols); was != nil && p.MITM != nil && !slices.EqualFunc(*was, pols, takesSame) {
 		p.MITM.EndFakes() // the mitm experiment may be off for some devices now, or another list count
 	}
+	taken := append([]Taken(nil), c.Taken...)
+	if was := p.takenPol.Swap(&taken); was != nil && p.MITM != nil && !slices.EqualFunc(*was, taken, func(a, b Taken) bool { return takesSame(a.Policy, b.Policy) }) {
+		p.MITM.EndFakes()
+	}
 	content := append([]Policy(nil), c.Content...)
 	p.content.Store(&content)
 	hold := c.Hold
@@ -352,7 +371,72 @@ func (p *Proxy) Configure(c Config) error {
 		queue = 0
 	}
 	qerr := p.configureQUICLocked(queue, c.MarkMask)
-	return errors.Join(p.configureTCPLocked(c, pols), qerr)
+	family := p.cfg.IPv6 != c.IPv6
+	return errors.Join(p.configureTCPLocked(c, pols), p.configureTakenLocked(c, family), qerr)
+}
+
+// configureTakenLocked has a listener for each port of Config.Taken, new ones if
+// again.
+func (p *Proxy) configureTakenLocked(c Config, again bool) (failed error) {
+	want := map[int]bool{}
+	for _, t := range c.Taken {
+		want[t.Port] = true
+	}
+	for port, lns := range p.taken {
+		if again || !want[port] {
+			for _, ln := range lns {
+				_ = ln.Close()
+			}
+			delete(p.taken, port)
+		}
+	}
+	for port := range want {
+		if p.taken[port] != nil {
+			continue
+		}
+		lns, err := listen(port, c.IPv6)
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		if p.taken == nil {
+			p.taken = map[int][]net.Listener{}
+		}
+		p.taken[port] = lns
+		for _, ln := range lns {
+			go p.serve(ln, port)
+		}
+	}
+	return failed
+}
+
+// TakenPorts are the ports of Config.Taken that are served.
+func (p *Proxy) TakenPorts() map[int]bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := map[int]bool{}
+	for port := range p.taken {
+		out[port] = true
+	}
+	return out
+}
+
+// listen listens on a port of all addresses. IPv6 may fail alone.
+func listen(port int, v6 bool) ([]net.Listener, error) {
+	ln, err := net.Listen("tcp4", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
+	if err != nil {
+		return nil, fmt.Errorf("sni proxy: %w", err)
+	}
+	lns := []net.Listener{ln}
+	if v6 {
+		ln6, err := net.Listen("tcp6", net.JoinHostPort("::", strconv.Itoa(port)))
+		if err != nil {
+			logx.Warnf("sni proxy: IPv6 listener: %v", err)
+			return lns, nil
+		}
+		lns = append(lns, ln6)
+	}
+	return lns, nil
 }
 
 // takesSame reports whether two policies are the same one, for the same devices
@@ -374,21 +458,13 @@ func (p *Proxy) configureTCPLocked(c Config, pols []Policy) error {
 	}
 	p.closeLocked()
 	p.cfg = c
-	port := strconv.Itoa(c.Port)
-	ln, err := net.Listen("tcp4", net.JoinHostPort("0.0.0.0", port))
+	lns, err := listen(c.Port, c.IPv6)
 	if err != nil {
-		return fmt.Errorf("sni proxy: %w", err)
+		return err
 	}
-	p.lns = append(p.lns, ln)
-	if c.IPv6 {
-		if ln6, err := net.Listen("tcp6", net.JoinHostPort("::", port)); err == nil {
-			p.lns = append(p.lns, ln6)
-		} else {
-			logx.Warnf("sni proxy: IPv6 listener: %v", err)
-		}
-	}
+	p.lns = lns
 	for _, ln := range p.lns {
-		go p.serve(ln)
+		go p.serve(ln, 0)
 	}
 	logx.Infof("sni proxy listening on port %d", c.Port)
 	return nil
@@ -467,7 +543,9 @@ func (p *Proxy) fail(format string, a ...any) {
 	p.statMu.Unlock()
 }
 
-func (p *Proxy) serve(ln net.Listener) {
+// serve takes the connections of a listener. taken: its port, if it is one of
+// Config.Taken (0: no).
+func (p *Proxy) serve(ln net.Listener, taken int) {
 	var delay time.Duration
 	for {
 		c, err := ln.Accept()
@@ -505,7 +583,7 @@ func (p *Proxy) serve(ln net.Listener) {
 					reset(tc)
 				}
 			}()
-			p.handle(tc)
+			p.handle(tc, taken)
 		}()
 	}
 }
@@ -847,7 +925,7 @@ func (p *Proxy) commit(client, dst netip.Addr, hello sni.Hello, d decision, now 
 	return kernel
 }
 
-func (p *Proxy) handle(c *net.TCPConn) {
+func (p *Proxy) handle(c *net.TCPConn, taken int) {
 	p.conns.Add(1)
 	od := p.origDst
 	if od == nil {
@@ -880,7 +958,22 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	}
 	claimed := false
 	var d decision
-	if p.Claimed != nil && !late {
+	if taken != 0 {
+		// The kernel has decided, and its rules for what is blocked by address
+		// come before it sends anything here. Drop sessions change without the
+		// rules that send it.
+		var pols []Taken
+		if l := p.takenPol.Load(); l != nil {
+			pols = *l
+		}
+		i := slices.IndexFunc(pols, func(t Taken) bool { return t.Port == taken })
+		if i < 0 || p.Refused != nil && p.Refused(client, dst.Addr()) {
+			p.refused.Add(1)
+			reset(c)
+			return
+		}
+		d.pol, d.routed = pols[i].Policy, true
+	} else if p.Claimed != nil && !late {
 		// Nothing is left to decide or to learn: the kernel's rules did. Asked
 		// at once: they may change while the device is slow to say the name.
 		d.pol, claimed = p.Claimed(client, dst.Addr())
@@ -941,7 +1034,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 		}
 		dst = netip.AddrPortFrom(a.Unmap(), 443)
 	}
-	if !claimed {
+	if !claimed && taken == 0 {
 		d = p.decide(client, dst, hello, "sni proxy", true)
 	}
 	if p.Decided != nil && hello.ServerName != "" && !hello.ECH { // with ECH the name may not be the site's
@@ -972,10 +1065,12 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	case d.routed && dst.Addr().Is6() && d.pol.V6Block:
 		mark = d.pol.Mark
 		v4Fallback = true
-		p.commit(client, dst.Addr(), hello, d, false)
+		if taken == 0 {
+			p.commit(client, dst.Addr(), hello, d, false)
+		}
 	case d.routed:
 		mark = d.pol.Mark
-		if !claimed {
+		if !claimed && taken == 0 {
 			p.commit(client, dst.Addr(), hello, d, false)
 		}
 	}

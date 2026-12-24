@@ -1,0 +1,130 @@
+//go:build integration
+
+package engine
+
+import (
+	"encoding/pem"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/mitm"
+)
+
+// TestIntegrationTakenMITM: with real packets, connections that the kernel gave
+// to a policy (here by the device) are intercepted for the sites on the policy's
+// list, through its tunnel. The others are relayed as they are.
+func TestIntegrationTakenMITM(t *testing.T) {
+	dir, pemFile, roots := tunnelSite(t)
+	const name, router, site = "new.example.org", "ca.pem", "tunnel new.example.org"
+	c := config.Default()
+	leak := config.Leak{IPv6: "off", WebRTC: "off"}
+	c.Policies = []config.Policy{{ID: 1, Name: "all", Enabled: true, Tunnels: []string{"wgc1"}, Devices: []string{"192.168.77.2"}, KillSwitch: true, MITM: []string{name}, Leak: leak},
+		{ID: 2, Name: "other", Enabled: true, Tunnels: []string{"wgc1"}, Devices: []string{"192.168.77.9"}, Leak: leak}}
+	c.Settings.PreResolve = false
+	c.Settings.LANInterfaces = "br0"
+	c.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{1}}}
+	c.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	e := New(DefaultPaths(dir), fakeMerlin{})
+	e.mitm = mitm.New(dir, roots)
+	e.sni.MITM = e.mitm
+	e.daemon = true
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	e.DetectCaps()
+	e.SeedHealth()
+	e.decide()
+	if err := e.Apply("taken mitm test"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.stopSNI()
+	defer e.dns.Stop()
+	defer e.dnsBlock.Stop()
+	time.Sleep(100 * time.Millisecond)
+	caFile := filepath.Join(dir, router)
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.mitm.CA().Cert.Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := func(why string, f func(c *config.Config)) {
+		t.Helper()
+		if _, err := e.UpdateConfig(func(c *config.Config) error { f(c); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Apply(why); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The certificate the device gets tells whether the router opened it.
+	opened := func(what string, want bool) {
+		t.Helper()
+		trust, quic := pemFile, "udp"
+		if want {
+			trust, quic = caFile, "refused"
+		}
+		if got := openSite(name, trust); got != site {
+			t.Errorf("%s: opened %v expected, got %q", what, want, got)
+		}
+		if got := askUDP(); got != quic {
+			t.Errorf("%s: QUIC: got %q, want %q", what, got, quic)
+		}
+	}
+	opened("on the list", true)
+	if s := e.mitm.Stats(); s.Intercepted != 1 {
+		t.Errorf("intercepted: %+v", s)
+	}
+	set("another site", func(c *config.Config) { c.Policies[0].MITM = []string{"other.example"} })
+	if got := openSite(name, pemFile); got != site {
+		t.Errorf("not on the list: %q", got)
+	}
+	set("no list", func(c *config.Config) { c.Policies[0].MITM, c.MITM.Domains = nil, []string{name} })
+	opened("the list for no policy", false)
+	set("another policy", func(c *config.Config) {
+		c.Policies[0].MITM, c.MITM.Domains = []string{name}, nil
+		c.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{2}}}
+	})
+	opened("on for another policy", false)
+	set("back", func(c *config.Config) {
+		c.Experiments = map[string]config.FlagScope{config.FlagMITM: {Router: true}}
+	})
+	opened("the whole router", true)
+
+	// By address, and what another rule blocks stays blocked.
+	set("by address", func(c *config.Config) {
+		c.Policies[0].CIDRs = []string{"203.0.113.80/32"}
+	})
+	opened("by address", true)
+	set("blocked", func(c *config.Config) { c.Policies[0].Domains = []string{"drop:cidr:203.0.113.80"} })
+	if got := openSite(name, caFile); got != "ConnectionRefusedError" {
+		t.Errorf("a blocked address: %q", got)
+	}
+	set("not blocked", func(c *config.Config) { c.Policies[0].Domains = nil })
+	opened("not blocked", true)
+
+	// The daemon is gone: the kernel's way, not opened.
+	e.stopSNI()
+	opened("without the daemon", false)
+	if err := e.Apply("the daemon again"); err != nil {
+		t.Fatal(err)
+	}
+	opened("the daemon again", true)
+
+	// The kill switch holds.
+	sh(t, "ip link set wgc1 down")
+	if got := openSite(name, caFile); strings.HasPrefix(got, "tunnel") {
+		t.Errorf("without the tunnel: %q", got)
+	}
+	if t.Failed() {
+		t.Log(sh(t, "iptables-save -c | grep -v '^#'; ip rule"))
+		t.Logf("%+v\n%+v", e.sni.Stats(), e.mitm.Stats())
+	}
+}

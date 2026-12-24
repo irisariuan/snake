@@ -364,8 +364,11 @@ func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.Site
 // out. It does not compile the lists.
 func (c *Config) Intercepts() bool {
 	return c.MITM.Intercepts() ||
-		slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.Enabled && opensSites(p.MITM) })
+		slices.ContainsFunc(c.Policies, Policy.Intercepts)
 }
+
+// Intercepts reports whether the policy is on and its own list has any site.
+func (p Policy) Intercepts() bool { return p.Enabled && opensSites(p.MITM) }
 
 // Intercepts reports whether the list for connections that no policy takes has
 // any site.

@@ -50,11 +50,11 @@ func siteCert(t *testing.T, file, name string) *x509.CertPool {
 	return pool
 }
 
-// TestIntegrationRedirectMITM: with real packets, a site that a redirect: rule
-// leads elsewhere and that is intercepted opens with the router's certificate,
-// from the other site, through the policy's tunnel, although that site has no
-// certificate for the old name. Everything else at its address stays as it is.
-func TestIntegrationRedirectMITM(t *testing.T) {
+// tunnelSite is a device behind the router (network namespace snakea) and a site
+// that only answers through the tunnel wgc1: new.example.org, whose certificate
+// is in pemFile, on TCP and UDP port 443 of 203.0.113.80.
+func tunnelSite(t *testing.T) (dir, pemFile string, roots *x509.CertPool) {
+	t.Helper()
 	if os.Getuid() != 0 || os.Getenv("SNAKE_INTEGRATION") == "" {
 		t.Skip("set SNAKE_INTEGRATION=1 and run as root inside `unshare -n`")
 	}
@@ -81,9 +81,9 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 	sh(t, "ip link add wgc1 type veth peer name vpn1; ip link set vpn1 netns snakevpn; ip addr add 10.9.1.2/24 dev wgc1; ip link set wgc1 up; sysctl -qw net.ipv4.conf.wgc1.rp_filter=0 net.ipv4.conf.all.rp_filter=0")
 	sh(t, "ip netns exec snakevpn sh -c 'ip link set lo up; ip addr add 10.9.1.1/24 dev vpn1; ip link set vpn1 up; ip addr add 203.0.113.80/32 dev lo; sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.vpn1.rp_filter=0; sysctl -qw net.ipv4.conf.vpn1.proxy_arp=1'")
 
-	dir := t.TempDir()
-	pemFile := filepath.Join(dir, "site.pem")
-	roots := siteCert(t, pemFile, "new.example.org")
+	dir = t.TempDir()
+	pemFile = filepath.Join(dir, "site.pem")
+	roots = siteCert(t, pemFile, "new.example.org")
 	srv := exec.Command("ip", "netns", "exec", "snakevpn", "python3", "-c", `
 import http.server, socket, ssl, sys, threading
 class H(http.server.BaseHTTPRequestHandler):
@@ -104,7 +104,49 @@ s.serve_forever()
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Process.Kill()
+	t.Cleanup(func() { _ = srv.Process.Kill() })
+	return dir, pemFile, roots
+}
+
+// openSite has the device open name at the site's address, trusting one
+// certificate.
+func openSite(name, trust string) string {
+	out, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", `
+import socket, ssl, sys
+try:
+    c = ssl.create_default_context(cafile=sys.argv[2])
+    s = c.wrap_socket(socket.create_connection(("203.0.113.80", 443), timeout=5), server_hostname=sys.argv[1])
+    s.sendall(("GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % sys.argv[1]).encode())
+    b = b""
+    while True:
+        d = s.recv(4096)
+        if not d: break
+        b += d
+    print(b.split(b"\r\n\r\n", 1)[1].decode())
+except ssl.SSLCertVerificationError: print("bad certificate")
+except Exception as x: print(type(x).__name__)
+`, name, trust).CombinedOutput()
+	return strings.TrimSpace(string(out))
+}
+
+// askUDP has it send a packet to the site's UDP port 443.
+func askUDP() string {
+	out, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", `
+import socket
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(1.5); c.connect(("203.0.113.80", 443)); c.send(b"x")
+try: print(c.recv(100).decode())
+except ConnectionRefusedError: print("refused")
+except socket.timeout: print("no answer")
+`).CombinedOutput()
+	return strings.TrimSpace(string(out))
+}
+
+// TestIntegrationRedirectMITM: with real packets, a site that a redirect: rule
+// leads elsewhere and that is intercepted opens with the router's certificate,
+// from the other site, through the policy's tunnel, although that site has no
+// certificate for the old name. Everything else at its address stays as it is.
+func TestIntegrationRedirectMITM(t *testing.T) {
+	dir, pemFile, roots := tunnelSite(t)
 
 	// The router's resolver: a question about the old name fails the test.
 	for _, a := range []string{"192.168.77.1:53", "127.0.0.1:53"} {
@@ -188,35 +230,7 @@ s.serve_forever()
 		}
 		return strings.TrimSpace(string(out))
 	}
-	// get opens name at the other site's address, trusting one certificate.
-	get := func(name, trust string) string {
-		out, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", `
-import socket, ssl, sys
-try:
-    c = ssl.create_default_context(cafile=sys.argv[2])
-    s = c.wrap_socket(socket.create_connection(("203.0.113.80", 443), timeout=5), server_hostname=sys.argv[1])
-    s.sendall(("GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % sys.argv[1]).encode())
-    b = b""
-    while True:
-        d = s.recv(4096)
-        if not d: break
-        b += d
-    print(b.split(b"\r\n\r\n", 1)[1].decode())
-except ssl.SSLCertVerificationError: print("bad certificate")
-except Exception as x: print(type(x).__name__)
-`, name, trust).CombinedOutput()
-		return strings.TrimSpace(string(out))
-	}
-	udp := func() string {
-		out, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", `
-import socket
-c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(1.5); c.connect(("203.0.113.80", 443)); c.send(b"x")
-try: print(c.recv(100).decode())
-except ConnectionRefusedError: print("refused")
-except socket.timeout: print("no answer")
-`).CombinedOutput()
-		return strings.TrimSpace(string(out))
-	}
+	get, udp := openSite, askUDP
 	check := func(what, got, want string) {
 		t.Helper()
 		if got != want {
@@ -233,10 +247,11 @@ except socket.timeout: print("no answer")
 	}
 
 	// A new daemon does not know the pairs of the one before it: they are gone,
-	// and come back with the next lookup.
+	// and come back with the next lookup. (The policy has the address, so its list
+	// counts meanwhile.)
 	e.led.flushed, e.led.pols, e.led.m = false, nil, nil
 	apply("a new daemon")
-	check("before the next lookup", get("old.example.org", caFile), "bad certificate")
+	check("before the next lookup", get("old.example.org", caFile), "tunnel new.example.org")
 	check("the next lookup", lookup("old.example.org"), "203.0.113.80")
 	check("after it", get("old.example.org", caFile), "tunnel new.example.org")
 
@@ -253,7 +268,7 @@ except socket.timeout: print("no answer")
 		c.Policies[0].Domains = append([]string{"drop[ttl=10m]:new.example.org"}, domains...)
 	})
 	lookup("old.example.org")
-	check("a drop session on the new site", get("old.example.org", caFile), "ConnectionRefusedError")
+	check("a drop session on the new site", get("old.example.org", caFile), "ConnectionResetError") // by the proxy: the policy has a list
 	e.clearSessions(1)
 	set("no drop session", func(c *config.Config) { c.Policies[0].Domains = domains })
 	lookup("old.example.org")

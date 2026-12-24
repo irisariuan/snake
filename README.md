@@ -277,8 +277,10 @@ relayed untouched, exactly as without the experiment:
   For a **network** the experiment is on for, snake sends all of that
   bridge's HTTPS to the proxy itself (and reads its QUIC), with no policy
   involved; no other network gets any new rule. With "whole router" or a
-  policy scope, only devices of a policy with "Route HTTPS by TLS server
-  name" on pass the proxy;
+  policy scope, connections that no policy takes pass the proxy only for
+  devices of a policy with "Route HTTPS by TLS server name" on. Connections
+  that a policy takes pass it if the policy has sites on its list: see *What
+  a list costs* below;
 - the device does not hide the name itself with ECH already. (The made-up
   ECH extension that Chrome and Firefox send to every site without ECH does
   not count: see *Encrypted Client Hello* under the SNI proxy);
@@ -344,11 +346,25 @@ counts as on. A helper of an older version always hides the names.
 IoT / VLAN) in the firmware, switch the experiment on for that network
 only, and list the domains. Devices that join it get interception for the
 listed domains; everything else they do is relayed untouched, and devices
-on every other network behave exactly as before. A connection one of your
-policies already routes by address (its destination is in the policy's
-sets) does not pass the proxy and is not intercepted, except to a site that a
-`redirect:` rule leads elsewhere (*Redirect rules* below). If the experiment
+on every other network behave exactly as before. A connection that a policy with no sites on its list
+takes does not pass the proxy and is not intercepted. If the experiment
 cannot work (no authority, flag off), the network is not redirected.
+
+**What a list costs.** The site's name is only in the connection, and most
+connections of a policy are sorted by device or address. So once a policy has a
+site on its list, and the experiment is on for it (or for the device's network):
+
+| The policy's traffic | What happens |
+|---|---|
+| HTTPS (TCP port 443) | all of it passes the proxy, which opens the listed sites and relays the rest untouched, through the policy's tunnel. This takes the router's processor, and counts against the proxy's limit of 4096 connections |
+| QUIC (HTTP/3) | refused, so that programs use HTTPS over TCP |
+| anything else | as before |
+
+Rules that block an address, the kill switch and the join page hold as before.
+IPv6 is intercepted only where the tunnel carries it and the router can
+translate IPv6 addresses. The proxy uses one port for each such policy
+(by default 5550 + the number of the policy). While the daemon is down, the
+connections go into the tunnel unopened.
 
 **The join page.** On such a network, a device that does not trust the
 authority yet gets its system's "sign in to network" window when it
@@ -2050,6 +2066,7 @@ LAN client ──► mangle PREROUTING -i br+/wgs+/tun2+ ─► SNAKE
             ─► nat POSTROUTING SNAKE_NAT: MASQUERADE marked traffic out of tunnels
 filter FORWARD SNAKE_FWD: DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
 nat PREROUTING SNAKE_DNS: port-53 REDIRECT; TCP 443 → SNAKE_SNI: unclaimed → REDIRECT to the SNI proxy
+                 TCP 443 claimed by a policy with sites to intercept → SNAKE_I<id> → SNI proxy, a port per policy
                  TCP 443 of device + address in SNK_<id>_m4/6 (redirect: rule, intercepted) → SNAKE_LED → SNI proxy
 filter FORWARD SNAKE_QUIC: QUIC to intercepted names (SNK_QR), unclaimed → REJECT, the device falls back to TCP
 raw PREROUTING SNAKE_RAW: new UDP 443 flows (not in SNK_QF) → NFQUEUE → QUIC server name → policy set
