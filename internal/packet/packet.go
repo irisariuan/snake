@@ -26,6 +26,17 @@ const (
 	FlagACK = 0x10
 )
 
+// DSCP is the traffic class value of an IP packet, 0 if it has none.
+func DSCP(b []byte) int {
+	switch {
+	case len(b) >= 2 && b[0]>>4 == 4:
+		return int(b[1] >> 2)
+	case len(b) >= 2 && b[0]>>4 == 6:
+		return int(b[0]&0x0f)<<2 | int(b[1]>>6)
+	}
+	return 0
+}
+
 // ReplyUDP builds the packet that answers the UDP packet pk with payload.
 func ReplyUDP(pk Packet, payload []byte) []byte {
 	l4 := make([]byte, 8+len(payload))

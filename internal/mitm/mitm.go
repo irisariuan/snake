@@ -109,6 +109,10 @@ func New(dir string, roots *x509.CertPool) *Proxy {
 	return m
 }
 
+// SetExtensions says who asks the extensions that extension: lines name. It is
+// called before the first connection comes.
+func (m *Proxy) SetExtensions(x rules.Extensions) { m.engine.Extensions = x }
+
 // OnTrust sets who is told about a device that accepted the router's
 // certificate and sent data over an intercepted connection.
 func (m *Proxy) OnTrust(f func(client netip.Addr)) { m.onTrust.Store(&f) }

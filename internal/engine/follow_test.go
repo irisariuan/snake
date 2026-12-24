@@ -203,3 +203,23 @@ func TestSetConfigFrom(t *testing.T) {
 		t.Errorf("a page that does not say: %v", err)
 	}
 }
+
+// Devices do not get rules that need the router's scripts, and keep them when
+// they change the policy.
+func TestFollowWithoutExtensions(t *testing.T) {
+	c := config.Default()
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "a", Enabled: true, Domains: []string{"a.example", "extension:x"}},
+		{ID: 2, Name: "b", Enabled: true, Domains: []string{"Extension[onfail=block]:x"}},
+	}
+	got := followPolicies(c, "", netip.MustParseAddr("192.168.1.2"))
+	if len(got.Policies) != 1 || !slices.Equal(got.Policies[0].Domains, []string{"a.example"}) {
+		t.Fatalf("%+v", got.Policies)
+	}
+	next := got.Policies[0]
+	next.Domains = []string{"b.example"}
+	editPolicy(&c.Policies[0], follow.Edit{Base: got.Policies[0], New: next})
+	if !slices.Equal(c.Policies[0].Domains, []string{"b.example", "extension:x"}) {
+		t.Errorf("%q", c.Policies[0].Domains)
+	}
+}

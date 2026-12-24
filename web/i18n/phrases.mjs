@@ -22,6 +22,7 @@ const NOT_TEXTS = [
   /^(display|width|font|height|gap|max-width):/, // styles
   /^\[Interface\]\n/, /^client\ndev tun/, /^# snake rules/, /^curl /, /^docker /, /^</,
   /^(route|drop|not:|@name|\/regex)/, // rule syntax
+  /^\/\/ (Rule|Interception rule): extension:/, // code to begin with
 ];
 
 function files(dir) {

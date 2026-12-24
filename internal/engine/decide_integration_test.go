@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,22 @@ def echo():
     while True:
         b, a = u.recvfrom(99); u.sendto(b, a)
 threading.Thread(target=echo, daemon=True).start()
+q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); q.bind(("203.0.113.81", 443))
+def quic():
+    while True:
+        b, a = q.recvfrom(99); q.sendto(b, a)
+threading.Thread(target=quic, daemon=True).start()
+def talk():
+    l = socket.socket(); l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); l.bind(("203.0.113.81", 9)); l.listen()
+    while True:
+        c, _ = l.accept()
+        try:
+            while True:
+                b = c.recv(9)
+                if not b: break
+                c.sendall(b)
+        except OSError: pass
+threading.Thread(target=talk, daemon=True).start()
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 80)); s.listen()
 while True:
     c, _ = s.accept(); c.sendall(b"hi"); c.close()
@@ -199,6 +216,197 @@ print("stayed")`)
 	_ = udp.Wait()
 	routed(was + 1) // it was asked, so the firewall held the flow back
 	check("a new connection", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
+
+	// An extension: the first policy, with its kill switch, asks it.
+	defer func() { e.ext.Load().Close() }()
+	c.Policies[0].Domains = append(c.Policies[0].Domains, "extension:pick")
+	pick := func(what, answer string, allow, wan bool, policy int) {
+		t.Helper()
+		code := "function connection(c) { return c.address === '203.0.113.81' && c.port === 80 && c.protocol === 'tcp' && " + answer + " }"
+		c.Extensions = []config.Extension{{Name: "pick", Code: code}}
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		if allow {
+			if err := e.Extensions().Allow("pick", &code); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(what, "snakeb", "203.0.113.81", 0, wan, policy)
+	}
+	e.Extensions()
+	pick("an extension that may not run", "false", false, false, pols[0].ID)
+	pick("an extension says no", "false", true, true, 0)
+	pick("an extension says yes", "true", true, false, pols[0].ID)
+	pick("an extension says block", "'block'", true, false, 0)
+	if s := e.decider.Stats(); s == nil || s.Blocked == 0 {
+		t.Errorf("nothing was blocked: %+v", s)
+	}
+	pick("its code changed", "false ", false, false, pols[0].ID)
+
+	// While settings change the connection waits, and goes the script's way.
+	pick("yes again", "true", true, false, pols[0].ID)
+	now := *e.decider.InForce()
+	e.decider.Pause()
+	go func() { time.Sleep(500 * time.Millisecond); e.decider.Configure(&now) }()
+	check("while settings change", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
+
+	// Another policy that remembers, or looks names up by the address, takes
+	// nothing from the script; nor does QUIC that is read for its name.
+	c.Policies[3].Domains = []string{"session:later.example", "route[matchreversedns=1]:foo.example"}
+	c.Policies[3].Leak.SniffSNI = true
+	pick("with rules that remember", "true", true, false, pols[0].ID)
+	if !e.reverse.Running() || !e.sni.QUICRunning() {
+		t.Errorf("the other queues are not open: %v %v", e.reverse.Running(), e.sni.QUICRunning())
+	}
+	quic := func(what, answer string, want bool) {
+		t.Helper()
+		code := "function connection(c) { return " + answer + " }"
+		c.Extensions = []config.Extension{{Name: "pick", Code: code}}
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Extensions().Allow("pick", &code); err != nil {
+			t.Fatal(err)
+		}
+		_ = exec.Command("conntrack", "-F").Run()
+		out, _ := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", `
+import socket
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(1); c.connect(("203.0.113.81", 443))
+c.send(b"one"); c.recv(9); print("went", 1)`).CombinedOutput()
+		if got := strings.Contains(string(out), "went 1"); got != want {
+			t.Errorf("%s: over WAN %v, want %v: %s", what, got, want, out)
+		}
+	}
+	quic("QUIC, yes", "true", false)
+	quic("QUIC, no", "false", true)
+	c.Policies[3].Domains, c.Policies[3].Leak.SniffSNI = nil, false
+
+	// The kernel forgets a connection: what follows of it does not go out.
+	pick("no, for a long connection", "false", true, true, 0)
+	long := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", `
+import socket, sys
+c = socket.create_connection(("203.0.113.81", 9), timeout=2)
+c.send(b"one"); c.recv(9); print("one", flush=True)
+sys.stdin.readline()
+c.send(b"two"); print(c.recv(9), flush=True)`)
+	lin, _ := long.StdinPipe()
+	lout, _ := long.StdoutPipe()
+	if err := long.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lrd := bufio.NewReader(lout)
+	if l, _ := lrd.ReadString('\n'); l != "one\n" {
+		t.Fatalf("no answer over TCP: %q", l)
+	}
+	_ = exec.Command("conntrack", "-F").Run()
+	fmt.Fprintln(lin, "go")
+	if l, _ := lrd.ReadString('\n'); l != "" {
+		t.Errorf("a connection that nobody asked about went on: %q", l)
+	}
+	_ = long.Wait()
+
+	// So it is for a UDP flow that the kernel forgot: one packet is lost, then
+	// the script is asked again.
+	pick("yes, for a flow", "false", true, true, 0)
+	flow := `
+import socket, sys
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(1); c.connect(("203.0.113.81", 7))
+c.send(b"a"); c.recv(9); c.send(b"b"); c.recv(9); print("one", flush=True)
+sys.stdin.readline(); n = 0
+for x in (b"c", b"d", b"e"):
+    c.send(x)
+    try: c.recv(9); n += 1
+    except OSError: pass
+print("got", n)`
+	again := func(what, want string, then func()) {
+		t.Helper()
+		x := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", flow)
+		in, _ := x.StdinPipe()
+		out, _ := x.StdoutPipe()
+		if err := x.Start(); err != nil {
+			t.Fatal(err)
+		}
+		rd := bufio.NewReader(out)
+		if l, _ := rd.ReadString('\n'); l != "one\n" {
+			t.Fatalf("%s: no answer over UDP: %q", what, l)
+		}
+		then()
+		fmt.Fprintln(in, "go")
+		if l, _ := rd.ReadString('\n'); l != want {
+			t.Errorf("%s: %q, want %q", what, l, want)
+		}
+		_ = x.Wait()
+	}
+	again("forgotten, still no", "got 2\n", func() { _ = exec.Command("conntrack", "-F").Run() })
+	script := func(code string) {
+		t.Helper()
+		c.Extensions = []config.Extension{{Name: "pick", Code: code}}
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Extensions().Allow("pick", &code); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const no, yes, block = "function connection(c) { return false }", "function connection(c) { return true }", "function connection(c) { return 'block' }"
+	forgotten := func(what, now string) {
+		t.Helper()
+		script(no)
+		again(what, "got 0\n", func() {
+			script(now)
+			_ = exec.Command("conntrack", "-F").Run()
+		})
+		_ = exec.Command("conntrack", "-F").Run()
+	}
+	forgotten("forgotten, now yes", yes)
+	// Nor does a later policy take it, whose tunnel is down.
+	cidrs := c.Policies[3].CIDRs
+	c.Policies[3].CIDRs = []string{"203.0.113.81/32"}
+	forgotten("forgotten, now yes, and another policy has the address", yes)
+	forgotten("forgotten, now block, and another policy has the address", block)
+	c.Policies[3].CIDRs = cidrs
+
+	// Two flows of one socket to two ports of a server, the first one busy.
+	script(no)
+	ports, _ := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", `
+import socket, time
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(0.02)
+got = {7: 0, 443: 0}
+for i in range(100):
+    c.sendto(b"a", ("203.0.113.81", 7))
+    if i >= 20 and i % 10 == 0: c.sendto(b"b", ("203.0.113.81", 443))
+    until = time.time() + 0.02
+    while time.time() < until:
+        try: got[c.recvfrom(9)[1][1]] += 1
+        except OSError: pass
+print("fine" if got[7] > 95 and got[443] >= 7 else got)`).CombinedOutput()
+	if string(ports) != "fine\n" {
+		t.Errorf("two flows of one socket: %s", ports)
+	}
+
+	// The script's rule goes while a set fails: nothing waits for it.
+	with, scripts := c.Policies[0].Domains, c.Extensions
+	c.Policies[0].Domains, c.Extensions = with[:2], nil
+	c.Policies[3].CIDRs = append(slices.Clone(cidrs), "0.0.0.0/0")
+	if err := e.SetConfig(c); err == nil {
+		t.Error("ipset took 0.0.0.0/0")
+	}
+	check("the script's rule is gone and a set failed", "snakeb", "203.0.113.81", 0, true, 0)
+	c.Policies[0].Domains, c.Extensions, c.Policies[3].CIDRs = with, scripts, cidrs
+
+	// Also when a set of another policy cannot be written.
+	pick("yes, once more", "true", true, false, pols[0].ID)
+	c.Policies[3].CIDRs = append(c.Policies[3].CIDRs, "0.0.0.0/0")
+	if err := e.SetConfig(c); err == nil {
+		t.Error("ipset took 0.0.0.0/0")
+	}
+	check("a set failed, and a script says yes", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
+	c.Policies[3].CIDRs = c.Policies[3].CIDRs[:1]
+	c.Policies[0].Domains, c.Extensions = c.Policies[0].Domains[:2], nil
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
 
 	// Nobody answers: the firewall's rules decide.
 	e.decider.Stop()

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/content"
-	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
@@ -331,18 +330,12 @@ func CheckSiteAction(a sitelist.Action) error {
 	if len(a.Apps) > 0 {
 		return ErrSiteApp
 	}
-	if slices.ContainsFunc(a.Rules, func(r *content.Rule) bool { return r.Action == content.Extension }) {
-		return errors.New(ErrExtension)
-	}
 	return nil
 }
 
 // ReadSite reads the next line of a list of intercepted sites and refuses what
 // the router cannot do.
 func ReadSite(n *sitelist.Limits, line string) (sitelist.Line, error) {
-	if match.IsExtension(line) { // however it goes on
-		return sitelist.Line{}, errors.New(ErrExtension)
-	}
 	l, err := n.Read(line)
 	if err == nil && l.Action != nil {
 		err = CheckSiteAction(*l.Action)
@@ -352,9 +345,6 @@ func ReadSite(n *sitelist.Limits, line string) (sitelist.Line, error) {
 
 // foldSites returns Domains and SiteRules as they are saved.
 func (m MITM) foldSites() (domains, rules []string, err error) {
-	if slices.ContainsFunc(m.SiteRules, match.IsExtension) {
-		return nil, nil, errors.New(ErrExtension)
-	}
 	domains, rules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules))
 	if err == nil {
 		for _, a := range sitelist.Compile(nil, rules).Actions {
@@ -405,6 +395,15 @@ func (p Policy) Intercepts() bool { return p.Enabled && opensSites(p.MITM) }
 // Intercepts reports whether the list for connections that no policy takes has
 // any site.
 func (m MITM) Intercepts() bool { return opensSites(m.Domains) || opensSites(m.SiteRules) }
+
+// AsksExtensions reports whether the list for connections that no policy takes
+// has an extension: line.
+func (m MITM) AsksExtensions() bool {
+	return slices.ContainsFunc(m.SiteRules, func(l string) bool {
+		a, err := sitelist.Read(l)
+		return err == nil && a.Action != nil && a.Action.Rules[0].Action == content.Extension
+	})
+}
 
 func opensSites(lines []string) bool {
 	return slices.ContainsFunc(lines, func(l string) bool {

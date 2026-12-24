@@ -74,6 +74,26 @@ func DecideFlowSet(v6 bool) string {
 	return DecideFlowSet4
 }
 
+// Sets of what the devices of extensions connect to (global, hash:ip,port,ip,
+// but server, its port, device) when the kernel forgot a connection there: for
+// a moment its UDP packets are queued although its flow is in the decide flow
+// set, and what follows of it over TCP is reset. By the server's port, which
+// the flow sets do not know: two flows of one socket look the same there.
+const (
+	AgainSet4 = "SNK_AG4"
+	AgainSet6 = "SNK_AG6"
+	// AgainTimeout is in seconds.
+	AgainTimeout = 10
+)
+
+// AgainSet returns the set of a family.
+func AgainSet(v6 bool) string {
+	if v6 {
+		return AgainSet6
+	}
+	return AgainSet4
+}
+
 // Refused QUIC sets (global, hash:ip,port,ip like the flow sets): UDP 443
 // flows whose TCP twin the mitm experiment would intercept. ChainQUIC
 // refuses those that no policy claimed.
@@ -182,10 +202,11 @@ const (
 	ChainQUIC    = "SNAKE_QUIC"   // filter: QUIC whose TCP twin would be intercepted: refused unless claimed
 	ChainNAT     = "SNAKE_NAT"
 	ChainFwd     = "SNAKE_FWD"
-	ChainIn      = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself
-	ChainDNSOut  = "SNAKE_DNSO" // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
-	ChainReverse = "SNAKE_RDNS" // raw: new connections -> reverse DNS queue; mangle: UDP flows that skip it
-	ChainRaw     = "SNAKE_RAW"  // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
+	ChainAgain   = "SNAKE_AGAIN" // mangle and filter: connections of the scripts' devices whose begin nobody saw
+	ChainIn      = "SNAKE_IN"    // filter INPUT: connections snake redirected to the router itself
+	ChainDNSOut  = "SNAKE_DNSO"  // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
+	ChainReverse = "SNAKE_RDNS"  // raw: new connections -> reverse DNS queue; mangle: UDP flows that skip it
+	ChainRaw     = "SNAKE_RAW"   // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
 	// ChainCore (raw) queues new connections for the decide experiment, and
 	// (mangle) notes the UDP flows that skip it. Of the packets that arrive in
 	// mangle with a policy's mark, those of new connections pass

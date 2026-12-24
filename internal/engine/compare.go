@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
@@ -15,6 +16,7 @@ import (
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/packet"
 	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
@@ -30,6 +32,7 @@ type comparedRules struct {
 	asns           []int
 	ranges         []*ruleset.Prefixes // of the network numbers when compiled
 	rules          *ruleset.Rules
+	scripts        *ruleset.Rules // the extension: rules and what is left out; nil: not made yet
 }
 
 type comparedASN struct {
@@ -43,7 +46,8 @@ var compareSeed = maphash.MakeSeed()
 // in force, or turns them off. It runs after the firewall rules are in, or
 // failed to go in (ok false): then nothing is compared or decided, as it is not
 // known which are in force. Without all their sets (setsOK false) the rules do
-// less than they say, so nothing is decided by what they say.
+// less than they say, so nothing is decided by what they say. Connections that
+// a script may be asked about are decided all the same: nobody else asks.
 func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyState, wan []string, ok, setsOK bool) {
 	if e.DryRun || !e.isDaemon() {
 		return
@@ -61,7 +65,11 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		e.comparing = comparing{}
 		return
 	}
-	if !ok {
+	asks := decides && slices.ContainsFunc(states, func(st netfilter.PolicyState) bool { return st.Policy.AsksExtensions() })
+	if decides && !asks {
+		e.decider.AsksNobody()
+	}
+	if !ok && !asks {
 		return // still paused
 	}
 	c := &compare.Config{Mask: cfg.Settings.ConnMarkMask, Shift: cfg.Settings.ConnMarkShift(), MAC: sniproxy.MACTable()}
@@ -81,7 +89,8 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	e.comparing = comparing{rules: map[int]comparedRules{}, asns: map[int]comparedASN{}}
 	dc := &decide.Config{Mask: cfg.Settings.RouteMask(),
 		// Half, as the inspector renews an entry of a set only that often.
-		Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second / 2}
+		Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second / 2,
+		Ask:  e.asks.Says, Device: e.deviceName}
 	for _, st := range states {
 		p := st.Policy
 		cp := compare.Policy{ID: p.ID, Name: p.Name, Whole: len(st.Clients) > 0, QuestionOnly: p.IgnoreCNAME,
@@ -96,14 +105,28 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		if !p.TagOnly() && (len(st.Clients) == 0 || len(d.MACs)+len(d.Nets) > 0) {
 			cp.Rules = e.comparedRules(was, p)
 		}
+		ordered := cp.Remembers
+		if cp.Rules != nil && len(cp.Rules.Extensions()) > 0 {
+			cp.Remembers = true // nor can it be told afterwards what a script said
+		}
 		c.Policies = append(c.Policies, cp)
-		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Devices: d, Rules: cp.Rules, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
-			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: cp.Remembers || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st)})
+		var scripts *ruleset.Rules
+		if p.AsksExtensions() && cp.Rules != nil {
+			r := e.comparing.rules[p.ID]
+			if r.scripts == nil {
+				r.scripts = ruleset.Compile("", slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) && !strings.HasPrefix(strings.TrimSpace(r), "!") }), nil, nil, nil)
+				e.comparing.rules[p.ID] = r
+			}
+			scripts = r.scripts
+		}
+		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Devices: d, Rules: cp.Rules, Scripts: scripts, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
+			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: ordered || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st), Guard: guardOf(st)})
 	}
-	if compares {
+	if compares && ok {
 		e.compare.Configure(c)
 	}
-	if decides && setsOK {
+	if decides && (setsOK || asks) {
+		dc.Not, dc.Only = e.notDecided(states, c.WAN), !ok || !setsOK
 		e.decider.Configure(dc)
 	}
 	e.dns.SetNote(func(client netip.Addr, names []string, addrs []net.IP) {
@@ -114,6 +137,17 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 			e.decider.Answer(names, addrs)
 		}
 	})
+}
+
+// guardOf says how well a policy protects what it takes.
+func guardOf(st netfilter.PolicyState) decide.Guard {
+	switch {
+	case st.Policy.KillSwitch:
+		return decide.KeptBack
+	case st.ActiveTunnel != "":
+		return decide.Tunnel
+	}
+	return decide.Open
 }
 
 // canDecide: the kernel has what the decide experiment needs. (Without netlink
@@ -136,13 +170,15 @@ func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicySt
 		if v6 && !(caps.IPv6 && caps.Raw6) {
 			continue
 		}
-		sp := netfilter.SetSpec{Name: netfilter.DecideFlowSet(v6), Type: "hash:ip,port,ip", V6: v6, Timeout: netfilter.QUICFlowTimeout, MaxElem: 65536}
-		if err := ips.Ensure(sp); err != nil {
-			logx.Debugf("the decide experiment reads TCP only: %v", err) // a kernel without this set type
-			udp = false
-			break
+		for _, sp := range []netfilter.SetSpec{{Name: netfilter.DecideFlowSet(v6), Timeout: netfilter.QUICFlowTimeout}, {Name: netfilter.AgainSet(v6), Timeout: netfilter.AgainTimeout}} {
+			sp.Type, sp.V6, sp.MaxElem = "hash:ip,port,ip", v6, 65536
+			if err := ips.Ensure(sp); err != nil {
+				logx.Debugf("the decide experiment reads TCP only: %v", err) // a kernel without this set type
+				udp = false
+				break
+			}
+			want[sp.Name] = true
 		}
-		want[sp.Name] = true
 	}
 	queue = cfg.Settings.DecideQueue()
 	if !e.DryRun && e.isDaemon() {
@@ -152,6 +188,7 @@ func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicySt
 		}
 	}
 	e.decides = true
+	e.decidesUDP.Store(udp)
 	// Also for one-shot applies (firewall hooks), as for blockdns=1.
 	return queue, udp
 }
@@ -160,11 +197,14 @@ func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicySt
 // rules: sessions and servers learned from calls, and what is in its sets. They
 // may hold addresses learned before the experiment was turned on, and those a
 // rule such as !203.0.113.1 leaves out for snake-core only.
-func (e *Engine) holds(st netfilter.PolicyState) func(client, dst netip.Addr, udp bool) bool {
+func (e *Engine) holds(st netfilter.PolicyState) func(client netip.Addr, mac string, dst netip.Addr, udp bool) bool {
 	id := st.Policy.ID
-	return func(client, dst netip.Addr, udp bool) bool {
+	return func(client netip.Addr, mac string, dst netip.Addr, udp bool) bool {
 		addr := dst.String()
-		if st.WebRTCMode != netfilter.RTCOff {
+		if e.sharedSession(id, client, mac, dst) {
+			return true
+		}
+		if st.WebRTCMode != netfilter.RTCOff || st.Sessions || st.DropSessions {
 			if udp && st.WebRTCMode == netfilter.RTCPorts || e.sessionState(id, client.String(), []string{addr}) != "" {
 				return true
 			}
@@ -175,6 +215,67 @@ func (e *Engine) holds(st netfilter.PolicyState) func(client, dst netip.Addr, ud
 		p := st.Policy
 		return p.HasDomains() && e.ipset().Test(netfilter.SetName(id, netfilter.KindDomain, dst.Is6()), addr) ||
 			len(p.ASNs)+len(p.CIDRs) > 0 && e.ipset().Test(netfilter.SetName(id, netfilter.KindNet, dst.Is6()), addr)
+	}
+}
+
+// sharedSession: the policy has a session of another device for the address that
+// counts for this one too.
+func (e *Engine) sharedSession(id int, client netip.Addr, mac string, dst netip.Addr) bool {
+	var shares []string
+	s := &e.sess
+	s.mu.Lock()
+	for k, se := range s.m {
+		if k.Policy == id && len(se.Share) > 0 && k.Addr == dst.String() {
+			shares = append(shares, se.Share...)
+		}
+	}
+	s.mu.Unlock()
+	return slices.ContainsFunc(shares, func(v string) bool {
+		if v == match.ShareGlobal || e.sharedWith(v, client.String()) {
+			return true
+		}
+		is := func(s string) bool { m, err := config.NormalizeMAC(s); return err == nil && m == mac }
+		return is(v) || slices.ContainsFunc(e.runtime().Groups, func(g config.Group) bool { return g.Name == v && slices.ContainsFunc(g.MACs, is) })
+	})
+}
+
+// notDecided is decide.Config.Not: what the chain before the decider's queue
+// leaves out (netfilter.Build).
+func (e *Engine) notDecided(states []netfilter.PolicyState, wan []netip.Addr) func(client, dst netip.Addr, raw []byte) bool {
+	var private []netip.Prefix
+	for _, s := range slices.Concat(netfilter.PrivateV4, netfilter.PrivateV6) {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			private = append(private, p)
+		}
+	}
+	tags := map[int]bool{}
+	var flows []int
+	for _, st := range states {
+		if st.Policy.Enabled && (st.Policy.Offered() || st.KeptFlows) {
+			flows = append(flows, st.Policy.ID)
+			if t := st.Policy.ClientTag; t != 0 {
+				tags[t] = true
+			}
+		}
+	}
+	return func(client, dst netip.Addr, raw []byte) bool {
+		if slices.Contains(wan, dst) || slices.ContainsFunc(private, func(p netip.Prefix) bool { return p.Contains(dst) }) || tags[packet.DSCP(raw)] {
+			return true
+		}
+		e.mu.Lock()
+		on := e.clientFlows
+		e.mu.Unlock()
+		pk, ok := packet.Parse(raw)
+		if !on || !ok {
+			return false
+		}
+		proto := "tcp"
+		if pk.UDP {
+			proto = "udp"
+		}
+		return slices.ContainsFunc(flows, func(id int) bool {
+			return e.ipset().TestFlow(netfilter.SetName(id, netfilter.KindFlow, dst.Is6()), client, proto, int(pk.SrcPort), dst)
+		})
 	}
 }
 

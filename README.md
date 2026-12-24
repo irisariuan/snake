@@ -225,7 +225,8 @@ first packet of a connection
 Nothing goes out directly because the engine said so: that is always left to
 the router's rules. These stay with the router too:
 
-* blocking (`drop:`), also of what an earlier policy routes;
+* blocking (`drop:`), also of what an earlier policy routes (an
+  [extension](#extensions-scripts-of-your-own) can block too);
 * policies with rules that remember (`session:`, `if:`, `route:`,
   `drop[...]:`), and the policies after them for the same device;
 * connections an app chose a policy for, `redirect:` rules, servers and peers
@@ -254,6 +255,56 @@ they mean without it:
 | The same with an address, such as `!203.0.113.1` | the range still routes it | it is left out |
 | A policy routes what a later policy blocks | blocked | routed |
 | A policy for devices has only `!` rules | it routes nothing | it takes all but those sites |
+
+### Extensions: scripts of your own
+
+An extension is a small script in JavaScript that a rule asks. It never picks
+a tunnel itself. Write, allow and try them in the **Extensions** tab.
+
+```
+rule in a policy              extension:NAME        connection(c) ──► yes / no / a word / "block"
+                              extension:NAME;is:WORD
+rule in a list of             extension:SITE;run:NAME
+intercepted sites                                   request(r), answer(a) ──► changed, "block"
+                                                                              or reply({...})
+```
+
+```js
+// extension:work-hours in a policy: takes a site only from 9 to 17.
+function connection(c) {
+  return c.names.some(n => n.endsWith("example.com")) && c.hour >= 9 && c.hour < 17;
+}
+```
+
+* **Rules in policies need the experiment `decide`.** Without it they do
+  nothing, and *Leak check* says so. An extension is asked last, when no other
+  rule of the policy decides. Rule lists cannot ask one. The script learns
+  names, address, port, device and time; a router does not know the app.
+* **Permission.** Code runs only after you allowed it on this page, and is
+  asked about again when it changes. The permission stays on the router
+  (`extensions-allowed.json`) and is not a part of the configuration.
+* **Limits.** 10 ms for a connection, 250 ms for a request or answer, bodies up
+  to 256 KB, 4 MB of memory. No files, no network. It runs in a process of its
+  own without rights. What it writes with `log("text")` is shown in the tab
+  and never saved.
+* **No answer** (an error, too slow, not allowed): the connection takes the more
+  protected of the two ways it could go: a policy that takes it with a tunnel
+  up or a kill switch wins over the way without a tunnel. A change of a
+  request is left out. `extension[onfail=block]:NAME` blocks instead. After
+  three failures in a row a script rests for a minute.
+* **Nothing goes around a script.** While settings are applied, connections of
+  the devices it is asked for wait (3 seconds at most, then the program tries
+  again). QUIC and connections to addresses whose names are looked up are asked
+  about too. A TCP connection that the kernel forgot, as when a policy's tunnel
+  changes, is reset for these devices, so the program connects again; of such a
+  UDP flow, or one that paused, a packet is lost before the script is asked. Nobody
+  asks while snake is stopped or starting, or when thousands of packets wait.
+* **Snake Apps that follow the router** do not get `extension:` rules of its
+  policies: they do not have the scripts.
+* **Blocked** by a policy's script means that the packets are dropped: the
+  program gets no answer, where a refusal would tell it at once.
+* A list of intercepted sites with an `extension:` line is not handed to a
+  helper device: the router intercepts these connections itself.
 
 ### Experiment `manage`: manage the router from the Snake Apps
 
@@ -467,6 +518,7 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 | `append:example.com;body:text` | adds the text to the end of what the site sends |
 | `header:example.com;set:"User-Agent: Test"` | sets a header of what a device sends (also `add:`, and `delete:Name`) |
 | `replace:example.com;field:user.name;to:Bob` | changes one field of JSON (also with `remove:`, and `append:` with `;value:`) |
+| `extension:example.com;run:NAME` | an [extension](#extensions-scripts-of-your-own) reads the requests and answers, and may change or block them |
 | `slow[delay=2s;speed=50KB]:example.com` | waits before a request, at most a minute, and slows both ways |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
 
