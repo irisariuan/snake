@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -167,6 +168,33 @@ func TestLeftToTheFirewall(t *testing.T) {
 	if _, ok := d.decide([]byte{0x45, 0}, "", 0); ok {
 		t.Error("decided about a broken packet")
 	}
+}
+
+func TestForget(t *testing.T) {
+	d := on(pol(1, []string{"example.com"}, nil))
+	see := func(what string, want int) {
+		t.Helper()
+		if got := d.goes(t, "203.0.113.1"); got != want {
+			t.Errorf("%s: policy %d, want %d", what, got, want)
+		}
+	}
+	d.lookedUp("203.0.113.1", "example.com")
+	d.Forget([]string{"203.0.113.2"})
+	see("another address forgotten", 1)
+	d.Forget([]string{"203.0.113.1"})
+	see("forgotten", 0)
+	d.lookedUp("203.0.113.1", "example.com")
+	see("looked up again", 1)
+	d.Forget(nil)
+	see("all forgotten", 0)
+	d.lookedUp("203.0.113.1", "example.com")
+	c := *d.cfg.Load()
+	c.Life = time.Hour
+	d.Configure(&c)
+	see("not old yet", 1)
+	c.Life = time.Nanosecond
+	d.Configure(&c)
+	see("too old", 0)
 }
 
 func TestNamesAreBounded(t *testing.T) {

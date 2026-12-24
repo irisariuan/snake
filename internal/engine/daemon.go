@@ -738,6 +738,7 @@ func (e *Engine) FlushLearned(id int) {
 			e.dns.Forget(set, nil)
 		}
 	}
+	e.decider.Forget(nil)
 	e.event("", "flush", "flushed learned addresses of policy %d", id)
 	go e.PreResolve()
 }

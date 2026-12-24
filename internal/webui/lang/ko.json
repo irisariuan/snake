@@ -930,6 +930,7 @@
   "This router's Mamba key": "이 라우터의 Mamba 키",
   "This router's key fingerprint: {0}. The app shows the same one when it finds this router.": "이 라우터의 키 지문: {0}. 앱이 이 라우터를 찾으면 같은 지문을 표시합니다.",
   "This router's pin": "이 라우터의 핀",
+  "This router's system lacks what this needs, so turning it on changes nothing.": "이 라우터의 시스템에는 필요한 기능이 없어서, 켜도 아무것도 바뀌지 않습니다.",
   "Tidy": "정리",
   "Time": "시간",
   "Time##duration": "시간",

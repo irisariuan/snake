@@ -280,6 +280,7 @@ func (e *Engine) ForgetLearned(ref string, req ForgetRequest) (int, error) {
 		if isDNSKind(k) {
 			e.dns.Forget(s4, nil)
 			e.dns.Forget(s6, nil)
+			e.decider.Forget(nil)
 		}
 		return n, nil
 	}
@@ -312,6 +313,7 @@ func (e *Engine) ForgetLearned(ref string, req ForgetRequest) (int, error) {
 	if isDNSKind(k) {
 		e.dns.Forget(s4, v4)
 		e.dns.Forget(s6, v6)
+		e.decider.Forget(addrs)
 	}
 	return len(v4) + len(v6), nil
 }

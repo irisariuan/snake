@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/compare"
@@ -17,8 +18,8 @@ import (
 	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
-// comparing is what the compare and decide experiments keep between applies (held under
-// applyMu): compiling long rule lists takes a while on a router.
+// comparing is what the compare and decide experiments keep between applies
+// (held under applyMu): compiling long rule lists takes a while on a router.
 type comparing struct {
 	rules map[int]comparedRules
 	asns  map[int]comparedASN
@@ -39,9 +40,9 @@ type comparedASN struct {
 var compareSeed = maphash.MakeSeed()
 
 // configureCompare gives the compare and decide experiments what this apply put
-// in force, or turns them off. It runs after the firewall rules are in, or failed to go in
-// (ok false): then nothing is compared or decided, as it is not known which are
-// in force.
+// in force, or turns them off. It runs after the firewall rules are in, or
+// failed to go in (ok false): then nothing is compared or decided, as it is not
+// known which are in force.
 func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyState, wan []string, ok bool) {
 	if e.DryRun || !e.isDaemon() {
 		return
@@ -76,7 +77,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	}
 	was := e.comparing
 	e.comparing = comparing{rules: map[int]comparedRules{}, asns: map[int]comparedASN{}}
-	dc := &decide.Config{Mask: cfg.Settings.RouteMask()}
+	dc := &decide.Config{Mask: cfg.Settings.RouteMask(), Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second}
 	for _, st := range states {
 		p := st.Policy
 		cp := compare.Policy{ID: p.ID, Name: p.Name, Whole: len(st.Clients) > 0, QuestionOnly: p.IgnoreCNAME,
@@ -111,6 +112,10 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	})
 }
 
+// canDecide: the kernel has what the decide experiment needs. (Without netlink
+// each question to a set would start a program while connections wait.)
+func (c Caps) canDecide() bool { return c.NFQueue && c.Raw && c.IPSetNetlink }
+
 // configureDecide opens the decide experiment's queue, before the firewall
 // rules send connections to it. It returns the queue (0: none), and whether UDP
 // too. Sets it needs are added to want.
@@ -119,9 +124,8 @@ func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicySt
 	if len(states) == 0 || !cfg.Experiment(config.FlagDecide, Experimental()).Router {
 		return 0, false
 	}
-	if !caps.NFQueue || !caps.Raw {
-		logx.Warnf("the decide experiment does nothing: this router's kernel cannot queue packets before connection tracking (NFQUEUE, raw table)")
-		return 0, false
+	if !caps.canDecide() {
+		return 0, false // the page says so
 	}
 	udp = true
 	for _, v6 := range []bool{false, true} {
@@ -149,8 +153,9 @@ func (e *Engine) configureDecide(cfg *config.Config, states []netfilter.PolicySt
 }
 
 // holds is decide.Policy.Holds: what the firewall gives the policy besides its
-// rules: sessions and servers learned from calls, and the addresses in its set,
-// which may have been learned before the experiment was turned on.
+// rules: sessions and servers learned from calls, and what is in its sets. They
+// may hold addresses learned before the experiment was turned on, and those a
+// rule such as !203.0.113.1 leaves out for snake-core only.
 func (e *Engine) holds(st netfilter.PolicyState) func(client, dst netip.Addr, udp bool) bool {
 	id := st.Policy.ID
 	return func(client, dst netip.Addr, udp bool) bool {
@@ -163,7 +168,9 @@ func (e *Engine) holds(st netfilter.PolicyState) func(client, dst netip.Addr, ud
 				return true
 			}
 		}
-		return st.Policy.HasDomains() && e.ipset().Test(netfilter.SetName(id, netfilter.KindDomain, dst.Is6()), addr)
+		p := st.Policy
+		return p.HasDomains() && e.ipset().Test(netfilter.SetName(id, netfilter.KindDomain, dst.Is6()), addr) ||
+			len(p.ASNs)+len(p.CIDRs) > 0 && e.ipset().Test(netfilter.SetName(id, netfilter.KindNet, dst.Is6()), addr)
 	}
 }
 

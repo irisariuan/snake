@@ -3149,6 +3149,7 @@ function viewExperiments() {
     var box = viewFlag(f, x);
     if (f.name === 'compare' && x.compare) box.appendChild(viewCompare(x.compare));
     if (f.name === 'decide' && x.decide) box.appendChild(viewDecide(x.decide));
+    if (f.name === 'decide' && x.can_decide === false) box.appendChild(el('div', { class: 'small tw:text-warn' }, tx`This router's system lacks what this needs, so turning it on changes nothing.`));
     card.appendChild(box);
   });
   card.appendChild(el('div', { class: 'small', id: 'exp-to-mitm' }, txn`The sites, networks, certificate and live viewer of TLS interception are on the ${

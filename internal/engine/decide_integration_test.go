@@ -46,8 +46,8 @@ func TestIntegrationDecide(t *testing.T) {
 		sh(t, "ip netns exec "+ns+" sh -c 'ip link set lo up; ip addr add "+ip+"/24 dev lanc; ip link set lanc up; ip route add default via 192.168.77.1'")
 	}
 	sh(t, "ip link add wanv type veth peer name wans; ip link set wans netns snakesrv; ip addr add 198.18.0.1/30 dev wanv; ip link set wanv up")
-	sh(t, "ip netns exec snakesrv sh -c 'ip link set lo up; ip addr add 198.18.0.2/30 dev wans; ip addr add 203.0.113.80/32 dev lo; ip addr add 203.0.113.81/32 dev lo; ip addr add 203.0.113.82/32 dev lo; ip link set wans up; ip route add default via 198.18.0.1'")
-	sh(t, "ip route add 203.0.113.80 via 198.18.0.2; ip route add 203.0.113.81 via 198.18.0.2; ip route add 203.0.113.82 via 198.18.0.2; iptables -t nat -A POSTROUTING -o wanv -j MASQUERADE")
+	sh(t, "ip netns exec snakesrv sh -c 'ip link set lo up; ip addr add 198.18.0.2/30 dev wans; ip addr add 203.0.113.80/32 dev lo; ip addr add 203.0.113.81/32 dev lo; ip addr add 203.0.113.82/32 dev lo; ip addr add 203.0.113.83/32 dev lo; ip link set wans up; ip route add default via 198.18.0.1'")
+	sh(t, "ip route add 203.0.113.80 via 198.18.0.2; ip route add 203.0.113.81 via 198.18.0.2; ip route add 203.0.113.82 via 198.18.0.2; ip route add 203.0.113.83 via 198.18.0.2; iptables -t nat -A POSTROUTING -o wanv -j MASQUERADE")
 	srv := exec.Command("ip", "netns", "exec", "snakesrv", "python3", "-c", `
 import socket, threading
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("203.0.113.81", 7))
@@ -64,17 +64,20 @@ while True:
 	}
 	defer srv.Process.Kill()
 
-	// The first policy routes .80 and .82, the second blocks .82, the third
-	// is for what apps send to it.
+	// The first policy routes .80, .82 and .83, the second blocks .82, the third
+	// is for what apps send to it. The last one would let .83 out, as its
+	// tunnel is down, if the first one's exclusion counted for snake-core
+	// alone.
 	dir := t.TempDir()
 	c := config.Default()
 	leak := config.Leak{IPv6: "off", WebRTC: "off"}
 	calls := leak
 	calls.WebRTC = config.WebRTCTrack
 	c.Policies = []config.Policy{
-		{Name: "routes", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, CIDRs: []string{"203.0.113.80/32", "203.0.113.82/32"}, ExcludeDevices: []string{"192.168.77.2"}, Leak: calls},
+		{Name: "routes", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, Domains: []string{"!203.0.113.83", "example.com"}, CIDRs: []string{"203.0.113.80/32", "203.0.113.82/32", "203.0.113.83/32"}, ExcludeDevices: []string{"192.168.77.2"}, Leak: calls},
 		{Name: "blocks", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, Domains: []string{"drop:cidr:203.0.113.82"}, Leak: leak},
 		{Name: "apps", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, ClientTag: config.ClientTags[0], Leak: leak},
+		{Name: "down", Enabled: true, Tunnels: []string{"wgc5"}, CIDRs: []string{"203.0.113.83/32"}, Leak: leak},
 	}
 	c.Settings.PreResolve = false
 	c.Experiments = map[string]config.FlagScope{config.FlagDecide: {Router: true}}
@@ -157,6 +160,7 @@ c = socket.socket(); c.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, %d); c.setti
 	if !e.ipset().Test(window, "192.168.77.3") {
 		t.Error("the connection did not open the device's window for calls")
 	}
+	check("left out by its address, as the router reads it", "snakeb", "203.0.113.83", 0, false, pols[0].ID)
 	// A later policy blocks what the first one routes.
 	if out, _ := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c",
 		`import socket; socket.create_connection(("203.0.113.82", 80), timeout=1)`).CombinedOutput(); !strings.Contains(string(out), "ConnectionRefused") {

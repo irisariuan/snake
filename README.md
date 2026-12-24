@@ -197,8 +197,8 @@ in the kernel's table, so they are only seen when the SNI proxy refuses them.
 
 With this experiment the apps' engine (`shared/ruleset` in snake-core) picks
 the policy of each new connection. The kernel still carries the traffic. It
-is on for the whole router or off, and needs a kernel with NFQUEUE and the
-raw table.
+is on for the whole router or off, and needs a kernel with NFQUEUE, the raw
+table and ipset over netlink.
 
 ```
 first packet of a connection
@@ -218,7 +218,12 @@ the router's rules. These stay with the router too:
 * policies with rules that remember (`session:`, `if:`, `route:`,
   `drop[...]:`), and the policies after them for the same device;
 * connections an app chose a policy for, `redirect:` rules, servers and peers
-  of calls, and QUIC whose server name is read.
+  of calls, and QUIC whose server name is read;
+* addresses you removed under *Learned addresses*, until the next lookup.
+
+Each new connection waits for the answer. A UDP flow asks with every packet
+until the other side answers. A changed rule counts at once for sites that were
+looked up before, where the router's own rules wait for the next lookup.
 
 The Snake Apps decide some cases by the site's name where the router goes by
 its address. With the experiment on, the router's rules keep meaning what
@@ -228,6 +233,7 @@ they mean without it:
 |---|---|---|
 | Two sites share one address | the tunnel takes both if a rule names one | the site looked up last counts |
 | A policy has an address range and leaves out a site in it with `!` | the range still routes the site | the site is left out |
+| The same with an address, such as `!203.0.113.1` | the range still routes it | it is left out |
 | A policy routes what a later policy blocks | blocked | routed |
 | A policy for devices has only `!` rules | it routes nothing | it takes all but those sites |
 

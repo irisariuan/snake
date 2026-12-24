@@ -60,6 +60,8 @@ type Config struct {
 	// Mask are the packet mark's bits that belong to policies; they are
 	// cleared before a policy's mark is set.
 	Mask uint32
+	// Life is how long a lookup counts, as in the firewall's sets (0: always).
+	Life time.Duration
 }
 
 const (
@@ -179,10 +181,25 @@ func (d *Decider) Answer(names []string, addrs []net.IP) {
 	}
 }
 
+// Forget drops the names of addresses, of all when addrs is nil: they were
+// taken out of the firewall's sets, which decide until the next lookup.
+func (d *Decider) Forget(addrs []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if addrs == nil {
+		clear(d.names)
+	}
+	for _, s := range addrs {
+		if a, err := netip.ParseAddr(s); err == nil {
+			delete(d.names, a.Unmap())
+		}
+	}
+}
+
 // takes: the policy's rules route a connection to dst, by the address alone or
-// by one of the names it was looked up by. A drop: rule for any of them leaves
-// it to the firewall, which refuses it.
-func (p *Policy) takes(dst netip.Addr, known []lookup) (routed, stop bool) {
+// by one of the names it was looked up by after since. A drop: rule for any of
+// them leaves it to the firewall, which refuses it.
+func (p *Policy) takes(dst netip.Addr, known []lookup, since time.Time) (routed, stop bool) {
 	if p.Whole {
 		return true, false
 	}
@@ -196,6 +213,9 @@ func (p *Policy) takes(dst netip.Addr, known []lookup) (routed, stop bool) {
 	for _, l := range known {
 		if stop {
 			break
+		}
+		if l.at.Before(since) {
+			continue
 		}
 		names := l.names
 		if p.QuestionOnly {
@@ -216,6 +236,12 @@ func (d *Decider) policy(c *Config, client netip.Addr, mac string, dst netip.Add
 	d.mu.Lock()
 	known := d.names[dst]
 	d.mu.Unlock()
+	var since time.Time
+	if c.Life > 0 {
+		since = time.Now().Add(-c.Life)
+	}
+	var buf [8]*Policy
+	before := buf[:0] // those of the device that do not take it
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		if p.Rules == nil || dst.Is6() && p.NoIPv6 || !p.Devices.Covers(client, mac) {
@@ -224,15 +250,18 @@ func (d *Decider) policy(c *Config, client netip.Addr, mac string, dst netip.Add
 		if p.Remembers {
 			return nil
 		}
-		routed, stop := p.takes(dst, known)
+		routed, stop := p.takes(dst, known, since)
 		switch {
 		case stop:
 			return nil
-		case routed:
-			return p
-		case p.Holds != nil && p.Holds(client, dst, udp):
+		case !routed:
+			before = append(before, p)
+			continue
+		}
+		if slices.ContainsFunc(before, func(b *Policy) bool { return b.Holds != nil && b.Holds(client, dst, udp) }) {
 			return nil
 		}
+		return p
 	}
 	return nil
 }
