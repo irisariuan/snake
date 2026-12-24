@@ -1404,6 +1404,7 @@
   "Sent by the router itself, without a policy mark": "라우터가 직접 보냄, 정책 마크 없음",
   "Sent over TLS to {0}": "TLS를 통해 {0}(으)로 전송",
   "Sent through tunnel {0}": "터널 {0}을(를) 통해 전송",
+  "Snake {0} is running already": "Snake {0}이(가) 이미 실행 중입니다",
   "Snakes and Faces": "뱀과 얼굴",
   "Status": "상태",
   "Stubby on {0}": "{0}의 Stubby",

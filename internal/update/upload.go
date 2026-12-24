@@ -161,11 +161,18 @@ func (u *Updater) Upload(ctx context.Context, r io.Reader, size int64) (Uploaded
 	if err != nil {
 		return Uploaded{}, err
 	}
+	if sameVersion(v, u.Current) {
+		// Installing it would replace the rollback copy with the same version.
+		return Uploaded{}, fmt.Errorf("Snake %s is running already", v)
+	}
 	sum := sha256.Sum256(bin)
 	in := Uploaded{Version: v, Size: size, SHA256: hex.EncodeToString(sum[:]), Older: Newer(u.Current, v),
 		Experimental: Experimental(v), Pins: u.Pins(v)}
 	if err := u.confirm(ctx, &in); err != nil {
 		return Uploaded{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Uploaded{}, err // the browser is gone: nobody installs it
 	}
 	u.keep(bin, in)
 	return in, nil
@@ -204,40 +211,42 @@ func (u *Updater) AddSums(ctx context.Context, sums string) (Uploaded, error) {
 }
 
 // InstallUploaded installs the file that waits, like Install: it must run,
-// and the current binary is kept as the rollback copy. sum is the checksum
+// and the current binary is kept as the rollback copy. After a try the
+// file is forgotten. sum is the checksum
 // of the file the user saw. unconfirmed is their word for a file GitHub
 // could not confirm.
-func (u *Updater) InstallUploaded(sum string, unconfirmed bool) (v string, err error) {
+func (u *Updater) InstallUploaded(sum string, unconfirmed bool) (in Uploaded, err error) {
 	if err := u.take(false); err != nil {
-		return "", err
+		return Uploaded{}, err
 	}
 	defer u.give()
 	u.up.mu.Lock()
-	bin, in := u.up.bin, u.up.info
+	bin := u.up.bin
+	in = u.up.info
 	u.up.mu.Unlock()
 	if bin == nil || in.SHA256 != sum {
-		return "", errNoUpload
+		return Uploaded{}, errNoUpload
 	}
 	if !in.Confirmed && !in.Whole {
-		return "", fmt.Errorf("the file was not compared with a checksum: add the release's %s file", SumsAsset)
+		return Uploaded{}, fmt.Errorf("the file was not compared with a checksum: add the release's %s file", SumsAsset)
 	}
 	if !in.Confirmed && !unconfirmed {
-		return "", errors.New("GitHub has not confirmed this file")
+		return Uploaded{}, errors.New("GitHub has not confirmed this file")
 	}
 	if !u.begin(StepVerifying, false) {
-		return "", errors.New("an update is already in progress")
+		return Uploaded{}, errors.New("an update is already in progress")
 	}
 	defer func() { u.end(err) }()
+	defer u.DropUpload()
 	u.imu.Lock()
 	u.prog.Upload, u.prog.Version = true, in.Version
 	u.imu.Unlock()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if v, err = u.place(bin, in.Version); err != nil {
-		return "", err
+	if _, err := u.place(bin, in.Version); err != nil {
+		return Uploaded{}, err
 	}
-	u.DropUpload()
-	return v, nil
+	return in, nil
 }
 
 // confirm compares the file's checksum with the one GitHub publishes for
@@ -300,7 +309,7 @@ func checkELF(head []byte) error {
 }
 
 // markRE finds engine.ReleaseMark in a binary.
-var markRE = regexp.MustCompile(`^snake-release:(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?):end`)
+var markRE = regexp.MustCompile(`^snake-release:(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?):end`)
 
 // markedVersion reads the version from the file, without running it.
 func markedVersion(bin []byte) (string, error) {

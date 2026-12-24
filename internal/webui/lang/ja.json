@@ -1404,6 +1404,7 @@
   "Sent by the router itself, without a policy mark": "ルーター自身が送信、ポリシーのマークなし",
   "Sent over TLS to {0}": "TLS で {0} に送信",
   "Sent through tunnel {0}": "トンネル {0} 経由で送信",
+  "Snake {0} is running already": "Snake {0} はすでに実行中です",
   "Snakes and Faces": "ヘビと顔",
   "Status": "状態",
   "Stubby on {0}": "{0} の Stubby",

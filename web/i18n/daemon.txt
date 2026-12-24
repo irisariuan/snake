@@ -76,6 +76,7 @@ Out interface {0} (WAN, the ISP sees this query)
 PersistentKeepalive "{0}" invalid
 Policy {0} resolves {1} through its tunnel
 Resolver {0}
+Snake {0} is running already
 SNI sniffing on but the proxy is not running
 SNI sniffing on but the proxy is not running: {0}
 Sent by the router itself, without a policy mark

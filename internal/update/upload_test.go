@@ -100,9 +100,9 @@ func TestUploadConfirmedByGitHub(t *testing.T) {
 		t.Fatal("installed a file other than the one shown")
 	}
 	installed(t, u, "v1.1.0")
-	v, err := u.InstallUploaded(in.SHA256, false)
-	if err != nil || v != "v1.2.0" {
-		t.Fatal(v, err)
+	done, err := u.InstallUploaded(in.SHA256, false)
+	if err != nil || done.Version != "v1.2.0" || !done.Confirmed {
+		t.Fatal(done, err)
 	}
 	installed(t, u, "v1.2.0")
 	if p := u.Progress(); p == nil || !p.Upload || p.Step != StepRestarting {
@@ -145,6 +145,7 @@ func TestUploadRefused(t *testing.T) {
 		"other CPU":     {other, 200, "another processor"},
 		"no version":    {good[:len(good)-1], 200, "does not say"},
 		"two versions":  {append(bytes.Clone(good), mark("v1.3.0")...), 200, "two versions"},
+		"running":       {append(bytes.Clone(good[:len(good)-len(mark("v1.2.0"))]), mark("v1.1.0")...), 200, "is running already"},
 		"path as a tag": {append(bytes.Clone(good[:len(good)-len(mark("v1.2.0"))]), mark("v1.2.0/../x")...), 200, "does not say"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -240,6 +241,24 @@ func TestUploadRunsAsOther(t *testing.T) {
 	}
 	if u.Progress() != nil {
 		t.Fatal("progress left behind")
+	}
+	if u.up.bin != nil {
+		t.Fatal("the file is still held")
+	}
+}
+
+// The browser went away while GitHub was asked: the file is not kept.
+func TestUploadAbandoned(t *testing.T) {
+	bin := releaseFile(t, "v1.2.0-my-fork.1")
+	status, sums := 200, sumsOf(bin)
+	u := uploader(t, &status, &sums)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := u.Upload(ctx, bytes.NewReader(bin), int64(len(bin))); err == nil || u.up.bin != nil {
+		t.Fatalf("kept: %v", err)
+	}
+	if in, err := send(u, bin); err != nil || in.Version != "v1.2.0-my-fork.1" {
+		t.Fatalf("%+v %v", in, err)
 	}
 }
 

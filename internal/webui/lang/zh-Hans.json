@@ -1404,6 +1404,7 @@
   "Sent by the router itself, without a policy mark": "由路由器自身发送，没有策略标记",
   "Sent over TLS to {0}": "通过 TLS 发送到 {0}",
   "Sent through tunnel {0}": "通过隧道 {0} 发送",
+  "Snake {0} is running already": "Snake {0} 已在运行",
   "Snakes and Faces": "蛇与面孔",
   "Status": "状态",
   "Stubby on {0}": "{0} 上的 Stubby",

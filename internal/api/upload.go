@@ -59,19 +59,18 @@ func (s *Server) uploadRoutes(mux *http.ServeMux) {
 	handle("POST /api/update/upload/install", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		from := s.U.Current
-		unconfirmed := q.Get("unconfirmed") == "1"
-		v, err := s.U.InstallUploaded(q.Get("sha256"), unconfirmed)
+		in, err := s.U.InstallUploaded(q.Get("sha256"), q.Get("unconfirmed") == "1")
 		if err != nil {
 			uploadErr(w, err)
 			return
 		}
 		how := "confirmed by GitHub"
-		if unconfirmed {
+		if !in.Confirmed {
 			how = "not confirmed by GitHub"
 		}
-		logx.Infof("update: installed %s from an uploaded file, %s (was %s), restarting", v, how, from)
-		s.pinVersion(v)
-		s.restart(w, "updated", v)
+		logx.Infof("update: installed %s from an uploaded file, %s (was %s), restarting", in.Version, how, from)
+		s.pinVersion(in.Version)
+		s.restart(w, "updated", in.Version)
 	})
 }
 
