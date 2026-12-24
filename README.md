@@ -302,9 +302,10 @@ relayed untouched, exactly as without the experiment:
   that fails is not tried again for each connection: the device's
   connections to it pass through for five minutes (30 seconds if it could
   not be reached, a day if it asks for a client certificate). With
-  `mitm.block_refused` that holds only for connections that offer the
-  same protocols (ALPN) as the one that failed, so that one program does
-  not open the site to the others, and QUIC to it stays refused;
+  `mitm.block_refused` that holds only for connections to the same
+  address that offer the same protocols (ALPN) as the one that failed, so
+  that one program does not open the site to the others, and QUIC to it
+  stays refused;
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
@@ -471,9 +472,10 @@ pass through untouched for 24 hours: they work, but content rules and
 the live viewer do not see them. With `mitm.block_refused` ("Drop the
 connections of apps that refuse the certificate" under Sites) they are
 dropped for those 24 hours instead, QUIC included, so no such app
-reaches a listed site unread. What still passes unread is a site that
+reaches a listed site unread. What still passes unread: a site that
 could not be verified or reached, or asks for a client certificate (see
-the conditions above for how long). The option breaks every pinning app
+the conditions above for how long), connections above `mitm.max_conns`,
+and with `mitm.ech_only` sites without ECH. The option breaks every pinning app
 (banking, app stores, system updates, much of Apple's and Google's own
 services) and every device without the authority; exclude what you still
 need with `!name`. "Try them again" on the Overview lifts the block until
