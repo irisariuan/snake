@@ -393,8 +393,14 @@ func (p *Proxy) closeLocked() {
 	p.lns = nil
 }
 
-// Stop closes the listeners. Relayed connections keep running.
-func (p *Proxy) Stop() { _ = p.Configure(Config{}) }
+// Stop closes the listeners. Relayed connections keep running, those that
+// fake: lines may answer end.
+func (p *Proxy) Stop() {
+	_ = p.Configure(Config{})
+	if p.MITM != nil {
+		p.MITM.EndFakes()
+	}
+}
 
 // Addr is the first listener's address ("" when stopped).
 func (p *Proxy) Addr() string {

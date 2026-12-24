@@ -106,7 +106,7 @@ func TestFakeWholeSite(t *testing.T) {
 		if n := h.dials.Load(); n != 0 {
 			t.Errorf("%v: %d connections to the site", protos, n)
 		}
-		if st := h.m.Stats(); st.Intercepted != 1 || st.Plain != 0 {
+		if st := h.m.Stats(); st.Intercepted != 1 || st.Alone != 1 || st.Plain != 0 {
 			t.Errorf("%v: %+v", protos, st)
 		}
 	}
@@ -141,6 +141,10 @@ func TestFakeEnds(t *testing.T) {
 			h.conf.Nets = []netip.Prefix{netip.MustParsePrefix("192.168.52.0/24")}
 			return h.m.Configure(h.conf)
 		},
+		"stopped": func(h *fakeHarness) error {
+			h.p.Stop()
+			return nil
+		},
 		"left the policy": func(h *fakeHarness) error {
 			return h.p.Configure(Config{KeepRunning: true, Policies: []Policy{h.policy("192.168.52.0/24")}})
 		},
@@ -159,7 +163,7 @@ func TestFakeEnds(t *testing.T) {
 		}
 		for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			r, err := c.Get("https://www.example.com/")
-			if err != nil { // the site's own certificate, which this device does not know
+			if err != nil { // the site's own certificate, which this device does not know, or nobody listens
 				break
 			}
 			r.Body.Close()
@@ -167,7 +171,7 @@ func TestFakeEnds(t *testing.T) {
 				t.Fatalf("%s: still answered", what)
 			}
 		}
-		if h.dials.Load() == 0 {
+		if h.dials.Load() == 0 && what != "stopped" {
 			t.Errorf("%s: the site was not asked", what)
 		}
 	}

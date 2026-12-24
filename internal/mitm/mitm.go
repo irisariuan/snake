@@ -79,6 +79,7 @@ func New(dir string, roots *x509.CertPool) *Proxy {
 	m := &Proxy{Dir: dir}
 	e := &m.engine
 	e.Roots = roots
+	e.ManyPrograms = true // the router tells devices apart, not programs
 	e.Load = func() (*CA, error) { return LoadCA(dir) }
 	e.Create = func(now time.Time) (*CA, error) {
 		ca, err := CreateCA(dir, now)
@@ -315,13 +316,14 @@ type Stats struct {
 	CA           *Info    `json:"ca,omitempty"`
 	CAError      string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
 	Active       int64    `json:"active"`
-	Intercepted  uint64   `json:"intercepted"`  // connections terminated and re-originated
-	Plain        uint64   `json:"plain"`        // of intercepted: sent on as ordinary TLS (the site offers no ECH)
-	NoECH        uint64   `json:"no_ech"`       // passed through: the site publishes no ECH configuration
-	UpstreamErr  uint64   `json:"upstream_err"` // passed through: the router's handshake with the site failed or ECH was rejected
-	Busy         uint64   `json:"busy"`         // passed through: connection cap reached
-	Bypassed     uint64   `json:"bypassed"`     // passed through: the device or the site is in Bypass
-	Blocked      uint64   `json:"blocked"`      // dropped: the device refused the certificate earlier (Config.BlockRefused)
+	Intercepted  uint64   `json:"intercepted"`     // connections terminated and re-originated
+	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH)
+	Alone        uint64   `json:"alone,omitempty"` // of intercepted: answered by fake: lines, without a connection to the site
+	NoECH        uint64   `json:"no_ech"`          // passed through: the site publishes no ECH configuration
+	UpstreamErr  uint64   `json:"upstream_err"`    // passed through: the router's handshake with the site failed or ECH was rejected
+	Busy         uint64   `json:"busy"`            // passed through: connection cap reached
+	Bypassed     uint64   `json:"bypassed"`        // passed through: the device or the site is in Bypass
+	Blocked      uint64   `json:"blocked"`         // dropped: the device refused the certificate earlier (Config.BlockRefused)
 	BlockRefused bool     `json:"block_refused,omitempty"`
 	ECHRetried   uint64   `json:"ech_retried"`  // handshakes repeated with the site's fresh ECH configuration
 	ClientErr    uint64   `json:"client_err"`   // handshakes devices did not finish: they refused the router's certificate
@@ -351,7 +353,7 @@ const (
 func (m *Proxy) Stats() Stats {
 	alone := m.alone.Load()
 	e := m.engine.Status()
-	s := Stats{Enabled: e.On, CA: e.CA, CAError: e.Problem, Active: e.Active, Intercepted: e.Intercepted, Plain: e.Intercepted - min(e.Hidden+alone, e.Intercepted),
+	s := Stats{Enabled: e.On, CA: e.CA, CAError: e.Problem, Active: e.Active, Intercepted: e.Intercepted, Alone: alone, Plain: e.Intercepted - min(e.Hidden+alone, e.Intercepted),
 		NoECH: e.NoECH, UpstreamErr: e.SiteErr, Busy: e.Busy, Bypassed: e.Passed, Blocked: e.Refused, ECHRetried: e.ECHRetried, ClientErr: e.Denied,
 		QUICDropped: e.QUICDropped, LastError: e.LastError, LastErrorAt: e.LastErrorAt}
 	if e.On && e.CA == nil && s.CAError == "" {
