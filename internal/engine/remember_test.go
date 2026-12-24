@@ -58,9 +58,10 @@ func TestRememberSame(t *testing.T) {
 		var tables [2]string
 		var recs [2]*system.Recorder
 		var now time.Time
+		kids := []string{"192.168.50.23", "192.168.50.2"}
 		edit := func(e *Engine, domains []string) {
 			if _, err := e.UpdateConfig(func(c *config.Config) error {
-				c.Groups = []config.Group{{Name: "kids", MACs: []string{"192.168.50.23", "192.168.50.2"}}}
+				c.Groups = []config.Group{{Name: "kids", MACs: kids}}
 				c.Policies[0].Domains = domains
 				return nil
 			}); err != nil {
@@ -149,7 +150,8 @@ func TestRememberSame(t *testing.T) {
 				}
 			case n < 14:
 				l := rules[r.IntN(len(rules))]
-				what = "the rules are edited"
+				kids = [][]string{{"192.168.50.23", "192.168.50.2"}, {"192.168.50.2"}, {"192.168.50.0/28"}}[r.IntN(3)]
+				what = fmt.Sprintf("the rules are edited, the group is %v", kids)
 				do = func(e *Engine, _ int) (string, error) { edit(e, l); return "", nil }
 			case n < 15:
 				on := r.IntN(2) == 0
@@ -188,7 +190,7 @@ func TestRememberSame(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got[i] = act + "\n" + strings.Join(sessionTexts(e, now), "\n")
+				got[i] = act + "\n" + strings.Join(sessionTexts(e, now), "\n") + "\nchains:\n" + lastChains(recs[i])
 				if m := e.rem.pol[1]; m != nil && (m.Len() != m.copied || m.copied != len(e.Sessions(1))) {
 					t.Fatalf("seed %d: %d sessions, %d copied, %d there", seed, m.Len(), m.copied, len(e.Sessions(1)))
 				}
@@ -199,6 +201,16 @@ func TestRememberSame(t *testing.T) {
 			}
 		}
 	}
+}
+
+// lastChains is what was last written to the session chains.
+func lastChains(rec *system.Recorder) string {
+	for _, c := range slices.Backward(rec.Commands) {
+		if strings.HasPrefix(c, "iptables-restore --noflush") && strings.Contains(c, "SNAKE_Q1 ") {
+			return c
+		}
+	}
+	return ""
 }
 
 func pickKind(peers bool) string {
@@ -213,14 +225,40 @@ func TestRememberPolicyOff(t *testing.T) {
 	e, _ := sessionEngine(t)
 	e.configureRemember(true)
 	active := e.sess.active
-	if err := e.AddSessions(1, "192.168.50.23", []string{"203.0.113.80"}, SessionRule, "session:a.example", "a.example", match.Opts{TTL: -1}); err != nil {
-		t.Fatal(err)
+	add := func(addr string) {
+		if err := e.AddSessions(1, "192.168.50.23", []string{addr}, SessionRule, "session:a.example", "a.example", match.Opts{TTL: -1}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	add("203.0.113.80")
 	e.setSessionChains(nil)
 	e.setSessionChains(active)
+	add("203.0.113.81")
 	refreshAt(e, strings.NewReader(""), time.Now())
-	if n := len(e.Sessions(1)); n != 0 {
-		t.Errorf("%d sessions are back", n)
+	if l := e.Sessions(1); len(l) != 1 || l[0].Addr != "203.0.113.81" {
+		t.Errorf("%+v", l)
+	}
+}
+
+// Permanent sessions read from the file again stay.
+func TestRememberReload(t *testing.T) {
+	e, _ := sessionEngine(t)
+	e.configureRemember(true)
+	for a, source := range map[string]string{"203.0.113.80": SessionRule, "203.0.113.81": SessionDrop} {
+		if err := e.AddSessions(1, "192.168.50.23", []string{a}, source, "x", "a.example", match.Opts{TTL: -1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active := e.sess.active
+	e.setSessionChains(nil)
+	e.loadPermanent()
+	e.setSessionChains(active)
+	if err := e.AddSessions(1, "192.168.50.24", []string{"203.0.113.82"}, SessionRule, "x", "a.example", match.Opts{}); err != nil {
+		t.Fatal(err)
+	}
+	refreshAt(e, strings.NewReader(""), time.Now())
+	if l := e.Sessions(1); len(l) != 3 {
+		t.Errorf("%+v", l)
 	}
 }
 
@@ -228,6 +266,8 @@ func TestRememberPolicyOff(t *testing.T) {
 func TestRememberMany(t *testing.T) {
 	e, _ := sessionEngine(t)
 	e.configureRemember(true)
+	now := time.Now()
+	e.rem.now = func() time.Time { return now }
 	const device = "192.168.50.23"
 	add := func(addr string, ttl time.Duration) {
 		if _, err := e.putSessions(1, device, []string{addr}, SessionRule, "route:a.example", "a.example", match.Opts{TTL: ttl}); err != nil {
@@ -235,7 +275,8 @@ func TestRememberMany(t *testing.T) {
 		}
 	}
 	add("203.0.113.1", time.Minute)
-	refreshAt(e, strings.NewReader(conn(device, "203.0.113.1")), time.Now())
+	refreshAt(e, strings.NewReader(conn(device, "203.0.113.1")), now)
+	now = now.Add(50 * time.Second) // 10 s would be left, without the connection
 	for i := range maxSessions + 100 {
 		add(fmt.Sprintf("198.18.%d.%d", i>>8, i&255), 30*time.Second)
 	}

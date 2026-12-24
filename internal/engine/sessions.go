@@ -149,6 +149,8 @@ func (e *Engine) putSessions(policy int, client string, addrs []string, source, 
 		return false, fmt.Errorf("session: bad device address %q", client)
 	}
 	client = c.String()
+	e.rem.mu.Lock() // also below: the experiment is not switched meanwhile
+	defer e.rem.mu.Unlock()
 	if changed, ok := e.putCore(policy, client, addrs, source, rule, name, opts); ok {
 		return changed, nil
 	}
@@ -687,9 +689,9 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 		}
 	}
 	s.mu.Unlock()
-	ids, ok := e.scanCore(live, hits)
+	ids, ok := e.scanOwn(live, byDst, hits, groups, now)
 	if !ok {
-		ids = e.scanOwn(live, byDst, hits, groups, now)
+		ids = e.scanCore(live, hits)
 	}
 	if len(ids) == 0 {
 		return
@@ -698,8 +700,13 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 	_ = e.writeSessionChains(ids...)
 }
 
-// scanOwn renews and ends the sessions when snake-core does not keep them.
-func (e *Engine) scanOwn(live map[[2]string]bool, byDst map[string][]string, hits map[sessionKey]bool, groups map[string][]string, now time.Time) (ids []int) {
+// scanOwn renews and ends the sessions; ok is false when snake-core keeps them.
+func (e *Engine) scanOwn(live map[[2]string]bool, byDst map[string][]string, hits map[sessionKey]bool, groups map[string][]string, now time.Time) (ids []int, ok bool) {
+	e.rem.mu.Lock()
+	defer e.rem.mu.Unlock()
+	if e.rem.on {
+		return nil, false
+	}
 	def := e.sessionTTL()
 	s := &e.sess
 	s.mu.Lock()
@@ -727,7 +734,7 @@ func (e *Engine) scanOwn(live map[[2]string]bool, byDst map[string][]string, hit
 			}
 		}
 	}
-	return ids
+	return ids, true
 }
 
 // refreshSessionsNow reads the kernel's connection table.
@@ -948,10 +955,13 @@ func (e *Engine) loadPermanent() {
 		logx.Warnf("sessions: %s: %v", e.P.Sessions, err)
 		return
 	}
+	e.rem.mu.Lock()
+	defer e.rem.mu.Unlock()
 	s := &e.sess
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.init()
+	add := map[sessionKey]*Session{}
 	for _, se := range perm {
 		if net.ParseIP(se.Client) == nil || net.ParseIP(se.Addr) == nil || !se.Permanent {
 			continue
@@ -959,8 +969,9 @@ func (e *Engine) loadPermanent() {
 		se := se
 		k := sessionKey{se.Policy, se.Client, se.Addr}
 		if _, ok := s.m[k]; !ok {
-			s.m[k] = &se
+			s.m[k], add[k] = &se, &se
 		}
 	}
+	e.adopt(add)
 	s.saved = string(b)
 }

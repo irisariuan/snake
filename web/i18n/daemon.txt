@@ -888,8 +888,8 @@ the headers, as name: value
 the contents, if they are text
 the router does not know which app a connection is from: app= works only in the Snake apps
 mitm.site_rules: {0}
-rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, slow: and fake:
-a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow: or fake:, as in drop:example.com
+rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, slow:, extension: and fake:
+a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow:, extension: or fake:, as in drop:example.com
 add a text at the end of what a site sends
 set, add or delete a header
 delay a site or slow it down

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"net/netip"
 	"slices"
 	"sync"
@@ -71,28 +72,37 @@ func (e *Engine) configureRemember(on bool) {
 	if !on {
 		return
 	}
-	lists := map[int][]ruleset.Session{}
 	e.sess.mu.Lock()
-	for k, se := range e.sess.m {
+	defer e.sess.mu.Unlock()
+	e.adopt(maps.Clone(e.sess.m))
+}
+
+// adopt hands sessions that the store has to snake-core. r.mu and
+// sessionStore.mu are held.
+func (e *Engine) adopt(add map[sessionKey]*Session) {
+	lists := map[int][]ruleset.Session{}
+	def := e.sessionTTL()
+	for k, se := range add {
 		a, err := netip.ParseAddr(k.Addr)
 		if err != nil {
 			continue
 		}
-		v := ruleset.Session{SavedSession: ruleset.SavedSession{Policy: k.Policy, Device: k.Client, Share: slices.Clone(se.Share), Name: se.Name, Addr: a, Rule: se.Rule,
-			Drop: se.Source == SessionDrop, Type: se.Type, At: se.Created}, Permanent: se.Permanent, OnLookup: se.OnLookup, TTL: se.TTL, Ends: se.Expires}
-		lists[k.Policy] = append(lists[k.Policy], v)
-	}
-	e.sess.mu.Unlock()
-	def := e.sessionTTL()
-	for id, list := range lists {
-		for i := range list {
-			if list[i].TTL == 0 {
-				list[i].TTL = def
-			}
+		ttl := se.TTL
+		if ttl == 0 {
+			ttl = def
 		}
-		m := r.of(e, id)
+		lists[k.Policy] = append(lists[k.Policy], ruleset.Session{SavedSession: ruleset.SavedSession{Policy: k.Policy, Device: k.Client, Share: slices.Clone(se.Share), Name: se.Name, Addr: a, Rule: se.Rule,
+			Drop: se.Source == SessionDrop, Type: se.Type, At: se.Created}, Permanent: se.Permanent, OnLookup: se.OnLookup, TTL: ttl, Ends: se.Expires})
+	}
+	for id, list := range lists {
+		m := e.rem.of(e, id)
+		if m == nil {
+			return // the router keeps them
+		}
 		m.Restore(list)
-		m.copied = len(list)
+		if m.copied += len(list); m.Len() != m.copied {
+			e.sess.copyAll(id, m, e.rem.time())
+		}
 	}
 }
 
@@ -118,11 +128,9 @@ func (e *Engine) sharedWith(share, device string) bool {
 }
 
 // putCore is putSessions by snake-core; ok is false when it does not keep the
-// sessions. client is in its short form.
+// sessions. client is in its short form. r.mu is held.
 func (e *Engine) putCore(policy int, client string, addrs []string, source, rule, name string, opts match.Opts) (changed, ok bool) {
 	r := &e.rem
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	m := r.of(e, policy)
 	c, err := netip.ParseAddr(client)
 	if m == nil || err != nil {
@@ -130,7 +138,7 @@ func (e *Engine) putCore(policy int, client string, addrs []string, source, rule
 	}
 	var list []netip.Addr
 	for _, s := range addrs {
-		if a, err := netip.ParseAddr(s); err == nil && a.Unmap().Is4() == c.Is4() { // the families must match
+		if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" && a.Unmap().Is4() == c.Is4() { // the families must match
 			list = append(list, a.Unmap())
 		}
 	}
@@ -214,15 +222,9 @@ func (s *sessionStore) copyAll(policy int, m *remembered, now time.Time) (change
 
 // scanCore tells snake-core which connections are open (source, destination)
 // and whose sessions had blocked attempts, and ends what has not been used for
-// long enough. It returns the policies whose chains have to be written; ok is
-// false when snake-core does not keep the sessions.
-func (e *Engine) scanCore(live map[[2]string]bool, hits map[sessionKey]bool) (ids []int, ok bool) {
+// long enough. It returns the policies whose chains have to be written.
+func (e *Engine) scanCore(live map[[2]string]bool, hits map[sessionKey]bool) (ids []int) {
 	r := &e.rem
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.on {
-		return nil, false
-	}
 	// Only connections to addresses with a session matter.
 	s := &e.sess
 	wanted := map[string][]int{}
@@ -243,24 +245,37 @@ func (e *Engine) scanCore(live map[[2]string]bool, hits map[sessionKey]bool) (id
 			}
 		}
 	}
-	now := r.time()
-	for k := range hits {
-		if m := r.pol[k.Policy]; m != nil {
-			if a, err := netip.ParseAddr(k.Addr); err == nil {
-				m.Used(k.Policy, k.Client, a)
-			}
-		}
-	}
-	for id, m := range r.pol {
-		m.SetOpen(open[id])
-		m.Sweep()
-		s.mu.Lock()
-		if s.copyAll(id, m, now) {
+	r.mu.Lock()
+	keeps := slices.Collect(maps.Keys(r.pol))
+	r.mu.Unlock()
+	for _, id := range keeps {
+		if e.scanPolicy(id, open[id], hits) {
 			ids = append(ids, id)
 		}
-		s.mu.Unlock()
 	}
-	return ids, true
+	return ids
+}
+
+// scanPolicy is scanCore for one policy: a lookup waits no longer than that.
+func (e *Engine) scanPolicy(policy int, open []ruleset.Open, hits map[sessionKey]bool) (changed bool) {
+	r := &e.rem
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.pol[policy]
+	if m == nil {
+		return false // off, or turned off meanwhile
+	}
+	for k := range hits {
+		if a, err := netip.ParseAddr(k.Addr); err == nil && k.Policy == policy {
+			m.Used(policy, k.Client, a)
+		}
+	}
+	m.SetOpen(open)
+	m.Sweep()
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.copyAll(policy, m, r.time())
 }
 
 // endSessions ends the sessions of a policy that which picks, and returns
