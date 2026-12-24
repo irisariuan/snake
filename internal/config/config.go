@@ -706,21 +706,37 @@ func (p Policy) RedirectNets() []match.Pattern {
 	return slices.DeleteFunc(slices.Clone(match.MustCompile(p.Domains).Redirects), func(r match.Pattern) bool { return r.Kind != match.CIDR || r.Browser })
 }
 
-// blocking returns the drop: rule for a redirect[mode=browser]: one
-// (match.BrowserGone), any other line as it is.
-func blocking(line string) string {
-	if !match.BrowserRedirect(line) {
-		return line
+// blockBrowserRules puts drop: rules in the place of redirect[mode=browser]:
+// ones (match.BrowserGone). What they were about stays a destination of the
+// policy, or one with nothing else would take everything.
+func (p *Policy) blockBrowserRules() {
+	if !slices.ContainsFunc(p.Domains, match.BrowserRedirect) {
+		return
 	}
-	from, _, _ := match.CutRedirect(match.StripComment(line))
-	if _, err := netip.ParseAddr(from); err == nil || strings.Contains(from, "/") {
-		return "drop:cidr:" + from
+	var out []string
+	for _, d := range p.Domains {
+		line := match.StripComment(d)
+		r, err := match.Parse(line)
+		if !match.BrowserRedirect(line) || err != nil {
+			out = append(out, d)
+			continue
+		}
+		from, to, _ := match.CutRedirect(line)
+		switch {
+		case r.Kind == match.CIDR:
+			out = append(out, "drop:cidr:"+r.Value)
+			p.CIDRs = append(p.CIDRs, r.Value)
+		case match.MustCompile([]string{from}).MatchAny(to).Matched: // to one of its own
+			out = append(out, "drop[blockDNS=true]:and:("+from+", not:="+to+")", from)
+		default:
+			out = append(out, "drop[blockDNS=true]:"+from, from)
+		}
 	}
-	return "drop[blockDNS=true]:" + from
+	p.Domains = out
 }
 
 // Expand returns the policy with the content of its rule lists merged in, and
-// blocking for its rules.
+// blockBrowserRules applied.
 // Exclusions from any list apply to the whole policy.
 func (c *Config) Expand(p Policy) Policy {
 	q := p
@@ -736,9 +752,7 @@ func (c *Config) Expand(p Policy) Policy {
 		q.ASNs = append(q.ASNs, l.ASNs...)
 		q.CIDRs = append(q.CIDRs, l.CIDRs...)
 	}
-	for i, d := range q.Domains {
-		q.Domains[i] = blocking(d)
-	}
+	q.blockBrowserRules()
 	q.Domains = dedupKeepComments(q.Domains)
 	sort.Ints(q.ASNs)
 	q.ASNs = dedupInt(q.ASNs)

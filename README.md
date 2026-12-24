@@ -1117,7 +1117,9 @@ One rule per line:
     for IPv6, lookups sent over IPv6 are not redirected.
   * `redirect[mode=connect]:` is the same rule. `mode=browser`, which sent the
     browser itself to the other site, is gone. A rule that still has it is kept
-    and blocks its site, also the lookup of the name; the editor says so.
+    and blocks its site, but not the one it led to, like a
+    `drop[blockDNS=true]:` rule (so before other `redirect:` rules); the
+    editor says so.
   * `redirect:203.0.113.7;to:192.0.2.10` starts from an address or a range
     (`203.0.113.0/24`) and leads to an address or a site. The policy takes the
     connections to it as if they were in its IP ranges, and the firewall then

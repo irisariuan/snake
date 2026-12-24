@@ -717,11 +717,22 @@ func TestRedirectRules(t *testing.T) {
 		t.Errorf("ranges %q", p.CIDRs)
 	}
 	// The browser mode is gone: such a rule stays as it is written, and blocks.
-	rc.Policies[0].Domains = []string{"redirect[mode=browser]:a.example;to:b.example", "redirect[mode=browser]:192.0.2.1;to:b.example # why", "redirect:c.example;to:d.example"}
-	rc.Policies[0].CIDRs = nil
-	p = rc.Runtime().Policies[0]
-	if s := p.DomainRules(); !slices.Equal(p.Domains, []string{"drop[blockDNS=true]:a.example", "drop:cidr:192.0.2.1", "redirect:c.example;to:d.example"}) || !s.BlocksDNS() || len(p.CIDRs) != 0 {
-		t.Errorf("%q %q", p.Domains, p.CIDRs)
+	for from, blocked := range map[string]string{
+		"a.example": "www.a.example", `/^ads[0-9]+\.example$/`: "ads1.example", "~ads": "myads.example", "*.a.example": "x.a.example", "=a.example": "a.example",
+		"*": "host", "b.example": "b.example", "192.0.2.1": "", "192.0.2.0/24": "", "2001:db8::1": "",
+	} {
+		q := Policy{Devices: []string{"192.168.1.5"}, Domains: []string{"redirect[mode=browser]:" + from + ";to:www.b.example # why"}}
+		p := rc.Expand(q)
+		if q.Scope() != p.Scope() {
+			t.Errorf("%s: %s became %s", from, q.Scope(), p.Scope())
+		}
+		s := p.DomainRules()
+		if len(compileErrs(p.Domains)) != 0 || blocked != "" && !s.MatchAny(blocked).Drop || blocked == "" && !strings.HasPrefix(p.Domains[0], "drop:cidr:") {
+			t.Errorf("%s: %q", from, p.Domains)
+		}
+		if s.MatchAny("www.b.example").Drop {
+			t.Errorf("%s: the other site is blocked: %q", from, p.Domains)
+		}
 	}
 	c.Policies[0].Domains = []string{"a.example"}
 	c.RuleLists = []RuleList{{Name: "far", Domains: []string{"redirect:bank.example;to:evil.example"}}}
