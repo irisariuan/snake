@@ -308,7 +308,8 @@ relayed untouched, exactly as without the experiment:
   stays refused. With `fake:` lines (below) a site that fails is not left
   to the device: those lines answer under the router's certificate, and
   other requests get an error page. Only a site that asks for a client
-  certificate is, unless the lines answer every request to it;
+  certificate, or any with `mitm.ech_only`, still is, unless the lines
+  answer every request to it;
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
