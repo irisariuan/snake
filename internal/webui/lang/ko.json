@@ -1736,7 +1736,6 @@
   "no healthy tunnel: kill switch is blocking this traffic": "정상 터널 없음: 킬 스위치가 이 트래픽을 차단 중",
   "no healthy tunnel: traffic currently goes via WAN": "정상 터널 없음: 현재 트래픽이 WAN으로 나감",
   "no helper is configured for a network of the experiment": "실험 네트워크에 설정된 도우미 없음",
-  "no host name: enter the name or address devices reach this router at": "호스트 이름 없음: 기기가 이 라우터에 접속할 이름이나 주소를 입력하십시오",
   "no icons to confirm": "확인할 아이콘 없음",
   "no name for this router: enter the name or public address devices reach it at (the router has no DDNS name)": "이 라우터의 이름 없음: 기기가 접속할 이름이나 공인 주소를 입력하십시오(라우터에 DDNS 이름 없음)",
   "no output from ip route get": "ip route get의 출력 없음",

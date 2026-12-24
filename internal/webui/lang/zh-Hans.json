@@ -1736,7 +1736,6 @@
   "no healthy tunnel: kill switch is blocking this traffic": "没有正常的隧道：断网保护正在拦截此流量",
   "no healthy tunnel: traffic currently goes via WAN": "没有正常的隧道：流量目前走 WAN",
   "no helper is configured for a network of the experiment": "实验所用的网络没有配置辅助设备",
-  "no host name: enter the name or address devices reach this router at": "没有主机名：请输入设备访问此路由器所用的名称或地址",
   "no icons to confirm": "没有要确认的图标",
   "no name for this router: enter the name or public address devices reach it at (the router has no DDNS name)": "此路由器没有名称：请输入设备访问它所用的名称或公网地址（路由器没有 DDNS 名称）",
   "no output from ip route get": "ip route get 没有输出",

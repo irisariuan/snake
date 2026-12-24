@@ -1736,7 +1736,6 @@
   "no healthy tunnel: kill switch is blocking this traffic": "正常なトンネルなし：キルスイッチがこの通信をブロック中",
   "no healthy tunnel: traffic currently goes via WAN": "正常なトンネルなし：現在は WAN 経由",
   "no helper is configured for a network of the experiment": "実験の対象ネットワークにヘルパーが設定されていません",
-  "no host name: enter the name or address devices reach this router at": "ホスト名がありません。デバイスがこのルーターに接続する名前かアドレスを入力してください",
   "no icons to confirm": "確認するアイコンがありません",
   "no name for this router: enter the name or public address devices reach it at (the router has no DDNS name)": "このルーターの名前がありません。デバイスが接続する名前か公開アドレスを入力してください（ルーターに DDNS 名がありません）",
   "no output from ip route get": "ip route get の出力がありません",

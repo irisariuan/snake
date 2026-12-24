@@ -423,7 +423,6 @@ no healthy tunnel: kill switch engaged (traffic blocked)
 no healthy tunnel: kill switch is blocking this traffic
 no healthy tunnel: traffic currently goes via WAN
 no helper is configured for a network of the experiment
-no host name: enter the name or address devices reach this router at
 no icons to confirm
 no name for this router: enter the name or public address devices reach it at (the router has no DDNS name)
 no output from ip route get

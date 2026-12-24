@@ -367,7 +367,8 @@ func (c *Config) normalizeSnakeyServer() {
 	if !s.Enabled {
 		return
 	}
-	if s.Port == 0 {
+	if s.Port == 0 || (s.NoViper && !s.WS && (s.Port < 1 || s.Port > 65535)) {
+		// Neither Viper nor Boa: nothing uses it, and the page hides it.
 		s.Port = DefaultSnakeyPort
 	}
 	if s.Network == "" {
