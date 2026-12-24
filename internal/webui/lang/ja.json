@@ -1074,7 +1074,7 @@
   "check every {0} s, failover after {1} failed probes, fail-back {2}": "{0} 秒ごとに確認、プローブが {1} 回失敗すると切り替え、復帰 {2}",
   "conditional rule (else: and finally: optional): if: names are routed for everyone. While a device has a live connection to an address of the if: names, its lookups of then: names get then:'s action, otherwise else: names get else:'s; finally: names get finally:'s action either way (the branch wins for a name in both)": "条件付きルール（else: と finally: は任意）：if: の名前はすべてのデバイスで経路指定されます。デバイスが if: の名前のアドレスと接続中の間は、then: の名前の検索に then: の動作が、そうでなければ else: の名前に else: の動作が適用されます。finally: の名前には常に finally: の動作が適用されます（両方にある名前は分岐側が優先）",
   "confirmed by GitHub": "GitHub で確認済み",
-  "connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there": "サイト本来のサーバーの代わりに別のサーバーに接続：このポリシーのデバイスが前のサイトを検索すると、to: の後のサイトのアドレスが返ります。アプリは元の名前を使い続けるため、安全なサイトでは接続先にその名前の証明書が必要です",
+  "connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there, unless the old name is on the list of intercepted sites: the device then gets the router's certificate": "サイト本来のサーバーの代わりに別のサーバーに接続：このポリシーのデバイスが前のサイトを検索すると、to: の後のサイトのアドレスが返ります。アプリは元の名前を使い続けるため、安全なサイトでは接続先にその名前の証明書が必要です。ただし、元の名前が傍受するサイトの一覧にある場合は不要で、デバイスにはルーターの証明書が渡されます",
   "connected": "接続済み",
   "connected, {0}{1}": "接続済み、{0}{1}",
   "connecting": "接続中",
