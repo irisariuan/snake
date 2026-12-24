@@ -442,22 +442,22 @@ func (e *Engine) ledClaimed(client, dst netip.Addr) (sniproxy.Policy, bool) {
 }
 
 // ledTo is sniproxy.Proxy.Leads.
-func (e *Engine) ledTo(client netip.Addr, mac, name string) (string, mitm.DNS, bool) {
+func (e *Engine) ledTo(client netip.Addr, mac, name string) (int, string, mitm.DNS, bool) {
 	p, r, ok := e.dnsBlock.Redirect(client, mac, match.Normalize(name))
 	if !ok {
-		return "", mitm.DNS{}, false
+		return 0, "", mitm.DNS{}, false
 	}
 	e.mu.Lock()
 	l := e.leaders[p.ID]
 	e.mu.Unlock()
 	if l == nil {
-		return "", mitm.DNS{}, false
+		return 0, "", mitm.DNS{}, false
 	}
 	d, server, err := l.resolver()
 	if err != nil {
-		return r.To, mitm.DNS{Dial: func(context.Context, string, string) (net.Conn, error) { return nil, err }}, true
+		return p.ID, r.To, mitm.DNS{Dial: func(context.Context, string, string) (net.Conn, error) { return nil, err }}, true
 	}
-	return r.To, mitm.DNS{Dial: d.DialContext, Server: server}, true
+	return p.ID, r.To, mitm.DNS{Dial: d.DialContext, Server: server}, true
 }
 
 // redirectsOf lists the redirect: rules of a policy that start from a name.

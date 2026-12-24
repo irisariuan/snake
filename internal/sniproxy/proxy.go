@@ -251,9 +251,10 @@ type Proxy struct {
 	// address where a redirect: rule leads it, and that come here all the same
 	// to be intercepted. They go its way whatever name they say.
 	Claimed func(client, dst netip.Addr) (Policy, bool)
-	// Leads returns where a redirect: rule leads a device's connections to a
-	// name, and the resolver for that. mac: the device's ("": not known).
-	Leads func(client netip.Addr, mac, name string) (to string, dns mitm.DNS, ok bool)
+	// Leads returns where a policy's redirect: rule leads a device's
+	// connections to a name, and the resolver for that. mac: the device's
+	// ("": not known).
+	Leads func(client netip.Addr, mac, name string) (policy int, to string, dns mitm.DNS, ok bool)
 	// Roots verify the sites asked about ECH (nil: the system's).
 	Roots *x509.CertPool
 
@@ -651,6 +652,10 @@ type decision struct {
 	// whether its ECH is made up. If it is, one of these would have taken it
 	// (0: none).
 	byName []int
+	// leader is the policy whose redirect: rule leads the name to an address
+	// that pol has claimed (0: none does): often pol, but two policies may lead
+	// to one address. The list of the leader counts.
+	leader int
 }
 
 // taker is the policy that takes the connection (0: none, it goes via WAN).
@@ -663,7 +668,12 @@ func (d decision) taker() int {
 
 // lists are the policies whose lists of sites to intercept count for the
 // connection (0: the list for no policy), the first that has the site.
-func (d decision) lists() []int { return append([]int{d.taker()}, d.byName...) }
+func (d decision) lists() []int {
+	if d.leader != 0 {
+		return []int{d.leader}
+	}
+	return append([]int{d.taker()}, d.byName...)
+}
 
 // decide applies the policies applicable to client to a connection's
 // ClientHello, counts the outcome and runs what must happen before the
@@ -972,7 +982,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	pol, ok := d.pol, routed
 	to, toDNS, led := "", mitm.DNS{}, false
 	if claimed && p.Leads != nil && hello.ServerName != "" {
-		to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
+		d.leader, to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
 		if led && p.echKnown(hello.ServerName, dst) != echHides {
 			// Whatever the extension says is made up: the router itself told
 			// the device that this name has no ECH configuration. The server
@@ -1021,7 +1031,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 	}
 	list, want := p.wantsMITM(client, dst, hello, d)
 	if want && !claimed && p.Leads != nil {
-		to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
+		_, to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
 	}
 	if want && hello.ECH {
 		ech := p.askECH(client, hello.ServerName, dst, mark, redial)
@@ -1044,7 +1054,7 @@ func (p *Proxy) handle(c *net.TCPConn) {
 			defer p.track(c, nil)
 			// The rule may have changed since it was asked (dialing takes a
 			// while), when RecheckLeads did not know this connection yet.
-			if now, _, still := p.Leads(client, p.neigh.mac(client), hello.ServerName); !still || now != to {
+			if _, now, _, still := p.Leads(client, p.neigh.mac(client), hello.ServerName); !still || now != to {
 				_ = up.Close()
 				reset(c)
 				return
@@ -1083,7 +1093,7 @@ func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello
 	if p.MITM == nil || hello.ServerName == "" || dst.Port() != 443 {
 		return 0, false
 	}
-	ids := p.policiesFor(client, d.taker())
+	ids := p.policiesFor(client, d)
 	for _, list := range d.lists() {
 		if p.MITM.Wants(client, ids, list, hello.ServerName) {
 			return list, true
@@ -1092,12 +1102,14 @@ func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello
 	return 0, false
 }
 
-// policiesFor is policyIDs with the policy that took the connection (0: none),
-// which may be one that does not sniff.
-func (p *Proxy) policiesFor(client netip.Addr, policy int) []int {
+// policiesFor is policyIDs with the policies that took the connection and led it
+// there, which may be ones that do not sniff.
+func (p *Proxy) policiesFor(client netip.Addr, d decision) []int {
 	ids := p.policyIDs(client)
-	if policy != 0 && !slices.Contains(ids, policy) {
-		ids = append(ids, policy)
+	for _, id := range []int{d.taker(), d.leader} {
+		if id != 0 && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
 	}
 	return ids
 }
@@ -1132,7 +1144,7 @@ func (p *Proxy) RecheckLeads() {
 	for c, l := range open {
 		still, ok := known[l]
 		if !ok {
-			to, _, led := p.Leads(l.client, p.neigh.mac(l.client), l.name)
+			_, to, _, led := p.Leads(l.client, p.neigh.mac(l.client), l.name)
 			still = led && to == l.to
 			known[l] = still
 		}
@@ -1150,7 +1162,7 @@ func (p *Proxy) fakes(client netip.Addr, dst netip.AddrPort, hello sni.Hello, d 
 	if hello.ServerName == "" || dst.Port() != 443 || hello.ECH && p.echKnown(hello.ServerName, dst) != echOpen {
 		return 0, false, false
 	}
-	ids := p.policiesFor(client, d.taker())
+	ids := p.policiesFor(client, d)
 	for _, list := range d.lists() {
 		if some, all := p.MITM.Fakes(client, ids, list, hello.ServerName); some {
 			return list, some, all
