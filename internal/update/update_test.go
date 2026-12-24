@@ -666,8 +666,10 @@ func TestUpdatesWhenTheAPIIsBlocked(t *testing.T) {
 		t.Fatalf("install: %q %v", v, err)
 	}
 	u = &Updater{Current: "v1.2.0", Repo: func() string { return "o/r" }, APIBase: srv.URL, WebBase: srv.URL + "/none"}
-	if _, err := u.Check(context.Background()); err == nil || !strings.Contains(err.Error(), "GitHub returned 403 Forbidden") {
-		t.Errorf("error: %v", err)
+	for range 2 { // the second time without asking the API again
+		if _, err := u.Check(context.Background()); err == nil || !strings.Contains(err.Error(), "GitHub returned 403 Forbidden") {
+			t.Errorf("error: %v", err)
+		}
 	}
 }
 

@@ -164,8 +164,10 @@ type Updater struct {
 	rels     []release
 	relsRepo string
 	relsAt   time.Time
-	// limited: GitHub's API refuses this network until then.
+	// limited: GitHub's API refuses this network until then; refused is
+	// limitError.status of that answer.
 	limited time.Time
+	refused string
 }
 
 // SetNotices records the state of the release notice subscription for
@@ -369,10 +371,10 @@ func (u *Updater) latest(ctx context.Context) (*release, error) {
 // again before that is over.
 func (u *Updater) get(ctx context.Context, repo, path string, v any, notFound string) error {
 	u.imu.Lock()
-	wait := time.Until(u.limited)
+	kept := limitError{wait: time.Until(u.limited), status: u.refused}
 	u.imu.Unlock()
-	if wait > 0 {
-		return limitError{wait: wait}
+	if kept.wait > 0 {
+		return kept
 	}
 	base := u.APIBase
 	if base == "" {
@@ -398,7 +400,7 @@ func (u *Updater) get(ctx context.Context, repo, path string, v any, notFound st
 			err.status = resp.Status
 		}
 		u.imu.Lock()
-		u.limited = time.Now().Add(wait)
+		u.limited, u.refused = time.Now().Add(wait), err.status
 		u.imu.Unlock()
 		return err
 	}
