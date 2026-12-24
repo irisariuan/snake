@@ -3,12 +3,15 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/control"
@@ -32,6 +35,21 @@ const manageBody = 1 << 16
 type manage struct {
 	m     *control.Manager
 	waits snakeypair.Waits
+	// on and err are the experiment's flag as last applied and why it
+	// could not be followed (Engine.mu).
+	on  bool
+	err error
+
+	netMu sync.Mutex // one followMainNet at a time
+	net   atomic.Pointer[mainNet]
+}
+
+// mainNet is the main network as it was last seen: a device that connects
+// costs no look of its own.
+type mainNet struct {
+	iface string
+	index int // the socket is bound to this, not to the name (0: not there)
+	nets  []netip.Prefix
 }
 
 var errManageOff = errors.New("turn the experiment on and save first")
@@ -43,11 +61,15 @@ func (e *Engine) configureManage(cfg *config.Config) {
 	}
 	on := cfg.Experiment(config.FlagManage, Experimental()).Router
 	m := e.manager()
+	e.mu.Lock()
+	e.manage.on, e.manage.err = on, nil
+	e.mu.Unlock()
 	if m == nil {
 		if !on {
 			return // what the file says does not count
 		}
 		m = e.newManager()
+		e.followMainNet()
 		m.Start()
 		e.mu.Lock()
 		e.manage.m = m
@@ -57,7 +79,34 @@ func (e *Engine) configureManage(cfg *config.Config) {
 	if v := m.View(); v.On != on && v.FileError == "" {
 		if err := m.Set(on, v.Port); err != nil {
 			logx.Errorf("manage: %v", err)
+			e.mu.Lock()
+			e.manage.err = err
+			e.mu.Unlock()
 		}
+	}
+	e.followMainNet()
+}
+
+// followMainNet looks at the main network again. When the firmware made its
+// bridge anew, a socket bound to the old one hears nothing more.
+func (e *Engine) followMainNet() {
+	e.manage.netMu.Lock()
+	defer e.manage.netMu.Unlock()
+	was := e.manage.net.Load()
+	m := e.manager()
+	if was != nil && (m == nil || !m.Config().On) {
+		return
+	}
+	now := &mainNet{iface: e.mainIface()}
+	if i, err := net.InterfaceByName(now.iface); err == nil {
+		now.index = i.Index
+	}
+	now.nets = fwnet.Prefixes([]string{now.iface}, e.liveIfaces())
+	e.manage.net.Store(now)
+	if was != nil && now.index != 0 && (was.index != now.index || was.iface != now.iface) {
+		logx.Infof("manage: the main network changed, listening again")
+		m.Rebind()
+		e.manage.waits.NetworkChanged()
 	}
 }
 
@@ -79,7 +128,7 @@ func (e *Engine) newManager() *control.Manager {
 		Options: control.Options{
 			Handler: control.Only(mux, "GET /v1/status", "GET /v1/policies", "POST /v1/policies/{id}"),
 			// The main network only, whatever the firewall lets in.
-			Control: system.BindTo(e.mainIface),
+			Control: system.BindTo(func() string { return e.manage.net.Load().iface }),
 			Allow:   e.onMainNetwork,
 			Body:    manageBody,
 			Logf:    logx.Warnf,
@@ -103,7 +152,7 @@ func (e *Engine) newManager() *control.Manager {
 
 // onMainNetwork: a is an address of the main network.
 func (e *Engine) onMainNetwork(a netip.Addr) bool {
-	return slices.ContainsFunc(fwnet.Prefixes([]string{e.mainIface()}, e.liveIfaces()), func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
+	return slices.ContainsFunc(e.manage.net.Load().nets, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
 }
 
 // stopManage ends it with the daemon.
@@ -123,13 +172,15 @@ type ManageInfo struct {
 
 // Manage returns the paired devices and the state (nil: off).
 func (e *Engine) Manage() *ManageInfo {
-	m := e.manager()
-	if m == nil {
+	e.mu.Lock()
+	m, on, err := e.manage.m, e.manage.on, e.manage.err
+	e.mu.Unlock()
+	if m == nil || !on {
 		return nil
 	}
 	in := &ManageInfo{View: m.View()}
-	if !in.On && in.FileError == "" {
-		return nil
+	if err != nil && in.Status.Error == "" {
+		in.Status.Error = err.Error()
 	}
 	if st, err := m.PairStatus(""); err == nil {
 		s := snakey.ShownPairing(st)
@@ -255,7 +306,7 @@ func (e *Engine) managedStatus() managedStatus {
 			ifc := config.TunnelInterface(id)
 			t.Rx, t.Tx = ifaceBytes(ifc, "rx"), ifaceBytes(ifc, "tx")
 		} else if !off && !e.tunnelIdle(id) {
-			t.Error = h.Reason
+			t.Error = "This tunnel is not connected." // the apps' words
 		}
 		st.Tunnels = append(st.Tunnels, t)
 	}

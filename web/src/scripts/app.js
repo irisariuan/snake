@@ -3329,8 +3329,12 @@ function manageStart() {
   }).catch(function (e) { if (manageUI.wait === first) manageShow({ state: 'failed', error: e.message }); });
 }
 // Stops wait id. A device that is being added just now stays on the list.
-function manageEnd(id) {
-  api('POST', '/api/manage/pair/' + id + '/cancel').catch(function (e) { if (e.status !== 404) toast(e.message); }).then(loadExperiments);
+function manageEnd(id, tries) {
+  api('POST', '/api/manage/pair/' + id + '/cancel').then(loadExperiments, function (e) {
+    if (e.status === 404) loadExperiments(); // over already
+    else if ((tries || 0) < 10) setTimeout(function () { manageEnd(id, (tries || 0) + 1); }, 2000);
+    else toast(e.message);
+  });
 }
 function manageAnswer(w, match) {
   manageShow(match ? Object.assign({}, w, { state: 'other', icons: w.older.icons })
@@ -3338,7 +3342,7 @@ function manageAnswer(w, match) {
   api('POST', '/api/manage/pair/' + w.id + '/answer', { match: match }).catch(function (e) {
     if (match && manageUI.wait && manageUI.wait.id === w.id && manageUI.wait.state === 'other') manageShow(w);
     toast(e.message);
-  });
+  }).then(function () { if (!match) manageEnd(w.id); }); // also when the no was not heard
 }
 function fillManage() {
   var box = manageUI.box, w = manageUI.wait;
@@ -3360,6 +3364,8 @@ function fillManage() {
       el('div', { class: 'small muted' }, tx`Only a device with the right icons is added. Wrong ones end the wait, and new icons are needed.`),
       w.older ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version connected. Does it show these icons, in this order?`, pairIcons(w.older.icons),
         el('div', { class: 'row' }, btn(tx`They match`, function () { manageAnswer(w, true); }), btn(tx`They differ`, function () { manageAnswer(w, false); }, 'danger'))) : null,
+      !w.older && w.older_again ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version connected, which asks for 7 icons. Update it, or stop there and connect again: then you can compare icons with it.`) : null,
+      !w.older && w.older_refused ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version tried to connect. To compare icons with it, start again. `, btn(tx`Start again`, manageStart)) : null,
       el('p', { class: 'small muted' }, tx`On the device: open the Snake App on the main home network, go to Computers and add a computer. Stops ${new Date(w.until).toLocaleTimeString()}.`),
       (w.addresses || []).length ? el('div', { class: 'small' }, tx`Address: `, el('code', null, w.addresses.join(', '))) : null,
       svg,
@@ -3384,13 +3390,15 @@ function viewManage(m) {
       el('span', { class: 'muted' }, last ? tx`last here ${ago(last.at)}` : tx`paired ${new Date(d.added).toLocaleDateString()}`),
       btn(tx`Remove`, function () {
         ask(tx`Remove ${d.name}? It cannot manage this router until you pair it again.`, function () {
-          m.controllers = devices.filter(function (x) { return x !== d; }); render(); // at once
+          m.controllers = devices.filter(function (x) { return x !== d; });
+          if (!manageRuns()) manageUI.wait = null; // "Paired" would no longer be true
+          render(); // at once
           api('DELETE', '/api/manage/devices/' + encodeURIComponent(d.name)).catch(function (e) { toast(e.message); }).then(loadExperiments);
         }, { danger: true });
       }, 'btn-sm')));
   });
   // A wait begun before the page was opened again.
-  if (!manageUI.wait && m.pairing && m.pairing.state === 'waiting') manageUI.wait = m.pairing;
+  if (!manageRuns() && m.pairing && m.pairing.state === 'waiting' && !(manageUI.wait && manageUI.wait.id === m.pairing.id)) manageUI.wait = m.pairing;
   manageUI.box = el('div', { class: 'tw:mt-2' });
   box.appendChild(manageUI.box);
   fillManage();

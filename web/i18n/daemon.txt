@@ -133,6 +133,10 @@ the router is waiting for a device that will manage it: stop that first
 a device that manages the router turned the policy on
 a device that manages the router turned the policy off
 managing this router was switched off
+the device went away before it got the invite: nothing was added
+could not add the device: {0}
+let devices manage this router first
+port {0} is where devices pair: choose another
 no pairing in progress: start again
 the file with the devices that may manage this router could not be read ({0}): fix or remove it and restart Snake
 TLS handshake with {0}: {1}

@@ -779,6 +779,7 @@ test('Settings pairs a device that manages the router, and removes it', async ({
   await box.getByRole('button', { name: 'Remove' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click();
   await expect(box).toContainText('None yet.');
+  await expect(box).not.toContainText('Paired:');
 });
 
 test('Settings shows the experiments, their scopes and the certificate authority', async ({ page, request }) => {

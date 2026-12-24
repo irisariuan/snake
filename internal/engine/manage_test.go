@@ -71,6 +71,13 @@ func TestManage(t *testing.T) {
 		}
 	}
 
+	// The bridge was made anew: the socket is too.
+	e.manage.net.Store(&mainNet{iface: "lo", index: 99, nets: e.manage.net.Load().nets})
+	e.followMainNet()
+	if in := e.Manage(); !in.Status.Running || e.manage.net.Load().index == 99 {
+		t.Errorf("after a new bridge: %+v", in)
+	}
+
 	w, err := e.ManagePair()
 	if err != nil || len(w.Enter) != 5 || w.QR == "" || len(w.Addresses) != 1 {
 		t.Fatalf("waiting: %+v %v", w, err)
@@ -165,6 +172,9 @@ func TestManagePairsAlone(t *testing.T) {
 	e.cfg, e.rt, e.daemon = cfg, cfg, true
 	os.WriteFile(e.P.Base+"/control.json", []byte(`{"port":1}`), 0o600)
 	e.configureManage(cfg)
+	if in := e.Manage(); in == nil || !in.On {
+		t.Fatalf("on: %+v", in)
+	}
 	w, err := snakey.WaitForDevice(pairListen, "", nil, e.addPairedDevice)
 	if err != nil {
 		t.Fatal(err)
@@ -181,5 +191,29 @@ func TestManagePairsAlone(t *testing.T) {
 	}
 	if st, err := e.ManagePairCancel(st.ID); err != nil || st.State != snakey.PairCanceled || e.managePairs() {
 		t.Errorf("stopped: %+v %v", st, err)
+	}
+}
+
+// What keeps it off is on the page, and only while it should be on.
+func TestManageSaysWhy(t *testing.T) {
+	old := Version
+	defer func() { Version = old }()
+	Version = "v2.1.0-exp.1"
+	for file, want := range map[string]string{`{"port":7445}`: "where devices pair", "{": ""} {
+		e := New(DefaultPaths(t.TempDir()), &system.Recorder{Responses: map[string]string{"nvram get lan_ifname": "lo"}})
+		defer e.stopManage()
+		cfg := config.Default()
+		cfg.Experiments = map[string]config.FlagScope{config.FlagManage: {Router: true}}
+		e.cfg, e.rt, e.daemon = cfg, cfg, true
+		os.WriteFile(filepath.Join(e.P.Base, "control.json"), []byte(file), 0o600)
+		e.configureManage(cfg)
+		in := e.Manage()
+		if in == nil || in.On || want != "" && !strings.Contains(in.Status.Error, want) || want == "" && in.FileError == "" {
+			t.Errorf("%s: %+v", file, in)
+		}
+		cfg.Experiments = nil
+		if e.configureManage(cfg); e.Manage() != nil {
+			t.Errorf("%s: still told while off", file)
+		}
 	}
 }
