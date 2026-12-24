@@ -1,9 +1,9 @@
 // Package settings writes the router's settings in the format of the Snake
 // Apps (package config of snake-core/shared), and reads them back.
 //
-// The router's own settings (config.json) are still the ones in use. The file
-// in the other format is kept beside them, to find out on real settings that
-// nothing gets lost.
+// The router's own settings (config.json) count. The file in the other format
+// is kept beside them, to find out on real settings that nothing gets lost, and
+// is read in an experiment while it holds the same.
 //
 // What both sides know goes where the apps have it: policies, tunnels, rule
 // lists, names and groups of devices. All else is kept as the router writes
@@ -27,7 +27,7 @@ import (
 )
 
 // ErrLost: what was read back is not what was written.
-var ErrLost = errors.New("not the same when read back")
+var ErrLost = errors.New("not the same settings")
 
 const (
 	devicePrefix = "device:"

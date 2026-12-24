@@ -19,8 +19,9 @@ import (
 // settings). Until then the daemon keeps a second file in that format beside
 // config.json, which shows whether every router's settings can be said in it.
 // It is read only while the experiment FlagSettings is on, and only when it holds
-// the same settings as config.json: an older version, the snake command and
-// people change that one alone, and then it counts.
+// the same settings as config.json: an older version, the commands of
+// snake that change settings and people change that one alone, and then it
+// counts.
 
 // maxSettings is the largest file that is kept. Above it the settings are only
 // converted and compared: the space on the router's flash is for config.json
@@ -112,7 +113,8 @@ func (e *Engine) writeSettings() (cannot, err error) {
 }
 
 // readSettings returns the settings of the other file in place of c, those of
-// config.json, where the person wants that and both files hold the same.
+// config.json, where the person wants that and both files hold the same. What is not saved
+// (MigratedMarkMask) is only in c.
 func (e *Engine) readSettings(c *config.Config) *config.Config {
 	if !c.Experiment(config.FlagSettings, Experimental()).Router {
 		return c

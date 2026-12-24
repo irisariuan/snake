@@ -182,6 +182,11 @@ func TestReadSettings(t *testing.T) {
 		t.Errorf("read\n%s\nwant\n%s", got, want)
 	}
 
+	// Both hold the same, so only the pointer shows whose settings these are.
+	if own := e.Config(); e.readSettings(own) == own {
+		t.Error("said that it read the other file, and did not")
+	}
+
 	path := settingsPath(e.P.Config)
 	good, _ := os.ReadFile(path)
 	for name, b := range map[string][]byte{
