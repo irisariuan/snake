@@ -2217,6 +2217,7 @@
   "the value of the header {0} has characters that cannot be sent": "标头 {0} 的值含有无法发送的字符",
   "the way to the server is gone": "通往服务器的路径已断开",
   "these policies route every address for their devices and come first for those devices: {0}": "以下策略为其设备路由所有地址，并对这些设备优先生效：{0}",
+  "these settings cannot be written in the format of the Snake Apps yet (nothing else is affected): {0}": "这些设置目前还不能以 Snake 应用的格式写入（其他功能不受影响）：{0}",
   "this code is for managing a computer, not for connecting through a server": "此代码用于管理电脑，而不是通过服务器连接",
   "this device already holds {0} passes; end one first": "此设备已持有 {0} 个通行证；请先结束其中一个",
   "this device has no network": "此设备没有网络",

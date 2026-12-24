@@ -2217,6 +2217,7 @@
   "the value of the header {0} has characters that cannot be sent": "헤더 {0}의 값에 보낼 수 없는 문자가 있습니다",
   "the way to the server is gone": "서버로 가는 경로가 사라짐",
   "these policies route every address for their devices and come first for those devices: {0}": "다음 정책은 해당 기기의 모든 주소를 라우팅하며 그 기기에 먼저 적용됨: {0}",
+  "these settings cannot be written in the format of the Snake Apps yet (nothing else is affected): {0}": "이 설정은 아직 Snake 앱의 형식으로 저장할 수 없음(다른 기능에는 영향 없음): {0}",
   "this code is for managing a computer, not for connecting through a server": "이 코드는 컴퓨터를 관리하기 위한 것이며 서버 연결용이 아님",
   "this device already holds {0} passes; end one first": "이 기기가 이미 패스 {0}개를 가지고 있음. 먼저 하나를 종료하십시오",
   "this device has no network": "이 기기에 네트워크가 없음",

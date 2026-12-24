@@ -2259,6 +2259,10 @@ If you write interception commands with quotation marks there, put
 lines for ones saved by an older version and reads the marks as part of the
 text.
 
+The daemon writes the same settings a second time to `settings.json` beside it,
+in the format of the Snake Apps. Nothing reads that file yet: it is there to
+find out that all settings can be kept in the new format. Do not edit it.
+
 ## Caveats
 
 * Streaming services block known VPN/datacenter IP ranges. snake controls

@@ -128,6 +128,7 @@ the name of this site cannot be hidden, and Snake is set not to send it in clear
 the new binary does not run on this router: {0}
 the policy "{0}" blocks this site
 the policy "{0}" redirects this address
+these settings cannot be written in the format of the Snake Apps yet (nothing else is affected): {0}
 your policies lead this site another way now: send the request again
 the request this was made from is no longer known: open it again
 the router could not reach the site
