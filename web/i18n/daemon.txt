@@ -21,6 +21,7 @@ Address "{0}" invalid
 AllowedIPs "{0}" invalid
 bad meeting point URL: {0}
 Boa already uses TCP port {0}: give Cobra another port
+Boa has no path
 Change that network's address range
 Change the VPN server's subnet (VPN > VPN Server), for example to 10.9.0.0
 cobra lanes {0} is outside 0..{1}
@@ -128,6 +129,7 @@ UDP port {0} (Mamba): {1}
 UDP port {0} (Viper): {1}
 URL must be http:// or https://
 Viper already uses UDP port {0}: give Mamba another port
+Viper/Boa port {0} is outside 1..65535
 WebRTC tracked (STUN learning via NFQUEUE; servers of learning groups routed via this policy are covered before a session starts)
 WebRTC tracked in fallback mode (NFQUEUE unavailable: only STUN/TURN ports during sessions)
 WebRTC tracking off: peer-to-peer media of this service uses WAN
@@ -437,7 +439,6 @@ no such policy, or it is off
 no such rule list
 no usable tunnel (was {0})
 no valid Mamba key for the server
-no valid Mamba key for the server (Cobra uses it)
 no valid knock key
 no valid server pin
 none listed in nvram dnspriv_rulelist
@@ -477,7 +478,6 @@ policy {0}: invalid rule "{1}": {2}
 policy {0}: {1}
 policy: a policy's id
 port must be 1-65535
-port {0} is outside 1..65535
 port {0} out of range
 ports
 probe failed {0} times
@@ -571,7 +571,6 @@ switching off the OpenVPN clients' start at boot
 switching off {0}
 tap (bridged) tunnels are not supported, only tun
 the ISP sees TLS to port 853, not the query
-the WebSocket transport has no path
 the address answered with a TCP reset: nothing listens on that port, or a firewall on the way rejects it
 the address belongs to the request: use direction "{0}"
 the certificate authority has expired; create a new one
