@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake-core/shared/suggest"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
@@ -35,6 +37,8 @@ type parseReq struct {
 	Text    string `json:"text"`
 	Convert bool   `json:"convert"`
 	Name    string `json:"name"` // optional: test this name against the rules
+	// Sites: the text is the list of intercepted sites (package sitelist).
+	Sites bool `json:"sites"`
 }
 
 // parseRuleFile validates rule-file text for the editor: per-line errors,
@@ -43,6 +47,10 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	var req parseReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRuleFile)).Decode(&req); err != nil {
 		writeErr(w, 400, err)
+		return
+	}
+	if req.Sites {
+		writeJSON(w, parseSites(req.Text, req.Name))
 		return
 	}
 	res := rulefile.Parse(req.Text, req.Convert)
@@ -84,6 +92,43 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
+// parseSites is parseRuleFile for the list of intercepted sites.
+func parseSites(text, name string) map[string]any {
+	errs, warns, kinds, lines := []rulefile.Issue{}, []rulefile.Issue{}, map[string]int{}, strings.Split(text, "\n")
+	var limits sitelist.Limits
+	for i, line := range lines {
+		l, err := limits.Read(line)
+		if err == nil && l.Action != nil && len(l.Action.Apps) > 0 {
+			err = config.ErrSiteApp
+		}
+		switch {
+		case err != nil:
+			errs = append(errs, rulefile.Issue{Line: i + 1, Text: line, Message: err.Error()})
+		case l.Blank:
+		default:
+			k := string(l.Pattern.Kind)
+			if l.Pattern.Negate {
+				k = "!" + k
+			}
+			if l.Action != nil {
+				k = l.Action.Rules[0].Action
+				if k == content.Block {
+					k = "drop" // as the line says it
+				}
+			}
+			kinds[k]++
+			if l.Warning != "" {
+				warns = append(warns, rulefile.Issue{Line: i + 1, Text: line, Message: l.Warning})
+			}
+		}
+	}
+	out := map[string]any{"errors": errs, "warnings": warns, "kinds": kinds}
+	if name != "" {
+		out["result"] = sitelist.Compile(nil, lines).Match(match.Normalize(name))
+	}
+	return out
+}
+
 // listStart are the lines a rule list has besides its rules.
 var listStart = []suggest.Item{
 	{Text: "@name ", Detail: "the list's name", Kind: "keyword"},
@@ -98,9 +143,18 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		Text   string `json:"text"`
 		Cursor int    `json:"cursor"` // in UTF-16 code units, as JavaScript counts
 		List   bool   `json:"list"`   // the text is a rule list's, not a policy's
+		Sites  bool   `json:"sites"`  // the text is the list of intercepted sites
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, 400, err)
+		return
+	}
+	if req.Sites {
+		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false)
+		if c == nil {
+			c = &suggest.Completion{Start: req.Cursor, End: req.Cursor, Items: []suggest.Item{}}
+		}
+		writeJSON(w, c)
 		return
 	}
 	writeJSON(w, suggestions(req.Text, max(req.Cursor, 0), req.List, s.E.GroupNames()))

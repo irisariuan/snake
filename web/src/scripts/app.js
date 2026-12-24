@@ -1284,6 +1284,16 @@ function hlLine(line) {
   }
   return out + span('com', cm[1]);
 }
+// hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;text:VALUE.
+function hlSite(line) {
+  var m = /^(\s*)(!\s*)?((?:drop|record|replace|remove)\s*(?:\[.*?\]\s*:(?!$)|:))(.*?)(?:(;\s*text\s*:)(.*))?$/i.exec(line);
+  if (!m) return hlLine(line);
+  m[2] = m[2] || '';
+  var key = m[5] || '', text = m[6] || '', to = /^replace/i.test(m[3]) ? /^(.*?)(;\s*to\s*:)(.*)$/i.exec(text) : null;
+  if (/ #/.test(m[4])) { key = text = ''; m[4] = line.slice(m[1].length + m[2].length + m[3].length); to = null; }
+  return esc(m[1]) + span('neg', m[2]) + span(/^drop/i.test(m[3]) ? 'drop' : 'sess', m[3]) + hlLine(m[4]) + span('kw', key) +
+    (to ? span('str', to[1]) + span('kw', to[2]) + span('str', to[3]) : span('str', text));
+}
 function splitComment(t) { var i = t.indexOf(' #'); return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i)]; }
 
 // ruleEditor builds a highlighted editor for the rule-file format with
@@ -1297,6 +1307,7 @@ function ruleEditor(opt) {
   wrap.appendChild(gutter); wrap.appendChild(hl); wrap.appendChild(ta);
   var status = el('div', { class: 'small redit-status' });
   var issues = el('div', { class: 'small' });
+  if (opt.id) ta.id = opt.id;
   var testIn = textInput({ placeholder: tx`test a name against these rules`, class: 'tw:flex-1 tw:min-w-[180px]' });
   var testOut = el('span', { class: 'small' });
   var errLines = {}, warnLines = {}, last = null, timer = null, seq = 0;
@@ -1304,7 +1315,7 @@ function ruleEditor(opt) {
     var ls = ta.value.split('\n');
     hl.innerHTML = ls.map(function (l, i) {
       var cls = errLines[i + 1] ? ' class="l-err"' : warnLines[i + 1] ? ' class="l-warn"' : '';
-      return '<div' + cls + '>' + (hlLine(l) || ' ') + '</div>';
+      return '<div' + cls + '>' + ((opt.sites ? hlSite(l) : hlLine(l)) || ' ') + '</div>';
     }).join('') + '<div> </div>';
     gutter.innerHTML = ls.map(function (l, i) {
       var n = i + 1, cls = errLines[n] ? 'g-err' : warnLines[n] ? 'g-warn' : '';
@@ -1322,7 +1333,7 @@ function ruleEditor(opt) {
   }
   function check() {
     var my = ++seq;
-    return api('POST', '/api/rulefile/parse', { text: ta.value, name: testIn.value.trim(), convert: false }).then(function (r) {
+    return api('POST', '/api/rulefile/parse', { text: ta.value, name: testIn.value.trim(), convert: false, sites: !!opt.sites }).then(function (r) {
       if (my !== seq) return r;
       last = r; errLines = {}; warnLines = {};
       (r.errors || []).forEach(function (e) { errLines[e.line] = e.message; });
@@ -1333,7 +1344,7 @@ function ruleEditor(opt) {
       status.innerHTML = '';
       status.appendChild(el('span', null,
         (r.errors || []).length ? badge(r.errors.length === 1 ? tx`1 error` : tx`${r.errors.length} errors`, 'bad') : badge(tx`valid`, 'ok'), ' ',
-        el('span', { class: 'muted' }, [kinds || tx`no domain rules`, tx`${(f.asns || []).length} ASNs`, tx`${(f.cidrs || []).length} CIDRs`].join(' · ') +
+        el('span', { class: 'muted' }, (opt.sites ? [kinds || tx`no domain rules`] : [kinds || tx`no domain rules`, tx`${(f.asns || []).length} ASNs`, tx`${(f.cidrs || []).length} CIDRs`]).join(' · ') +
           (r.inspector ? tx` · needs DNS inspection` : ''))));
       issues.innerHTML = '';
       (r.errors || []).concat(r.warnings || []).slice(0, 30).forEach(function (e) {
@@ -1412,7 +1423,7 @@ function ruleEditor(opt) {
         if (at === 0) from = 0;
         if (to - from > SG_MAX) { sg.hide(); return; }
       }
-      api('POST', '/api/rulefile/suggest', { text: text.slice(from, to), cursor: at - from, list: !!opt.list }).then(function (r) {
+      api('POST', '/api/rulefile/suggest', { text: text.slice(from, to), cursor: at - from, list: !!opt.list, sites: !!opt.sites }).then(function (r) {
         if (my !== sgSeq || ta.value !== text || ta.selectionStart !== at || document.activeElement !== ta) return;
         asking = false;
         sg.show(r.items.map(function (it) { return Object.assign({ start: from + r.start }, it); }), from + r.start, asked || r.start < r.end || !newLineFits(text, at));
@@ -3002,12 +3013,14 @@ function mitmOverview(x) {
   var m = state.cfg.mitm, st = x.mitm || {}, po = x.portal || {};
   var sc = flagScope('mitm');
   var where = [sc.router ? tx`the whole router` : '', sc.policies.length ? sc.policies.length + (sc.policies.length === 1 ? ' policy' : ' policies') : '', sc.networks.length ? sc.networks.length + (sc.networks.length === 1 ? ' network' : ' networks') : ''].filter(Boolean).join(', ');
-  var nsites = (m.domains || []).filter(function (d) { return d.charAt(0) !== '!'; }).length;
+  var sites = mitmList(m).map(function (d) { return d.trim(); }).filter(function (d) { return d && d.charAt(0) !== '#' && !/^(drop|record|replace|remove)\s*(\[.*?\]\s*)?:\s*\*\*?\s*([\/;#]|$)/i.test(d); }); // a command for * opens none
+  var every = sites.some(function (d) { return /^\*\*?(\s+#.*)?$/.test(d); });
+  var nsites = sites.filter(function (d) { return d.charAt(0) !== '!'; }).length;
   var box = el('div', { class: 'card', id: 'mitm-overview' },
     el('div', null, el('b', null, tx`TLS interception`), ' ', mitmOn() ? badge(tx`on`, 'warn') : badge(tx`off`)),
     el('div', { class: 'kv tw:my-1.5' },
       el('span', null, tx`On for`), el('span', null, where || tx`nothing yet (tick a network or policy under Networks and certificate)`),
-      el('span', null, tx`Sites`), el('span', null, (m.domains || []).indexOf('*') >= 0 ? tx`every site` : nsites ? tx`${nsites} listed` : tx`none listed (nothing is intercepted)`, (m.domains || []).length > nsites ? tx`, ${(m.domains || []).length - nsites} excluded` : ''),
+      el('span', null, tx`Sites`), el('span', null, every ? tx`every site` : nsites ? tx`${nsites} listed` : tx`none listed (nothing is intercepted)`, sites.length > nsites ? tx`, ${sites.length - nsites} excluded` : ''),
       el('span', null, tx`Certificate required on`), el('span', null, (m.strict_networks || []).length ? m.strict_networks.join(', ') : tx`no network`),
       el('span', null, tx`Devices that trust the certificate`), el('span', null, String(po.enrolled || 0))));
   if (st.enabled || st.intercepted) {
@@ -3031,12 +3044,25 @@ function mitmOverview(x) {
   box.appendChild(el('div', { class: 'row' }, btn(tx`Refresh`, loadExperiments, 'btn-sm')));
   return box;
 }
+// The list of sites is in one of two places: see config.MITM.SiteRules.
+function mitmList(m) { return (m.domains || []).concat(m.site_rules || []); }
+var mitmTyped = { text: '', list: '' }; // the editor's text, and the list it gave: a redraw keeps blank lines and spaces
 // Sites: what is intercepted.
 function mitmSites(x) {
   var m = state.cfg.mitm;
   var box = el('div', { class: 'card', id: 'mitm-settings' }, el('b', null, tx`Intercepted sites`));
-  box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-domains' }, tx`Intercepted domains (one per line; each covers its subdomains; * = every site; !name = never)`),
-    textArea({ class: 'tw:min-h-[50px]', id: 'mitm-domains', onchange: function (e) { m.domains = lines(e.target.value); markDirty(); } }, (m.domains || []).join('\n')),
+  var list = mitmList(m).join('\n');
+  var ed = ruleEditor({ sites: true, id: 'mitm-domains', height: 200, placeholder: 'example.com\n!~bank\ndrop:shop.example/ads', value: mitmTyped.list === list ? mitmTyped.text : list,
+    onChange: function (v) {
+      m.domains = [];
+      m.site_rules = v.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+      mitmTyped = { text: v, list: m.site_rules.join('\n') };
+      markDirty();
+    } });
+  box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-domains' }, tx`Intercepted sites (one rule per line, as in a policy; * = every site; ! in front = never)`),
+    ed.el,
+    more(tx`The rules for names work as in a policy: example.com with its subdomains, =example.com alone, *.example.com, ~word, a regular expression. Addresses, network numbers and rules that redirect or remember cannot be used: a site is opened by its name.`),
+    more(tx`A command in front says what to do with the site's traffic, for every device: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers or body, regex=true. These come after the content rules of the policies.`),
     more(tx`For a network ticked under Networks and certificate, all of its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A line with only * covers every site; a line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites. A connection is taken only if the device is not already using ECH itself; see the option below for sites that do not publish ECH.`)));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
     numberInput({ id: 'mitm-max-conns', min: 0, max: 4096, value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));

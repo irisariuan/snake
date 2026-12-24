@@ -146,11 +146,14 @@ type ContentPolicy struct {
 
 // Bundle is everything the helper needs from the router.
 type Bundle struct {
-	CACert   []byte   `json:"ca_cert"`
-	CAKey    []byte   `json:"ca_key"`
-	Domains  []string `json:"domains"`
-	MaxConns int      `json:"max_conns"`
-	Plain    bool     `json:"plain"`
+	CACert  []byte   `json:"ca_cert"`
+	CAKey   []byte   `json:"ca_key"`
+	Domains []string `json:"domains"`
+	// SiteRules is the list when Domains cannot hold it (config.MITM). An
+	// older helper does not know it and intercepts nothing then.
+	SiteRules []string `json:"site_rules,omitempty"`
+	MaxConns  int      `json:"max_conns"`
+	Plain     bool     `json:"plain"`
 	// BlockRefused: drop what a device that refused the certificate
 	// sends to that site.
 	BlockRefused bool `json:"block_refused,omitempty"`

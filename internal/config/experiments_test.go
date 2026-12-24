@@ -42,7 +42,7 @@ func TestExperimentsConfig(t *testing.T) {
 	if got := strings.Join(c.MITM.Domains, " "); got != "example.com example.org" {
 		t.Fatalf("domains %q", got)
 	}
-	if !c.MITM.Covers("a.b.example.com") || !c.MITM.Covers("example.org") || c.MITM.Covers("notexample.com") {
+	if !c.MITM.Sites().Covers("a.b.example.com") || !c.MITM.Sites().Covers("example.org") || c.MITM.Sites().Covers("notexample.com") {
 		t.Fatal("Covers")
 	}
 
@@ -119,20 +119,21 @@ func TestMITMWildcardAndExclusions(t *testing.T) {
 		"bank.example": false, "www.bank.example": false, "login.example.org": false, "a.login.example.org": false,
 		"notbank.example": true,
 	} {
-		if got := c.MITM.Covers(name); got != want {
+		if got := c.MITM.Sites().Covers(name); got != want {
 			t.Errorf("Covers(%q) = %v, want %v", name, got, want)
 		}
 	}
 	// An exclusion wins wherever it stands, and also over a named domain.
-	if MITMCovers([]string{"!pay.shop.example", "shop.example"}, "pay.shop.example") || !MITMCovers([]string{"!pay.shop.example", "shop.example"}, "www.shop.example") {
+	covers := func(domains []string, name string) bool { return MITM{Domains: domains}.Sites().Covers(name) }
+	if covers([]string{"!pay.shop.example", "shop.example"}, "pay.shop.example") || !covers([]string{"!pay.shop.example", "shop.example"}, "www.shop.example") {
 		t.Error("exclusion under a listed domain")
 	}
 	// Without "*" nothing unlisted is covered; exclusions alone intercept nothing.
-	if MITMCovers([]string{"shop.example"}, "other.test") || MITMCovers([]string{"!a.example"}, "b.example") {
+	if covers([]string{"shop.example"}, "other.test") || covers([]string{"!a.example"}, "b.example") {
 		t.Error("unlisted names covered")
 	}
-	if MITMIncludes([]string{"!a.example"}) || MITMIncludes(nil) || !MITMIncludes([]string{"!a.example", "*"}) {
-		t.Error("MITMIncludes")
+	if (MITM{Domains: []string{"!a.example"}}).Intercepts() || (MITM{SiteRules: []string{"# why", "", "!~a"}}).Intercepts() || !(MITM{Domains: []string{"!a.example", "*"}}).Intercepts() || !(MITM{SiteRules: []string{"~a"}}).Intercepts() {
+		t.Error("Intercepts")
 	}
 	// Other wildcard shapes are refused rather than guessed at.
 	for _, bad := range []string{"*.com.*", "ex*ample.com", "!", "!*", "com"} {
@@ -291,5 +292,39 @@ func TestContentRulePaths(t *testing.T) {
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "site ") {
 			t.Errorf("%q accepted as %q", bad, c.Policies[0].Content[0].Sites)
 		}
+	}
+}
+
+func TestMITMSiteRules(t *testing.T) {
+	c := Default()
+	// What older versions can read stays where they read it.
+	c.MITM.SiteRules = []string{"Shop.example", "!bank.example"}
+	c.Normalize()
+	if err := c.Validate(); err != nil || strings.Join(c.MITM.Domains, " ") != "shop.example !bank.example" || c.MITM.SiteRules != nil {
+		t.Fatalf("%+v %v", c.MITM, err)
+	}
+	// A list with more goes to the other place as a whole.
+	c.MITM.SiteRules = []string{"!~bank", "=one.example"}
+	c.Normalize()
+	if err := c.Validate(); err != nil || c.MITM.Domains != nil || strings.Join(c.MITM.SiteRules, " ") != "shop.example !bank.example !~bank =one.example" {
+		t.Fatalf("%+v %v", c.MITM, err)
+	}
+	for name, want := range map[string]bool{"www.shop.example": true, "mybank.shop.example": false, "one.example": true, "a.one.example": false} {
+		if c.MITM.Sites().Covers(name) != want {
+			t.Errorf("%s: want %v", name, want)
+		}
+	}
+	c.MITM.SiteRules = []string{"drop:*;text:x", "!a.example"}
+	if err := c.Validate(); err != nil || c.MITM.Intercepts() {
+		t.Errorf("a list that opens nothing: %v", err)
+	}
+	c.MITM.SiteRules = []string{"drop[app=name:x]:a.example"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), ErrSiteApp.Error()) {
+		t.Errorf("app= was taken: %v", err)
+	}
+	c.MITM.SiteRules = []string{"~shop", "session:a.example"}
+	c.Normalize()
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "mitm.site_rules") {
+		t.Errorf("session: was taken: %v", err)
 	}
 }

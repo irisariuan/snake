@@ -1,9 +1,13 @@
 package config
 
 import (
+	"errors"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // Experiments are features switched by a flag in Config.Experiments, each
@@ -154,6 +158,12 @@ type MITM struct {
 	// every site; "!example.com" excludes a name and its subdomains and
 	// wins over every other entry.
 	Domains []string `json:"domains,omitempty"`
+	// SiteRules are the intercepted sites when the list needs more than
+	// Domains can say: lines of the rule format, as package
+	// shared/sitelist reads them. Normalize moves the whole list to the one
+	// of the two that it fits, so that an older version intercepts nothing
+	// rather than a part of a list it cannot read.
+	SiteRules []string `json:"site_rules,omitempty"`
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
 	MaxConns int `json:"max_conns,omitempty"`
@@ -249,6 +259,11 @@ func (c *Config) normalizeExperiments() {
 		c.Experiments = nil
 	}
 	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, normalizeMITMDomain))
+	if len(c.MITM.SiteRules) > 0 {
+		if d, r, err := c.MITM.foldSites(); err == nil { // else see validateExperiments
+			c.MITM.Domains, c.MITM.SiteRules = d, r
+		}
+	}
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
 	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
 	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)
@@ -277,34 +292,32 @@ func normalizeMITMDomain(s string) string {
 	return d
 }
 
-// MITMCovers reports whether name is intercepted by a domain list: under
-// an entry (or the list has "*") and under no "!" exclusion. Every entry
-// covers the name itself and its subdomains.
-func MITMCovers(domains []string, name string) bool {
-	under := func(d string) bool { return name == d || strings.HasSuffix(name, "."+d) }
-	in := false
-	for _, d := range domains {
-		switch {
-		case strings.HasPrefix(d, "!"):
-			if under(d[1:]) {
-				return false
-			}
-		case d == MITMAll || under(d):
-			in = true
-		}
+// ErrSiteApp is the error for a line of MITM.SiteRules that is for one app.
+var ErrSiteApp = errors.New("the router does not know which app a connection is from: app= works only in the Snake apps")
+
+// foldSites returns Domains and SiteRules as they are saved.
+func (m MITM) foldSites() (domains, rules []string, err error) {
+	domains, rules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules))
+	if err == nil && slices.ContainsFunc(sitelist.Compile(nil, rules).Actions, func(a sitelist.Action) bool { return len(a.Apps) > 0 }) {
+		err = ErrSiteApp
 	}
-	return in
+	return domains, rules, err
 }
 
-// MITMIncludes reports whether a domain list intercepts anything at all
-// (it has an entry that is not an exclusion).
-func MITMIncludes(domains []string) bool {
-	for _, d := range domains {
-		if !strings.HasPrefix(d, "!") {
-			return true
+// Sites is the list of intercepted sites, ready for use.
+func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
+
+// Intercepts reports whether the list has any site, not only some to leave
+// out. It does not compile the list.
+func (m MITM) Intercepts() bool {
+	return slices.ContainsFunc(slices.Concat(m.Domains, m.SiteRules), func(l string) bool {
+		l = strings.TrimSpace(l)
+		if l == "" || l[0] == '!' || l[0] == '#' {
+			return false
 		}
-	}
-	return false
+		p, _, _ := sitelist.Cut(l)
+		return !p.Global
+	})
 }
 
 // validateExperiments checks what a build of any channel can check: the
@@ -329,6 +342,11 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 	for _, d := range c.MITM.Domains {
 		if d != MITMAll && !validDomain(strings.TrimPrefix(d, "!")) {
 			add("mitm.domains: %q is not a domain name (use a name like example.com, !example.com to exclude one, or * for every site)", d)
+		}
+	}
+	if len(c.MITM.SiteRules) > 0 {
+		if _, _, err := c.MITM.foldSites(); err != nil {
+			add("mitm.site_rules: %v", err)
 		}
 	}
 	for _, n := range c.MITM.StrictNetworks {
@@ -396,6 +414,3 @@ func validDomain(s string) bool {
 	}
 	return true
 }
-
-// Covers reports whether name is intercepted.
-func (m MITM) Covers(name string) bool { return MITMCovers(m.Domains, name) }

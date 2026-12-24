@@ -3,6 +3,7 @@ package engine
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -83,7 +84,7 @@ func (e *Engine) MITM() *mitm.Proxy { return e.mitm }
 // somewhere, with domains to intercept.
 func mitmScope(cfg *config.Config) (config.FlagScope, bool) {
 	sc := cfg.Experiment(config.FlagMITM, Experimental())
-	return sc, sc.Any() && config.MITMIncludes(cfg.MITM.Domains)
+	return sc, sc.Any() && cfg.MITM.Intercepts()
 }
 
 // mitmIfaces are the networks whose HTTPS must reach the SNI proxy for
@@ -115,7 +116,8 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 	sc, on := mitmScope(cfg)
 	c := mitm.Config{Enabled: on}
 	if c.Enabled {
-		c.Domains = append([]string(nil), cfg.MITM.Domains...)
+		c.Domains = slices.Clone(cfg.MITM.Domains)
+		c.SiteRules = slices.Clone(cfg.MITM.SiteRules)
 		c.MaxConns = cfg.MITM.Max()
 		c.Plain = !cfg.MITM.ECHOnly
 		c.BlockRefused = cfg.MITM.BlockRefused

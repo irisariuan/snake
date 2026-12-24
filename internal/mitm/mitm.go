@@ -34,6 +34,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,8 +42,8 @@ import (
 	"time"
 
 	shared "github.com/irisariuan/snake-core/shared/mitm"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 
-	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 )
@@ -60,9 +61,11 @@ const (
 
 // Config is the proxy's desired state.
 type Config struct {
-	Enabled  bool
-	Domains  []string // config.MITM.Domains: names, "*" and "!name" exclusions
-	MaxConns int      // intercepted connections at once
+	Enabled bool
+	Domains []string // config.MITM.Domains: names, "*" and "!name" exclusions
+	// SiteRules is config.MITM.SiteRules: the list in the rule format.
+	SiteRules []string
+	MaxConns  int // intercepted connections at once
 	// Plain also intercepts sites that offer no ECH: the router's
 	// connection to them is ordinary TLS, with the server name visible
 	// as it was from the device.
@@ -74,6 +77,8 @@ type Config struct {
 	Router       bool           // on for every client the SNI proxy sees
 	Policies     map[int]bool   // on for these policies' clients
 	Nets         []netip.Prefix // on for clients with an address in these networks
+
+	sites *sitelist.List // both lists, compiled by Configure
 }
 
 // Proxy intercepts connections handed over by the SNI proxy.
@@ -181,6 +186,12 @@ func (m *Proxy) Configure(c Config) error {
 		m.cfg.Store(&Config{})
 		return nil
 	}
+	// The helper's agent configures every few seconds.
+	if was := m.cfg.Load(); was != nil && was.sites != nil && slices.Equal(was.Domains, c.Domains) && slices.Equal(was.SiteRules, c.SiteRules) {
+		c.sites = was.sites
+	} else {
+		c.sites = sitelist.Compile(c.Domains, c.SiteRules)
+	}
 	if m.ca.Load() == nil {
 		ca, err := LoadCA(m.Dir)
 		if errors.Is(err, os.ErrNotExist) {
@@ -261,7 +272,7 @@ func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
 		return false
 	}
 	c := m.cfg.Load()
-	if c == nil || !c.Enabled || !config.MITMCovers(c.Domains, name) {
+	if c == nil || !c.Enabled || !c.sites.Covers(name) {
 		return false
 	}
 	on := c.Router
@@ -568,8 +579,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// open, the connection is relayed as HTTP; otherwise as bytes.
 	var fromDev int64
 	var left bool // the device ended it: the site may also end one nobody used
-	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, r.Content, m.Hub) {
-		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, r.Content, m.Hub)
+	rules := r.Content.With(c.sites.Actions, r.Name)
+	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, rules, m.Hub) {
+		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, rules, m.Hub)
 	} else {
 		fromDev, left = shared.Relay(dev, site, nil)
 	}

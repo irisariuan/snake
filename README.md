@@ -265,11 +265,10 @@ is worth that.
 A connection is intercepted only when all of this holds; otherwise it is
 relayed untouched, exactly as without the experiment:
 
-- the experiment is on for the client and the server name is under one of
-  `mitm.domains`. Each entry covers the name and its subdomains. `*`
-  alone covers every site. An entry starting with `!` (`!mybank.example`)
-  is never intercepted, with its subdomains, and wins over every other
-  entry. With `*`, every app that pins certificates and every device
+- the experiment is on for the client and the list of intercepted sites
+  has the server name (*Interception rules* below). `*` alone covers every
+  site. A line starting with `!` (`!mybank.example`) is never intercepted,
+  and wins over every other line. With `*`, every app that pins certificates and every device
   without the authority fails one connection per site before it is passed
   through, and everything intercepted is readable on the router: exclude
   banking and other sensitive sites;
@@ -365,6 +364,36 @@ untouched, as everywhere else; DNS is open, so a DNS tunnel works. If the
 daemon stops, the block stops within 15 seconds. It needs the join page
 (`portal_off` must be unset).
 
+**Interception rules.** The list of intercepted sites has one rule per
+line. A line names a site, as in a policy (`example.com` with its
+subdomains, `=example.com`, `*.example.com`, `~word`, `/regex/`). A
+command in front says what to do with its traffic, in the shape of the
+other rules: `COMMAND[options]:SITE;part:VALUE`.
+
+| Line | What happens |
+|---|---|
+| `example.com` | the site is opened |
+| `!~bank` | never opened, whatever other lines say |
+| `drop:example.com/ads` | every request below that path is blocked |
+| `drop:example.com;text:secret` | requests and answers that contain the text are blocked |
+| `record:example.com`, `record:example.com;text:token` | requests, or what contains the text, are marked in the live viewer |
+| `replace:example.com;text:old;to:new` | changes what the site sends |
+| `remove:example.com;text:old` | takes the text out |
+| `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
+
+Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
+`in=` is `upload` or `download`, `part=` is `url`, `headers` or `body`,
+`regex=true` takes the text as a regular expression. The text goes on to
+the end of the line, a `#` in it included. A command that names a site also
+opens it. The commands count for every device the experiment is on for and
+come after the content rules of its policy; at most 64 lines can have one.
+
+In the settings file, a list of plain names, `*` and `!name` is in
+`mitm.domains`, as before. Any other list is in `mitm.site_rules`, whole,
+and `mitm.domains` is empty: a version from before these rules (also on a
+helper device) then intercepts nothing rather than other sites. A router
+that goes back to such a version loses the list at its next save.
+
 **Content rules.** A policy can carry content rules for the HTTPS the
 experiment intercepts from its devices (policy editor, or `content` in the
 policy). They resolve like domain rules: the policies that apply to the
@@ -377,8 +406,8 @@ takes the connection, and its rules apply top to bottom. Each rule has
   (each as a line `name: value`, name in lower case) or `body`;
 - a pattern: plain text, matched without regard to case, or a regular
   expression (RE2 syntax);
-- optional `sites`, written as in `mitm.domains`, each optionally with a
-  path: `example.com/shop` is that path and everything below it (not
+- optional `sites`: names (with their subdomains), `*` or `!name`, each
+  optionally with a path: `example.com/shop` is that path and everything below it (not
   `/shopping`), `example.com/shop*` every path that starts so, `*/api`
   the path on every site, and `!example.com/shop/private` leaves a part
   out. Paths are case-sensitive, compared without the query, and are the
@@ -393,7 +422,7 @@ takes the connection, and its rules apply top to bottom. Each rule has
 
 The path only exists inside the decrypted request, so it can limit
 content rules but not what is intercepted or how a connection is routed:
-`mitm.domains` and domain rules go by the server name, which is all the
+the list of intercepted sites and domain rules go by the server name, which is all the
 router sees before it decides. A connection to a site with a rule for
 any path is relayed as HTTP, and the rule is tried on each request.
 

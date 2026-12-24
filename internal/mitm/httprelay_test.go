@@ -21,12 +21,13 @@ import (
 
 	shared "github.com/irisariuan/snake-core/shared/mitm"
 
+	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 )
 
 // relayFixture is a site, the relay in front of it and a device's client.
-func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *inspect.Hub, site http.Handler) *http.Client {
+func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *inspect.Hub, site http.Handler, lines ...string) *http.Client {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(site)
 	srv.EnableHTTP2 = true
@@ -41,7 +42,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	set := inspect.Compile(3, "Work", rules)
+	set := inspect.Compile(3, "Work", rules).With(sitelist.Compile(nil, lines).Actions, "site.test")
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -364,6 +365,33 @@ func TestHTTPRelayUpgrade(t *testing.T) {
 		buf := make([]byte, len(msg))
 		if _, err := io.ReadFull(rwc, buf); err != nil || string(buf) != strings.ToUpper(msg) {
 			t.Fatalf("echo of %q: %q, %v", msg, buf, err)
+		}
+	}
+}
+
+// The lines of the list of sites that do something with the traffic, behind
+// the policy's rules and without any.
+func TestRelaySiteActions(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = fmt.Fprintf(w, "%s: the old text", r.URL.Path)
+	})
+	policy := []config.ContentRule{{Direction: "download", Where: "body", Pattern: "text", Action: "replace", Replace: "word"}}
+	for _, rules := range [][]config.ContentRule{nil, policy} {
+		c := relayFixture(t, "h2", rules, inspect.NewHub(), site, "drop:site.test/ads", "replace:*;text:old;to:new", "drop:other.test", "drop[app=name:x]:site.test")
+		for path, want := range map[string]string{"/page": "/page: the new text", "/ads/1": ""} {
+			resp, err := c.Get("https://site.test" + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if rules != nil {
+				want = strings.ReplaceAll(want, "text", "word")
+			}
+			if got := string(b); want != "" && got != want || want == "" && (resp.StatusCode != 403 || strings.Contains(got, "the old")) {
+				t.Errorf("%s: %d %q", path, resp.StatusCode, got)
+			}
 		}
 	}
 }
