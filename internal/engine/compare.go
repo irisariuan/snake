@@ -80,7 +80,8 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	e.comparing = comparing{rules: map[int]comparedRules{}, asns: map[int]comparedASN{}}
 	dc := &decide.Config{Mask: cfg.Settings.RouteMask(),
 		// Half, as the inspector renews an entry of a set only that often.
-		Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second / 2}
+		Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second / 2,
+		Ask:  e.asks.Says, Device: e.deviceName}
 	for _, st := range states {
 		p := st.Policy
 		cp := compare.Policy{ID: p.ID, Name: p.Name, Whole: len(st.Clients) > 0, QuestionOnly: p.IgnoreCNAME,
@@ -95,9 +96,13 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		if !p.TagOnly() && (len(st.Clients) == 0 || len(d.MACs)+len(d.Nets) > 0) {
 			cp.Rules = e.comparedRules(was, p)
 		}
+		ordered := cp.Remembers
+		if cp.Rules != nil && len(cp.Rules.Extensions()) > 0 {
+			cp.Remembers = true // nor can it be told afterwards what a script said
+		}
 		c.Policies = append(c.Policies, cp)
 		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Devices: d, Rules: cp.Rules, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
-			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: cp.Remembers || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st)})
+			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: ordered || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st), Guard: guardOf(st)})
 	}
 	if compares {
 		e.compare.Configure(c)
@@ -113,6 +118,17 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 			e.decider.Answer(names, addrs)
 		}
 	})
+}
+
+// guardOf says how well a policy protects what it takes.
+func guardOf(st netfilter.PolicyState) decide.Guard {
+	switch {
+	case st.Policy.KillSwitch:
+		return decide.KeptBack
+	case st.ActiveTunnel != "":
+		return decide.Tunnel
+	}
+	return decide.Open
 }
 
 // canDecide: the kernel has what the decide experiment needs. (Without netlink

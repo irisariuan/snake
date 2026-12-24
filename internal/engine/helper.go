@@ -108,12 +108,20 @@ func (e *Engine) configureHelper(cfg *config.Config, sniPort int, sniIfaces []st
 	h := &e.helper
 	_, mitmOn := mitmScope(cfg)
 	addr, err := netip.ParseAddr(hc.Addr)
+	// Extensions are allowed on the router, and run there only.
+	scripts := cfg.MITM.AsksExtensions()
 	// The helper does not know which policy takes a connection: it has the
 	// list for those that none takes only.
-	if !mitmOn || !cfg.MITM.Intercepts() || !hc.On() || err != nil || sniPort == 0 || len(sniIfaces) == 0 || (!e.DryRun && !e.isDaemon()) {
+	if scripts || !mitmOn || !cfg.MITM.Intercepts() || !hc.On() || err != nil || sniPort == 0 || len(sniIfaces) == 0 || (!e.DryRun && !e.isDaemon()) {
 		h.mu.Lock()
 		was := h.on
 		h.on, h.ifaces, h.skipped, h.nets, h.content, h.alive = false, nil, nil, nil, nil, false
+		if h.lastErr == errScripts {
+			h.lastErr = ""
+		}
+		if scripts && hc.On() {
+			h.lastErr = errScripts
+		}
 		h.mu.Unlock()
 		if was && !e.DryRun {
 			_ = e.ipset().Flush(netfilter.HelperAliveSet)
@@ -155,6 +163,9 @@ func (e *Engine) configureHelper(cfg *config.Config, sniPort int, sniIfaces []st
 	}
 	return addr.String(), hc.ListenPort(), ifaces
 }
+
+// errScripts is why a helper gets no traffic.
+const errScripts = "the list of intercepted sites has an extension: rule: extensions run only on the router, so it intercepts itself"
 
 func onNet(i fwnet.Iface, a netip.Addr) bool {
 	for _, p := range i.Prefixes {

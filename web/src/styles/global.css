@@ -260,6 +260,15 @@
 #snake .redit-status { @apply tw:mt-1; }
 #snake .redit-issue { @apply tw:cursor-pointer; }
 #snake .redit-issue:hover { @apply tw:underline; }
+/* extensions: code to read, and what a script wrote */
+#snake .xt-code, #snake .xt-log { @apply tw:bg-code tw:border tw:border-line tw:rounded-[3px] tw:p-1.5 tw:overflow-auto tw:whitespace-pre; font: 12px/18px var(--tw-font-mono); tab-size: 2; }
+#snake .xt-code > div { @apply tw:w-max tw:min-w-full; }
+#snake .xt-log { @apply tw:whitespace-pre-wrap tw:max-h-[420px]; overflow-wrap: anywhere; }
+#snake .xt-no { @apply tw:inline-block tw:text-right tw:pr-2 tw:select-none; min-width: 14px; color: #6f858b; }
+#snake .xt-no:first-child { min-width: 40px; }
+#snake .xt-new { background: rgba(46, 158, 79, .25); }
+#snake .xt-gone { background: rgba(196, 43, 28, .28); }
+#snake .xt-odd { background: rgba(224, 138, 0, .3); }
 /* rule syntax highlighting */
 #snake .t-com { @apply tw:italic; color: #7f9499; }
 #snake .t-dir { color: #c792ea; }

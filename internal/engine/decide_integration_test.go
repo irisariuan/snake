@@ -200,6 +200,37 @@ print("stayed")`)
 	routed(was + 1) // it was asked, so the firewall held the flow back
 	check("a new connection", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
 
+	// An extension: the first policy, with its kill switch, asks it.
+	defer func() { e.ext.Load().Close() }()
+	c.Policies[0].Domains = append(c.Policies[0].Domains, "extension:pick")
+	pick := func(what, answer string, allow, wan bool, policy int) {
+		t.Helper()
+		code := "function connection(c) { return c.address === '203.0.113.81' && c.port === 80 && c.protocol === 'tcp' && " + answer + " }"
+		c.Extensions = []config.Extension{{Name: "pick", Code: code}}
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		if allow {
+			if err := e.Extensions().Allow("pick", &code); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(what, "snakeb", "203.0.113.81", 0, wan, policy)
+	}
+	e.Extensions()
+	pick("an extension that may not run", "false", false, false, pols[0].ID)
+	pick("an extension says no", "false", true, true, 0)
+	pick("an extension says yes", "true", true, false, pols[0].ID)
+	pick("an extension says block", "'block'", true, false, 0)
+	if s := e.decider.Stats(); s == nil || s.Blocked == 0 {
+		t.Errorf("nothing was blocked: %+v", s)
+	}
+	pick("its code changed", "false ", false, false, pols[0].ID)
+	c.Policies[0].Domains, c.Extensions = c.Policies[0].Domains[:2], nil
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+
 	// Nobody answers: the firewall's rules decide.
 	e.decider.Stop()
 	check("without snake-core, routed", "snakeb", "203.0.113.80", 0, false, pols[0].ID)

@@ -21,6 +21,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/extension/worker"
 	"github.com/irisariuan/snake/internal/api"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsmasq"
@@ -94,6 +95,9 @@ Usage: snake <command> [args]
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == worker.Arg { // before anything else is opened
+		os.Exit(worker.Main(os.Args[2:]))
+	}
 	fixCACerts()
 	if len(os.Args) < 2 {
 		usage()

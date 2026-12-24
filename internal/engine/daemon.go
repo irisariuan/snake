@@ -33,6 +33,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err := e.Load(); err != nil {
 		return err
 	}
+	e.Extensions()
 	e.DetectCaps()
 	ips := e.ipset()
 	if e.Disabled() {
@@ -131,6 +132,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.dnsBlock.Stop()
 	e.reverse.Stop()
 	e.decider.Stop()
+	e.ext.Load().Close()
 	e.fwd.Stop()
 	e.sks.Stop()
 	e.sk.StopAll()
@@ -944,6 +946,13 @@ func (e *Engine) LeakChecks() []LeakCheck {
 				warn("wildcard/regex/keyword rules and exclusions need NFQUEUE, which this kernel lacks: only plain domain rules are active")
 			} else if st.Caps.NFQueue && p.HasDomains() {
 				ok("domain rules matched by DNS inspection (wildcards, regexes, CNAME chains)")
+			}
+		}
+		if p.AsksExtensions() {
+			if e.decider.Stats() == nil {
+				warn("extension: rules do nothing: they need the experiment \"Let the apps' engine choose the tunnel\"")
+			} else {
+				ok("extension: rules are asked for each new connection")
 			}
 		}
 		if ps.Sets[netfilter.SetName(p.ID, netfilter.KindDomain, false)] == 0 && p.HasDomains() && !p.Sniffs() {

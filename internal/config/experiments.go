@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
@@ -384,6 +385,15 @@ func (p Policy) Intercepts() bool { return p.Enabled && opensSites(p.MITM) }
 // Intercepts reports whether the list for connections that no policy takes has
 // any site.
 func (m MITM) Intercepts() bool { return opensSites(m.Domains) || opensSites(m.SiteRules) }
+
+// AsksExtensions reports whether the list for connections that no policy takes
+// has an extension: line.
+func (m MITM) AsksExtensions() bool {
+	return slices.ContainsFunc(m.SiteRules, func(l string) bool {
+		a, err := sitelist.Read(l)
+		return err == nil && a.Action != nil && a.Action.Rules[0].Action == content.Extension
+	})
+}
 
 func opensSites(lines []string) bool {
 	return slices.ContainsFunc(lines, func(l string) bool {

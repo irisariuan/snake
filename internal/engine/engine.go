@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/asn"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
@@ -209,6 +211,9 @@ type Engine struct {
 	decider      decide.Decider   // the decide experiment
 	decides      bool             // it is on (held under applyMu)
 	comparing    comparing
+	extOnce      sync.Once
+	ext          atomic.Pointer[keep.Keeper] // see Extensions
+	asks         ask.Kept                    // their answers
 	active       map[int]string
 	cands        map[int][]Candidate
 	activeSince  map[int]time.Time // when the active tunnel was chosen
@@ -318,6 +323,7 @@ func (e *Engine) Load() error {
 	e.mu.Unlock()
 	e.movePicks(was)
 	e.applyMu.Unlock()
+	e.followExtensions()
 	e.loadPermanent()
 	e.loadOverrides()
 	e.pruneOverrides(c, nil)
@@ -428,6 +434,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	e.mu.Unlock()
 	e.movePicks(was)
 	e.applyMu.Unlock()
+	e.followExtensions()
 	e.event("", "config", "configuration saved")
 	e.pruneOverrides(c, added)
 	err := e.Apply("config change")
@@ -1138,6 +1145,7 @@ func (e *Engine) Apply(reason string) error {
 	e.kickLeads() // the policies' DNS is ready
 	// Last, as compiling its rules takes a while.
 	e.configureCompare(cfg, states, wan, applied, setsOK)
+	e.ext.Load().Apply(cfg.Extensions, e.codes)
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))
 		return fmt.Errorf("%s", strings.Join(errs, " | "))

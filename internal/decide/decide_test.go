@@ -58,13 +58,22 @@ func syn(dst string) []byte {
 	return b
 }
 
+const blocked = -1
+
 // goes is the policy a connection is marked for, 0 when it is left alone.
 func (d *Decider) goes(t testing.TB, dst string) int {
 	t.Helper()
-	m, ok := d.decide(syn(dst), "", 0x80010005)
-	if !ok {
+	v := d.decide(syn(dst), "", 0x80010005)
+	if v.ask != nil {
+		v = v.ask()
+	}
+	if v.drop {
+		return blocked
+	}
+	if v.own {
 		return 0
 	}
+	m := v.mark
 	if m&0xc000ffff != 5 {
 		t.Errorf("%s: mark %#x: the other bits changed, or the QoS direction stayed", dst, m)
 	}
@@ -165,7 +174,7 @@ func TestLeftToTheFirewall(t *testing.T) {
 	if d.goes(t, "203.0.113.1") != 0 {
 		t.Error("a CNAME counted for a policy that ignores them")
 	}
-	if _, ok := d.decide([]byte{0x45, 0}, "", 0); ok {
+	if v := d.decide([]byte{0x45, 0}, "", 0); !v.own {
 		t.Error("decided about a broken packet")
 	}
 }

@@ -85,7 +85,7 @@ func rulesCheck(path string) error {
 	if err != nil {
 		return err
 	}
-	res := api.ParseRules(text, false)
+	res := api.ParseList(text, false)
 	for _, e := range res.Errors {
 		fmt.Printf("%s:%d: error: %s\n    %s\n", path, e.Line, e.Message, strings.TrimSpace(e.Text))
 	}
@@ -105,7 +105,7 @@ func rulesImport(src, name string, convert bool) error {
 	if err != nil {
 		return err
 	}
-	res := api.ParseRules(text, convert)
+	res := api.ParseList(text, convert)
 	for _, e := range res.Errors {
 		fmt.Printf("line %d: skipped: %s\n", e.Line, e.Message)
 	}

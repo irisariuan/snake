@@ -11,6 +11,7 @@ import { el, add } from './dom.js';
 import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { protoIcon } from './protoicons.js';
+import { viewExtensions, shown } from './extensions.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
@@ -63,7 +64,7 @@ function setNav(tab, sub) {
 function takeNavFromURL() {
   var m = /^#([a-z]+)(?:\/([a-z]+))?$/.exec(location.hash || '');
   if (!m) return;
-  var known = { status: 1, policies: 1, tunnels: 1, lists: 1, devices: 1, learn: 1, diag: 1, settings: 1, import: 1, mitm: 1 };
+  var known = { status: 1, policies: 1, tunnels: 1, lists: 1, extensions: 1, devices: 1, learn: 1, diag: 1, settings: 1, import: 1, mitm: 1 };
   if (!known[m[1]]) return;
   state.tab = m[1];
   if (m[2] && state.sub[m[1]]) state.sub[m[1]] = m[2];
@@ -139,7 +140,7 @@ function api(method, path, body) {
 // fields below, wherever they are. Never in a configuration, which goes
 // back to the daemon, nor in the log.
 var SAID = { error: 1, last_error: 1, speed_error: 1, ipv6_error: 1, geo_error: 1, ca_error: 1, asn_errors: 1, warnings: 1, reason: 1, message: 1, msg: 1, ok: 1, warn: 1, notes: 1, what: 1, detail: 1, title: 1, description: 1, risk: 1, scope: 1 };
-var NOT_SAID = /^\/api\/(config|logs|learnings|snakey\/pair\/icons|mitm\/har|mitm\/live\/\d+\/request|update\/releases)\b/;
+var NOT_SAID = /^\/api\/(config|logs|learnings|snakey\/pair\/icons|mitm\/har|mitm\/live\/\d+\/request|extensions|update\/releases)\b/;
 // The names the daemon itself gives (fwnet.go, vpnclients.go).
 var NAMED = /^(Main network|Network on [\w.]+|OpenVPN server \d clients)$/;
 function sayReply(path, j) {
@@ -170,6 +171,7 @@ function askToken() {
 // ---------- data ----------
 function fixCfg(c) {
   c.policies = c.policies || []; c.groups = c.groups || []; c.devices = c.devices || []; c.rule_lists = c.rule_lists || [];
+  c.extensions = c.extensions || [];
   c.wireguard = c.wireguard || []; c.openvpn = c.openvpn || []; c.snakey = c.snakey || [];
   c.snakey_server = c.snakey_server || { enabled: false };
   c.snakey_server.devices = c.snakey_server.devices || []; c.snakey_server.dns = c.snakey_server.dns || [];
@@ -229,7 +231,7 @@ function save() {
 function markDirty() { if (state.dirty) return; state.dirty = true; renderBanner(); }
 
 // ---------- layout ----------
-var TABS = [['status', tx`Status`], ['policies', tx`Policies`], ['tunnels', tx`Tunnels`], ['lists', tx`Rule lists`], ['devices', tx`Devices & groups`], ['learn', tx`Learnings`], ['diag', tx`Diagnostics`], ['settings', tx`Settings`], ['import', tx`Import`]];
+var TABS = [['status', tx`Status`], ['policies', tx`Policies`], ['tunnels', tx`Tunnels`], ['lists', tx`Rule lists`], ['extensions', tx`Extensions`], ['devices', tx`Devices & groups`], ['learn', tx`Learnings`], ['diag', tx`Diagnostics`], ['settings', tx`Settings`], ['import', tx`Import`]];
 var bannerBox, saveBox;
 function render() {
   var scrollY = window.scrollY;
@@ -249,10 +251,11 @@ function render() {
     return el('button', { type: 'button', class: 'tab' + (state.tab === t[0] ? ' on' : ''), onclick: function () {
       function go() {
         if (state.tab === 'mitm' && t[0] !== 'mitm') liveStop();
-        setNav(t[0]); state.edit = null; state.listEdit = null; render();
+        setNav(t[0]); state.edit = null; state.listEdit = null; if (state.ext) state.ext.at = null; render();
         if (t[0] === 'learn') loadLearnings();
       }
       if (state.listEdit && state.listEdit.changed) ask(tx`Discard unsaved changes to the rule list?`, go, { ok: tx`Discard`, danger: true });
+      else if (state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) ask(tx`Discard unsaved changes to this extension?`, go, { ok: tx`Discard`, danger: true });
       else go();
     } }, t[1]);
   })));
@@ -264,7 +267,7 @@ function render() {
   if (!state.cfg) { root.appendChild(el('p', { class: 'muted' }, tx`Loading...`)); return; }
   var body = el('div');
   root.appendChild(body);
-  ({ status: viewStatus, policies: viewPolicies, tunnels: viewTunnels, lists: viewLists, devices: viewDevices, learn: viewLearnings, diag: viewDiag, settings: viewSettings, import: viewImport, mitm: viewInterception })[state.tab](body);
+  ({ status: viewStatus, policies: viewPolicies, tunnels: viewTunnels, lists: viewLists, extensions: viewExt, devices: viewDevices, learn: viewLearnings, diag: viewDiag, settings: viewSettings, import: viewImport, mitm: viewInterception })[state.tab](body);
   saveBox = el('div', { class: 'savebar' });
   root.appendChild(saveBox);
   renderBanner();
@@ -1234,6 +1237,7 @@ var SYNTAX = [
   ['route[ttl=…]:EXPR / drop[ttl=…]:EXPR', tx`actions of then:/else:/finally:: route sessions through the tunnel, or drop sessions blocking the addresses, for that device (options as for session: ttl, onlookup, share). A plain route:EXPR always starts sessions`],
   ['route[matchreversedns=1]:EXPR', tx`also match addresses that no device looked up, by their reverse DNS name. The name is asked for through the policy's tunnel only and must lead back to the address, while the connection's first packets wait up to 2 seconds. Many addresses have no such name or only a general one, and a late answer counts from the next connection on: for addresses you know, cidr: and asn: are more exact`],
   ['not:X  and:(X, Y)  or:(X, Y)  (X, Y)', tx`expressions in if:, in actions and after route: and drop: (nestable; (X, Y) means and:); a rule may span lines: after a line ending in ;, before one starting with ; then: else: finally:, and inside open ( )`],
+  ['extension:NAME / extension:NAME;is:WORD', tx`ask an extension, a script of your own (Extensions tab), when no other rule of the policy decides: a match when it says yes, or this word. extension[onfail=block]:NAME blocks the connection if it gives no answer. Needs the experiment "Let the apps' engine choose the tunnel"; not in rule lists`],
   ['asn:2906', tx`autonomous system (all its announced prefixes)`],
   ['cidr:23.246.0.0/18', tx`address range or single IP (ip: also works)`],
   ['@name / @description / @source', tx`list metadata (rule lists)`],
@@ -1271,6 +1275,7 @@ function hlLine(line) {
     }).join('') + span('com', rc[1]);
   }
   if ((m = /^(session(?:\[[^\]]*\])?:)(.*)$/i.exec(t))) { out += span('sess', m[1]); t = m[2]; }
+  if ((m = /^(extension(?:\[[^\]]*\])?:)([^;#]*)(;\s*is:)?(.*)$/i.exec(t))) { cm = splitComment(m[4]); return out + span('sess', m[1]) + span('str', m[2]) + span('kw', m[3] || '') + span('str', cm[0]) + span('com', cm[1]); }
   if ((m = /^(drop(?:\[[^\]]*\])?:)(.*)$/i.exec(t))) {
     out += span('drop', m[1]); t = m[2];
     if ((m = /^(asn:|cidr:|ip:)(.*)$/i.exec(t))) { var dc = splitComment(m[2]); return out + span('kw', m[1]) + span('num', dc[0]) + span('com', dc[1]); }
@@ -1289,7 +1294,7 @@ var QUOTED = '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'';
 var SITE_OPTION = new RegExp('^(?:=\\s*(?:' + QUOTED + ')|\\\\.|[^\\]])');
 // siteHead is a command with its options and the colon; '' if there is none.
 function siteHead(t) {
-  var m = /^(?:drop|record|replace|remove|append|header|slow|fake)\s*([:[])/i.exec(t), n = m ? m[0].length : 0, o;
+  var m = /^(?:drop|record|replace|remove|append|header|slow|extension|fake)\s*([:[])/i.exec(t), n = m ? m[0].length : 0, o;
   if (!m || m[1] === ':') return t.slice(0, n);
   while ((o = SITE_OPTION.exec(t.slice(n)))) n += o[0].length;
   o = /^\]\s*:/.exec(t.slice(n));
@@ -1303,7 +1308,7 @@ function hlSite(line) {
   rest = rest.slice(head.length);
   var site = /^(?:(?! #)[^;])*/.exec(rest)[0], out = '', k, v;
   rest = rest.slice(site.length);
-  while ((k = /^;\s*(?:text|to|field|value|body|set|add|delete)\s*:/i.exec(rest))) {
+  while ((k = /^;\s*(?:text|to|field|value|body|set|add|delete|run)\s*:/i.exec(rest))) {
     v = SITE_VALUE.exec(rest = rest.slice(k[0].length))[0];
     out += span('kw', k[0]) + span('str', v);
     rest = rest.slice(v.length);
@@ -1350,7 +1355,7 @@ function ruleEditor(opt) {
   }
   function check() {
     var my = ++seq;
-    return api('POST', '/api/rulefile/parse', { text: ta.value, name: testIn.value.trim(), convert: false, sites: !!opt.sites }).then(function (r) {
+    return api('POST', '/api/rulefile/parse', { text: ta.value, name: testIn.value.trim(), convert: false, list: !!opt.list, sites: !!opt.sites }).then(function (r) {
       if (my !== seq) return r;
       last = r; errLines = {}; warnLines = {};
       (r.errors || []).forEach(function (e) { errLines[e.line] = e.message; });
@@ -1497,8 +1502,8 @@ function download(name, text) {
   document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 function fileName(n) { return (n || 'rules').replace(/[^A-Za-z0-9._-]/g, '_') + '.rules'; }
-function pickFile(cb) {
-  var inp = el('input', { type: 'file', accept: '.rules,.txt,.list,.conf,.ovpn,text/plain', class: 'tw:hidden' });
+function pickFile(cb, accept) {
+  var inp = el('input', { type: 'file', accept: accept || '.rules,.txt,.list,.conf,.ovpn,text/plain', class: 'tw:hidden' });
   inp.addEventListener('change', function () {
     var f = inp.files[0];
     if (!f) return;
@@ -1553,6 +1558,7 @@ function adoptConfig(r) {
     // Only the list is new: what this page has may still be saved.
     if (r.before === state.cfg.revision) state.cfg.revision = c.revision;
     state.cfg.rule_lists = lists;
+    state.cfg.extensions = c.extensions;
     var byId = {};
     c.policies.forEach(function (p) { byId[p.id] = p; });
     state.cfg.policies.forEach(function (p) { if (byId[p.id]) p.lists = byId[p.id].lists; });
@@ -1563,6 +1569,12 @@ function adoptConfig(r) {
 function listFailed(e) {
   if (e.body && e.body.config) { adoptConfig(e.body); render(); }
   toast(e.message);
+}
+function viewExt(b) {
+  viewExtensions(b, { state: state, api: api, btn: btn, ask: ask, toast: toast, render: render, adopt: adoptConfig, failed: listFailed, pickFile: pickFile,
+    check: function (label, fn) { return el('label', { class: 'chk' }, checkbox({ onchange: function (e) { fn(e.target.checked); } }), ' ' + label); },
+    goTo: function (tab, sub) { setNav(tab, sub); render(); window.scrollTo(0, 0); },
+    requests: function () { return live.events; } });
 }
 function viewLists(b) {
   var lists = state.cfg.rule_lists;
@@ -3347,7 +3359,8 @@ function viewDecide(d) {
   return el('div', { class: 'small tw:my-1.5', id: 'decide' },
     el('div', null, el('b', null, tx`Tunnel chosen by the apps' engine: ${d.routed} of ${d.routed + d.left}`), ' ',
       el('span', { class: 'muted' }, tx`since ${new Date(d.since).toLocaleString()}`)),
-    el('div', { class: 'muted' }, tx`The others went by the router's own rules, most of them without a tunnel.`));
+    el('div', { class: 'muted' }, tx`The others went by the router's own rules, most of them without a tunnel.`),
+    d.blocked ? el('div', { class: 'muted' }, tx`Blocked by an extension: ${d.blocked}`) : null);
 }
 // The manage experiment: the devices that manage the router, and pairing one
 // (the icons of the snakey server's pairing, see pairUI).
@@ -3629,7 +3642,7 @@ function liveDraw(fresh) {
   want.forEach(function (n) { if (n === at) at = at.nextSibling; else live.body.insertBefore(n, at); });
 }
 function liveMatches(e) {
-  return (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')'; }).join(', ');
+  return (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')' + (y.problem ? ': ' + shown(said(y.problem)) : ''); }).join(', ');
 }
 function liveWaits(e) { return e.held === 'waiting' && !e.done; }
 function liveRow(id) {

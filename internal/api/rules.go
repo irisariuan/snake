@@ -39,38 +39,42 @@ type parseReq struct {
 	Name    string `json:"name"` // optional: test this name against the rules
 	// Sites: the text is the list of intercepted sites (package sitelist).
 	Sites bool `json:"sites"`
+	// List: the text is a rule list's, not a policy's.
+	List bool `json:"list"`
 }
 
-// ParseRules reads a rule file. Its extension: rules are errors.
+// ParseRules reads a rule file. In one that is converted, as it is not the
+// owner's own, extension: rules are errors.
 func ParseRules(text string, convert bool) rulefile.Result {
 	res := rulefile.Parse(text, convert)
-	kept := map[string]bool{}
-	res.File.Domains = slices.DeleteFunc(res.File.Domains, func(d string) bool {
-		if !match.IsExtension(d) {
-			return false
-		}
-		kept[match.Normalize(d)] = true
-		return true
-	})
 	res.Errors = slices.DeleteFunc(res.Errors, func(e rulefile.Issue) bool {
 		// "! Extension: x" is a comment in other programs' lists.
 		return convert && e.Message == rulefile.ErrExtension && strings.HasPrefix(strings.TrimSpace(e.Text), "!")
 	})
-	for i, e := range res.Errors {
-		if match.IsExtension(e.Text) || e.Message == rulefile.ErrExtension {
-			res.Errors[i].Message = config.ErrExtension
-		}
-	}
-	if len(kept) == 0 {
-		return res
-	}
-	for i, l := range strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n") {
-		if l = strings.TrimSpace(l); match.IsExtension(l) && kept[match.Normalize(l)] {
-			res.Errors = append(res.Errors, rulefile.Issue{Line: i + 1, Text: l, Message: config.ErrExtension})
-		}
-	}
-	slices.SortStableFunc(res.Errors, func(a, b rulefile.Issue) int { return a.Line - b.Line })
 	return res
+}
+
+// ParseList is ParseRules for a rule list, which cannot ask extensions.
+func ParseList(text string, convert bool) rulefile.Result {
+	res := ParseRules(text, convert)
+	if !convert && slices.ContainsFunc(res.File.Domains, match.IsExtension) {
+		for i, l := range strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n") {
+			if l = strings.TrimSpace(l); match.IsExtension(l) && !slices.ContainsFunc(res.Errors, func(e rulefile.Issue) bool { return e.Line == i+1 }) {
+				res.Errors = append(res.Errors, rulefile.Issue{Line: i + 1, Text: l, Message: rulefile.ErrExtension})
+			}
+		}
+		slices.SortStableFunc(res.Errors, func(a, b rulefile.Issue) int { return a.Line - b.Line })
+	}
+	return res
+}
+
+// noExtension is the warning for a line that asks an extension that is not
+// there ("": it is).
+func noExtension(name string, extensions []string) string {
+	if slices.ContainsFunc(extensions, func(n string) bool { return match.ExtensionKey(n) == match.ExtensionKey(name) }) {
+		return ""
+	}
+	return fmt.Sprintf("there is no extension %q: until there is one, the rule counts as an extension that gives no answer", name)
 }
 
 // parseRuleFile validates rule-file text for the editor: per-line errors,
@@ -82,10 +86,14 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Sites {
-		writeJSON(w, parseSites(req.Text, req.Name))
+		writeJSON(w, parseSites(req.Text, req.Name, s.E.ExtensionNames()))
 		return
 	}
-	res := ParseRules(req.Text, req.Convert)
+	parse := ParseRules
+	if req.List {
+		parse = ParseList
+	}
+	res := parse(req.Text, req.Convert)
 	set := match.MustCompile(res.File.Domains)
 	kinds := map[string]int{}
 	for _, d := range res.File.Domains {
@@ -111,7 +119,15 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 			kinds[k]++
 		}
 	}
+	extensions := s.E.ExtensionNames()
 	for i, l := range strings.Split(req.Text, "\n") {
+		if match.IsExtension(l) && !req.List {
+			if p, err := match.Parse(l); err == nil {
+				if w := noExtension(p.Value, extensions); w != "" {
+					res.Warnings = append(res.Warnings, rulefile.Issue{Line: i + 1, Text: l, Message: w})
+				}
+			}
+		}
 		if match.BrowserRedirect(match.StripComment(l)) {
 			res.Warnings = append(res.Warnings, rulefile.Issue{Line: i + 1, Text: l, Message: "the browser mode is gone, and this line now blocks the site: delete it"})
 		}
@@ -130,7 +146,7 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // parseSites is parseRuleFile for the list of intercepted sites.
-func parseSites(text, name string) map[string]any {
+func parseSites(text, name string, extensions []string) map[string]any {
 	errs, warns, kinds, lines := []rulefile.Issue{}, []rulefile.Issue{}, map[string]int{}, strings.Split(text, "\n")
 	var limits sitelist.Limits
 	for i, line := range lines {
@@ -154,6 +170,9 @@ func parseSites(text, name string) map[string]any {
 				}
 			}
 			kinds[k]++
+			if l.Warning == "" && l.Action != nil && l.Action.Rules[0].Action == content.Extension {
+				l.Warning = noExtension(l.Action.Rules[0].Run.Name, extensions)
+			}
 			if l.Warning != "" {
 				warns = append(warns, rulefile.Issue{Line: i + 1, Text: line, Message: l.Warning})
 			}
@@ -187,25 +206,26 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Sites {
-		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false)
+		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false, s.E.ExtensionNames())
 		if c == nil || len(c.Items) == 0 {
 			c = &suggest.Completion{Start: req.Cursor, End: req.Cursor, Items: []suggest.Item{}}
 		}
 		writeJSON(w, c)
 		return
 	}
-	writeJSON(w, suggestions(req.Text, max(req.Cursor, 0), req.List, s.E.GroupNames()))
+	writeJSON(w, suggestions(req.Text, max(req.Cursor, 0), req.List, s.E.GroupNames(), s.E.ExtensionNames()))
 }
 
 // suggestions never returns nil: Items is empty when nothing fits.
-func suggestions(text string, cursor int, list bool, groups []string) *suggest.Completion {
+func suggestions(text string, cursor int, list bool, groups, extensions []string) *suggest.Completion {
 	start := slices.DeleteFunc(slices.Clone(suggest.Start), func(i suggest.Item) bool {
 		return list && strings.HasPrefix(i.Text, "redirect") // lists cannot
 	})
 	if list {
 		start = append(start, listStart...)
+		extensions = nil // nor ask extensions
 	}
-	rule := suggest.Rule{Start: start}
+	rule := suggest.Rule{Start: start, Extensions: extensions}
 	for _, g := range groups {
 		rule.Share = append(rule.Share, suggest.Item{Text: g, Detail: "a device group", Kind: "value"})
 	}
@@ -339,7 +359,7 @@ func FileName(name string) string {
 // SaveList parses text and creates or replaces the rule list called orig
 // (renaming it, and every policy reference, when the text's @name differs).
 func SaveList(c *config.Config, orig, text string, convert bool) (rulefile.Result, error) {
-	res := ParseRules(text, convert)
+	res := ParseList(text, convert)
 	if len(res.Errors) > 0 {
 		var msgs []string
 		for _, e := range res.Errors {
