@@ -94,8 +94,12 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 // parseSites is parseRuleFile for the list of intercepted sites.
 func parseSites(text, name string) map[string]any {
 	errs, warns, kinds, lines := []rulefile.Issue{}, []rulefile.Issue{}, map[string]int{}, strings.Split(text, "\n")
+	var limits sitelist.Limits
 	for i, line := range lines {
-		l, err := sitelist.Read(line)
+		l, err := limits.Read(line)
+		if err == nil && l.Action != nil && len(l.Action.Apps) > 0 {
+			err = config.ErrSiteApp
+		}
 		switch {
 		case err != nil:
 			errs = append(errs, rulefile.Issue{Line: i + 1, Text: line, Message: err.Error()})
@@ -104,6 +108,9 @@ func parseSites(text, name string) map[string]any {
 			k := string(l.Pattern.Kind)
 			if l.Pattern.Negate {
 				k = "!" + k
+			}
+			if l.Action != nil {
+				k = l.Action.Rules[0].Action
 			}
 			kinds[k]++
 			if l.Warning != "" {
@@ -139,7 +146,7 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Sites {
-		c := suggest.Rule{Start: sitelist.Start}.Complete(req.Text, max(req.Cursor, 0))
+		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false)
 		if c == nil {
 			c = &suggest.Completion{Start: req.Cursor, End: req.Cursor, Items: []suggest.Item{}}
 		}

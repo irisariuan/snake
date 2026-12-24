@@ -10,6 +10,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/rulefile"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/system"
@@ -181,5 +182,15 @@ func TestSuggestions(t *testing.T) {
 		if got := texts(c.text, c.list); got != c.want {
 			t.Errorf("%q: %q, want %q", c.text, got, c.want)
 		}
+	}
+}
+
+func TestParseSites(t *testing.T) {
+	r := parseSites("a.example\n!~bank\nsite:b.example/ads;block\nsite[app=name:x]:a.example;block\ndrop:a.example\n*", "www.a.example")
+	if n := len(r["errors"].([]rulefile.Issue)); n != 2 {
+		t.Errorf("%+v", r["errors"])
+	}
+	if n := len(r["warnings"].([]rulefile.Issue)); n != 1 || r["kinds"].(map[string]int)["block"] != 1 || !r["result"].(match.Result).Matched {
+		t.Errorf("%+v", r)
 	}
 }

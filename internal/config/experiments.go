@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 	"sort"
@@ -291,9 +292,16 @@ func normalizeMITMDomain(s string) string {
 	return d
 }
 
+// ErrSiteApp is the error for a line of MITM.SiteRules that is for one app.
+var ErrSiteApp = errors.New("the router does not know which app a connection is from: app= works only in the Snake apps")
+
 // foldSites returns Domains and SiteRules as they are saved.
 func (m MITM) foldSites() (domains, rules []string, err error) {
-	return sitelist.Fold(slices.Concat(m.Domains, m.SiteRules))
+	domains, rules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules))
+	if err == nil && slices.ContainsFunc(sitelist.Compile(nil, rules).Actions, func(a sitelist.Action) bool { return len(a.Apps) > 0 }) {
+		err = ErrSiteApp
+	}
+	return domains, rules, err
 }
 
 // Sites is the list of intercepted sites, ready for use.
@@ -304,7 +312,11 @@ func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.Site
 func (m MITM) Intercepts() bool {
 	return slices.ContainsFunc(slices.Concat(m.Domains, m.SiteRules), func(l string) bool {
 		l = strings.TrimSpace(l)
-		return l != "" && l[0] != '!' && l[0] != '#'
+		if l == "" || l[0] == '!' || l[0] == '#' {
+			return false
+		}
+		p, _, _ := sitelist.Cut(l)
+		return !p.Global
 	})
 }
 

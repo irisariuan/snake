@@ -7,8 +7,10 @@ package inspect
 
 import (
 	"net/netip"
+	"slices"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 
 	"github.com/irisariuan/snake/internal/config"
 )
@@ -56,4 +58,30 @@ func (s *Set) Covers(name string) bool {
 		}
 	}
 	return false
+}
+
+// With returns the rules for a device's connection to a site: those of its
+// policy (s, may be nil) and behind them what the list of intercepted sites
+// says to do with the site's traffic, for every device. nil: there are none.
+func (s *Set) With(actions []sitelist.Action, site string) *Set {
+	var more []*content.Rule
+	for _, a := range actions {
+		if len(a.Apps) > 0 || !a.Rules[0].Covers(site) {
+			continue // the router knows no apps; validation refuses such a line
+		}
+		for _, r := range a.Rules {
+			r := *r
+			r.Index += config.MaxContentRules // apart from the policy's
+			more = append(more, &r)
+		}
+	}
+	if len(more) == 0 {
+		return s
+	}
+	out := &Set{}
+	if s != nil {
+		*out = *s
+	}
+	out.Rules = slices.Concat(out.Rules, more)
+	return out
 }

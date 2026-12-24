@@ -489,8 +489,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// open, the connection is relayed as HTTP; otherwise as bytes.
 	var fromDev int64
 	var left bool // the device ended it: the site may also end one nobody used
-	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, r.Content, m.Hub) {
-		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, r.Content, m.Hub)
+	rules := r.Content.With(c.sites.Actions, r.Name)
+	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, rules, m.Hub) {
+		fromDev, left = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, rules, m.Hub)
 	} else {
 		fromDev, left = shared.Relay(dev, site, nil)
 	}
