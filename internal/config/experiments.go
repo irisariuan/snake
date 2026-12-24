@@ -43,6 +43,9 @@ const (
 	FlagDecide = "decide"
 	// FlagManage lets paired devices manage the router (engine/manage.go).
 	FlagManage = "manage"
+	// FlagSettings reads the settings from the file in the apps' format
+	// (engine/newsettings.go).
+	FlagSettings = "settings"
 )
 
 // Flags is the registry of experiments this build knows.
@@ -83,6 +86,16 @@ var Flags = []Flag{
 			"It works on the main home network only. Everything else is still set on this page.",
 		Risk: "Every paired device can turn policies off, also those that block, for the whole home. " +
 			"The router listens on TCP port 7446 of the main network while this is on.",
+		RouterOnly: true,
+	},
+	{
+		Name:  FlagSettings,
+		Title: "Use the settings file of the Snake Apps",
+		Description: "The router keeps its settings twice: in its own format and in the format of the Snake Apps. " +
+			"With this on, it starts from the second file, as long as both hold the same settings. " +
+			"This prepares one kind of settings for the router and the apps.",
+		Risk: "It has not been tried on many routers. The router's own file is always kept up to date: it is used again as soon as you turn this off, " +
+			"and also when the two files do not match, for example after you edited one or went back to an older version.",
 		RouterOnly: true,
 	},
 }

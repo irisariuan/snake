@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -147,5 +148,77 @@ func TestKeepSettings(t *testing.T) {
 	<-done
 	if n := said(); n != 1 {
 		t.Errorf("said %d times", n)
+	}
+}
+
+// With the experiment on, the other file is read, and only while it holds
+// the same settings as config.json.
+func TestReadSettings(t *testing.T) {
+	e := settingsEngine(t)
+	e.cfg.Experiments = map[string]config.FlagScope{config.FlagSettings: {Router: true}}
+	if err := config.Save(e.P.Config, e.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cannot, err := e.writeSettings(); cannot != nil || err != nil {
+		t.Fatal(cannot, err)
+	}
+	// start loads as a new start of the daemon does; from the other file?
+	start := func() (*config.Config, bool) {
+		t.Helper()
+		n := New(e.P, &system.Recorder{})
+		if err := n.Load(); err != nil {
+			t.Fatal(err)
+		}
+		other := false
+		for _, ev := range n.events {
+			other = other || strings.Contains(ev.Msg, "read from the file in the format of the Snake Apps")
+		}
+		return n.Config(), other
+	}
+	want, _ := json.Marshal(e.Config())
+	if c, other := start(); !other {
+		t.Error("the other file was not read")
+	} else if got, _ := json.Marshal(c); string(got) != string(want) {
+		t.Errorf("read\n%s\nwant\n%s", got, want)
+	}
+
+	path := settingsPath(e.P.Config)
+	good, _ := os.ReadFile(path)
+	for name, b := range map[string][]byte{
+		"broken": good[:len(good)/2], "empty": {}, "no router's": []byte(`{"version":1}`), "null": []byte("null"),
+	} {
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c, other := start(); other || c.Policies[0].Name != "p" {
+			t.Errorf("%s: read it", name)
+		}
+	}
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// An older version, the snake command or a restored backup changed
+	// config.json.
+	c, _ := config.Load(e.P.Config)
+	c.Policies[0].Name = "older"
+	if err := config.Save(e.P.Config, c); err != nil {
+		t.Fatal(err)
+	}
+	if c, other := start(); other || c.Policies[0].Name != "older" {
+		t.Error("read the file from before the change")
+	}
+	// Off: config.json, though the other one fits again.
+	c.Experiments = nil
+	if err := config.Save(e.P.Config, c); err != nil {
+		t.Fatal(err)
+	}
+	c.Normalize()
+	e.cfg = c
+	if cannot, err := e.writeSettings(); cannot != nil || err != nil {
+		t.Fatal(cannot, err)
+	}
+	if _, other := start(); other {
+		t.Error("read it with the experiment off")
 	}
 }

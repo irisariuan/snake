@@ -291,6 +291,15 @@ func Encode(c *config.Config) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := DecodeSame(b, c); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// DecodeSame is Decode for a file that must hold the same settings as c:
+// ErrLost when it does not.
+func DecodeSame(b []byte, c *config.Config) (*config.Config, error) {
 	back, err := Decode(b)
 	if err != nil {
 		return nil, err
@@ -298,7 +307,7 @@ func Encode(c *config.Config) ([]byte, error) {
 	if where, err := differ(c, back); err != nil || where != "" {
 		return nil, errors.Join(err, fmt.Errorf("%w: %s", ErrLost, where))
 	}
-	return b, nil
+	return back, nil
 }
 
 // Decode reads the file of Encode.
