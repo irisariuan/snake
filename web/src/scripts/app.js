@@ -139,7 +139,7 @@ function api(method, path, body) {
 // fields below, wherever they are. Never in a configuration, which goes
 // back to the daemon, nor in the log.
 var SAID = { error: 1, last_error: 1, speed_error: 1, ipv6_error: 1, geo_error: 1, ca_error: 1, asn_errors: 1, warnings: 1, reason: 1, message: 1, msg: 1, ok: 1, warn: 1, notes: 1, what: 1, detail: 1, title: 1, description: 1, risk: 1, scope: 1 };
-var NOT_SAID = /^\/api\/(config|logs|learnings|snakey\/pair\/icons|update\/releases)\b/;
+var NOT_SAID = /^\/api\/(config|logs|learnings|snakey\/pair\/icons|mitm\/har|mitm\/live\/\d+\/request|update\/releases)\b/;
 // The names the daemon itself gives (fwnet.go, vpnclients.go).
 var NAMED = /^(Main network|Network on [\w.]+|OpenVPN server \d clients)$/;
 function sayReply(path, j) {
@@ -1225,7 +1225,7 @@ var SYNTAX = [
   ['drop[type=pretend]:rule / drop[type=reject]:rule', tx`what the device sees of the blocked connection, for this rule: pretend = it opens and is never answered, reject = refused at once. Without type= the policy's "Blocked connections" setting applies. Also for drop:asn:/drop:cidr:, and with the other drop options (drop[ttl=10m;type=pretend]:rule).`],
   ['drop[blockdns=1]:rule', tx`also refuse the lookup of the name: the policy's devices are told that there is no such name, and no DNS server is asked. Without it a blocked name is still looked up. For names only, also in then:/else:/finally: actions; not with ttl, onlookup, share or set. A device that has the address from before can still connect`],
   ['drop[ttl=10m;share=kids]:rule', tx`drop session: blocked only for the device that looked the name up (and share= devices), until the TTL after its last blocked attempt (onlookup=1: after the lookup); plain drop: blocks for every device`],
-  ['redirect:old.example.com;to:new.example.com', tx`connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there, unless the old name is on the list of intercepted sites: the device then gets the router's certificate`],
+  ['redirect:old.example.com;to:new.example.com', tx`connect to another server in place of the site's own: the policy's devices get the address of the site after to: when they look up the one before it. The app still says the old name, so a secure site needs a certificate for it there, unless the old name is on this policy's list of intercepted sites: the device then gets the router's certificate`],
   ['session:rule', tx`device session: what any domain rule after session: matches is routed only for the device that looked it up, until the session TTL after its last connection; not added to the policy's sets. Beats include rules; drop: and ! beat it`],
   ['session[ttl=10m;onlookup=1]:rule', tx`options: ttl (seconds or 90s, 10m, 1h) overrides the session TTL; onlookup=1 counts it from the lookup (lookups renew it, connections do not)`],
   ['route[ttl=-1;set=1|0|toggle]:… / drop[ttl=-1;set=…]:…', tx`a negative ttl never expires: each lookup turns the device's session for the addresses on (set=1, default), off (set=0) or flips it (toggle). Route/drop rules matching one lookup apply top to bottom: for an address the last one wins`],
@@ -2001,7 +2001,7 @@ function viewEditor(b) {
   var sitesEd = siteRules({ id: 'pol-mitm-rules', text: ed.sites != null ? ed.sites : p.mitm.join('\n'), onChange: function (text, list) { ed.sites = text; p.mitm = list; } });
   var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return sitesSummary(p.mitm); }, [
     el('div', { class: 'small muted tw:mb-1.5' }, tx`The router opens the HTTPS traffic of these sites, of the connections that this policy takes. The policy's own rules open nothing. The experiment has to be on for the devices (Interception tab), and they have to trust the router's certificate.`),
-    more(tx`Only connections that the router sorts by site name can be opened, so this policy needs domain rules and "Route HTTPS by TLS server name (SNI proxy)" on. Once a site's address is known to belong to this policy, its connections go straight into the tunnel and stay closed.`),
+    more(tx`With a site here, all HTTPS connections of this policy pass through the router's processor, which reads the site's name. Those to other sites are passed on unread. QUIC (HTTP/3) of this policy is refused, so that programs use the connections the router can open. Both can slow fast downloads down.`),
     sitesEd.el]);
   sitesCard.id = 'mitm-card';
   b.appendChild(sitesCard);
@@ -3138,13 +3138,16 @@ function mitmSites(x) {
       el('tr', null, el('th', null, tx`Policy`), el('th', null, tx`Sites`), el('th')),
       state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, p.mitm, function () { toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
       row(tx`No policy`, mitmList(m), function () { toPolicies('mitm-rest', null); }))),
-    more(tx`For a network ticked under Networks and certificate, all of its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, only HTTPS that already passes the SNI proxy can be intercepted: the device must belong to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A connection is taken only if the device is not already using ECH itself; see the option below for sites that do not publish ECH.`));
+    more(tx`For a network ticked under Networks and certificate, its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, the connections of a policy with sites on its list pass through it. Connections that no policy takes do so only if the device belongs to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A connection is taken only if the device is not already using ECH itself.`));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
     numberInput({ id: 'mitm-max-conns', min: 0, max: 4096, value: m.max_conns || 0, onchange: function (e) { m.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));
+  if (m.ech_only) box.appendChild(el('div', { class: 'row', id: 'mitm-ech-only' },
+    el('span', { class: 'small' }, tx`Only sites whose name can be hidden are intercepted, because of an earlier setting. All listed sites can be intercepted now.`),
+    btn(tx`Intercept all listed sites`, function () { delete m.ech_only; delete m.ech_as_sent; markDirty(); render(); }, 'btn-sm')));
   box.appendChild(el('label', { class: 'chk' },
-    checkbox({ id: 'mitm-ech-only', checked: !!m.ech_only, onchange: function (e) { m.ech_only = e.target.checked; markDirty(); } }),
-    tx` Only intercept sites that publish Encrypted Client Hello`));
-  box.appendChild(more(tx`Unticked (the default), every listed site is intercepted for devices that accept the certificate: the router hides the site's name upstream with ECH where the site offers it, and connects with ordinary TLS where it does not. Ticked, sites without ECH pass through untouched and are not seen by content rules or the live viewer. Either way, a connection in which the device itself already uses ECH cannot be intercepted.`));
+    checkbox({ id: 'mitm-ech', checked: !m.ech_as_sent || m.ech_only, disabled: m.ech_only, onchange: function (e) { m.ech_as_sent = !e.target.checked; markDirty(); } }),
+    tx` Upgrade connections to ECH`));
+  box.appendChild(el('div', { class: 'small muted' }, tx`The router hides the site's name from the network (ECH) where the site can do that, also when the device does not. Unticked, the name goes on as the device sent it. The list of sites to intercept stays the same.`));
   box.appendChild(el('label', { class: 'chk' },
     checkbox({ id: 'mitm-block-refused', checked: !!m.block_refused, onchange: function (e) { m.block_refused = e.target.checked; markDirty(); } }),
     tx` Drop the connections of apps that refuse the certificate`));
@@ -3481,14 +3484,15 @@ function viewExperiments() {
 // ---------- live viewer ----------
 // The viewer keeps its own state and updates its own table: events can
 // arrive many times a second, and the page must not be redrawn for each.
-var live = { on: false, ctl: null, events: [], byID: {}, open: {}, filter: { device: '', site: '', matched: false }, content: false, body: null, note: null, rows: {}, soon: 0 };
+var live = { on: false, ctl: null, events: [], byID: {}, open: {}, filter: { device: '', site: '', matched: false }, content: false, body: null, note: null, rows: {}, soon: 0,
+  hold: [], sites: '', pause: null, said: {}, busy: {} };
 function liveStop() {
   if (live.ctl) { try { live.ctl.abort(); } catch (e) {} }
-  live.ctl = null; live.on = false;
+  live.ctl = null; live.on = false; live.hold = [];
 }
 function liveStart() {
   if (live.on || typeof AbortController === 'undefined') return;
-  live.on = true; live.ctl = new AbortController();
+  live.on = true; live.hold = []; live.ctl = new AbortController();
   var headers = {};
   if (CTX.token) headers['Authorization'] = 'Bearer ' + CTX.token;
   fetch((CTX.apiBase || '') + '/api/mitm/live', { headers: headers, signal: live.ctl.signal }).then(function (r) {
@@ -3512,9 +3516,9 @@ function liveStart() {
     }
     return pump();
   }).catch(function (e) {
-    var was = live.on; live.on = false; live.ctl = null;
+    var was = live.on; live.on = false; live.ctl = null; live.hold = [];
     if (was && live.note) live.note.textContent = tx`Stopped: ${e.message}`;
-    liveButtons();
+    liveButtons(); liveDraw();
   });
 }
 // Of a WebSocket only the messages that are new come: they join the ones here.
@@ -3566,25 +3570,29 @@ function liveTalk(e) {
   }).join('\n\n');
 }
 function liveAdd(ev) {
+  if (ev.hold) { live.hold = ev.hold; return; } // which sites are paused, not a request
   var old = live.byID[ev.id];
   // The same ID with another time is another request: the router started again.
   if (ev.websocket) ev.messages = liveMessages(old && old.time === ev.time && old.messages || [], ev.messages || []);
+  if (old && old.time !== ev.time) { delete live.said[ev.id]; delete live.busy[ev.id]; }
   if (old) { var i = live.events.indexOf(old); if (i >= 0) live.events[i] = ev; }
   else {
     live.events.push(ev);
     if (live.events.length > 200) {
       // Not a WebSocket that is open: its messages do not come again. The
-      // router does the same, while those are at most half of the list.
+      // router does the same, while those are at most half of the list. Nor
+      // one that waits: the person has to find it.
       var open = live.events.filter(liveTalks).length;
-      var gone = open > 100 ? live.events.findIndex(liveTalks) : live.events.findIndex(function (e) { return !liveTalks(e); });
-      gone = live.events.splice(gone, 1)[0];
-      delete live.byID[gone.id]; delete live.open[gone.id];
+      var gone = open > 100 ? live.events.findIndex(liveTalks) : live.events.findIndex(function (e) { return !liveTalks(e) && !liveWaits(e); });
+      if (gone < 0) gone = live.events.findIndex(function (e) { return !liveWaits(e); });
+      if (gone >= 0) { gone = live.events.splice(gone, 1)[0]; liveForget(gone.id); }
       if (gone === ev) return;
     }
   }
   live.byID[ev.id] = ev;
   if (ev.websocket) liveRoom(ev);
 }
+function liveForget(id) { ['byID', 'open', 'said', 'busy'].forEach(function (k) { delete live[k][id]; }); }
 function liveTalks(e) { return e.websocket && !e.done; }
 // Tests feed the viewer an event without a stream.
 window.addEventListener('snake-live-test', function (e) { liveAdd(e.detail); liveDraw(); });
@@ -3604,6 +3612,7 @@ function liveSoon() {
 function liveDraw(fresh) {
   clearTimeout(live.soon); live.soon = 0;
   if (!live.body || !fresh && !document.body.contains(live.body)) return;
+  livePause();
   var rows = liveShown().slice().reverse(), want = [], keep = {};
   if (!rows.length) want.push(el('tr', null, el('td', { colspan: '7', class: 'muted small' }, live.on ? tx`Waiting for intercepted requests…` : tx`Not watching.`)));
   rows.forEach(function (e) {
@@ -3622,33 +3631,42 @@ function liveDraw(fresh) {
 function liveMatches(e) {
   return (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')'; }).join(', ');
 }
+function liveWaits(e) { return e.held === 'waiting' && !e.done; }
 function liveRow(id) {
   return el('tr', { 'data-live': String(id), class: 'tw:cursor-pointer', onclick: function () { live.open[id] = !live.open[id]; liveDraw(); } },
     ['', '', ' live-cut', ' live-cut', '', '', ' live-cut'].map(function (c) { return el('td', { class: 'small' + c }); }));
 }
 function liveCells(tr, e) {
   var m = liveMatches(e);
-  [[new Date(e.time).toLocaleTimeString()], [e.client], [e.host, e.host], [e.method + ' ' + e.path, e.method + ' https://' + e.host + e.path],
-    [e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'],
+  [[new Date(e.time).toLocaleTimeString()], [e.client], [e.host, e.host], [(e.again ? '↻ ' : '') + e.method + ' ' + e.path, e.method + ' https://' + e.host + e.path],
+    [liveWaits(e) ? tx`waits for you` : e.held === 'stopped' ? tx`stopped by you` : e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'],
     ['↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0), tx`sent ${e.sent || 0} bytes, received ${e.received || 0} bytes`], [m, m],
   ].forEach(function (c, i) {
     var td = tr.children[i];
     if (td.textContent !== c[0]) td.textContent = c[0];
     if (c[1] !== undefined && td.title !== c[1]) td.title = c[1];
   });
+  tr.children[4].classList.toggle('tw:text-warn', liveWaits(e));
 }
-// liveMore fills the opened row of a request.
+// liveMore fills the opened row of a request: what can be done with it, and
+// what it held.
 function liveMore(w, e) {
-  var m = liveMatches(e);
-  if (w.more && w.shown === e) return;
-  if (!w.more) {
+  var m = liveMatches(e), was = w.more;
+  if (!was) {
+    w.acts = el('div', { class: 'tw:mb-1.5' });
+    w.key = '';
     w.pre = el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto', 'data-of': String(e.id) });
-    w.more = el('tr', null, el('td', { colspan: '7' }, w.pre));
-  } else if (liveSelected(w.pre)) { liveSoon(); return; } // what is being copied stays
+    w.more = el('tr', null, el('td', { colspan: '7' }, w.acts, w.pre));
+  }
+  liveActs(w, e);
+  if (was && w.shown === e) return;
+  if (was && liveSelected(w.pre)) { liveSoon(); return; } // what is being copied stays
   w.shown = e;
   var parts = [e.method + ' https://' + e.host + e.path];
+  if (e.again) parts.push(tx`You sent this request.`);
+  if (e.held === 'changed') parts.push(tx`You changed this request before it was sent.`);
   if (m) parts.push(tx`Matches: ${m}`);
-  if (e.error) parts.push(tx`Error: ${e.error}`);
+  if (e.error) parts.push(tx`Error: ${said(e.error)}`);
   if (e.websocket) parts.push(tx`Messages: ${e.msgs_sent || 0} sent, ${e.msgs_received || 0} received, ${e.msgs_blocked || 0} blocked`);
   parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : tx`in progress`) + (e.edited ? tx`, rewritten` : ''));
   if ((e.messages || []).length) parts.push(tx`— Messages, the newest first —\n${liveTalk(e)}`);
@@ -3668,6 +3686,135 @@ function liveSelected(node) {
 function liveDropContent() {
   live.events.slice().forEach(function (e) { liveWithout(e, ['messages', 'req_headers', 'req_body', 'resp_headers', 'resp_body']); });
 }
+// Its buttons are not built again while they stay the same.
+function liveActs(w, e) {
+  var note = live.said[e.id], waits = liveWaits(e) && !live.busy[e.id];
+  var key = JSON.stringify([waits, live.content, note, !!e.websocket, !!e.req_headers]);
+  if (key === w.key) return;
+  w.key = key;
+  w.acts.textContent = '';
+  if (!live.content || !e.req_headers && !waits) return;
+  var id = e.id, can = [];
+  if (waits) {
+    can.push(btn(tx`Send as it is`, function () { liveAnswer(id, { stop: false }); }, 'btn-sm pri'));
+    can.push(btn(tx`Change and send`, function () { liveEdit(id, true); }, 'btn-sm'));
+    can.push(btn(tx`Stop it`, function () { liveAnswer(id, { stop: true }); }, 'btn-sm danger'));
+  } else if (!e.websocket) can.push(btn(tx`Send again`, function () { liveEdit(id, false); }, 'btn-sm'));
+  can.push(btn(tx`Copy as cURL`, function () { liveCurl(id); }, 'btn-sm'));
+  can.push(btn(tx`Save as HAR`, function () { liveHAR(id); }, 'btn-sm'));
+  w.acts.appendChild(el('div', { class: 'row' }, can));
+  if (note) w.acts.appendChild(el('div', { class: 'small ' + (note.bad ? 'tw:text-warn' : 'muted'), role: 'status' }, note.text));
+}
+function liveSay(id, text, bad) {
+  if (!live.byID[id]) return;
+  live.said[id] = text ? { text: text, bad: bad } : undefined;
+  liveDraw();
+}
+// Lets a paused request go, changed or not, or stops it. The buttons go at
+// once and come back when that fails.
+function liveAnswer(id, answer) {
+  live.busy[id] = true; liveSay(id, '');
+  api('POST', '/api/mitm/live/' + id + '/go', answer).catch(function (e) { delete live.busy[id]; liveSay(id, e.message, true); });
+}
+function liveBodyNote(state) {
+  return { cut: tx`Only the start of the body was kept. What you send is what is written here.`,
+    missing: tx`The body was not kept. What you send is what is written here.`,
+    other: tx`The body is not plain text, so some of it may not be as it was.`,
+    fixed: tx`The body goes as it is. It cannot be changed because it is long, compressed or not plain text.` }[state] || '';
+}
+// Shows a request to be changed and sent: a paused one (held), or a copy of
+// one that went before.
+function liveEdit(id, held) {
+  liveSay(id, '');
+  api('GET', '/api/mitm/live/' + id + '/request').then(function (d) {
+    var wide = 'tw:w-full tw:font-mono';
+    var method = textInput({ value: d.method, 'aria-label': tx`Method`, class: wide });
+    var url = textInput({ value: d.url, 'aria-label': tx`Address`, class: wide });
+    var headers = textArea({ rows: 6, 'aria-label': tx`Headers`, class: wide, spellcheck: 'false' }, (d.headers || []).join('\n'));
+    var body = textArea({ rows: 6, 'aria-label': tx`Body`, class: wide, spellcheck: 'false' }, d.body);
+    var shown = body.value; // the browser may have changed how its lines end
+    var fixed = d.body_state === 'fixed', note = liveBodyNote(d.body_state);
+    var wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
+    var kids = [wrong,
+      el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Method`, method), el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Address`, url),
+      el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Headers`, headers),
+      el('div', { class: 'small muted' }, tx`One per line, as Name: value. Snake adds the site and the length of the body.`),
+      fixed ? null : el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Body`, body),
+      note ? el('div', { class: 'small muted' }, note) : null];
+    var text = held ? tx`Change the request\n\nA paused request can only go to the site it was made for.`
+      : tx`Send again\n\nThe router sends it to the same site, the way the device's own requests go now, by your policies. Content rules do not change it.`;
+    (function ask() {
+      formBox(text, kids, { ok: tx`Send` }).then(function (ok) {
+        if (!ok) return;
+        var out = { method: method.value.trim(), url: url.value.trim(), headers: headers.value.split('\n').filter(function (l) { return l.trim(); }),
+          body: body.value === shown ? d.body : body.value, body_state: d.body_state, from: d.from };
+        api('POST', held ? '/api/mitm/live/' + id + '/go' : '/api/mitm/send', held ? { draft: out } : out).then(function () {
+          if (held) { live.busy[id] = true; liveSay(id, ''); }
+          else liveSay(id, tx`It was sent. The answer is at the top of the list.`);
+        }, function (e) { wrong.textContent = e.message; ask(); }); // with what was typed
+      });
+    })();
+  }).catch(function (e) { liveSay(id, e.message, true); });
+}
+function liveCurl(id) {
+  var cmd = /win/i.test(navigator.platform || '') ? '?shell=cmd' : '';
+  api('GET', '/api/mitm/live/' + id + '/curl' + cmd).then(function (r) {
+    var fine = r.loses ? tx`Copied, but the command does not hold all of the request. It can hold passwords and what keeps you logged in.`
+      : tx`Copied. The command can hold passwords and what keeps you logged in.`;
+    var byHand = function () {
+      var t = textArea({ rows: 8, readonly: 'readonly', 'aria-label': tx`Copy as cURL`, class: 'tw:w-full tw:font-mono' }, r.text);
+      t.addEventListener('focus', function () { t.select(); });
+      formBox(tx`Copy as cURL\n\nThis browser cannot copy here: select the text and copy it by hand. The command can hold passwords and what keeps you logged in.`, [t], { ok: tx`Close` });
+    };
+    // Browsers copy for a page only over HTTPS.
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(r.text).then(function () { liveSay(id, fine); }, byHand);
+    else byHand();
+  }).catch(function (e) { liveSay(id, e.message, true); });
+}
+// id: one request (without: all).
+function liveHAR(id) {
+  var logins = checkbox({ checked: false });
+  formBox(tx`Save as a HAR file?\n\nBrowsers and other tools can open the file. Without logins, Snake leaves out cookies, login headers and what looks like a login in addresses. Bodies stay as they are, and can hold passwords.`,
+    [el('label', { class: 'chk' }, logins, ' ', tx`With cookies and logins`)], { ok: tx`Save` }).then(function (ok) {
+    if (!ok) return;
+    var q = [id ? 'id=' + id : '', logins.checked ? 'logins=1' : ''].filter(Boolean).join('&');
+    api('GET', '/api/mitm/har' + (q ? '?' + q : '')).then(function (har) { download('Snake.har', JSON.stringify(har, null, 1)); })
+      .catch(function (e) { toast(e.message); });
+  });
+}
+// Pausing: requests to these sites wait until the person lets them go.
+function liveHold(sites) {
+  var was = live.hold;
+  live.hold = sites; liveDraw();
+  api('PUT', '/api/mitm/live/hold', { sites: sites }).then(function (r) { live.hold = r.hold || []; liveDraw(); })
+    .catch(function (e) { live.hold = was; liveDraw(); toast(e.message); });
+}
+function livePause() {
+  var box = live.pause;
+  if (!box) return;
+  var n = live.events.filter(liveWaits).length, on = live.hold.length > 0, can = live.on && live.content;
+  live.har.disabled = !live.content || !live.events.length;
+  var key = JSON.stringify([can, live.hold, n]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.textContent = '';
+  if (!can) { box.appendChild(el('div', { class: 'small muted' }, tx`While you watch with "Show content" on, you can pause requests to change them, and send, copy and save requests.`)); return; }
+  if (on) {
+    var all = live.hold.length === 1 && live.hold[0] === '*';
+    box.appendChild(el('div', { class: 'row' },
+      el('span', { class: n ? 'tw:text-warn' : '', role: 'status' }, n === 1 ? tx`1 request waits for you.` : n ? tx`${n} requests wait for you.` : all ? tx`Requests to all sites are paused.` : tx`Requests to ${live.hold.join(', ')} are paused.`),
+      btn(tx`Stop pausing`, function () { liveHold([]); }, 'btn-sm')));
+    box.appendChild(el('div', { class: 'small muted' }, tx`They go on by themselves after 5 minutes, or soon after you leave this page.`));
+    return;
+  }
+  var go = function () { var list = lines(live.sites); if (list.length) liveHold(list); };
+  var sites = textInput({ value: live.sites, placeholder: tx`example.com, or * for all`, 'aria-label': tx`Sites to pause`, oninput: function (e) { live.sites = e.target.value; b.disabled = !lines(live.sites).length; } });
+  sites.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  var b = btn(tx`Pause requests`, go, 'btn-sm');
+  b.disabled = !lines(live.sites).length;
+  box.appendChild(el('div', { class: 'row' }, sites, b));
+  box.appendChild(el('div', { class: 'small muted' }, tx`New requests to these sites wait until you send, change or stop them. Requests that a helper device handles cannot be paused or sent again.`));
+}
 function liveButtons() {
   var b = document.getElementById('live-toggle');
   if (b) b.textContent = live.on ? tx`Stop watching` : tx`Watch`;
@@ -3676,6 +3823,9 @@ function viewLive(x) {
   var c = x.content || {};
   live.content = !!c.content || live.content;
   live.body = el('tbody', { id: 'live-rows' });
+  live.rows = {}; // the table is a new one
+  live.har = btn(tx`Save all as HAR`, function () { liveHAR(); }, 'btn-sm');
+  live.pause = el('div', { class: 'tw:my-1.5', id: 'live-pause' });
   live.note = el('div', { class: 'small muted' });
   var box = el('div', { class: 'card tw:my-2', id: 'live' }, el('b', null, tx`Live viewer`),
     el('div', { class: 'small muted' }, tx`Requests the mitm experiment intercepts, as they happen, with the content rules that matched. While you watch, every intercepted connection is relayed as HTTP (HTTP/1.1 and HTTP/2), also for sites without rules. Nothing is written to disk; the last 200 requests are kept in memory.`),
@@ -3690,13 +3840,16 @@ function viewLive(x) {
         var box = e.target, on = box.checked;
         function send() { api('POST', '/api/mitm/live/content', { on: on }).then(function () {
           live.content = on;
-          if (!on) { liveDropContent(); liveDraw(); }
+          if (!on) liveDropContent();
+          liveDraw();
         }).catch(function (err) { toast(err.message); box.checked = !on; }); }
         if (!on) { send(); return; }
         confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
           .then(function (ok) { if (ok) send(); else box.checked = false; });
       } }), tx` Show content`),
-      btn(tx`Clear`, function () { api('POST', '/api/mitm/live/clear').catch(function () {}); live.events = []; live.byID = {}; live.open = {}; liveDraw(); }, 'btn-sm')),
+      btn(tx`Clear`, function () { api('POST', '/api/mitm/live/clear').catch(function () {}); live.events = []; live.byID = {}; live.open = {}; live.said = {}; live.busy = {}; liveDraw(); }, 'btn-sm'),
+      live.har),
+    live.pause,
     live.note,
     el('div', { class: 'tw:overflow-x-auto' }, el('table', { class: 'tw:w-full live-table' },
       el('colgroup', null, ['78px', '118px', '22%', '', '84px', '136px', '18%'].map(function (w) { return el('col', w ? { style: 'width:' + w } : null); })),

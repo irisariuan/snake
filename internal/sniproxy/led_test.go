@@ -3,12 +3,14 @@ package sniproxy
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/sni"
 	"github.com/irisariuan/snake/internal/mitm"
 )
 
@@ -37,7 +39,7 @@ func TestClaimed(t *testing.T) {
 	f.mu.Lock()
 	r, asked := f.reqs[0], append(f.asked[0], f.takers...)
 	f.mu.Unlock()
-	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || r.Policy != 8 || fmt.Sprint(asked[1:]) != "[9 8 8]" {
+	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || r.Policy != 8 || r.Taker != 9 || fmt.Sprint(asked[1:]) != "[9 8 8]" {
 		t.Errorf("mark %#x, policies %v, %+v", m, asked, r)
 	}
 	// The list is that of the policy whose rule it is, which may be another one
@@ -127,7 +129,7 @@ func TestRecheckLeads(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, _ := ln.Accept()
-		p.track(s.(*net.TCPConn), &ledConn{netip.MustParseAddr("127.0.0.1"), "old.example.org", to.Load().(string)})
+		p.track(s.(*net.TCPConn), &ledConn{lead: lead{netip.MustParseAddr("127.0.0.1"), "", "old.example.org", to.Load().(string)}})
 		t.Cleanup(func() { c.Close(); s.Close() })
 		return c
 	}
@@ -148,5 +150,90 @@ func TestRecheckLeads(t *testing.T) {
 	to.Store("")
 	if p.RecheckLeads(); !ended(c) {
 		t.Error("goes on after the rule is gone")
+	}
+}
+
+// A connection on a policy's own port is that policy's: nothing is decided or
+// learned, and its list counts.
+func TestTaken(t *testing.T) {
+	f := &fakeMITM{lists: map[int][]string{9: {"www.example.com"}}, take: true}
+	p, marks := mitmHarness(t, f)
+	sets := p.Sets.(*fakeSets)
+	cfg := p.cfg
+	p.Stop()
+	l, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	busy, _ := net.Listen("tcp4", "0.0.0.0:0")
+	defer busy.Close()
+	other := busy.Addr().(*net.TCPAddr).Port
+	l.Close()
+	cfg.Taken = []Taken{{Policy: Policy{ID: 9, Mark: 0x90000}, Port: port}, {Policy: Policy{ID: 8, Mark: 0x80000}, Port: other}}
+	if err := p.Configure(cfg); err == nil {
+		t.Error("nothing said about a port that is taken")
+	}
+	if got := p.TakenPorts(); len(got) != 1 || !got[port] {
+		t.Errorf("served: %v", got)
+	}
+	send := func(hello []byte) string {
+		c, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			return err.Error()
+		}
+		defer c.Close()
+		_, _ = c.Write(hello)
+		_ = c.(*net.TCPConn).CloseWrite()
+		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		b, _ := io.ReadAll(c)
+		return string(b)
+	}
+	if got := send(helloWithALPN(t, "www.example.com", "h2")); got != "TAKEN" {
+		t.Fatalf("got %q", got)
+	}
+	if m := <-marks; m != 0x90000 || f.reqs[0].Policy != 9 {
+		t.Errorf("mark %#x, %+v", m, f.reqs[0])
+	}
+	hello := helloWithALPN(t, "other.example.net")
+	if got := send(hello); got != string(hello) {
+		t.Errorf("relayed %d bytes of %d", len(got), len(hello))
+	}
+	if m := <-marks; m != 0x90000 {
+		t.Errorf("another name: mark %#x", m)
+	}
+	sets.mu.Lock()
+	if len(sets.add) != 0 || p.Stats().Matched != 0 {
+		t.Errorf("learned %v", sets.add)
+	}
+	sets.mu.Unlock()
+	cfg.Taken = nil
+	if err := p.Configure(cfg); err != nil {
+		t.Error(err)
+	}
+	if got := send(hello); got != string(hello) { // until the kernel has the new rules
+		t.Errorf("closed too early: %q", got)
+	}
+	if m := <-marks; m != 0x90000 {
+		t.Errorf("ending: mark %#x", m)
+	}
+	if p.Settled(); len(p.TakenPorts()) != 0 {
+		t.Errorf("still served: %v", p.TakenPorts())
+	}
+	if got := send(hello); got == string(hello) {
+		t.Error("still served")
+	}
+}
+
+// What a fake: line answers did not go to the place that the rule leads to, but
+// is noted with its address: it is not sent again there either.
+func TestFakeWhereLed(t *testing.T) {
+	f := &fakeMITM{fakes: true} // those of policy 2
+	p := &Proxy{MITM: f}
+	for _, leader := range []int{0, 2} {
+		p.fake(nil, netip.MustParseAddr("192.168.50.9"), netip.MustParseAddrPort("203.0.113.9:443"), sni.Hello{ServerName: "old.example.org"}, decision{pol: Policy{ID: 2}, routed: true, leader: leader}, 0, nil, true)
+		if r := f.reqs[len(f.reqs)-1]; r.Elsewhere != (leader != 0) {
+			t.Errorf("leader %d: %+v", leader, r)
+		}
 	}
 }

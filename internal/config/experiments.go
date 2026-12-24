@@ -51,7 +51,7 @@ var Flags = []Flag{
 		Stable: "2.0.0",
 		Title:  "TLS interception with Encrypted Client Hello upstream",
 		Description: "For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority " +
-			"and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. " +
+			"and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it and this is not turned off, so the site name is hidden from the network between the router and the site. " +
 			"Sites that are not listed pass through untouched.",
 		Risk: "The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. " +
 			"Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.",
@@ -187,10 +187,14 @@ type MITM struct {
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
 	MaxConns int `json:"max_conns,omitempty"`
-	// ECHOnly limits interception to sites that publish an Encrypted
-	// Client Hello configuration, whose name the router then hides
-	// upstream. By default every listed site is intercepted, and the
-	// router connects to a site without ECH with ordinary TLS.
+	// ECHAsSent leaves the name of an intercepted site readable upstream,
+	// as the device sent it. By default the router hides it (Encrypted
+	// Client Hello) where the site publishes a configuration for that. It
+	// says nothing about which sites are on the lists.
+	ECHAsSent bool `json:"ech_as_sent,omitempty"`
+	// ECHOnly limits interception to sites that publish such a
+	// configuration, and always hides their names: a choice from before
+	// ECHAsSent, which the page only takes back.
 	ECHOnly bool `json:"ech_only,omitempty"`
 	// PortalOff turns the join page off. By default, on the networks the
 	// experiment is on for, a device that does not trust the authority
@@ -371,8 +375,11 @@ func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.Site
 // out. It does not compile the lists.
 func (c *Config) Intercepts() bool {
 	return c.MITM.Intercepts() ||
-		slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.Enabled && opensSites(p.MITM) })
+		slices.ContainsFunc(c.Policies, Policy.Intercepts)
 }
+
+// Intercepts reports whether the policy is on and its own list has any site.
+func (p Policy) Intercepts() bool { return p.Enabled && opensSites(p.MITM) }
 
 // Intercepts reports whether the list for connections that no policy takes has
 // any site.

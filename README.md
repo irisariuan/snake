@@ -304,21 +304,17 @@ relayed untouched, exactly as without the experiment:
   For a **network** the experiment is on for, snake sends all of that
   bridge's HTTPS to the proxy itself (and reads its QUIC), with no policy
   involved; no other network gets any new rule. With "whole router" or a
-  policy scope, only devices of a policy with "Route HTTPS by TLS server
-  name" on pass the proxy;
+  policy scope, connections that no policy takes pass the proxy only for
+  devices of a policy with "Route HTTPS by TLS server name" on. Connections
+  that a policy takes pass it if the policy has sites on its list: see *What
+  a list costs* below;
 - the device does not hide the name itself with ECH already. (The made-up
   ECH extension that Chrome and Firefox send to every site without ECH does
   not count: see *Encrypted Client Hello* under the SNI proxy);
-- with `mitm.ech_only` on: the site publishes an ECH configuration in its
-  HTTPS DNS record (asked through the policy's resolver and tunnel for
-  routed connections, otherwise the router's resolver). By default every
-  listed site is intercepted: the router uses ECH upstream where the
-  site offers it and ordinary TLS where it does not, in which case the
-  network beyond the router sees the site's name exactly as it would
-  have from the device, and the interception only serves content rules
-  and the live viewer;
+- with `mitm.ech_only` on: the site publishes an ECH configuration. This
+  is a choice from older versions; the page only offers to take it back;
 - the router's own handshake with the site succeeded (TLS 1.3 with ECH
-  accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
+  accepted, or ordinary TLS 1.2 or later for a site without ECH, or with *Upgrade connections to ECH* off) with a
   certificate valid for the name under the firmware's CA bundle. This
   happens before the device gets any answer. If it fails (bad
   certificate), the device's connection is relayed untouched and the
@@ -348,15 +344,56 @@ relayed untouched, exactly as without the experiment:
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
 
+**Upgrade connections to ECH** (on by default, off with
+`mitm.ech_as_sent`). The router asks for the site's ECH configuration in its
+HTTPS DNS record, through the policy's resolver and tunnel for routed
+connections, otherwise through its own resolver.
+
+| The site | Switch on | Switch off |
+|---|---|---|
+| publishes ECH | its name is hidden from the network beyond the router (exceptions below) | its name goes out as the device sent it |
+| does not | its name goes out as the device sent it | the same |
+
+With the switch on, the name is still readable in some cases:
+
+- the router's lookup of the ECH configuration failed (it tries again after 30
+  seconds) and none of the last day is known;
+- the site refuses ECH and sends no new configuration: the router then connects
+  without it;
+- the ECH connection fails, for example because a network blocks ECH: the site
+  is then left alone for a while, like any other that fails, and its name goes
+  out as the device sends it;
+- the router's resolver is not an encrypted one: the lookup shows the name.
+
+The switch says nothing about which sites are on the lists. With `mitm.ech_only` it
+counts as on. A helper of an older version always hides the names.
+
 **A dedicated network.** The simplest setup: create a network (guest /
 IoT / VLAN) in the firmware, switch the experiment on for that network
 only, and list the domains. Devices that join it get interception for the
 listed domains; everything else they do is relayed untouched, and devices
-on every other network behave exactly as before. A connection one of your
-policies already routes by address (its destination is in the policy's
-sets) does not pass the proxy and is not intercepted, except to a site that a
-`redirect:` rule leads elsewhere (*Redirect rules* below). If the experiment
+on every other network behave exactly as before. A connection that a policy with no sites on its list
+takes does not pass the proxy and is not intercepted. If the experiment
 cannot work (no authority, flag off), the network is not redirected.
+
+**What a list costs.** The site's name is only in the connection, and most
+connections of a policy are sorted by device or address. So once a policy has a
+site on its list, and the experiment is on for it (or for the device's network):
+
+| The policy's traffic | What happens |
+|---|---|
+| HTTPS (TCP port 443) | all of it passes the proxy, which opens the listed sites and relays the rest untouched, through the policy's tunnel. This takes the router's processor, and counts against the proxy's limit of 4096 connections |
+| QUIC (UDP port 443) | refused, so that programs use HTTPS over TCP. A VPN app that uses this port needs another one |
+| anything else | as before |
+
+Rules that block an address, the kill switch and the join page hold as before
+for new connections. A block that begins later does not end a connection that
+the proxy already relays.
+IPv6 is intercepted only where the tunnel carries it and the router can
+translate IPv6 addresses. The proxy uses one port for each such policy
+(by default 5550 + the number of the policy); if something else uses it, that
+policy's sites stay closed and the status says so. While the daemon is down, the
+connections go into the tunnel unopened.
 
 **The join page.** On such a network, a device that does not trust the
 authority yet gets its system's "sign in to network" window when it
@@ -595,11 +632,29 @@ site is no longer on the list. One that is only passed on as bytes ends when
 such a line now applies to it, and otherwise stays until it closes. A
 policy's content rules count for new connections.
 
+While content is kept, requests can be used:
+
+- **Pause requests** to the sites you name (`example.com`, `*` for all): each
+  waits until you send it, change it or stop it. It goes on by itself after 5
+  minutes, or soon after no viewer is open. A paused request stays at its site,
+  and ends when a `redirect:` rule that led it changes.
+  A body goes as it is when it is compressed, binary or above 256 KB.
+- **Send again**, changed or not: only to the site it was made for, from the
+  router, the way the device's own request would go now. A policy that blocks
+  the site also blocks this. Content rules do not change it.
+  A site that a `redirect:` rule leads elsewhere is refused, and so is a request
+  that such a rule led, also when the rule is gone.
+- **Copy as cURL** and **Save as HAR**. A HAR file leaves out cookies and login
+  headers unless you ask for them; bodies stay as they are.
+
+Requests that a helper device handles can be exported, not paused or sent
+again.
+
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
 the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an
 intercepted name is refused so the device falls back to TCP, but only where
-that TCP connection would reach the proxy: what a policy has claimed, private
+that TCP connection would reach the proxy: what a policy with no sites on its list has claimed, private
 addresses, and port forwards on the router's own address keep their QUIC
 (chain `SNAKE_QUIC`, set `SNK_QR4/6`). QUIC never makes the router look a site
 up. If only sites that publish an ECH configuration are intercepted, QUIC to
@@ -1607,7 +1662,10 @@ What it costs and where it stops:
   connection hide another. The site is asked only when the answer matters
   (Drop, Route, Passthrough, or the interception experiment), through a
   policy that takes the connection, and its answer is kept for an hour per
-  name and address. The first connection to a site waits for it: one more TLS
+  name and address. The question shows the site's name on the network, as the
+  device's own connection does. Where the router would intercept the
+  connection and hide the name on its own one, the question hides it too: the
+  site's ECH configuration is looked up first and used for it. The first connection to a site waits for it: one more TLS
   handshake, 5 seconds at most. QUIC does not ask: where the answer matters
   and is not known, it is dropped, so the device goes on over TCP (*Route*
   keeps it in the tunnel). A site that gives no valid answer is asked again
@@ -2058,6 +2116,7 @@ LAN client ──► mangle PREROUTING -i br+/wgs+/tun2+ ─► SNAKE
             ─► nat POSTROUTING SNAKE_NAT: MASQUERADE marked traffic out of tunnels
 filter FORWARD SNAKE_FWD: DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
 nat PREROUTING SNAKE_DNS: port-53 REDIRECT; TCP 443 → SNAKE_SNI: unclaimed → REDIRECT to the SNI proxy
+                 TCP 443 claimed by a policy with sites to intercept → SNAKE_I<id> → SNI proxy, a port per policy
                  TCP 443 of device + address in SNK_<id>_m4/6 (redirect: rule, intercepted) → SNAKE_LED → SNI proxy
 filter FORWARD SNAKE_QUIC: QUIC to intercepted names (SNK_QR), unclaimed → REJECT, the device falls back to TCP
 raw PREROUTING SNAKE_RAW: new UDP 443 flows (not in SNK_QF) → NFQUEUE → QUIC server name → policy set

@@ -335,6 +335,22 @@ func (x IPSet) Test(name, ip string) bool {
 	return err == nil
 }
 
+// In is Test for who must not take a failed test for a no.
+func (x IPSet) In(name, ip string) (bool, error) {
+	if x.NL.Usable() {
+		if a := net.ParseIP(ip); a != nil {
+			if in, err := x.NL.Test(name, a); err == nil {
+				return in, nil
+			}
+		}
+	}
+	out, err := x.R.Run("ipset", "test", name, ip)
+	if err != nil && strings.Contains(out, "is NOT in set") {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Names lists sets with the snake prefix.
 func (x IPSet) Names() []string {
 	out, err := x.R.Run("ipset", "list", "-n")

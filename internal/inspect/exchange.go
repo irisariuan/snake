@@ -12,8 +12,14 @@ type (
 	Event    = inspect.Event
 	Exchange = inspect.Exchange
 	Viewer   = inspect.Viewer
+	Draft    = inspect.Draft
+	Answer   = inspect.Answer
 	Options  = inspect.Options
+	Origin   = inspect.Origin
 )
+
+// ErrGone: an event is no longer kept.
+var ErrGone = inspect.ErrGone
 
 // Counters are the rules' matches since the daemon started.
 type Counters struct {
@@ -33,9 +39,12 @@ func Stats(h *Hub) Counters {
 
 // Describe adds what the router knows of an exchange of a device with a site
 // at dst: the policy whose rules s are (nil: none), and what else a router can
-// do that a phone cannot.
-func (s *Set) Describe(o *Options, client, dst netip.Addr) {
-	o.App, o.Client = nil, client.Unmap().String()
+// do that a phone cannot. mac is the device's hardware address ("": not known).
+func (s *Set) Describe(o *Options, client netip.Addr, mac string, dst netip.Addr) {
+	o.App, o.Client = mac, client.Unmap().String()
+	if dst.IsValid() {
+		o.Dst = dst.Unmap().String()
+	}
 	o.Decoder, o.AllEncodings = decoder, true
 	if s == nil {
 		return

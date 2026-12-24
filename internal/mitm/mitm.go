@@ -1,7 +1,7 @@
 // Package mitm is the "mitm" experiment: for chosen domains the router
 // terminates a client's TLS connection with a certificate from its own
 // authority and opens its own TLS connection to the site, with Encrypted
-// Client Hello (ECH) where the site offers it, so the site name does not
+// Client Hello (ECH) where the site offers it (unless AsSent), so the site name does not
 // appear in clear between the router and the site.
 //
 // The engine is the client apps' (snake-core, shared/intercept): it says when
@@ -53,6 +53,9 @@ type Config struct {
 	// connection to them is ordinary TLS, with the server name visible
 	// as it was from the device.
 	Plain bool
+	// AsSent does not hide the names of sites that offer ECH either, if
+	// Plain (config.MITM.ECHAsSent).
+	AsSent bool
 	// BlockRefused drops, for as long as it would otherwise be passed
 	// through, the connections of a device to a site whose certificate
 	// from the router it refused.
@@ -138,7 +141,7 @@ func (m *Proxy) Configure(c Config) error {
 	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
 	was := m.cfg.Swap(&c)
-	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, BlockRefused: c.BlockRefused}, lists)
+	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, ECHAsSent: c.AsSent, BlockRefused: c.BlockRefused}, lists)
 	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
 		m.EndFakes()
 	}
@@ -228,6 +231,16 @@ func (m *Proxy) Blocks(client netip.Addr, name string) bool {
 // configuration. It never asks.
 func (m *Proxy) NoECH(name string) bool { return m.engine.NoECH(name) }
 
+// ECHOf is the ECHConfigList with which the router will hide the site's name,
+// nil if it has none or hides none (Config.AsSent). dns is asked if that is not
+// known.
+func (m *Proxy) ECHOf(ctx context.Context, name string, dns DNS) []byte {
+	if c := m.cfg.Load(); c == nil || c.AsSent && c.Plain {
+		return nil
+	}
+	return m.engine.ECHOf(ctx, dns.ask, name)
+}
+
 // Plain reports whether sites without ECH are intercepted too.
 func (m *Proxy) Plain() bool {
 	c := m.cfg.Load()
@@ -242,6 +255,7 @@ func (m *Proxy) NoteQUICDrop() { m.engine.NoteQUICDrop() }
 type Request struct {
 	Client     net.Conn   // the device's connection
 	ClientAddr netip.Addr // its address
+	MAC        string     // and its hardware address ("": not known)
 	Prefix     []byte     // what was already read from it (the ClientHello)
 	Name       string     // TLS server name
 	Policy     int        // the policy that takes the connection (0: none)
@@ -259,12 +273,19 @@ type Request struct {
 	// Redial opens another connection to the site the same way (same
 	// tunnel), for a second handshake. nil without Up.
 	Redial func(ctx context.Context) (net.Conn, error)
-	DNS    DNS // without Dial: nobody is asked about Name
+	// Later is how a new connection of the device to the site goes by the
+	// policies of then, for a request that was held. Taker is the one that
+	// this connection goes by (0: none).
+	Later func() (Route, error)
+	Taker int
+	DNS   DNS // without Dial: nobody is asked about Name
 	// To is where a redirect: rule leads this device's connections to Name (a
 	// name or an address), and ToDNS the resolver that is asked about it. If
 	// the site cannot prove to be Name, it is asked for as To. "": no rule.
 	To    string
 	ToDNS DNS
+	// Elsewhere: Dst is the address of To, not of Name.
+	Elsewhere bool
 }
 
 // Intercept tries to take the connection over. done: it did, or refused it,
@@ -280,7 +301,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	q := intercept.Request{App: who(r.ClientAddr, id), Policy: r.Policy, Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
 		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
-		Exchange: func(o *inspect.Options) { r.Content.Describe(o, r.ClientAddr, r.Dst) }}
+		Exchange: func(o *inspect.Options) {
+			if r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst); r.Elsewhere {
+				o.Way = elsewhere{}
+			}
+		}}
+	if r.Later != nil {
+		q.Later = r.later
+	}
 	if r.Up == nil {
 		q.Began = func() uint64 { m.alone.Add(1); return 0 }
 	}
@@ -340,7 +368,7 @@ type Stats struct {
 	CAError      string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
 	Active       int64    `json:"active"`
 	Intercepted  uint64   `json:"intercepted"`     // connections terminated and re-originated
-	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH)
+	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH, or AsSent)
 	Alone        uint64   `json:"alone,omitempty"` // of intercepted: answered by fake: lines, without a connection to the site
 	NoECH        uint64   `json:"no_ech"`          // passed through: the site publishes no ECH configuration
 	UpstreamErr  uint64   `json:"upstream_err"`    // passed through: the router's handshake with the site failed or ECH was rejected

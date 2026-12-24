@@ -19,9 +19,15 @@ func TestWholeWay(t *testing.T) {
 	}
 	sites := with(func(p *config.Policy) { p.Domains = []string{"example.com"} })
 	drops := with(func(p *config.Policy) { p.Domains = []string{"drop:example.com"} })
+	listed := all
+	listed.MITM = []string{"example.com"}
+	was := Version
+	Version = "v2.0.0-exp.1"
+	defer func() { Version = was }()
 	for name, c := range map[string]struct {
 		ps   []config.Policy
 		s    config.Settings
+		m    bool // interception is on
 		want pass.Why
 	}{
 		"nothing":                       {want: pass.WhyLast},
@@ -38,10 +44,15 @@ func TestWholeWay(t *testing.T) {
 		"apps choose, not the router":   {ps: []config.Policy{with(func(p *config.Policy) { p.ClientTag = 3 }), all}},
 		"leak protection of the policy": {ps: []config.Policy{with(func(p *config.Policy) { p.Devices, p.Leak = []string{dev}, config.DefaultLeak() })}},
 		"content rules":                 {ps: []config.Policy{all, with(func(p *config.Policy) { p.Content = []config.ContentRule{{}} })}, want: pass.WhyMixed},
+		"sites to intercept":            {ps: []config.Policy{listed}, m: true, want: pass.WhyMixed},
+		"sites, but no experiment":      {ps: []config.Policy{listed}},
 		"a tunnel apps may pick":        {ps: []config.Policy{with(func(p *config.Policy) { p.ChoiceOf, p.Devices = 1, []string{dev} }), all}},
 		"DoH blocked for everybody":     {ps: []config.Policy{all}, s: config.Settings{BlockDoH: config.BlockAlways}, want: pass.WhyMixed},
 	} {
 		cfg := &config.Config{Policies: c.ps, Settings: c.s, Groups: []config.Group{{Name: "g", MACs: []string{"10.99.0.0/24"}}}}
+		if c.m {
+			cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{1}}}
+		}
 		if p, why := wholeWay(cfg, netip.MustParseAddr(dev)); why != c.want || why == "" && p.ID == 0 {
 			t.Errorf("%s: %q, want %q", name, why, c.want)
 		}

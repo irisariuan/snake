@@ -385,6 +385,26 @@ func TestPlainInterceptsWithoutECH(t *testing.T) {
 	}
 }
 
+// Names are hidden where a site can do that, unless they are to go as sent. If
+// only sites with ECH are intercepted, they are always hidden.
+func TestNameAsSent(t *testing.T) {
+	for _, c := range []struct{ plain, asSent, hidden bool }{{true, false, true}, {true, true, false}, {false, true, true}} {
+		key := echKey(t, 1, publicName)
+		s := newSite(t, key)
+		m := newProxy(t, s)
+		if err := m.Configure(Config{Enabled: true, Sites: []string{"*.example"}, Router: true, Plain: c.plain, AsSent: c.asSent}); err != nil {
+			t.Fatal(err)
+		}
+		issuer, _, _, err := device(t, newFront(t, m, s, configList(key)), deviceRoots(m))
+		if err != nil || !strings.HasPrefix(issuer, "snake router CA") {
+			t.Fatalf("%+v: not intercepted: %q %v", c, issuer, err)
+		}
+		if st := s.states(); len(st) != 1 || st[0].ECHAccepted != c.hidden || st[0].ServerName != secretName {
+			t.Errorf("%+v: the site saw %+v", c, st)
+		}
+	}
+}
+
 // A device that does not trust the authority fails once, then its
 // connections to that name pass through.
 func TestRefusingDeviceIsBypassed(t *testing.T) {
@@ -801,7 +821,7 @@ func TestHidesName(t *testing.T) {
 		return HidesName(ctx, func(ctx context.Context) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", s.ln.Addr().String())
-		}, name, roots)
+		}, name, nil, roots)
 	}
 	none, with := newSite(t), newSite(t, echKey(t, 1, "other.example"), echKey(t, 2, publicName))
 	old := newSite(t)
@@ -838,6 +858,51 @@ func TestHidesName(t *testing.T) {
 	none.ln.Close()
 	if hides, err := ask(none, secretName, none.roots); !hides || err == nil {
 		t.Errorf("unreachable: %v, %v", hides, err)
+	}
+}
+
+// sent keeps what goes to a site.
+type sent struct {
+	net.Conn
+	b *bytes.Buffer
+}
+
+func (s sent) Write(b []byte) (int, error) {
+	s.b.Write(b)
+	return s.Conn.Write(b)
+}
+
+// Asking does not show a name that the router's own connection hides.
+func TestHidesNameUnseen(t *testing.T) {
+	k, old := echKey(t, 1, publicName), echKey(t, 2, publicName)
+	for what, c := range map[string]struct {
+		list  []byte
+		keys  []tls.EncryptedClientHelloKey
+		name  string
+		hides bool
+		shown bool
+		old   bool
+	}{
+		"its key":           {list: configList(k), keys: []tls.EncryptedClientHelloKey{k}, name: secretName},
+		"an old key":        {list: configList(old), keys: []tls.EncryptedClientHelloKey{k}, name: secretName},
+		"no ECH any more":   {list: configList(k), name: secretName, shown: true},
+		"another server":    {list: configList(echKey(t, 3, "cdn.example")), name: secretName, shown: true},
+		"only TLS 1.2":      {list: configList(k), name: secretName, old: true, shown: true},
+		"no ECH":            {name: secretName, shown: true},
+		"hides other names": {list: configList(k), keys: []tls.EncryptedClientHelloKey{k}, name: publicName, hides: true, shown: true},
+	} {
+		s := newSite(t, c.keys...)
+		if c.old {
+			s.cfg.MaxVersion = tls.VersionTLS12
+		}
+		var out bytes.Buffer
+		hides, err := HidesName(t.Context(), func(context.Context) (net.Conn, error) {
+			c, err := net.Dial("tcp", s.ln.Addr().String())
+			return sent{c, &out}, err
+		}, c.name, c.list, s.roots)
+		if err != nil || hides != c.hides || bytes.Contains(out.Bytes(), []byte(c.name)) != c.shown {
+			t.Errorf("%s: %v %v, shown %v", what, hides, err, !c.shown)
+		}
 	}
 }
 
@@ -891,5 +956,30 @@ func TestListPerPolicy(t *testing.T) {
 	c.Lists = map[int][]string{3: {"two.example"}}
 	if err := m.Configure(c); err != nil || m.Wants(a, nil, 2, "two.example") || !m.Wants(a, nil, 3, "two.example") {
 		t.Errorf("after a change: %v", err)
+	}
+}
+
+// A name that is not going to be hidden is not looked up for that.
+func TestECHOfAsSent(t *testing.T) {
+	for _, c := range []struct {
+		conf  Config
+		looks bool
+	}{
+		{Config{Plain: true}, true},
+		{Config{Plain: true, AsSent: true}, false},
+		{Config{AsSent: true}, true}, // only sites that hide it are intercepted
+	} {
+		m := New(t.TempDir(), nil)
+		if err := m.Configure(c.conf); err != nil {
+			t.Fatal(err)
+		}
+		looked := false
+		m.ECHOf(t.Context(), secretName, DNS{Server: "x", Dial: func(context.Context, string, string) (net.Conn, error) {
+			looked = true
+			return nil, errors.New("no")
+		}})
+		if looked != c.looks {
+			t.Errorf("%+v: looked up %v", c.conf, looked)
+		}
 	}
 }
