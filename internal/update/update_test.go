@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -563,5 +564,136 @@ func TestInstallProgress(t *testing.T) {
 	}
 	if p := u.Progress(); p == nil || p.Step != StepRestarting || !p.Rollback || p.Version != "v1.0.0" || p.Total != 0 {
 		t.Fatalf("after rollback: %+v", p)
+	}
+}
+
+// limitedGitHub refuses every API question the way GitHub does when a
+// network has used up its questions, and serves tags and files. v9.0.0-exp.1
+// and v9.0.0 have a tag but no release (their build still runs).
+func limitedGitHub(t *testing.T, api *int, header map[string]string, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		tag, file, isFile := strings.Cut(strings.TrimPrefix(p, "/o/r/releases/download/"), "/")
+		switch {
+		case strings.HasPrefix(p, "/repos/"):
+			*api++
+			for k, v := range header {
+				w.Header().Set(k, v)
+			}
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(body))
+		case p == "/o/r.git/info/refs" && r.URL.Query().Get("service") == "git-upload-pack":
+			for _, ref := range []string{"heads/v3.0.0", "tags/v2.0.0-exp.9", "tags/v2.0.0-exp.10", "tags/v2.0.0-exp.10^{}", "tags/v9.0.0-exp.1", "tags/v9.0.0", "tags/v1.3.0", "tags/v1.4.0-rc1", "tags/other"} {
+				_, _ = fmt.Fprintf(w, "0045%040d refs/%s\n", 1, ref)
+			}
+		case isFile && strings.HasPrefix(p, "/o/r/releases/download/") && !strings.HasPrefix(tag, "v9"):
+			bin := []byte("#!/bin/sh\necho snake " + tag + "\n")
+			if file == Asset() {
+				_, _ = w.Write(bin)
+				return
+			}
+			sum := sha256.Sum256(bin)
+			_, _ = w.Write([]byte(hex.EncodeToString(sum[:]) + "  " + Asset() + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Updates go on while GitHub's API refuses this network, and the API is
+// not asked again meanwhile.
+func TestUpdatesWithoutTheAPI(t *testing.T) {
+	ctx := context.Background()
+	api := 0
+	srv := limitedGitHub(t, &api, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": strconv.FormatInt(time.Now().Add(20*time.Minute).Unix(), 10)}, "")
+	newU := func(cur string) *Updater {
+		api = 0
+		bin := filepath.Join(t.TempDir(), "snake")
+		fakeBin(t, bin, cur)
+		return &Updater{Bin: bin, Current: cur, Repo: func() string { return "o/r" }, APIBase: srv.URL, WebBase: srv.URL}
+	}
+	u := newU("v2.0.0-exp.9")
+	in, err := u.Check(ctx)
+	if err != nil || in.Latest != "v2.0.0-exp.10" || !in.Available || in.Stable != "v1.3.0" || in.Error != "" {
+		t.Fatalf("check: %+v %v", in, err)
+	}
+	rels, err := u.Releases(ctx)
+	if err != nil || len(rels) != 6 || rels[2].Version != "v2.0.0-exp.10" || !rels[2].Experimental || !rels[2].Installable {
+		t.Fatalf("releases: %+v %v", rels, err)
+	}
+	if b, _ := json.Marshal(rels[2]); strings.Contains(string(b), "published") {
+		t.Errorf("a date that is not known is sent: %s", b)
+	}
+	if _, err := u.InstallVersion(ctx, "v9.0.0-exp.1"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("installed a tag without a release: %v", err)
+	}
+	if v, err := u.InstallVersion(ctx, "v2.0.0-exp.10"); err != nil || v != "v2.0.0-exp.10" {
+		t.Fatalf("install version: %q %v", v, err)
+	}
+	if v, err := u.Install(ctx); err != nil || v != "v2.0.0-exp.10" {
+		t.Fatalf("install: %q %v", v, err)
+	}
+	if api != 1 {
+		t.Errorf("the API was asked %d times", api)
+	}
+	if in, err := newU("v1.2.0").Check(ctx); err != nil || in.Latest != "v1.3.0" || !in.Available {
+		t.Fatalf("stable: %+v %v", in, err)
+	}
+
+	// The tags cannot be read either: the reason is the limit.
+	u = newU("v1.2.0")
+	u.WebBase = srv.URL + "/none"
+	if _, err := u.Check(ctx); err == nil || !strings.Contains(err.Error(), "Try again in 20 min.") {
+		t.Errorf("error: %v", err)
+	}
+}
+
+func TestLimitWait(t *testing.T) {
+	// The router's clock does not matter, only GitHub's.
+	date := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)
+	reset := strconv.FormatInt(date.Add(10*time.Minute).Unix(), 10)
+	for _, c := range []struct {
+		status int
+		header map[string]string
+		body   string
+		want   time.Duration
+	}{
+		{403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, "", 10 * time.Minute},
+		{429, map[string]string{"Retry-After": "120"}, "", 2 * time.Minute},
+		{403, map[string]string{"Retry-After": "999999999999"}, "", time.Hour},
+		{403, map[string]string{"X-RateLimit-Remaining": "7", "X-RateLimit-Reset": reset}, "You have exceeded a secondary rate limit", time.Minute},
+		{429, nil, "", time.Minute},
+		{403, map[string]string{"X-RateLimit-Remaining": "7", "X-RateLimit-Reset": reset}, "blocked", 0},
+		{500, map[string]string{"Retry-After": "120"}, "", 0},
+	} {
+		r := &http.Response{StatusCode: c.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(c.body))}
+		r.Header.Set("Date", date.Format(http.TimeFormat))
+		for k, v := range c.header {
+			r.Header.Set(k, v)
+		}
+		if got := limitWait(r); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
+
+// On the experimental channel one list answers the check, the page's list
+// and the install.
+func TestOneListServesTheWholeUpdate(t *testing.T) {
+	var hits []string
+	srv := channelServer(t, &hits)
+	defer srv.Close()
+	u := &Updater{Current: "v1.3.25-exp.1", Repo: func() string { return "o/r" }, APIBase: srv.URL}
+	if _, err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.Releases(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 {
+		t.Errorf("asked %v", hits)
 	}
 }
