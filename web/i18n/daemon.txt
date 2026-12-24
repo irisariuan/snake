@@ -1060,3 +1060,5 @@ extension: rules do nothing: they need the experiment "Let the apps' engine choo
 extension: rules are asked for each new connection
 a list from elsewhere cannot use your extensions: write the rule in the policy itself
 extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules
+this version of Snake does not have this setting: reload the page and try again: {0}
+the settings of the policy "{0}" are not complete: reload the page and try again

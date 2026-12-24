@@ -235,8 +235,10 @@ func From(s *shared.Config) (*config.Config, error) {
 }
 
 func fromPolicy(s shared.Policy) (p config.Policy, err error) {
-	if err := json.Unmarshal(s.Platform, &p); err != nil {
-		return p, err
+	if len(s.Platform) > 0 { // a new policy may have none
+		if err := json.Unmarshal(s.Platform, &p); err != nil {
+			return p, err
+		}
 	}
 	p.ID, p.Name, p.Enabled, p.Tunnels, p.Selection = s.ID, s.Name, s.Enabled, s.Tunnels, s.Selection
 	if p.Selection == "" {
@@ -328,23 +330,137 @@ func Decode(b []byte) (*config.Config, error) {
 	return c, nil
 }
 
+// Show is c in the apps' format for the router's page, which shows and changes
+// it. Unlike Encode it takes every setting the router takes. ErrLost when c
+// would not come back as it is.
+func Show(c *config.Config) (*shared.Config, error) {
+	s, err := To(c)
+	if err != nil {
+		return nil, err
+	}
+	back, err := From(s)
+	if err != nil {
+		return nil, err
+	}
+	if where, err := differ(c, back); err != nil || where != "" {
+		return nil, errors.Join(err, fmt.Errorf("%w: %s", ErrLost, where))
+	}
+	return s, nil
+}
+
+// ErrUnknown: what is sent has a setting that a router does not have.
+var ErrUnknown = errors.New("this version of Snake does not have this setting: reload the page and try again")
+
+// Take reads settings that Show made and the page changed. They are neither
+// normalized nor checked: the router does that with all settings it is sent.
+// The top-level fields named in but are none.
+func Take(b []byte, but ...string) (*config.Config, error) {
+	s := &shared.Config{}
+	if err := json.Unmarshal(b, s); err != nil {
+		return nil, err
+	}
+	for _, p := range s.Policies {
+		// Left out they would be off: that is for the person to say.
+		if p.KillSwitch == nil || p.Leak.BlockDoT == nil || p.Leak.BlockDoH == nil || p.Leak.BlockQUIC == nil || p.Leak.WebRTC == nil {
+			return nil, fmt.Errorf("the settings of the policy \"%s\" are not complete: reload the page and try again", p.Name)
+		}
+	}
+	c, err := From(s)
+	if err != nil {
+		return nil, err
+	}
+	// What only the apps have would be dropped without a word.
+	kept, err := To(c)
+	if err != nil {
+		return nil, err
+	}
+	sent, err := parsed(json.RawMessage(b))
+	if err != nil {
+		return nil, err
+	}
+	have, err := parsed(kept)
+	if err != nil {
+		return nil, err
+	}
+	if m, ok := sent.(map[string]any); ok {
+		for _, k := range but {
+			delete(m, k)
+		}
+		if n, ok := m["network"].(map[string]any); ok {
+			delete(n, "tunnels") // To takes them from the policies
+		}
+		if t, ok := m["tunnels"].([]any); ok { // the router keeps them by type
+			slices.SortStableFunc(t, func(a, b any) int { return typeRank(a) - typeRank(b) })
+		}
+	}
+	if where := firstLost("", sent, have); where != "" {
+		return nil, fmt.Errorf("%w: %s", ErrUnknown, where)
+	}
+	return c, nil
+}
+
+// typeRank is where To puts a tunnel, parsed from JSON, by its type.
+func typeRank(tunnel any) int {
+	t, _ := tunnel.(map[string]any)
+	kind, _ := t["type"].(string)
+	return slices.Index([]string{shared.TypeWireGuard, shared.TypeOpenVPN, shared.TypeSnakey}, kind)
+}
+
+// firstLost names the first setting of sent that says something and is not the
+// same in kept.
+func firstLost(at string, sent, kept any) string {
+	switch x := sent.(type) {
+	case map[string]any:
+		y, _ := kept.(map[string]any)
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			if d := firstLost(strings.TrimPrefix(at+"."+k, "."), x[k], y[k]); d != "" {
+				return d
+			}
+		}
+		return ""
+	case []any:
+		y, _ := kept.([]any)
+		if len(x) != len(y) {
+			return at
+		}
+		for i := range x {
+			if d := firstLost(fmt.Sprintf("%s[%d]", at, i), x[i], y[i]); d != "" {
+				return d
+			}
+		}
+		return ""
+	}
+	if sent == kept || kept == nil && (sent == false || sent == "" || sent == json.Number("0")) {
+		return ""
+	}
+	return at
+}
+
+// parsed is v as JSON has it.
+func parsed(v any) (out any, err error) {
+	j, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	d := json.NewDecoder(bytes.NewReader(j))
+	d.UseNumber()
+	err = d.Decode(&out)
+	return out, err
+}
+
 // differ names the first setting that a and b do not have in common, without
 // its value: "" when there is none. An empty list or object and none are the
 // same.
 func differ(a, b *config.Config) (string, error) {
-	var v [2]any
-	for i, c := range []*config.Config{a, b} {
-		j, err := json.Marshal(c)
-		if err != nil {
-			return "", err
-		}
-		d := json.NewDecoder(bytes.NewReader(j))
-		d.UseNumber()
-		if err := d.Decode(&v[i]); err != nil {
-			return "", err
-		}
+	x, err := parsed(a)
+	if err != nil {
+		return "", err
 	}
-	return firstDifference("", v[0], v[1]), nil
+	y, err := parsed(b)
+	if err != nil {
+		return "", err
+	}
+	return firstDifference("", x, y), nil
 }
 
 func firstDifference(at string, a, b any) string {

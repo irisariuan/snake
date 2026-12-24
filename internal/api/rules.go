@@ -419,11 +419,11 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 		name = orig
 	}
 	if err != nil {
-		changeErr(w, err, c, map[string]any{"before": before, "list": name})
+		changeErr(w, r, err, c, map[string]any{"before": before, "list": name})
 		return
 	}
 	// "list", not "name": the page translates some values of "name".
-	writeJSON(w, map[string]any{"config": withRevision(c), "before": before, "list": name, "warnings": res.Warnings, "converted": res.Converted})
+	writeChanged(w, r, c, map[string]any{"before": before, "list": name, "warnings": res.Warnings, "converted": res.Converted})
 }
 
 func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
@@ -452,10 +452,10 @@ func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		changeErr(w, err, c, map[string]any{"before": before})
+		changeErr(w, r, err, c, map[string]any{"before": before})
 		return
 	}
-	writeJSON(w, map[string]any{"config": withRevision(c), "before": before})
+	writeChanged(w, r, c, map[string]any{"before": before})
 }
 
 // refreshList re-downloads a list from its @source.
@@ -493,11 +493,11 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		changeErr(w, err, c, map[string]any{"before": before})
+		changeErr(w, r, err, c, map[string]any{"before": before})
 		return
 	}
 	// Of the downloaded text: a line with an error was left out of the list.
-	writeJSON(w, map[string]any{"config": withRevision(c), "before": before, "warnings": res.Warnings, "skipped": len(res.Errors)})
+	writeChanged(w, r, c, map[string]any{"before": before, "warnings": res.Warnings, "skipped": len(res.Errors)})
 }
 
 // wrongDrop is an error for a list with a wrong drop: rule of several names.

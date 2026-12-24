@@ -224,18 +224,19 @@ test('A policy and the rest have their own sites to intercept', async ({ page })
   card = page.locator('#mitm-card');
   await expect(card.locator('#pol-mitm-rules')).toHaveValue('films.example\n!bank.example\nrecord:*;text:x');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/config'));
-  await page.route('**/api/config', (route) => (route.request().method() === 'PUT' ? route.fulfill({ json: {} }) : route.continue()));
+  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/settings'));
+  await page.route('**/api/settings', (route) => (route.request().method() === 'PUT' ? route.fulfill({ json: {} }) : route.continue()));
   await page.getByRole('button', { name: 'Save & apply' }).click();
   const sent = (await put).postDataJSON();
   expect(sent.policies[0].mitm).toEqual(['films.example', '!bank.example', 'record:*;text:x']);
-  expect(sent.mitm).toMatchObject({ domains: [], site_rules: ['*'], quoted_sites: true, per_policy: true });
+  expect(sent.mitm).toMatchObject({ domains: [], site_rules: ['*'] });
+  expect(sent.network.platform.mitm.quoted_sites).toBe(true);
 });
 
 // Settings from before the switch for ECH: only sites with ECH until the
 // person says otherwise.
 test('An earlier choice to intercept only sites with ECH can be taken back', async ({ page }) => {
-  await page.route('**/api/config', async (route) => {
+  await page.route('**/api/settings', async (route) => {
     if (route.request().method() === 'PUT') return route.fulfill({ json: {} });
     const r = await route.fetch();
     const j = await r.json();
@@ -250,7 +251,7 @@ test('An earlier choice to intercept only sites with ECH can be taken back', asy
   await page.locator('#mitm-ech-only').getByRole('button').click();
   await expect(page.locator('#mitm-ech-only')).toHaveCount(0);
   await page.locator('#mitm-ech').uncheck();
-  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/config'));
+  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/settings'));
   await page.getByRole('button', { name: 'Save & apply' }).click();
   const m = (await put).postDataJSON().mitm;
   expect(m.ech_as_sent).toBe(true);
@@ -279,11 +280,11 @@ test('A policy can be offered to the snake app on devices', async ({ page }) => 
   await row.locator('input').check();
   await expect(picks.locator('label', { hasText: 'ovx1' }).locator('input')).toBeChecked();
   await page.getByRole('button', { name: 'Update policy' }).click();
-  const saved = page.waitForRequest((r) => r.url().endsWith('/api/config') && r.method() === 'PUT');
+  const saved = page.waitForRequest((r) => r.url().endsWith('/api/settings') && r.method() === 'PUT');
   await page.getByRole('button', { name: 'Save & apply' }).click();
   const sent = (await saved).postDataJSON();
-  expect(sent.policies[0].client_tag).toBe(3);
-  expect(sent.policies[0].client_tunnels).toEqual([{ tunnel: 'ovx1' }]);
+  expect(sent.policies[0].platform.client_tag).toBe(3);
+  expect(sent.policies[0].platform.client_tunnels).toEqual([{ tunnel: 'ovx1' }]);
   await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
 });
 
@@ -309,13 +310,13 @@ test('A policy can keep the router and all devices on one snakey tunnel', async 
   await sync.check();
   await page.getByRole('button', { name: 'Update policy' }).click();
   let sent = null;
-  await page.route('**/api/config', (r) => {
+  await page.route('**/api/settings', (r) => {
     if (r.request().method() !== 'PUT') return r.fallback();
     sent = r.request().postDataJSON();
     return r.fulfill({ json: sent });
   });
   await page.getByRole('button', { name: 'Save & apply' }).click();
-  await expect.poll(() => sent && sent.policies[0].client_sync).toBe(true);
+  await expect.poll(() => sent && sent.policies[0].platform.client_sync).toBe(true);
 });
 
 // A device may copy the policies only with the four icons shown here for a
@@ -1626,16 +1627,17 @@ test('A device that pairs while the page has unsaved changes is kept', async ({ 
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click(); // an unsaved change
-  await page.route('**/api/config', async (route) => {
+  await page.route('**/api/settings', async (route) => {
     const res = await route.fetch();
     const cfg = await res.json();
-    cfg.snakey_server.devices = (cfg.snakey_server.devices || []).concat(row);
+    const server = cfg.network.platform.snakey_server;
+    server.devices = (server.devices || []).concat(row);
     return route.fulfill({ json: cfg });
   });
   await card.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(card).toContainText('Paired: late was added');
   await expect(card.getByLabel('Let late hand out passes')).toHaveCount(1);
-  await page.unroute('**/api/config');
+  await page.unroute('**/api/settings');
   await page.getByRole('button', { name: 'Discard' }).click();
 });
 
@@ -1652,15 +1654,16 @@ test('A device that was added but got no invite is shown, also after a lost answ
   });
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
-  await page.route('**/api/config', async (route) => {
+  await page.route('**/api/settings', async (route) => {
     const cfg = await (await route.fetch()).json();
-    cfg.snakey_server.devices = (cfg.snakey_server.devices || []).concat({ name: 'late', pin: 'sha256:' + 'cd'.repeat(32) });
+    const server = cfg.network.platform.snakey_server;
+    server.devices = (server.devices || []).concat({ name: 'late', pin: 'sha256:' + 'cd'.repeat(32) });
     return route.fulfill({ json: cfg });
   });
   await card.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(card).toContainText('late was added, but went away');
   await expect(card.getByLabel('Let late hand out passes')).toHaveCount(1);
-  await page.unroute('**/api/config');
+  await page.unroute('**/api/settings');
   problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('502'))); // the 502 made here
 });
 
@@ -1679,17 +1682,18 @@ test('Saving keeps a device the router adds just now, and brings no other back',
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click(); // an unsaved change
-  await page.route('**/api/config', async (route) => {
+  await page.route('**/api/settings', async (route) => {
     if (route.request().method() === 'PUT') { saved = route.request().postDataJSON(); return route.fulfill({ status: 400, json: { error: 'not saved in this test' } }); }
     const cfg = await (await route.fetch()).json();
     // "gone" was removed on this page and not saved.
-    cfg.snakey_server.devices = [row('gone', 'ef'), row('late', 'ab')];
+    const server = cfg.network.platform.snakey_server;
+    server.devices = [row('gone', 'ef'), row('late', 'ab')];
     return route.fulfill({ json: cfg });
   });
   adding = true;
   await page.getByRole('button', { name: 'Save & apply' }).first().click();
-  await expect.poll(() => saved ? saved.snakey_server.devices.map((d) => d.name).join() : '').toMatch(/^phone(,router)?,late$/);
-  await page.unroute('**/api/config');
+  await expect.poll(() => saved ? saved.network.platform.snakey_server.devices.map((d) => d.name).join() : '').toMatch(/^phone(,router)?,late$/);
+  await page.unroute('**/api/settings');
   await page.getByRole('button', { name: 'Discard' }).click();
   problems.splice(0, problems.length, ...problems.filter((p) => !/502|400/.test(p))); // made here
 });
@@ -1876,4 +1880,111 @@ test('Extensions: write one, allow its code, try it, change it, delete it', asyn
   await page.locator('#snake dialog').getByRole('button', { name: 'Delete' }).click();
   await expect(card).toHaveCount(0);
   await expect(body).toContainText('No extensions yet.');
+});
+
+// The page works with the settings in the format of the Snake Apps; the router
+// keeps them in its own. Read here in the router's own.
+test('What is changed on the page is what the router has', async ({ page }) => {
+  const headers = { Authorization: 'Bearer ' + TOKEN };
+  const config = async () => { const c = await (await page.request.get('/api/config', { headers })).json(); delete c.revision; return c; };
+  const save = async () => {
+    const answer = page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PUT');
+    await page.getByRole('button', { name: 'Save & apply' }).first().click();
+    const r = await answer;
+    expect(r.ok() ? '' : await r.text()).toBe('');
+    await expect(page.getByRole('button', { name: 'Save & apply' })).toHaveCount(0);
+  };
+  const before = await config();
+  await open(page);
+
+  // Nothing changed: saving leaves everything as it is.
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await save();
+  const same = await config();
+  expect(same).toEqual(before);
+
+  // A device group, a friendly name, a tunnel and a setting of each part.
+  await go(page, 'Devices & groups');
+  await page.getByRole('button', { name: '+ New group' }).click();
+  await page.getByLabel('Group name').last().fill('Couch');
+  await page.getByLabel('Group name').last().press('Tab');
+  const name = page.locator('#snake table tr').nth(1).locator('input').first();
+  const mac = await page.locator('#snake table tr').nth(1).locator('td').nth(1).textContent();
+  await name.fill('My TV');
+  await name.press('Tab');
+  await go(page, 'Tunnels');
+  await page.getByRole('button', { name: '+ Add WireGuard tunnel' }).click();
+  await page.locator('#snake textarea[aria-label^="WireGuard configuration"]').last().fill('[Interface]\nPrivateKey = ' + 'A'.repeat(43) + '=\nAddress = 10.9.0.2/32\n\n[Peer]\nPublicKey = ' + 'B'.repeat(42) + 'A=\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n');
+  await go(page, 'Settings');
+  await section(page, 'dns');
+  await choose(page.getByLabel('Block DNS over TLS (port 853)'), 'always');
+
+  // A new policy, with a DNS server that is switched off.
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: '+ New policy' }).click();
+  await page.locator('#pol-name').fill('Sofa');
+  await page.getByRole('button', { name: /Add (tunnel|main)/ }).first().click();
+  const leak = page.locator('[data-group="pol-leak"]');
+  await leak.locator('summary').click();
+  await page.getByLabel('Resolver address').fill('');
+  await page.locator('[data-group="pol-rules"] textarea').first().fill('sofa.example');
+  await page.getByRole('button', { name: 'Add policy' }).click();
+  await expect(page.locator('#snake .toast', { hasText: "Enter the resolver's address" })).toBeVisible();
+  await page.getByLabel('Resolver address').fill('1.1.1.1');
+  await leak.getByLabel(/^Resolve policy domains/).uncheck();
+  await choose(page.getByLabel('IPv6', { exact: true }), 'off');
+  await choose(page.getByLabel('WebRTC', { exact: true }), 'off');
+  await choose(page.getByLabel('Tunnel selection'), 'speed');
+  await page.getByLabel(/^Disconnect when idle/).check();
+  await page.getByRole('button', { name: 'Add policy' }).click();
+  await save();
+
+  const now = await config(), sofa = now.policies.at(-1);
+  expect(now.groups.at(-1)).toEqual({ name: 'Couch', macs: [] });
+  expect(now.devices.find((d) => d.mac === mac)).toEqual({ name: 'My TV', mac });
+  expect(now.wireguard.length).toBe((before.wireguard || []).length + 1);
+  expect(now.settings.block_dot).toBe('always');
+  expect(sofa).toMatchObject({ name: 'Sofa', domains: ['sofa.example'], selection: 'speed', stop_idle: true, kill_switch: true, devices: [],
+    leak: { dns_via_tunnel: false, dns_server: '1.1.1.1', dns_protocol: 'udp', ipv6: 'off', webrtc: 'off', hijack_dns: true, block_doh: true, ech: 'relay' } });
+
+  // Devices, a group and an exclusion go through the editor as they are, a
+  // renamed group is followed, and a DNS server can be switched off and on.
+  const full = structuredClone(now), p = full.policies.at(-1);
+  p.devices = ['group:Couch', '02:00:00:00:00:11', '10.6.0.0/24']; p.exclude_devices = ['02:00:00:00:00:12'];
+  p.leak = { ...p.leak, dns_via_tunnel: true, dns_protocol: 'doh', dns_tls_name: 'dns.example', dns_doh_path: '/q', ipv6: 'block', webrtc: 'track' };
+  expect((await page.request.put('/api/config', { headers, data: full })).ok()).toBe(true);
+  const want = await config();
+  await page.reload();
+  await expect(page.locator('#snake')).not.toContainText('Loading...');
+  const edit = async (change) => {
+    await go(page, 'Policies');
+    await page.locator('#snake tr', { hasText: 'Sofa' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await change();
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    await save();
+  };
+  const dns = async (on) => {
+    if (!(await leak.evaluate((d) => d.open))) await leak.locator('summary').click();
+    await leak.getByLabel(/^Resolve policy domains/).setChecked(on);
+  };
+  await edit(async () => {});
+  expect(await config()).toEqual(want);
+  await edit(() => dns(false));
+  want.policies.at(-1).leak.dns_via_tunnel = false;
+  expect(await config()).toEqual(want);
+  await edit(() => dns(true));
+  want.policies.at(-1).leak.dns_via_tunnel = true;
+  expect(await config()).toEqual(want);
+  await go(page, 'Devices & groups');
+  await page.getByLabel('Group name').last().fill('Den');
+  await page.getByLabel('Group name').last().press('Tab');
+  await save();
+  want.groups.at(-1).name = 'Den';
+  want.policies.at(-1).devices[want.policies.at(-1).devices.indexOf('group:Couch')] = 'group:Den';
+  expect(await config()).toEqual(want);
+
+  const r = await page.request.put('/api/config', { headers, data: before });
+  expect(r.ok()).toBe(true);
 });
