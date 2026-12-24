@@ -540,7 +540,7 @@ next one: B must let this router hand out passes, and C must let B. The app can
 show the way and what stops it (`POST /api/client/path`).
 
 This router can also be a step in the middle. A device of its own Snakey server
-that may hand out passes can go straight to the server behind an outbound snakey
+that may hand out passes can go straight to the server behind an outbound Snakey
 tunnel, while **one policy sends everything of that device there**. It does not
 while a policy that covers the device picks only some sites, or blocks some, or
 while DNS over TLS or HTTPS is blocked for everybody, because the device's
@@ -568,7 +568,7 @@ nothing.
   while it is usable, the policy and all devices stay on it, through the
   router when it is not a Snakey tunnel.
 * If that Snakey tunnel fails, the policy moves to its next Snakey tunnel, and
-  to its other tunnels when none is left. From those it returns once a snakey
+  to its other tunnels when none is left. From those it returns once a Snakey
   tunnel has been healthy for `failback_hold`.
 * Devices cannot pick a tunnel of their own in this mode.
 * Any device on the network can cause the switch. A policy that lists devices
@@ -796,12 +796,12 @@ handshake once its packets go unanswered). **UDP offload** (on by
 default, also on each outgoing tunnel that has Mamba) lets the kernel
 join and split Mamba's packets (UDP GSO/GRO), about 20% faster. The
 server card shows what the kernel took: the RT-AX models' Linux 4.19
-can join outgoing packets but not incoming ones, and snakey falls back
+can join outgoing packets but not incoming ones, and Snakey falls back
 by itself.
 
 Limits: tunnels live inside the daemon, so they reconnect when it
 restarts or updates, and a one-shot `snake apply` does not run them.
-The server is IPv4 only inside the tunnel. snakey runs in userspace and
+The server is IPv4 only inside the tunnel. Snakey runs in userspace and
 costs far more CPU per megabit than kernel WireGuard.
 
 

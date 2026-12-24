@@ -536,7 +536,7 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
 
   // A new tunnel asks for an invite; a new device is added to the list.
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click();
-  await expect(body).toContainText('snakey (2 of 4)');
+  await expect(body).toContainText('Snakey (2 of 4)');
   await expect(page.getByLabel('Snakey configuration of skx2')).toBeVisible();
   await expect(body).toContainText('paste the server\'s invite line');
   await expect(body).toContainText('Pair with a server (icons)');
@@ -1164,7 +1164,7 @@ test('An update shows its progress and reloads the page when the new version run
     // The bar follows to another tab.
     await go(page, 'Status');
     await expect(bar).toBeVisible();
-    await expect(bar).toContainText('snake v1.1.0 is installed. Restarting Snake');
+    await expect(bar).toContainText('Snake v1.1.0 is installed. Restarting Snake');
     await expect(bar.locator('.upd-steps .on')).toHaveText('5 Restart');
     // The new version answers: the page loads again by itself.
     const loaded = page.waitForEvent('load');
