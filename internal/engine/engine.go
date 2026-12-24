@@ -31,7 +31,6 @@ import (
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/helper"
-	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
@@ -235,7 +234,7 @@ type Engine struct {
 
 // New creates an engine.
 func New(p Paths, r system.Runner) *Engine {
-	mp := &mitm.Proxy{Dir: p.Base, Hub: inspect.NewHub()}
+	mp := mitm.New(p.Base, nil)
 	e := &Engine{
 		dnsBlock:    dnsinspect.NewBlocker(),
 		leadKick:    make(chan struct{}, 1),

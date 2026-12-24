@@ -298,14 +298,17 @@ relayed untouched, exactly as without the experiment:
   for a certificate it could not verify. If the site answers an ECH
   rejection with a fresh configuration, the handshake is repeated once
   with it; if it turns ECH down altogether, the connection is made again
-  with ordinary TLS (with `mitm.ech_only`: relayed untouched);
+  with ordinary TLS (with `mitm.ech_only`: relayed untouched). A site
+  that fails is not tried again for each connection: the device's
+  connections to it pass through for five minutes (30 seconds if it could
+  not be reached, a day if it asks for a client certificate);
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
   name pass through. A Firefox that does not know the authority is left
-  alone at every site after the first. Apps that complete the handshake and hang up at once
-  three times in a row are treated the same way. Settings lists these
-  pairs and can clear them;
+  alone at every site after the first. Apps that hang up without a word
+  during the handshake or right after it, three times in a row, are treated
+  the same way. Settings lists these pairs and can clear them;
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
 
@@ -493,7 +496,12 @@ filters. "Show content" also keeps headers and the first 64 KB of text
 bodies. Everything is in the router's memory only (the last 200
 requests, and at most 4 MB of content, the oldest going first). Content is
 dropped when the option is turned off, and 10 minutes after the last viewer
-closed.
+closed; turning interception off drops the requests too.
+
+A changed list of sites or rules also counts for connections that are open
+and whose requests are read: they end when their site is no longer on the
+list. One that is only passed on as bytes ends when a rule now applies to
+it, and otherwise stays until it closes.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
@@ -2093,7 +2101,7 @@ older `go` downloads it) and, for the web UI, Node.js 22.
 Code that the router and the Snake client apps both need is in the Go module
 [`shared`](https://github.com/irisariuan/snake-core/tree/main/shared) of the
 `snake-core` repository: rule matching, the rule file format, WireGuard
-configuration files, reading server names, content rules and the common half
+configuration files, reading server names, content rules and the engine
 of HTTPS interception. `go.mod` pins one commit of it; after a change there,
 run `go get github.com/irisariuan/snake-core/shared@<commit>`. Everything else
 is in `internal/`.
