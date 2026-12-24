@@ -673,7 +673,7 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 				via := askVia(d.pol, plain, outcome)
 				var list func(context.Context) []byte
 				if p.wantsMITM(client, dst, hello) {
-					list = p.echList(hello.ServerName, via.pol, true)
+					list = p.echList(hello.ServerName, via.pol, !(v6 && via.pol.V6Off))
 				}
 				answer = p.askECH(client, hello.ServerName, dst, via.pol.Mark, list, func(ctx context.Context) (net.Conn, error) {
 					return p.dialSite(ctx, via, hello.ServerName, dst)

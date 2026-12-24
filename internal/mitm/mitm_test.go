@@ -861,14 +861,20 @@ func TestHidesNameUnseen(t *testing.T) {
 		name  string
 		hides bool
 		shown bool
+		old   bool
 	}{
 		"its key":           {list: configList(k), keys: []tls.EncryptedClientHelloKey{k}, name: secretName},
 		"an old key":        {list: configList(old), keys: []tls.EncryptedClientHelloKey{k}, name: secretName},
 		"no ECH any more":   {list: configList(k), name: secretName, shown: true},
+		"another server":    {list: configList(echKey(t, 3, "cdn.example")), name: secretName, shown: true},
+		"only TLS 1.2":      {list: configList(k), name: secretName, old: true, shown: true},
 		"no ECH":            {name: secretName, shown: true},
 		"hides other names": {list: configList(k), keys: []tls.EncryptedClientHelloKey{k}, name: publicName, hides: true, shown: true},
 	} {
 		s := newSite(t, c.keys...)
+		if c.old {
+			s.cfg.MaxVersion = tls.VersionTLS12
+		}
 		var out bytes.Buffer
 		hides, err := HidesName(t.Context(), func(context.Context) (net.Conn, error) {
 			c, err := net.Dial("tcp", s.ln.Addr().String())
