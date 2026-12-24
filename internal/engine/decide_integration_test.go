@@ -118,9 +118,14 @@ while True:
 		ok := exec.Command("ip", "netns", "exec", ns, "python3", "-c", fmt.Sprintf(`
 import socket
 c = socket.socket(); c.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, %d); c.settimeout(1); c.connect(("%s", 80)); assert c.recv(2) == b"hi"`, tos, ip)).Run() == nil
-		out, _ := os.ReadFile("/proc/net/nf_conntrack")
+		table, found := e.conntrackTable()
+		if !found {
+			t.Fatal("no connection table")
+		}
+		defer table.Close()
 		mark := 0
-		for l := range strings.Lines(string(out)) {
+		for sc := bufio.NewScanner(table); sc.Scan(); {
+			l := sc.Text()
 			if i := strings.Index(l, " mark="); i >= 0 && strings.Contains(l, "dst="+ip+" ") {
 				fmt.Sscanf(l[i:], " mark=%d", &mark)
 			}
@@ -199,6 +204,14 @@ print("stayed")`)
 	e.decider.Stop()
 	check("without snake-core, routed", "snakeb", "203.0.113.80", 0, false, pols[0].ID)
 	check("without snake-core, no rule", "snakeb", "203.0.113.81", 0, true, 0)
+
+	// A set that could not be written: the rules say more than the firewall does.
+	c.Policies[3].CIDRs = append(c.Policies[3].CIDRs, "0.0.0.0/0") // no ipset takes it
+	if err := e.SetConfig(c); err == nil {
+		t.Error("ipset took 0.0.0.0/0: this test needs another way to fail")
+	}
+	check("a set failed", "snakeb", "203.0.113.81", 0, true, 0)
+	c.Policies[3].CIDRs = c.Policies[3].CIDRs[:1]
 
 	// Switched off, its rules go.
 	c.Experiments = nil

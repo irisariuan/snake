@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/system"
@@ -29,7 +30,7 @@ func TestConfigureCompare(t *testing.T) {
 		{ID: 2, Name: "net", Enabled: true, CIDRs: []string{"198.51.100.0/24"}},
 	}
 	states := e.states(cfg, Caps{})
-	apply := func() { e.configureCompare(cfg, states, []string{"203.0.113.7"}, true) }
+	apply := func() { e.configureCompare(cfg, states, []string{"203.0.113.7"}, true, true) }
 	apply()
 	if e.compare.On() || e.Experiments().Compare != nil {
 		t.Fatal("on without its flag")
@@ -63,5 +64,20 @@ func TestConfigureCompare(t *testing.T) {
 	Version = "v2.1.0" // a release ignores the flag
 	if apply(); e.compare.On() || e.comparing.rules != nil {
 		t.Error("a release compares")
+	}
+}
+
+// A shared session holds for devices that never looked the site up, also when
+// its rule is gone: such a policy is the firewall's to decide.
+func TestSharesSessions(t *testing.T) {
+	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
+	e.DryRun = true
+	for id, share := range map[int][]string{1: nil, 2: {"global"}} {
+		if _, err := e.putSessions(id, "192.168.1.2", []string{"203.0.113.1"}, SessionRule, "r", "example.com", match.Opts{Share: share}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e.sharesSessions(1) || !e.sharesSessions(2) || e.sharesSessions(3) {
+		t.Error("the policy with a shared session is not told apart")
 	}
 }

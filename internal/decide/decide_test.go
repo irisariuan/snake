@@ -191,9 +191,13 @@ func TestForget(t *testing.T) {
 	c := *d.cfg.Load()
 	c.Life = time.Hour
 	d.Configure(&c)
+	see("the sets are new", 0)
+	d.lookedUp("203.0.113.1", "example.com")
 	see("not old yet", 1)
 	c.Life = time.Nanosecond
 	d.Configure(&c)
+	d.lookedUp("203.0.113.1", "example.com")
+	time.Sleep(time.Millisecond)
 	see("too old", 0)
 }
 

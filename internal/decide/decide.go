@@ -60,7 +60,8 @@ type Config struct {
 	// Mask are the packet mark's bits that belong to policies; they are
 	// cleared before a policy's mark is set.
 	Mask uint32
-	// Life is how long a lookup counts, as in the firewall's sets (0: always).
+	// Life is how long a lookup counts, no longer than in the firewall's sets
+	// (0: always).
 	Life time.Duration
 }
 
@@ -96,6 +97,7 @@ type Decider struct {
 	on    bool
 	since time.Time
 	names map[netip.Addr][]lookup
+	life  time.Duration // of the latest Config
 
 	qmu    sync.Mutex
 	nf     *nfqueue.Nfqueue
@@ -108,6 +110,10 @@ func (d *Decider) Configure(c *Config) {
 	d.mu.Lock()
 	if !d.on {
 		d.on, d.since, d.names = true, time.Now(), map[netip.Addr][]lookup{}
+	}
+	if d.life != c.Life { // the firewall's sets start empty then
+		clear(d.names)
+		d.life = c.Life
 	}
 	d.mu.Unlock()
 	d.cfg.Store(c)

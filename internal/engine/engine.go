@@ -838,6 +838,7 @@ func (e *Engine) Apply(reason string) error {
 	e.decider.Pause()
 
 	// 1. ipsets
+	setErrs := len(errs)
 	specs := setSpecs(cfg, states, caps.IPv6)
 	want := map[string]bool{}
 	for _, sp := range specs {
@@ -906,6 +907,8 @@ func (e *Engine) Apply(reason string) error {
 			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
 		}
 	}
+
+	setsOK := len(errs) == setErrs
 
 	// 2. routing
 	snap := e.mon.Snapshot()
@@ -1120,7 +1123,7 @@ func (e *Engine) Apply(reason string) error {
 	e.mu.Unlock()
 	e.kickLeads() // the policies' DNS is ready
 	// Last, as compiling its rules takes a while.
-	e.configureCompare(cfg, states, wan, applied)
+	e.configureCompare(cfg, states, wan, applied, setsOK)
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))
 		return fmt.Errorf("%s", strings.Join(errs, " | "))

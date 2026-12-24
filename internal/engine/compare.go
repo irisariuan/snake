@@ -42,8 +42,9 @@ var compareSeed = maphash.MakeSeed()
 // configureCompare gives the compare and decide experiments what this apply put
 // in force, or turns them off. It runs after the firewall rules are in, or
 // failed to go in (ok false): then nothing is compared or decided, as it is not
-// known which are in force.
-func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyState, wan []string, ok bool) {
+// known which are in force. Without all their sets (setsOK false) the rules do
+// less than they say, so nothing is decided by what they say.
+func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyState, wan []string, ok, setsOK bool) {
 	if e.DryRun || !e.isDaemon() {
 		return
 	}
@@ -77,7 +78,9 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	}
 	was := e.comparing
 	e.comparing = comparing{rules: map[int]comparedRules{}, asns: map[int]comparedASN{}}
-	dc := &decide.Config{Mask: cfg.Settings.RouteMask(), Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second}
+	dc := &decide.Config{Mask: cfg.Settings.RouteMask(),
+		// Half, as the inspector renews an entry of a set only that often.
+		Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second / 2}
 	for _, st := range states {
 		p := st.Policy
 		cp := compare.Policy{ID: p.ID, Name: p.Name, Whole: len(st.Clients) > 0, QuestionOnly: p.IgnoreCNAME,
@@ -94,12 +97,12 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		}
 		c.Policies = append(c.Policies, cp)
 		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Devices: d, Rules: cp.Rules, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
-			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: cp.Remembers || st.ReverseDNS, Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st)})
+			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: cp.Remembers || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st)})
 	}
 	if compares {
 		e.compare.Configure(c)
 	}
-	if decides {
+	if decides && setsOK {
 		e.decider.Configure(dc)
 	}
 	e.dns.SetNote(func(client netip.Addr, names []string, addrs []net.IP) {
@@ -172,6 +175,20 @@ func (e *Engine) holds(st netfilter.PolicyState) func(client, dst netip.Addr, ud
 		return p.HasDomains() && e.ipset().Test(netfilter.SetName(id, netfilter.KindDomain, dst.Is6()), addr) ||
 			len(p.ASNs)+len(p.CIDRs) > 0 && e.ipset().Test(netfilter.SetName(id, netfilter.KindNet, dst.Is6()), addr)
 	}
+}
+
+// sharesSessions: the policy has sessions for more than the device that caused
+// them. They can outlast their rule.
+func (e *Engine) sharesSessions(id int) bool {
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, se := range s.m {
+		if k.Policy == id && len(se.Share) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // stopCompare turns both experiments off and forgets what they counted.
