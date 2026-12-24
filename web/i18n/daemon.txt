@@ -834,11 +834,59 @@ the headers, as name: value
 the contents, if they are text
 the router does not know which app a connection is from: app= works only in the Snake apps
 mitm.site_rules: {0}
+rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, slow: and fake:
+a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow: or fake:, as in drop:example.com
+add a text at the end of what a site sends
+set, add or delete a header
+delay a site or slow it down
+the text to replace
+the text to take out
+a field of JSON, such as user.name
+the text to add
+a list in JSON, or a new field
+a header in place of the one there is
+one more header
+the name of a header to take out
+what to put there
+what to put in the field instead
+only for answers such as 404 or 4xx
+how much a second: 50KB or 2Mbit
+what was wrong with the request
+what went wrong at the site
+a slow phone connection
+behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text
+behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:"User-Agent: Test"
+nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com
+write the text to add, as in append:example.com;body:text
+write the field, as in replace:example.com;field:user.name;to:Bob
+say what to add, as in append:example.com;field:user.tags;value:new
+say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:
+part= and regex= do not go with a field
+$ is the whole document: name a field of it
+write the header with its value, as in header:example.com;set:"User-Agent: Test"
+write only the name of the header, as in header:example.com;delete:Cookie
+status must be like 404, 4xx or 400-499
+a request goes out before the site answers: status= goes with in=download
+speed must be like 50KB or 2Mbit a second, from 100B to 1GB
+say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com
+sites send this header, apps do not: write header[in=download]
+the header Host says which site it is: use redirect: in the policy to lead a site elsewhere
+write a field as in user.name, items[0].price or items.*.price, and '"a.b"' for a name with a dot
+the field is too long
+the value is not valid JSON, so it is put there as a text
+too many large JSON documents at once
+unknown option "{0}" ({1})
+delay must be a time such as 500ms or 2s, one minute at most
+method must be one such as GET or POST
+Snake sets the header {0} itself
+"{0}" is not the name of a header
+the header {0} has a character that is not allowed
+only for this kind of request
+how long to wait first, such as 2s
 block every request to a site, or what contains a text
 mark a site's requests in the live traffic
 only what contains this text
 every site that other lines open
-rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove: and fake:
 write a name behind the *, as in *.example.com
 write options as in drop[in=upload;part=body]:example.com;text:secret
 write ! in front of the line, as in !example.com
@@ -848,7 +896,6 @@ say what to put in its place, as in replace:example.com;text:old;to:new, or use 
 behind the site goes ;text: with the text to look for, as in drop:example.com;text:secret
 behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new
 say in front what to do, as in drop:example.com;text:secret
-a site stands alone, or behind drop:, record:, replace:, remove: or fake:, as in drop:example.com
 this is not a whole site name: write one such as block.example, or =block for a device with that name
 a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1
 in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret
@@ -862,4 +909,3 @@ put the value in "": a # behind a space begins a comment
 the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again
 nothing goes behind the value: options go in brackets behind the command, and a value with ; in it goes in ""
 a site is opened or left out as a whole: a path counts only with something to do, as in drop:example.com/shop
-unknown option "{0}" (in, part, regex, app)

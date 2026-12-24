@@ -386,11 +386,17 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 | `record:example.com`, `record:example.com;text:token` | requests, or what contains the text, are marked in the live viewer |
 | `replace:example.com;text:old;to:new` | changes what the site sends |
 | `remove:example.com;text:old` | takes the text out |
+| `append:example.com;body:text` | adds the text to the end of what the site sends |
+| `header:example.com;set:"User-Agent: Test"` | sets a header of what a device sends (also `add:`, and `delete:Name`) |
+| `replace:example.com;field:user.name;to:Bob` | changes one field of JSON (also with `remove:`, and `append:` with `;value:`) |
+| `slow[delay=2s;speed=50KB]:example.com` | waits before a request, at most a minute, and slows both ways |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
 
 Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
 `in=` is `upload` or `download`, `part=` is `url`, `headers` or `body`,
-`regex=true` takes the text as a regular expression.
+`regex=true` takes the text as a regular expression, and `method=POST` or
+`status=404` (also `4xx`, `400-499`) limits a line to such requests or
+answers.
 
 A value with a space, a colon, a semicolon or a quotation mark in it goes in
 `""` or `''`: `replace:example.com;text:old;to:"new text"`. Without them the
