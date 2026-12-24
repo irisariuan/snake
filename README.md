@@ -389,8 +389,19 @@ Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
 `in=` is `upload` or `download`, `part=` is `url`, `headers` or `body`,
 `regex=true` takes the text as a regular expression, and `method=POST` or
 `status=404` (also `4xx`, `400-499`) limits a line to such requests or
-answers. A value with a space, a colon, a semicolon or a quotation mark goes
-in `""`, else the line is refused. A command that names a site also opens it. The commands count for every device the experiment is on for and
+answers.
+
+A value with a space, a colon, a semicolon or a quotation mark in it goes in
+`""` or `''`: `replace:example.com;text:old;to:"new text"`. Without them the
+line is refused. A backslash takes away the meaning of the character behind
+it (`\"`, `\\`), and `\n`, `\r` and `\t` are a new line, a return and a tab; a
+regular expression keeps its backslashes. Lines saved by an older version are
+written the new way when the settings are loaded; an older version, also on a
+helper device, reads the quotation marks as part of the text. If you save
+the settings with an older version, check these lines after the next update:
+they then have the quotation marks twice.
+
+A command that names a site also opens it. The commands count for every device the experiment is on for and
 come after the content rules of its policy; at most 64 lines can have one.
 
 In the settings file, a list of plain names, `*` and `!name` is in
@@ -2054,6 +2065,10 @@ Use **Import** in the UI, or `snake import-dvr`. It reads
 
 `/jffs/addons/snake/config.json` is edited by the UI. You can also edit it by
 hand and run `snake reload`. See `testdata/config.json` for an example.
+If you write interception commands with quotation marks there, put
+`"quoted_sites": true` next to them under `mitm`. Without it, Snake takes the
+lines for ones saved by an older version and reads the marks as part of the
+text.
 
 ## Caveats
 
