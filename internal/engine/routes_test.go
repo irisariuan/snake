@@ -51,8 +51,11 @@ func conn(src, dst string) string {
 // if:B;then:route:A;else:drop:A: a device's lookup of A starts route
 // sessions while it has a live connection to an address answered for B,
 // drop sessions otherwise; finally: names are routed either way.
-func TestRouteCondition(t *testing.T) {
+func TestRouteCondition(t *testing.T) { bothEngines(t, routeConditionWith) }
+
+func routeConditionWith(t *testing.T, core bool) {
 	e, ct := routeEngine(t)
+	e.configureRemember(core)
 	p := e.runtime().Policies[0]
 	set := e.domainSet(p)
 	// The DNS inspector records the addresses of if: names (and routes them).
@@ -106,8 +109,11 @@ func TestRouteCondition(t *testing.T) {
 
 // onlookup=1: the TTL counts from the lookup; live connections do not
 // renew it.
-func TestSessionOnLookup(t *testing.T) {
+func TestSessionOnLookup(t *testing.T) { bothEngines(t, sessionOnLookupWith) }
+
+func sessionOnLookupWith(t *testing.T, core bool) {
 	e, _ := routeEngine(t)
+	e.configureRemember(core)
 	r := e.domainSet(e.runtime().Policies[0]).MatchAny("www.example.org")
 	if !r.Session || !r.Opts.OnLookup || r.Opts.TTL != 2*time.Minute {
 		t.Fatalf("match %+v", r)
@@ -117,8 +123,8 @@ func TestSessionOnLookup(t *testing.T) {
 	}
 	start := time.Now()
 	live := strings.NewReader(conn("192.168.50.23", "203.0.113.90"))
-	e.refreshSessions(live, start.Add(100*time.Second))
-	e.refreshSessions(strings.NewReader(conn("192.168.50.23", "203.0.113.90")), start.Add(130*time.Second))
+	refreshAt(e, live, start.Add(100*time.Second))
+	refreshAt(e, strings.NewReader(conn("192.168.50.23", "203.0.113.90")), start.Add(130*time.Second))
 	if n := len(e.Sessions(1)); n != 0 {
 		t.Fatalf("onlookup session renewed by connections (%d left)", n)
 	}
@@ -126,8 +132,11 @@ func TestSessionOnLookup(t *testing.T) {
 
 // A lookup refused by then:drop[blockdns=1] ends the route session the
 // other branch gave the device's address for the name.
-func TestRefusedLookupEndsRoute(t *testing.T) {
+func TestRefusedLookupEndsRoute(t *testing.T) { bothEngines(t, refusedLookupEndsRouteWith) }
+
+func refusedLookupEndsRouteWith(t *testing.T, core bool) {
 	e, ct := routeEngine(t)
+	e.configureRemember(core)
 	const rule = "if:game.example;then:drop[blockdns=1]:chat.example;else:route:chat.example"
 	if _, err := e.UpdateConfig(func(c *config.Config) error {
 		c.Policies[0].Domains = []string{rule, "video.example", "drop[blockdns=1]:=www.video.example"}
@@ -200,8 +209,11 @@ func TestRefusedLookupEndsRoute(t *testing.T) {
 
 // What a drop[...]: rule excepts with not: it excepts by every name of the
 // answer, also one in the middle of a chain of aliases.
-func TestRouteActionDropExpression(t *testing.T) {
+func TestRouteActionDropExpression(t *testing.T) { bothEngines(t, routeActionDropExpressionWith) }
+
+func routeActionDropExpressionWith(t *testing.T, core bool) {
 	e, _ := sessionEngine(t)
+	e.configureRemember(core)
 	if _, err := e.UpdateConfig(func(c *config.Config) error {
 		c.Policies[0].Domains = []string{"route:cdn.example", "drop[ttl=10m]:and:(~ads, not:ok.example)"}
 		return nil
@@ -216,4 +228,10 @@ func TestRouteActionDropExpression(t *testing.T) {
 			t.Errorf("%s: %q %v, want %q", tc.middle, act, err, tc.want)
 		}
 	}
+}
+
+// bothEngines runs a test with the router's own code and with snake-core's.
+func bothEngines(t *testing.T, f func(t *testing.T, core bool)) {
+	t.Run("router", func(t *testing.T) { f(t, false) })
+	t.Run("snake-core", func(t *testing.T) { f(t, true) })
 }

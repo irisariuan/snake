@@ -4123,6 +4123,6 @@ function boot() {
     if (updated && state.status) toast(state.status.version === updated ? tx`Snake ${updated} is running` : tx`Snake ${state.status.version} is running (expected ${updated})`);
   });
   setInterval(refreshStatus, 10000);
-  window.addEventListener('beforeunload', function (e) { if (state.dirty) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (e) { if (state.dirty || state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) { e.preventDefault(); e.returnValue = ''; } });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

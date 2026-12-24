@@ -179,6 +179,7 @@ type Engine struct {
 	sniStats    func() sniproxy.Stats
 	sessWriteMu sync.Mutex // serialises writeSessionChains
 	cond        condStore  // addresses of route: rules' if: atoms
+	rem         rememberStore
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
 	sniErr        string // why the SNI proxy is not running
@@ -290,6 +291,7 @@ func New(p Paths, r system.Runner) *Engine {
 		e.Kick() // check its health now, not at the next interval
 	}
 	e.sni.Decided = e.compare.Proxied
+	e.sni.Decider, e.reverse.Decider = &e.decider, &e.decider
 	e.sni.Claimed, e.sni.Leads = e.ledClaimed, e.ledTo
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
@@ -2036,6 +2038,16 @@ func (e *Engine) dropConntrack(id int) {
 	_, _ = e.R.Run("conntrack", "-D", "-f", "ipv4", "--mark", m)
 	if caps.IPv6 {
 		_, _ = e.R.Run("conntrack", "-D", "-f", "ipv6", "--mark", m)
+	}
+	// The flows begin again: their next packets are to be decided.
+	if slices.ContainsFunc(cfg.Policies, config.Policy.AsksExtensions) && e.decider.Stats() != nil {
+		for _, v6 := range []bool{false, true} {
+			if !v6 || caps.IPv6 {
+				for _, n := range []string{netfilter.DecideFlowSet(v6), netfilter.QUICFlowSet(v6), netfilter.ReverseFlowSet(v6)} {
+					_, _ = e.R.Run("ipset", "flush", n) // it may not be there
+				}
+			}
+		}
 	}
 }
 

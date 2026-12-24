@@ -150,10 +150,7 @@ func parseSites(text, name string, extensions []string) map[string]any {
 	errs, warns, kinds, lines := []rulefile.Issue{}, []rulefile.Issue{}, map[string]int{}, strings.Split(text, "\n")
 	var limits sitelist.Limits
 	for i, line := range lines {
-		l, err := limits.Read(line)
-		if err == nil && l.Action != nil {
-			err = config.CheckSiteAction(*l.Action)
-		}
+		l, err := config.ReadSite(&limits, line)
 		switch {
 		case err != nil:
 			errs = append(errs, rulefile.Issue{Line: i + 1, Text: line, Message: err.Error()})

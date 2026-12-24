@@ -995,6 +995,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		if p.Sniffs() {
 			addScope("sni", st)
 		}
+		if p.AsksExtensions() && opt.decide(v6) && !(v6 && st.IPv6Mode == V6Off) {
+			addScope("ext", st)
+		}
 	}
 	mangle.add(ChainMain, "-j", ChainRTC)
 
@@ -1427,6 +1430,18 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		for _, lan := range lans {
 			raw.add(ChainRaw, "-i", lan, "-j", ChainCore)
+		}
+		// Only the first packet of a TCP connection is queued. When the kernel
+		// forgot one of the devices that extensions are asked for (a policy's
+		// are forgotten when its tunnel changes), its next packet belongs to
+		// no policy, and would go out directly: the program has to connect
+		// again.
+		if scopes["ext"] != nil || len(guarded["ext"]) > 0 {
+			filter.chain(ChainAgain)
+			filter.add(ChainAgain, "-d", strings.Join(private, ","), "-j RETURN")
+			filter.add(ChainAgain, "-p tcp -j REJECT --reject-with tcp-reset")
+			emit(filter, ChainFwd, "ext", "ext", rules(filter,
+				[]string{"-p tcp ! --syn -m conntrack --ctstate NEW -m connmark --mark 0/" + cmask, "-j", ChainAgain}))
 		}
 	}
 

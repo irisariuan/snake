@@ -27,6 +27,7 @@ package sniproxy
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"sync"
@@ -35,6 +36,7 @@ import (
 	nfqueue "github.com/florianl/go-nfqueue/v2"
 
 	"github.com/irisariuan/snake-core/shared/sni"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/packet"
 )
@@ -115,11 +117,23 @@ type verdicter interface {
 	Drop(id uint32) error
 }
 
-type nfVerdicter struct{ nf *nfqueue.Nfqueue }
+type nfVerdicter struct {
+	nf    *nfqueue.Nfqueue
+	after *decide.After
+}
 
-func (v nfVerdicter) Accept(id uint32) error { return v.nf.SetVerdict(id, nfqueue.NfAccept) }
-func (v nfVerdicter) Drop(id uint32) error   { return v.nf.SetVerdict(id, nfqueue.NfDrop) }
+func (v nfVerdicter) Accept(id uint32) error {
+	if v.after.Accept(id, v.nf) {
+		return nil
+	}
+	return v.nf.SetVerdict(id, nfqueue.NfAccept)
+}
+func (v nfVerdicter) Drop(id uint32) error {
+	v.after.Drop(id)
+	return v.nf.SetVerdict(id, nfqueue.NfDrop)
+}
 func (v nfVerdicter) AcceptMark(id, mark uint32) error {
+	v.after.Drop(id)
 	return v.nf.SetVerdictWithOption(id, nfqueue.NfAccept, nfqueue.WithMark(mark))
 }
 
@@ -158,6 +172,7 @@ func (p *Proxy) configureQUICLocked(queue uint16, markMask uint32) error {
 		return fmt.Errorf("quic nfqueue %d: %w", queue, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	after := &decide.After{D: p.Decider}
 	fn := func(a nfqueue.Attribute) int {
 		if a.PacketID == nil {
 			return 0
@@ -170,7 +185,12 @@ func (p *Proxy) configureQUICLocked(queue uint16, markMask uint32) error {
 		if a.Payload != nil {
 			payload = *a.Payload
 		}
-		p.quicPacket(q, nfVerdicter{nf}, *a.PacketID, mark, payload)
+		mac := ""
+		if a.HwAddr != nil && len(*a.HwAddr) == 6 {
+			mac = net.HardwareAddr(*a.HwAddr).String()
+		}
+		after.Note(*a.PacketID, payload, mac, mark)
+		p.quicPacket(q, nfVerdicter{nf, after}, *a.PacketID, mark, payload)
 		return 0
 	}
 	errFn := func(e error) int {

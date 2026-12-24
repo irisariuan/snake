@@ -182,10 +182,11 @@ const (
 	ChainQUIC    = "SNAKE_QUIC"   // filter: QUIC whose TCP twin would be intercepted: refused unless claimed
 	ChainNAT     = "SNAKE_NAT"
 	ChainFwd     = "SNAKE_FWD"
-	ChainIn      = "SNAKE_IN"   // filter INPUT: connections snake redirected to the router itself
-	ChainDNSOut  = "SNAKE_DNSO" // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
-	ChainReverse = "SNAKE_RDNS" // raw: new connections -> reverse DNS queue; mangle: UDP flows that skip it
-	ChainRaw     = "SNAKE_RAW"  // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
+	ChainAgain   = "SNAKE_AGAIN" // connections of the scripts' devices whose begin nobody saw
+	ChainIn      = "SNAKE_IN"    // filter INPUT: connections snake redirected to the router itself
+	ChainDNSOut  = "SNAKE_DNSO"  // mangle OUTPUT: dnsmasq answers (UDP and TCP) -> DNS inspector
+	ChainReverse = "SNAKE_RDNS"  // raw: new connections -> reverse DNS queue; mangle: UDP flows that skip it
+	ChainRaw     = "SNAKE_RAW"   // raw PREROUTING: new QUIC flows -> SNI proxy's QUIC queue
 	// ChainCore (raw) queues new connections for the decide experiment, and
 	// (mangle) notes the UDP flows that skip it. Of the packets that arrive in
 	// mangle with a policy's mark, those of new connections pass

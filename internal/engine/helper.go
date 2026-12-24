@@ -119,7 +119,7 @@ func (e *Engine) configureHelper(cfg *config.Config, sniPort int, sniIfaces []st
 		if h.lastErr == errScripts {
 			h.lastErr = ""
 		}
-		if scripts && hc.On() {
+		if scripts && mitmOn && hc.On() {
 			h.lastErr = errScripts
 		}
 		h.mu.Unlock()

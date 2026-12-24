@@ -233,6 +233,13 @@ the router's rules. These stay with the router too:
   of calls, and QUIC whose server name is read;
 * addresses you removed under *Learned addresses*, until the next lookup.
 
+What those rules remember, and which addresses are servers or peers of calls, is
+kept by the apps' engine too: what a new decision does to an earlier one, and how
+long each lasts. The router writes that into its firewall rules, as before.
+Nothing is forgotten when the experiment is turned on or off. Two differences: a
+changed *session length* counts from the next lookup of a site, and a policy with
+more than 4096 decisions forgets 256 at a time, those that end soonest first.
+
 Each new connection waits for the answer. A UDP flow asks with every packet
 until the other side answers. A changed rule counts at once for sites that were
 looked up before, where the router's own rules wait for the next lookup.
@@ -285,6 +292,14 @@ function connection(c) {
   up or a kill switch wins over the way without a tunnel. A change of a
   request is left out. `extension[onfail=block]:NAME` blocks instead. After
   three failures in a row a script rests for a minute.
+* **Nothing goes around a script.** While settings are applied, connections of
+  the devices it is asked for wait (3 seconds at most, then the program tries
+  again). QUIC and connections to addresses whose names are looked up are asked
+  about too. A TCP connection that the kernel forgot, as when a policy's tunnel
+  changes, is reset for these devices, so the program connects again. Nobody
+  asks while snake is stopped or starting, or when thousands of packets wait.
+* **Snake Apps that follow the router** do not get `extension:` rules of its
+  policies: they do not have the scripts.
 * **Blocked** by a policy's script means that the packets are dropped: the
   program gets no answer, where a refusal would tell it at once.
 * A list of intercepted sites with an `extension:` line is not handed to a

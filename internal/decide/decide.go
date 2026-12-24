@@ -14,7 +14,10 @@
 // it under any name a device looked it up by (see policy).
 //
 // The firewall cannot ask extensions (extension: rules). What they say counts
-// only here, so without this package such a rule does nothing.
+// only here, so for the devices of a policy that has some, "as it came" could
+// mean a way that a script would not have allowed. Their connections wait while
+// the settings change, and come here from the other queues too (see After). Only
+// when the queue is full or the daemon is down nobody asks.
 package decide
 
 import (
@@ -31,6 +34,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/logx"
@@ -50,7 +54,8 @@ type Policy struct {
 	// NoIPv6: the policy routes no IPv6.
 	NoIPv6 bool
 	// Remembers: some rules go by what happened before (session:, if:,
-	// route:, drop[...]:). Those the router decides.
+	// route:, drop[...]:). Those the router decides: what the policy takes by
+	// them, Holds reports.
 	Remembers bool
 	// Mark is the policy's packet mark.
 	Mark uint32
@@ -79,6 +84,10 @@ type Config struct {
 	// Life is how long a lookup counts, no longer than in the firewall's sets
 	// (0: always).
 	Life time.Duration
+	// Not reports connections that are not decided here, which the firewall
+	// tells apart by itself except for those of other queues (see After). raw is
+	// the packet.
+	Not func(client, dst netip.Addr, raw []byte) bool
 	// Ask is what an extension says about a connection (nil: they all fail).
 	Ask func(name string, c extension.Connection) ruleset.Says
 	// Device names a device for them (nil: they get its address).
@@ -113,6 +122,7 @@ type Stats struct {
 // Decider decides. The zero Decider is off.
 type Decider struct {
 	cfg                   atomic.Pointer[Config] // nil: off, or the settings are changing
+	last                  atomic.Pointer[Config] // the latest, also while they change
 	routed, left, blocked atomic.Uint64
 	asking                atomic.Int32 // connections that wait for an extension
 
@@ -139,14 +149,20 @@ func (d *Decider) Configure(c *Config) {
 		d.life = c.Life
 	}
 	d.mu.Unlock()
+	d.last.Store(c)
 	d.cfg.Store(c)
 }
 
-// Pause leaves every connection to the firewall's rules until Configure.
+// InForce are the settings that connections are decided by, nil for none.
+func (d *Decider) InForce() *Config { return d.cfg.Load() }
+
+// Pause leaves connections to the firewall's rules until Configure, but for
+// those that extensions could be asked about: they wait.
 func (d *Decider) Pause() { d.cfg.Store(nil) }
 
 // Stop closes the queue and forgets everything.
 func (d *Decider) Stop() {
+	d.last.Store(nil)
 	d.Pause()
 	d.close()
 	d.mu.Lock()
@@ -306,14 +322,25 @@ func (c *Config) asker(f flow) says {
 	}
 }
 
+// asks reports whether the policy asks extensions about connections like f.
+func (p *Policy) asks(f flow) bool {
+	return p.Rules != nil && !p.Whole && len(p.Rules.Extensions()) > 0 && !(f.dst.Is6() && p.NoIPv6) && p.Devices.Covers(f.client, f.mac)
+}
+
+// asks reports whether extensions could be asked about f.
+func (c *Config) asks(f flow) bool {
+	return slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.asks(f) })
+}
+
 // policy says which policy takes a device's new connection, if one does.
 //
 // It is the first in order, as in the firewall. Its drop: rules, and those of
 // all other policies of the device, are in the firewall's filter table, which
 // comes later and refuses what a policy routed too.
 //
-// An extension is asked when no other rule of its policy decides. If it gives
-// no answer the connection goes the more protected of the two possible ways.
+// An extension is asked when no other rule of its policy decides, and no
+// earlier policy has the connection. If it gives no answer the connection goes
+// the more protected of the two possible ways.
 func (d *Decider) policy(c *Config, f flow, ask says) way {
 	d.mu.Lock()
 	known := d.names[f.dst]
@@ -323,44 +350,67 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 		since = time.Now().Add(-c.Life)
 	}
 	var buf [8]*Policy
-	before := buf[:0] // those of the device that do not take it
-	held := func() bool {
-		return slices.ContainsFunc(before, func(b *Policy) bool { return b.Holds != nil && b.Holds(f.client, f.dst, f.udp) })
+	before := buf[:0] // those of the device whose rules do not take it
+	held := func() *Policy {
+		for _, b := range before {
+			if b.Holds != nil && b.Holds(f.client, f.dst, f.udp) {
+				return b
+			}
+		}
+		return nil
 	}
+	remembers := false  // a policy up to this one does: what rules route is the firewall's to do
 	var perhaps *Policy // the best that would take it if an extension had not failed
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		if p.Rules == nil || f.dst.Is6() && p.NoIPv6 || !p.Devices.Covers(f.client, f.mac) {
 			continue
 		}
-		if p.Remembers {
-			return perhaps.or(nil, Tunnel)
+		if p.Remembers && !remembers {
+			remembers = true
+			if perhaps == nil && !slices.ContainsFunc(c.Policies[i:], func(p Policy) bool { return p.asks(f) }) {
+				return way{}
+			}
 		}
 		routed, stop := p.takes(f.dst, known, since)
 		if stop {
 			return way{}
 		}
-		if !routed && !p.Whole && len(p.Rules.Extensions()) > 0 {
-			if ask == nil {
-				return way{asks: true}
+		if routed {
+			switch b := held(); {
+			case b != nil:
+				return perhaps.or(nil, b.Guard)
+			case remembers:
+				return perhaps.or(nil, p.Guard)
 			}
-			switch a := ask(p, p.names(known, since)); {
-			case a.What == ruleset.Drop:
-				return way{block: true}
-			case a.What == ruleset.Route:
-				routed = true
-			case a.Unsure != "" && (perhaps == nil || p.Guard > perhaps.Guard) && !held():
-				perhaps = p
-			}
+			return perhaps.or(p, p.Guard)
 		}
-		if !routed {
-			before = append(before, p)
+		before = append(before, p)
+		if p.Whole || len(p.Rules.Extensions()) == 0 {
 			continue
 		}
-		if held() {
-			return perhaps.or(nil, Tunnel)
+		if ask == nil {
+			return way{asks: true}
 		}
-		return perhaps.or(p, p.Guard)
+		if b := held(); b != nil { // also p itself
+			return perhaps.or(nil, b.Guard)
+		}
+		switch a := ask(p, p.names(known, since)); {
+		case (a.What == ruleset.Drop || a.What == ruleset.Route) && !match.IsExtension(a.Rule):
+			return way{} // a rule that remembers, for the firewall
+		case a.What == ruleset.Drop:
+			return way{block: true}
+		case a.What == ruleset.Route:
+			return perhaps.or(p, p.Guard)
+		case a.Unsure != "" && (perhaps == nil || p.Guard > perhaps.Guard):
+			perhaps = p
+		}
+	}
+	if perhaps == nil {
+		return way{}
+	}
+	if b := held(); b != nil {
+		return perhaps.or(nil, b.Guard)
 	}
 	return perhaps.or(nil, Open)
 }
@@ -403,21 +453,33 @@ type verdict struct {
 	ask func() verdict
 }
 
-// asksMax is how many connections wait for extensions at the same time. More of
-// them count as if the extensions had failed.
-const asksMax = 256
+const (
+	// asksMax is how many connections wait for extensions at the same time. More
+	// of them count as if the extensions had failed.
+	asksMax = 256
+	// changes is how long a connection waits for settings that change. Then it
+	// is dropped; programs send the first packet again.
+	changes = 3 * time.Second
+)
 
 // decide says what becomes of a queued packet. It does not wait.
 func (d *Decider) decide(raw []byte, mac string, mark uint32) (v verdict) {
-	defer caught(&v)
-	c := d.cfg.Load()
-	pk, parsed := packet.Parse(raw)
-	if c == nil || !parsed || !pk.UDP && !pk.TCP {
+	defer caught(&v, verdict{own: true})
+	f, ok := flowOf(raw, mac)
+	if !ok {
 		return verdict{own: true}
 	}
-	src, _ := netip.AddrFromSlice(pk.Src)
-	dst, _ := netip.AddrFromSlice(pk.Dst)
-	f := flow{client: src.Unmap(), mac: mac, dst: dst.Unmap(), port: pk.DstPort, udp: pk.UDP}
+	c := d.cfg.Load()
+	if c == nil {
+		if c = d.last.Load(); c == nil || !c.asks(f) {
+			return verdict{own: true}
+		}
+		if d.asking.Add(1) > asksMax {
+			d.asking.Add(-1)
+			return verdict{drop: true}
+		}
+		return verdict{ask: func() verdict { return d.wait(f, mark) }}
+	}
 	w := d.policy(c, f, nil)
 	if !w.asks {
 		return d.verdict(c, w, mark)
@@ -428,21 +490,102 @@ func (d *Decider) decide(raw []byte, mac string, mark uint32) (v verdict) {
 		none.Ask = nil
 		return d.verdict(c, d.policy(c, f, none.asker(f)), mark)
 	}
-	return verdict{ask: func() (v verdict) {
-		defer d.asking.Add(-1)
-		defer caught(&v)
-		w := d.policy(c, f, c.asker(f))
-		if d.cfg.Load() != c { // the marks may mean something else by now
-			return verdict{own: true}
-		}
-		return d.verdict(c, w, mark)
-	}}
+	return verdict{ask: func() verdict { return d.wait(f, mark) }}
 }
 
-func caught(v *verdict) {
+func flowOf(raw []byte, mac string) (f flow, ok bool) {
+	pk, ok := packet.Parse(raw)
+	if !ok || !pk.UDP && !pk.TCP {
+		return f, false
+	}
+	src, _ := netip.AddrFromSlice(pk.Src)
+	dst, _ := netip.AddrFromSlice(pk.Dst)
+	return flow{client: src.Unmap(), mac: mac, dst: dst.Unmap(), port: pk.DstPort, udp: pk.UDP}, true
+}
+
+// wait asks the extensions about f, by the settings in force once they answered:
+// before, a mark may mean something else.
+func (d *Decider) wait(f flow, mark uint32) (v verdict) {
+	defer d.asking.Add(-1)
+	defer caught(&v, verdict{drop: true})
+	for until := time.Now().Add(changes); time.Now().Before(until); {
+		c := d.cfg.Load()
+		if c == nil {
+			if d.last.Load() == nil {
+				return verdict{own: true} // turned off
+			}
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if w := d.policy(c, f, c.asker(f)); d.cfg.Load() == c {
+			return d.verdict(c, w, mark)
+		}
+	}
+	return verdict{drop: true}
+}
+
+func caught(v *verdict, to verdict) {
 	if r := recover(); r != nil {
 		logx.Errorf("decide: panic: %v", r)
-		*v = verdict{own: true}
+		*v = to
+	}
+}
+
+// After hands packets that another queue lets go on to the Decider, as its own
+// queue does not get them: a verdict ends the raw table. The zero After (or one
+// without D) does nothing.
+type After struct {
+	D *Decider
+	m sync.Map // packet id -> func() verdict
+}
+
+// Note is called with each packet of the other queue before its verdict.
+func (a *After) Note(id uint32, raw []byte, mac string, mark uint32) {
+	if a.D == nil {
+		return
+	}
+	c := a.D.last.Load()
+	if c == nil {
+		return
+	}
+	f, ok := flowOf(raw, mac)
+	if !ok || f.port == 53 || !c.asks(f) {
+		return
+	}
+	raw = slices.Clone(raw[:min(len(raw), 256)])
+	a.m.Store(id, func() verdict {
+		if c.Not != nil && c.Not(f.client, f.dst, raw) {
+			return verdict{own: true}
+		}
+		v := a.D.decide(raw, mac, mark)
+		if v.ask != nil {
+			v = v.ask()
+		}
+		return v
+	})
+}
+
+// Drop is called when the other queue drops the packet, or gives it a mark.
+func (a *After) Drop(id uint32) { a.m.Delete(id) }
+
+// Accept is called when the other queue lets the packet go on. It reports
+// whether the packet gets its verdict here.
+func (a *After) Accept(id uint32, nf *nfqueue.Nfqueue) bool {
+	next, ok := a.m.LoadAndDelete(id)
+	if ok {
+		go func() { say(nf, id, next.(func() verdict)()) }()
+	}
+	return ok
+}
+
+func say(nf *nfqueue.Nfqueue, id uint32, v verdict) {
+	switch {
+	case v.drop:
+		_ = nf.SetVerdict(id, nfqueue.NfDrop)
+	case v.own:
+		_ = nf.SetVerdict(id, nfqueue.NfAccept)
+	default:
+		_ = nf.SetVerdictWithOption(id, nfqueue.NfAccept, nfqueue.WithMark(v.mark))
 	}
 }
 
@@ -497,20 +640,10 @@ func (d *Decider) Start(queue uint16) error {
 			mark = *a.Mark
 		}
 		id := *a.PacketID
-		say := func(v verdict) {
-			switch {
-			case v.drop:
-				_ = nf.SetVerdict(id, nfqueue.NfDrop)
-			case v.own:
-				_ = nf.SetVerdict(id, nfqueue.NfAccept)
-			default:
-				_ = nf.SetVerdictWithOption(id, nfqueue.NfAccept, nfqueue.WithMark(v.mark))
-			}
-		}
 		if v := d.decide(raw, mac, mark); v.ask != nil {
-			go func() { say(v.ask()) }() // the others do not wait for a script
+			go func() { say(nf, id, v.ask()) }() // the others do not wait for a script
 		} else {
-			say(v)
+			say(nf, id, v)
 		}
 		return 0
 	}

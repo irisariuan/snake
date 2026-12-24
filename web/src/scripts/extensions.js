@@ -36,7 +36,7 @@ export function shown(text) {
 /** The policies whose rules name an extension; '' is the list for connections that no policy takes. */
 export function usersOf(cfg, name) {
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), end = '(?![\\p{L}\\p{M}\\p{N}_.-])';
-  const asks = new RegExp('^\\s*extension(?:\\[[^\\]]*\\])?:\\s*' + n + end, 'iu');
+  const asks = new RegExp('^\\s*extension\\s*(?:\\[[^\\]]*\\]\\s*)?:\\s*' + n + end, 'iu');
   const runs = new RegExp('^\\s*extension.*;\\s*run:\\s*["\']?' + n + end, 'iu');
   const out = cfg.policies.filter((p) => p.domains.some((r) => asks.test(r)) || (p.mitm || []).some((r) => runs.test(r))).map((p) => p.name);
   if (((cfg.mitm || {}).site_rules || []).some((r) => runs.test(r))) out.push('');

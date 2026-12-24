@@ -31,6 +31,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/rdns"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/packet"
@@ -116,8 +117,10 @@ type heldPacket struct {
 
 // Queue runs the queue. The zero value is ready.
 type Queue struct {
-	cfg   atomic.Pointer[Config]
-	cache rdns.Cache
+	cfg atomic.Pointer[Config]
+	// Decider gets the packets that go on; set before Start.
+	Decider *decide.Decider
+	cache   rdns.Cache
 
 	mu     sync.Mutex
 	nf     *nfqueue.Nfqueue
@@ -402,10 +405,16 @@ func (q *Queue) Start(queue uint16) error {
 		return fmt.Errorf("reverse dns nfqueue %d: %w", queue, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	after := &decide.After{D: q.Decider}
 	verdict := func(id uint32, accept bool) {
 		v := nfqueue.NfDrop
 		if accept {
+			if after.Accept(id, nf) {
+				return
+			}
 			v = nfqueue.NfAccept
+		} else {
+			after.Drop(id)
 		}
 		_ = nf.SetVerdict(id, v)
 	}
@@ -421,6 +430,11 @@ func (q *Queue) Start(queue uint16) error {
 		if a.HwAddr != nil && len(*a.HwAddr) == 6 {
 			mac = net.HardwareAddr(*a.HwAddr).String()
 		}
+		var mark uint32
+		if a.Mark != nil {
+			mark = *a.Mark
+		}
+		after.Note(*a.PacketID, raw, mac, mark)
 		q.packet(*a.PacketID, raw, mac, verdict)
 		return 0
 	}

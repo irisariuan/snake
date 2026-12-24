@@ -152,17 +152,18 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 	q, err := match.Parse(rule)
 	plain := err == nil && q.Drop
 	var addrs []string
-	s := &e.sess
-	s.mu.Lock()
-	for k, se := range s.m {
-		if k.Policy == policy && k.Client == client && se.Name == name && se.Source != SessionDrop {
-			addrs = append(addrs, k.Addr)
-			if plain {
-				delete(s.m, k)
+	its := func(se *Session) bool { return se.Client == client && se.Name == name && se.Source != SessionDrop }
+	if plain {
+		for _, se := range e.endSessions(policy, its) {
+			addrs = append(addrs, se.Addr)
+		}
+	} else {
+		for _, se := range e.Sessions(policy) {
+			if its(&se) {
+				addrs = append(addrs, se.Addr)
 			}
 		}
 	}
-	s.mu.Unlock()
 	if len(addrs) == 0 {
 		return nil
 	}

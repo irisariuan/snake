@@ -88,7 +88,7 @@ func TestExtensionFails(t *testing.T) {
 		{"more after it", 2, []Policy{guarded(pol(1, ext, nil), Tunnel), guarded(pol(2, nil, all), KeptBack)}},
 		{"the best of two", 2, []Policy{guarded(pol(1, ext, nil), Tunnel), guarded(pol(2, ext, nil), KeptBack)}},
 		{"onfail=block", blocked, []Policy{guarded(pol(1, []string{"extension[onfail=block]:gone"}, nil), Tunnel), guarded(pol(2, nil, all), KeptBack)}},
-		{"a policy that remembers after it", 0, []Policy{guarded(pol(1, ext, nil), Tunnel), {ID: 2, Rules: pol(2, nil, all).Rules, Remembers: true}}},
+		{"a policy that remembers and protects nothing after it", 1, []Policy{guarded(pol(1, ext, nil), Tunnel), {ID: 2, Rules: pol(2, nil, all).Rules, Remembers: true}}},
 		{"the firewall holds it for an earlier one", 0, []Policy{{ID: 1, Rules: pol(1, []string{"a.example"}, nil).Rules, Holds: func(_, _ netip.Addr, _ bool) bool { return true }},
 			guarded(pol(2, ext, nil), KeptBack)}},
 	} {
@@ -123,8 +123,22 @@ func TestExtensionWaits(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	d.Pause()
 	close(hold)
-	if v := <-done; !v.own {
-		t.Errorf("a mark of settings that are gone: %+v", v)
+	time.Sleep(10 * time.Millisecond)
+	other := *c
+	other.Policies = []Policy{p}
+	other.Policies[0].Mark = 0x00050000
+	d.Configure(&other)
+	if v := <-done; v.own || v.mark != other.Policies[0].Mark {
+		t.Errorf("not by the new settings: %+v", v)
+	}
+	d.Pause()
+	if v := d.decide(syn("203.0.113.9"), "", 0); v.ask == nil {
+		t.Errorf("settings change, and it did not wait: %+v", v)
+	} else {
+		d.Stop()
+		if v := v.ask(); !v.own {
+			t.Errorf("turned off: %+v", v)
+		}
 	}
 	d.Configure(c)
 	var all []verdict
@@ -139,5 +153,61 @@ func TestExtensionWaits(t *testing.T) {
 	}
 	if n := d.asking.Load(); n != 0 {
 		t.Errorf("%d are still waiting", n)
+	}
+}
+
+// Rules that remember are the firewall's, but nobody else asks a script.
+func TestExtensionAmongRulesThatRemember(t *testing.T) {
+	all := []string{"0.0.0.0/0"}
+	mem := func(p Policy, holds bool) Policy {
+		p.Remembers, p.Holds = true, func(_, _ netip.Addr, _ bool) bool { return holds }
+		return p
+	}
+	says := map[string]ruleset.Says{"yes": {Yes: true}, "no": {}, "stop": {Block: true}}
+	for _, c := range []struct {
+		what  string
+		want  int
+		asked int
+		ps    []Policy
+	}{
+		{"its own yes", 1, 1, []Policy{mem(pol(1, []string{"session:a.example", "extension:yes"}, nil), false)}},
+		{"its own block", blocked, 1, []Policy{mem(pol(1, []string{"extension:stop"}, nil), false)}},
+		{"it holds the connection", 0, 0, []Policy{mem(pol(1, []string{"extension:stop"}, nil), true)}},
+		{"a later one", 2, 1, []Policy{mem(pol(1, []string{"session:a.example"}, nil), false), pol(2, []string{"extension:yes"}, nil)}},
+		{"a later one, held before", 0, 0, []Policy{mem(pol(1, []string{"session:a.example"}, nil), true), pol(2, []string{"extension:stop"}, nil)}},
+		{"no, and a plain rule after it", 0, 1, []Policy{mem(pol(1, []string{"extension:no"}, nil), false), pol(2, nil, all)}},
+		{"none asks", 0, 0, []Policy{mem(pol(1, []string{"session:a.example"}, nil), false), pol(2, nil, all)}},
+	} {
+		d, got := asked(says, c.ps...)
+		if g := d.goes(t, "203.0.113.9"); g != c.want || len(*got) != c.asked {
+			t.Errorf("%s: policy %d, asked %d times; want %d, %d", c.what, g, len(*got), c.want, c.asked)
+		}
+	}
+}
+
+// Packets that another queue lets go on come here.
+func TestAfter(t *testing.T) {
+	d, _ := asked(map[string]ruleset.Says{"stop": {Block: true}}, pol(1, []string{"extension:stop"}, nil))
+	a := &After{D: d}
+	next := func(raw []byte) any {
+		a.Note(7, raw, "", 0)
+		v, _ := a.m.LoadAndDelete(uint32(7))
+		return v
+	}
+	if f := next(syn("203.0.113.9")); f == nil || !f.(func() verdict)().drop {
+		t.Error("the script was not asked")
+	}
+	d.last.Load().Not = func(_, dst netip.Addr, _ []byte) bool { return dst.String() == "203.0.113.9" }
+	if f := next(syn("203.0.113.9")); f == nil || !f.(func() verdict)().own {
+		t.Error("one that is not decided here")
+	}
+	a.Note(8, syn("203.0.113.9"), "", 0)
+	a.Drop(8)
+	if a.Accept(8, nil) {
+		t.Error("a dropped packet is still known")
+	}
+	d.Configure(&Config{Policies: []Policy{pol(1, nil, []string{"0.0.0.0/0"})}})
+	if next(syn("203.0.113.9")) != nil || (&After{}).Accept(1, nil) {
+		t.Error("without extensions the other queue decides")
 	}
 }

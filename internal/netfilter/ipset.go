@@ -335,6 +335,12 @@ func (x IPSet) Test(name, ip string) bool {
 	return err == nil
 }
 
+// TestFlow is Test for a set of connections. It starts a program.
+func (x IPSet) TestFlow(name string, src netip.Addr, proto string, port int, dst netip.Addr) bool {
+	_, err := x.R.Run("ipset", "test", name, fmt.Sprintf("%s,%s:%d,%s", src, proto, port, dst))
+	return err == nil
+}
+
 // In is Test for who must not take a failed test for a no.
 func (x IPSet) In(name, ip string) (bool, error) {
 	if x.NL.Usable() {

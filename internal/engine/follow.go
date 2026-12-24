@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/irisariuan/snake-core/shared/follow"
+	"github.com/irisariuan/snake-core/shared/match"
 
 	"github.com/irisariuan/snake/internal/config"
 )
@@ -60,6 +61,9 @@ func followPolicies(cfg *config.Config, mac string, ip netip.Addr) follow.Polici
 		if cfg.Expand(p).TagOnly() {
 			continue // matches nothing by itself
 		}
+		if p.HasDomains() && len(withoutExtensions(p.Domains))+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) == 0 {
+			continue // nor without the router's scripts
+		}
 		if !appliesTo(cfg, p, mac, ip) {
 			out.Others++
 			continue
@@ -100,11 +104,20 @@ func namesDevice(list []string, mac string, ip netip.Addr) bool {
 	})
 }
 
+// withoutExtensions: the devices do not have the router's scripts. To them such
+// a rule would be one whose extension fails, which can take all connections.
+func withoutExtensions(rules []string) []string {
+	if !slices.ContainsFunc(rules, match.IsExtension) {
+		return rules
+	}
+	return slices.DeleteFunc(slices.Clone(rules), match.IsExtension)
+}
+
 func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 	f := follow.Policy{
 		ID: p.ID, Name: p.Name, Enabled: p.Enabled, Tunnels: []follow.Tunnel{},
 		Selection: p.Selection, KillSwitch: p.KillSwitch, DropMode: p.DropMode, Country: p.ExpectedCountry,
-		Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists,
+		Domains: withoutExtensions(p.Domains), ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists,
 		Leak: follow.Leak{
 			BlockDoT: cfg.Settings.DoTBlocked(p), BlockDoH: cfg.Settings.DoHBlocked(p), BlockQUIC: p.Leak.BlockQUIC,
 			WebRTC: p.Leak.WebRTC != config.WebRTCOff, BlockIPv6: p.Leak.IPv6 == config.IPv6Block,
@@ -186,7 +199,11 @@ func editPolicy(p *config.Policy, ed follow.Edit) {
 	set(&p.KillSwitch, old.KillSwitch, want.KillSwitch)
 	set(&p.DropMode, old.DropMode, want.DropMode)
 	set(&p.ExpectedCountry, old.Country, want.Country)
+	scripts := slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) })
 	setList(&p.Domains, old.Domains, want.Domains)
+	if len(scripts) > 0 && !slices.ContainsFunc(p.Domains, match.IsExtension) {
+		p.Domains = append(p.Domains, scripts...)
+	}
 	setList(&p.ASNs, old.ASNs, want.ASNs)
 	setList(&p.CIDRs, old.CIDRs, want.CIDRs)
 	setList(&p.Lists, old.Lists, want.Lists)

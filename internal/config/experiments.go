@@ -333,6 +333,16 @@ func CheckSiteAction(a sitelist.Action) error {
 	return nil
 }
 
+// ReadSite reads the next line of a list of intercepted sites and refuses what
+// the router cannot do.
+func ReadSite(n *sitelist.Limits, line string) (sitelist.Line, error) {
+	l, err := n.Read(line)
+	if err == nil && l.Action != nil {
+		err = CheckSiteAction(*l.Action)
+	}
+	return l, err
+}
+
 // foldSites returns Domains and SiteRules as they are saved.
 func (m MITM) foldSites() (domains, rules []string, err error) {
 	domains, rules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules))

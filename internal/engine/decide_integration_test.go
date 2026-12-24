@@ -55,6 +55,22 @@ def echo():
     while True:
         b, a = u.recvfrom(99); u.sendto(b, a)
 threading.Thread(target=echo, daemon=True).start()
+q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); q.bind(("203.0.113.81", 443))
+def quic():
+    while True:
+        b, a = q.recvfrom(99); q.sendto(b, a)
+threading.Thread(target=quic, daemon=True).start()
+def talk():
+    l = socket.socket(); l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); l.bind(("203.0.113.81", 9)); l.listen()
+    while True:
+        c, _ = l.accept()
+        try:
+            while True:
+                b = c.recv(9)
+                if not b: break
+                c.sendall(b)
+        except OSError: pass
+threading.Thread(target=talk, daemon=True).start()
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 80)); s.listen()
 while True:
     c, _ = s.accept(); c.sendall(b"hi"); c.close()
@@ -226,6 +242,85 @@ print("stayed")`)
 		t.Errorf("nothing was blocked: %+v", s)
 	}
 	pick("its code changed", "false ", false, false, pols[0].ID)
+
+	// While settings change the connection waits, and goes the script's way.
+	pick("yes again", "true", true, false, pols[0].ID)
+	now := *e.decider.InForce()
+	e.decider.Pause()
+	go func() { time.Sleep(500 * time.Millisecond); e.decider.Configure(&now) }()
+	check("while settings change", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
+
+	// Another policy that remembers, or looks names up by the address, takes
+	// nothing from the script; nor does QUIC that is read for its name.
+	c.Policies[3].Domains = []string{"session:later.example", "route[matchreversedns=1]:foo.example"}
+	c.Policies[3].Leak.SniffSNI = true
+	pick("with rules that remember", "true", true, false, pols[0].ID)
+	if !e.reverse.Running() || !e.sni.QUICRunning() {
+		t.Errorf("the other queues are not open: %v %v", e.reverse.Running(), e.sni.QUICRunning())
+	}
+	quic := func(what, answer string, want bool) {
+		t.Helper()
+		code := "function connection(c) { return " + answer + " }"
+		c.Extensions = []config.Extension{{Name: "pick", Code: code}}
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Extensions().Allow("pick", &code); err != nil {
+			t.Fatal(err)
+		}
+		_ = exec.Command("conntrack", "-F").Run()
+		out, _ := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", `
+import socket
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(1); c.connect(("203.0.113.81", 443))
+c.send(b"one"); c.recv(9); print("went", 1)`).CombinedOutput()
+		if got := strings.Contains(string(out), "went 1"); got != want {
+			t.Errorf("%s: over WAN %v, want %v: %s", what, got, want, out)
+		}
+	}
+	quic("QUIC, yes", "true", false)
+	quic("QUIC, no", "false", true)
+	c.Policies[3].Domains, c.Policies[3].Leak.SniffSNI = nil, false
+
+	// The kernel forgets a connection: what follows of it does not go out.
+	pick("no, for a long connection", "false", true, true, 0)
+	long := exec.Command("ip", "netns", "exec", "snakeb", "python3", "-c", `
+import socket, sys
+c = socket.create_connection(("203.0.113.81", 9), timeout=2)
+c.send(b"one"); c.recv(9); print("one", flush=True)
+sys.stdin.readline()
+c.send(b"two"); print(c.recv(9), flush=True)`)
+	lin, _ := long.StdinPipe()
+	lout, _ := long.StdoutPipe()
+	if err := long.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lrd := bufio.NewReader(lout)
+	if l, _ := lrd.ReadString('\n'); l != "one\n" {
+		t.Fatalf("no answer over TCP: %q", l)
+	}
+	_ = exec.Command("conntrack", "-F").Run()
+	fmt.Fprintln(lin, "go")
+	if l, _ := lrd.ReadString('\n'); l != "" {
+		t.Errorf("a connection that nobody asked about went on: %q", l)
+	}
+	_ = long.Wait()
+
+	// So it is when a policy's connections are forgotten: UDP flows are asked
+	// about again.
+	flows := netfilter.DecideFlowSet4
+	sh(t, "ipset add "+flows+" 192.168.77.3,udp:5000,203.0.113.81")
+	e.dropConntrack(pols[0].ID)
+	if s := sh(t, "ipset list "+flows); strings.Contains(s, "udp:5000") {
+		t.Errorf("a flow does not come back:\n%s", s)
+	}
+	// Also when a set of another policy cannot be written.
+	pick("yes, once more", "true", true, false, pols[0].ID)
+	c.Policies[3].CIDRs = append(c.Policies[3].CIDRs, "0.0.0.0/0")
+	if err := e.SetConfig(c); err == nil {
+		t.Error("ipset took 0.0.0.0/0")
+	}
+	check("a set failed, and a script says yes", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
+	c.Policies[3].CIDRs = c.Policies[3].CIDRs[:1]
 	c.Policies[0].Domains, c.Extensions = c.Policies[0].Domains[:2], nil
 	if err := e.SetConfig(c); err != nil {
 		t.Fatal(err)
@@ -244,6 +339,10 @@ print("stayed")`)
 	check("a set failed", "snakeb", "203.0.113.81", 0, true, 0)
 	c.Policies[3].CIDRs = c.Policies[3].CIDRs[:1]
 
+	if !e.rem.on {
+		t.Error("snake-core does not decide what rules remember")
+	}
+
 	// Switched off, its rules go.
 	c.Experiments = nil
 	if err := e.SetConfig(c); err != nil {
@@ -251,6 +350,9 @@ print("stayed")`)
 	}
 	if err := e.Apply("off"); err != nil {
 		t.Fatal(err)
+	}
+	if e.rem.on {
+		t.Error("snake-core still decides what rules remember")
 	}
 	if s := sh(t, "iptables-save; ipset list -n"); strings.Contains(s, netfilter.ChainCore) || strings.Contains(s, netfilter.ChainCoreOld) || strings.Contains(s, netfilter.DecideFlowSet4) || e.decider.Stats() != nil {
 		t.Errorf("something is left:\n%s", s)

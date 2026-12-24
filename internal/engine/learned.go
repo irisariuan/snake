@@ -415,19 +415,9 @@ func (e *Engine) forgetSessions(policy int, kind string, req ForgetRequest) int 
 			addrs[ip.String()] = true
 		}
 	}
-	n := 0
-	s := &e.sess
-	s.mu.Lock()
-	for k, se := range s.m {
-		if k.Policy != policy || se.Source != src {
-			continue
-		}
-		if req.All || (req.Rule != nil && se.Rule == *req.Rule) || addrs[k.Addr] {
-			delete(s.m, k)
-			n++
-		}
-	}
-	s.mu.Unlock()
+	n := len(e.endSessions(policy, func(se *Session) bool {
+		return se.Source == src && (req.All || (req.Rule != nil && se.Rule == *req.Rule) || addrs[se.Addr])
+	}))
 	if n > 0 {
 		_ = e.writeSessionChains(policy)
 	}

@@ -103,7 +103,8 @@ func TestPolicySites(t *testing.T) {
 	if c.Intercepts() {
 		t.Error("a policy that is off opens sites")
 	}
-	for line, want := range map[string]string{"!*": "every site", `drop[app="name:x"]:a.example`: ErrSiteApp.Error(), "session:a.example": "policy p: interception rules"} {
+	for line, want := range map[string]string{"!*": "every site", `drop[app="name:x"]:a.example`: ErrSiteApp.Error(), "session:a.example": "policy p: interception rules",
+		"extension:a.example": "run:", "!Extension[in=": "policy p"} {
 		c.Policies[0].MITM = []string{line}
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v", line, err)
