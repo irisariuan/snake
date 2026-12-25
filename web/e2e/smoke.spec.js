@@ -1968,6 +1968,7 @@ test('Extensions: what the code asks for is switched on by itself, and what it s
   await expect(body.locator('[data-area]').nth(0)).toContainText('one own');
   await expect(body.locator('[data-area]').nth(1)).toContainText('one shared');
   await page.unroute('**/api/extensions/counter/storage*');
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('500'))); // those made here
   await page.getByRole('button', { name: 'Back' }).click();
 
   await card.getByRole('button', { name: 'Delete' }).click();
