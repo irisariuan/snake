@@ -452,8 +452,6 @@ test('A device that asks may follow the policies, then change them', async ({ pa
   await expect(box.locator('[data-follows]', { hasText: 'Work laptop' })).toBeVisible();
 });
 
-// With unsaved changes pending, "Save & apply" while a policy is open in
-// the editor must not close the editor and lose what was typed there.
 test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');
@@ -482,6 +480,8 @@ test('Leaving the policy editor asks only when something was changed', async ({ 
   await expect(page.locator('#snake')).not.toContainText('Another name');
 });
 
+// With unsaved changes pending, "Save & apply" while a policy is open in
+// the editor must not close the editor and lose what was typed there.
 test('Save & apply keeps an open policy editor and its rule text', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');
@@ -496,6 +496,41 @@ test('Save & apply keeps an open policy editor and its rule text', async ({ page
   await expect(page.locator('#snake .toast')).toContainText('Finish the policy you are editing first');
   await expect(page.locator('#snake')).toContainText('Tunnels (failover order)');
   await expect(rules).toHaveValue('typed-but-not-updated.example');
+});
+
+// The answer of a save has the order that was sent: an editor opened on a
+// policy that was moved meanwhile must not write over another one.
+test('A policy opened during a save is put back in its own place', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const row = (n) => page.locator('#snake table tr').filter({ has: page.getByRole('button', { name: 'Edit', exact: true }) }).nth(n);
+  const names = () => page.locator('#snake table tr td:nth-child(2) b').allTextContents();
+  const before = await names();
+  expect(before.length).toBeGreaterThan(1);
+  await row(0).getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.locator('#pol-name').fill('Renamed first');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  let sent, answer, saved;
+  const asked = new Promise((done) => { sent = done; });
+  const held = new Promise((done) => { answer = done; });
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() === 'PUT') {
+      saved = route.request().postDataJSON();
+      sent();
+      await held;
+    }
+    await (saved ? route.fulfill({ json: saved }) : route.fallback());
+  });
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await asked;
+  await row(1).getByRole('button', { name: '↑' }).click();
+  await row(0).getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(page.locator('#pol-name')).toHaveValue(before[1]);
+  answer();
+  await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
+  await page.locator('#pol-name').fill('Renamed second');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect.poll(async () => (await names()).slice(0, 2)).toEqual(['Renamed first', 'Renamed second']);
 });
 
 // The suggestions come from the daemon and open under the word; the focus

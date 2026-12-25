@@ -196,24 +196,35 @@ function refreshStatus() {
     if (state.tab === 'status' || flipped) render();
   }).catch(function () {});
 }
+// Takes the settings the router has saved; sent: the policies as they went
+// out, in the order of the answer. A policy opened meanwhile stays open: the
+// list may have been sorted or cut since, so its place is looked up again,
+// and one that was new has its number now.
+function saved(c, sent) {
+  var ed = state.edit, from = ed && ed.idx >= 0 ? sent.indexOf(state.cfg.policies[ed.idx]) : -1;
+  state.cfg = fix(c); state.dirty = false; state.exp = null;
+  if (!ed || ed.idx < 0) return;
+  ed.idx = ed.p.id ? state.cfg.policies.findIndex(function (p) { return p.id === ed.p.id; }) : from;
+  var now = state.cfg.policies[ed.idx];
+  if (now && !ed.p.id) { var same = !policyChanged(); ed.p.id = now.id; if (same) ed.was = policyDraft(ed); }
+}
 function save() {
   // An open policy editor holds changes that are not in the configuration
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast(state.edit.idx < 0 ? tx`Finish the policy you are editing first ("Add policy" or "Cancel")` : tx`Finish the policy you are editing first ("Update policy" or "Cancel")`); return Promise.resolve(); }
   if (state.saving) return Promise.resolve();
   state.saving = true;
+  var sent = [];
   return pairBeforeSave().then(function () {
+    sent = state.cfg.policies.slice();
     return api('PUT', '/api/settings', state.cfg).catch(function (e) { throw failure(e); });
   }).then(function (c) {
-    state.cfg = fix(c); state.dirty = false; state.exp = null;
-    // A policy opened while this ran stays open. One that was new has its number now.
-    var ed = state.edit, was = ed && state.cfg.policies[ed.idx];
-    if (was && !ed.p.id) { var same = !policyChanged(); ed.p.id = was.id; if (same) ed.was = policyDraft(ed); }
+    saved(c, sent);
     // The redraw in load() empties the page, a toast shown before it included.
     return load().then(function () { toast(tx`Saved and applied`); });
   }).catch(function (e) {
     // Saved, but the router could not apply it.
-    if (e.body && e.body.config) { state.cfg = fix(e.body.config); state.dirty = false; state.exp = null; }
+    if (e.body && e.body.config) saved(e.body.config, sent);
     state.error = e.message; render();
   }).then(function () { state.saving = false; });
 }
@@ -1918,7 +1929,7 @@ function policyDraft(ed) {
   return JSON.stringify([p, ed.rules != null ? ed.rules : policyRulesText(p), ed.sites != null ? ed.sites : p.mitm.join('\n'), ed.dns || dnsOf(p)]);
 }
 // Something would be lost if the page went away.
-function unsaved() { return state.dirty || policyChanged() || !!(state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed); }
+function unsaved() { return state.dirty || policyChanged() || !!(state.listEdit && state.listEdit.changed) || !!(state.mitmEdit && state.mitmEdit.changed) || !!(state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed); }
 function policyChanged() { return !!state.edit && state.edit.was != null && policyDraft(state.edit) !== state.edit.was; }
 // Leaves the open policy editor, if there is one; asks when that loses changes.
 function leavePolicy(go) {
@@ -2677,7 +2688,7 @@ function drawUpd() {
   add(updEl, el('div', { class: 'upd-row' },
     el('span', { class: 'upd-text' }, updText(run)),
     run.step === 'failed' ? btn(tx`Dismiss`, function () { updEnd(); }, 'btn-sm') : null,
-    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; state.edit = null; if (state.ext) state.ext.at = null; location.reload(); }, 'btn-sm pri') : null));
+    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; state.edit = state.listEdit = state.mitmEdit = null; if (state.ext) state.ext.at = null; location.reload(); }, 'btn-sm pri') : null));
   add(updEl, el('div', { class: 'upd-track' + (run.step === 'restarting' || (run.step === 'downloading' && !run.total) || run.step === 'checking' ? ' busy' : ''),
     role: 'progressbar', 'aria-label': tx`Update progress`, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
     el('div', { class: 'upd-fill', style: 'width:' + pct + '%' })));
