@@ -550,6 +550,31 @@ test('Every field and column has a name for screen readers', async ({ page }) =>
   }
 });
 
+test('On a phone the policies fit and the tabs take one line', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  await go(page, 'Policies');
+  const fits = await page.locator('#snake table.stack').evaluate((t) => t.scrollWidth <= t.parentElement.clientWidth);
+  expect(fits).toBe(true);
+  const row = page.locator('#snake table.stack tr').nth(1);
+  const edit = await row.getByRole('button', { name: 'Edit', exact: true }).boundingBox();
+  const del = await row.getByRole('button', { name: 'Delete', exact: true }).boundingBox();
+  expect(Math.abs(edit.y - del.y)).toBeLessThan(2);
+  expect((await page.locator('#snake .tabs').boundingBox()).height).toBeLessThan(50);
+  for (const name of await page.locator('#snake .tabs .tab').allTextContents()) {
+    await go(page, name);
+    await expect(tab(page, name)).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBeLessThanOrEqual(390);
+  }
+  // A redraw of the same tab leaves the line where the person scrolled it.
+  await go(page, 'Status');
+  const bar = page.locator('#snake .tabs');
+  await bar.evaluate((e) => { e.scrollLeft = 200; e.dataset.old = '1'; });
+  await page.locator('#recheck').click();
+  await expect(page.locator('#snake .tabs[data-old]')).toHaveCount(0, { timeout: 15_000 });
+  expect(await bar.evaluate((e) => e.scrollLeft)).toBe(200);
+});
+
 test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');
