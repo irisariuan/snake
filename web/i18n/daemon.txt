@@ -1055,8 +1055,8 @@ the name of an extension
 what happens when the extension gives no answer
 an extension of yours
 a list from elsewhere cannot redirect sites: write the rule in the policy itself
-rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, slow:, extension: and fake:
-a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow:, extension: or fake:, as in drop:example.com
+rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: and fake:
+a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: or fake:, as in drop:example.com
 the router keeps no list of connections
 the extension was changed meanwhile: copy your code, then open it again
 the policy "{0}" uses this extension by its name, so the name has to stay
@@ -1080,3 +1080,9 @@ this header is only about the connection: a line cannot go by it
 only with this in the address, as in "id=1"
 only if the request has this header, as in "X-Test: 1"
 only if the answer has this header, as in "Content-Type: text/html*"
+behind the site goes ;to: with the new path, as in rewrite:example.com/v1;to:/v2
+write the new path as in rewrite:example.com/v1;to:/v2: the site and what is behind ? stay the same, and it has no spaces, no // and no ..
+end both paths in the same way, with * or without, as in rewrite:example.com/v1*;to:/v2*
+the new path is the same as the old one
+ask the site for another path
+the new path, such as /v2
