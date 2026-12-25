@@ -76,10 +76,10 @@ func TestShareSites(t *testing.T) {
 	// so a line for more than the policy's names becomes these names.
 	for _, x := range []struct{ policy, want string }{
 		{`"domains":["films.test"]`, "* !bank.test"},
-		{`"domains":["films.test","!no.films.test","drop:ads.test"],"cidrs":["203.0.113.0/24"]`, "films.test !bank.test"},
+		{`"domains":["films.test","!no.films.test","drop:ads.test"],"cidrs":["203.0.113.0/24"]`, "films.test !bank.test !no.films.test"},
 		{`"domains":["films.test","www.video.test","=video.test","a.www.video.test"],"asns":[64500]`, "films.test www.video.test =video.test a.www.video.test !bank.test"},
 		{`"domains":["test.example","live.video.test","# note"],"client_tag":3`, "test.example live.video.test !bank.test"},
-		{`"domains":["~film","*.cdn.test","/^a[0-9]\\.test$/","cidr:203.0.113.0/24"],"cidrs":["203.0.113.0/24"]`, `~film *.cdn.test re:^a[0-9]\.test$ video.test !bank.test`},
+		{`"domains":["~film","*.cdn.test","/^a[0-9]\\.test$/"],"cidrs":["203.0.113.0/24"]`, `~film *.cdn.test re:^a[0-9]\.test$ !bank.test`},
 		{`"domains":["session:films.test"]`, "films.test !bank.test"},
 		{`"domains":["films.test"],"lists":["L"]`, "films.test !bank.test"},
 	} {
@@ -102,6 +102,39 @@ func TestShareSites(t *testing.T) {
 	}
 	if got := Default().linesFor(many, []string{"*"}); got != nil {
 		t.Errorf("%d lines", len(got))
+	}
+	// Names only: those of sites that a pattern with a fixed end or an address
+	// rule cannot take stay out.
+	for _, x := range [][3]string{
+		{"*.cdn.test", "bank.test a.cdn.test", "a.cdn.test"},
+		{"*.a.cdn.test", "cdn.test", "*.a.cdn.test"},
+		{"redirect:203.0.113.9;to:new.test films.test", "bank.test films.test", "films.test"},
+		{"~film", "bank.test", "bank.test"},
+	} {
+		if got := Default().linesFor(Policy{Domains: strings.Fields(x[0]), ClientTag: 3, Leak: Leak{SniffSNI: true}}, strings.Fields(x[1])); strings.Join(got, " ") != x[2] {
+			t.Errorf("%s: %q, want %q", x[0], got, x[2])
+		}
+	}
+	// An older list could be of any length: the settings load all the same.
+	long := []string{"*"}
+	for _, d := range many.Domains {
+		long = append(long, strings.TrimSpace(d))
+	}
+	for list, want := range map[int]string{0: "*", 1: "a7.test"} {
+		o := Default()
+		o.MITM.Domains = long[list:]
+		o.Policies = []Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a7.test"},
+			Leak: Leak{SniffSNI: true, IPv6: IPv6Tunnel, WebRTC: WebRTCOff}}, {ID: 2, Name: "w", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"~a"},
+			Leak: Leak{SniffSNI: true, IPv6: IPv6Tunnel, WebRTC: WebRTCOff}}}
+		o.shareSites()
+		if got := strings.Join(o.Policies[0].MITM, " "); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+		for _, p := range o.Policies {
+			if err := checkSiteLines(p.MITM); err != nil {
+				t.Errorf("policy %s: %v", p.Name, err)
+			}
+		}
 	}
 	// Commands for sites that such a policy does not name stay out.
 	if got := Default().linesFor(Policy{Domains: []string{"films.test"}, ASNs: []int{64500}, Leak: Leak{SniffSNI: true}},

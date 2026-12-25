@@ -664,21 +664,28 @@ of Snake such a site opens again once the device has looked it up anew.
 | a policy takes it | that policy's `mitm` |
 | no policy takes it (it goes out via WAN) | *Intercepted sites, no policy* under Policies: `mitm.domains` and `mitm.site_rules` |
 
-Before there were lists per policy, that last list was for every
-connection. When such settings are loaded, each policy whose connections
-could be intercepted until then (it sorts HTTPS by server name) gets the lines for the sites
-it can take, those with `!` and the commands. The list itself stays as it
-is. Connections that a policy takes by address (AS numbers, IP ranges, apps
-that choose it) were never intercepted until then. So in a policy with such
-rules a line for more than its own domain rules, such as `*`, becomes one line
-for each of these rules; domains you add to it later need a line of their own
-in its **MITM** tab. What cannot be written that way (more than 10,000 lines,
-rules with conditions) is left out. A line that names a site stays when the
-policy has rules with words or patterns. `mitm.per_policy` in the file
-says that this is done; a file edited by hand needs it next to a list, or
-the lines are shared again with the policies that have none. An older
-version ignores the lists of the policies, uses the last one for every
-connection, and drops the others at its next save.
+Before there were lists per policy, that last list was for every connection.
+When such settings are loaded, each policy whose connections could be
+intercepted until then (it sorts HTTPS by server name) gets the lines for
+the sites it can take, those with `!` and the commands. The list itself
+stays as it is.
+
+Connections that a policy takes by address were never intercepted until
+then. So a policy that has AS numbers, IP ranges, `session:` rules or rules
+with conditions, or that apps can choose, gets lines for its own domain
+rules only: `*` becomes one line for each of them, and `!` for each it
+leaves out. Domains you add to it later need a line of their own in its
+**MITM** tab. A site that the old list names stays when the policy has rules
+with words or conditions, as it may take that site by them, and is then
+opened there also when only its address belongs to the policy. The same goes
+for lines with words and for commands, which only test builds could save. If
+there are more than 10,000 lines, or 1,000 with patterns, the policy gets no
+list.
+
+`mitm.per_policy` in the file says that this is done; a file edited by hand
+needs it next to a list, or the lines are shared again with the policies
+that have none. An older version ignores the lists of the policies, uses the
+last one for every connection, and drops the others at its next save.
 
 Several policies can share lines: *Rule lists → MITM rule lists* holds named
 lists (`mitm_lists` in the settings file), and a policy names those it uses
