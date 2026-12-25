@@ -102,7 +102,14 @@ func TestMITMNetworkRedirect(t *testing.T) {
 	for name, change := range map[string]func(c *config.Config){
 		"router scope": func(c *config.Config) { c.Experiments[config.FlagMITM] = config.FlagScope{Router: true} },
 		"no domains":   func(c *config.Config) { c.MITM.Domains = nil },
-		"flag off":     func(c *config.Config) { c.Experiments = nil },
+		"only by itself": func(c *config.Config) {
+			c.MITM.Domains = nil
+			c.Policies = []config.Policy{{ID: 1, Enabled: true, Domains: []string{"redirect:a.example;to:b.example"}, MITMAuto: true}}
+			if _, on := mitmScope(c); !on {
+				t.Error("nothing is intercepted")
+			}
+		},
+		"flag off": func(c *config.Config) { c.Experiments = nil },
 	} {
 		c2 := config.Default()
 		c2.MITM.Domains = []string{"example.com"}

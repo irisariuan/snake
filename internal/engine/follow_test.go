@@ -153,6 +153,34 @@ func TestEditFollowed(t *testing.T) {
 
 // A change that was saved is told as such, without the router's own words,
 // and the owner sees who made it.
+// A device cannot have a site opened on the router: a redirect: rule that it adds
+// turns off that the policy opens such sites by itself.
+func TestEditFollowedRedirect(t *testing.T) {
+	e := followEngine(t)
+	c := e.Config()
+	c.Policies[0].Domains, c.Policies[0].MITMAuto = []string{"redirect:a.example;to:b.example"}, true
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		rules []string
+		auto  bool
+	}{
+		{[]string{"site.example", "redirect:a.example;to:b.example"}, true},
+		{[]string{"redirect:bank.example;to:b.example", "redirect:a.example;to:b.example"}, false},
+	} {
+		base := e.FollowPolicies(followMAC, followIP).Policies[0]
+		n := base
+		n.Domains = x.rules
+		if err := e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if p := e.Config().Policies[0]; p.MITMAuto != x.auto {
+			t.Errorf("%q: %v", p.Domains, p.MITMAuto)
+		}
+	}
+}
+
 func TestEditFollowedNotApplied(t *testing.T) {
 	e := followEngine(t)
 	e.R.(*system.Recorder).Fail = map[string]bool{"ip": true} // iptables, ipset, ip

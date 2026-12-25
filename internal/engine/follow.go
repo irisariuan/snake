@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/match"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/logx"
 )
 
 // The policies as a device's app follows them (package follow; the app is
@@ -183,7 +184,13 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 				return fmt.Errorf("unknown extension %q", n)
 			}
 		}
+		had := redirects(p.Domains)
 		editPolicy(p, ed)
+		// Which sites are opened is for the person at the router to say.
+		if p.MITMAuto && slices.ContainsFunc(redirects(p.Domains), func(r string) bool { return !slices.Contains(had, r) }) {
+			p.MITMAuto = false
+			logx.Infof("policy %s: %s added a redirect: rule, so sites that need interception are not intercepted by themselves any more", p.Name, name)
+		}
 		if err := check(*p); err != nil {
 			return err
 		}
@@ -211,6 +218,10 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 		return errors.New("the change is saved, but the router could not apply everything: look at its page")
 	}
 	return err
+}
+
+func redirects(rules []string) []string {
+	return slices.DeleteFunc(match.Lines(rules), func(r string) bool { return !match.IsRedirect(r) })
 }
 
 // editPolicy sets what differs between the two versions, so what the app

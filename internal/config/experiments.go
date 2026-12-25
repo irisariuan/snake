@@ -398,9 +398,14 @@ func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.Site
 // Intercepts reports whether some list has any site, not only some to leave
 // out, or a policy opens some by itself. It does not compile the lists.
 func (c *Config) Intercepts() bool {
-	return c.MITM.Intercepts() ||
-		slices.ContainsFunc(c.Policies, c.InterceptsFor) ||
+	return c.HasSites() ||
 		slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.Enabled && c.LedLines(p) != nil })
+}
+
+// HasSites reports whether some list has any site. What a policy opens by itself
+// alone needs no network's HTTPS: its rules send it to the proxy.
+func (c *Config) HasSites() bool {
+	return c.MITM.Intercepts() || slices.ContainsFunc(c.Policies, c.InterceptsFor)
 }
 
 // InterceptsFor reports whether the policy is on and has any site, of its own

@@ -1062,7 +1062,9 @@ up on the **Policies** tab with a code; allow it if the app shows the same one.
   so a `share=` option shows the devices or group it names.
 - **May change these policies** lets the device change their names,
   rules, protection and how a tunnel is chosen. It is off until you tick it, for each device. Which tunnels and
-  devices a policy has, and whether it is on, is changed here only.
+  devices a policy has, and whether it is on, is changed here only. A change
+  that adds a `redirect:` rule turns *Intercept sites that need it* of the
+  policy off: turn it on here again once you have seen the rule.
 - A device that is removed keeps what it has and gets no more changes.
 
 Requests are signed with the device's key, answers are signed with the

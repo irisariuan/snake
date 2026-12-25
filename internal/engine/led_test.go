@@ -94,7 +94,7 @@ func TestLedWantsByNetwork(t *testing.T) {
 	}
 	st := netfilter.PolicyState{Policy: e.cfg.Policies[0], Led: true}
 	for from, want := range map[string]bool{"192.168.1.5": true, "fe80::5": true, "fe80::6": false, "192.168.2.5": false} {
-		if got := e.ledWants(st, netip.MustParseAddr(from), "old.example"); got != want {
+		if got := e.ledWants(st, netip.MustParseAddr(from), "old.example", "new.example"); got != want {
 			t.Errorf("%s: %v", from, got)
 		}
 	}
@@ -103,7 +103,7 @@ func TestLedWantsByNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := netip.MustParseAddr("192.168.1.5")
-	if !e.ledWants(st, a, "old.example") || e.ledWants(st, a, "other.example") || e.mitm.Wants(a, nil, 1, "old.example") {
+	if !e.ledWants(st, a, "old.example", "new.example") || e.ledWants(st, a, "old.example", "203.0.113.9") || e.ledWants(st, a, "other.example", "new.example") || e.mitm.Wants(a, nil, 1, "old.example") {
 		t.Error("a site that is opened by itself")
 	}
 }

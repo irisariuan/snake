@@ -255,19 +255,15 @@ func (m *Proxy) Plain() bool {
 	return c != nil && c.Enabled && c.Plain
 }
 
-// OpensLed reports whether a policy opens sites only because its redirect: rules
-// lead them elsewhere.
-func (m *Proxy) OpensLed() bool {
-	c := m.cfg.Load()
-	if c == nil || !c.Enabled {
-		return false
+// ListOf is the taker, for Wants, Fakes and Request.Policy, of a connection that a
+// redirect: rule of a policy leads to another site: config.Led of the policy, with
+// the sites that it opens by itself. Not for an address: the server there is asked
+// for the old name, and needs no other certificate.
+func ListOf(policy int, to string) int {
+	if _, err := netip.ParseAddr(to); err == nil {
+		return policy
 	}
-	for id := range c.Lists {
-		if id < 0 {
-			return true
-		}
-	}
-	return false
+	return config.Led(policy)
 }
 
 // NoteQUICDrop counts a QUIC connection refused for interception (unless a

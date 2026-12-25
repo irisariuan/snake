@@ -3110,7 +3110,14 @@ function sitesSummary(list) {
   return (every ? tx`every site` : sites.length ? tx`${sites.length} listed` : tx`none`) + (out ? tx`, ${out} excluded` : '');
 }
 // Whether the policy opens sites because its redirect: rules lead them elsewhere.
-function opensByItself(p) { return !!p.mitm_auto && p.domains.some(function (d) { return /^\s*redirect\s*[:\[]/i.test(d); }); }
+// One from or to an address opens none.
+function opensByItself(p) {
+  function name(s) { return !/^(\d+\.){3}\d+(\/\d+)?$|:/.test(s); }
+  return !!p.mitm_auto && p.domains.some(function (d) {
+    var m = /^\s*redirect\s*(?:\[[^\]]*\])?\s*:\s*([^;\s]+)\s*;\s*to\s*:\s*([^;\s]+)/i.exec(d);
+    return !!m && name(m[1].replace(/^re:/i, '')) && name(m[2]);
+  });
+}
 function opensSites(p) { return openedSites(siteLines(state.cfg, p)).length > 0 || opensByItself(p); }
 // Which sites of a policy are opened, in a few words.
 function policySites(p) {

@@ -196,7 +196,7 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 	}
 	from, _ := netip.ParseAddr(client)
 	from = from.Unmap().WithZone("")
-	wanted := l.e.ledWants(l.st, from, name)
+	wanted := l.e.ledWants(l.st, from, name, to)
 	if wanted && v6 && len(l.e.ledSources(from, false)) > 0 {
 		// Intercepted by the device's address. It has one for IPv4 that stays,
 		// and several for IPv6 that change: IPv4 alone, if the site has it.

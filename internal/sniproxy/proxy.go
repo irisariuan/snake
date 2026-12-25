@@ -51,7 +51,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni"
@@ -200,8 +199,6 @@ type Taken struct {
 // connection after the proxy has decided where it goes and dialed there.
 type Interceptor interface {
 	Wants(client netip.Addr, policies []int, taker int, name string) bool
-	// OpensLed: a policy opens sites only because its rules lead them elsewhere.
-	OpensLed() bool
 	// Fakes: fake: lines answer some of the device's requests to the site, or
 	// all, so that the site is not needed for them.
 	Fakes(client netip.Addr, policies []int, taker int, name string) (some, all bool)
@@ -825,6 +822,7 @@ type decision struct {
 	// that pol has claimed (0: none does): often pol, but two policies may lead
 	// to one address. The list of the leader counts.
 	leader int
+	to     string // where it leads
 }
 
 // taker is the policy that takes the connection (0: none, it goes via WAN).
@@ -836,11 +834,11 @@ func (d decision) taker() int {
 }
 
 // lists are the policies whose lists of sites to intercept count for the
-// connection (0: the list for no policy, config.Led of one whose rule leads it
+// connection (0: the list for no policy; see mitm.ListOf for one that a rule leads
 // elsewhere), the first that has the site.
 func (d decision) lists() []int {
 	if d.leader != 0 {
-		return []int{config.Led(d.leader)}
+		return []int{mitm.ListOf(d.leader, d.to)}
 	}
 	return append([]int{d.taker()}, d.byName...)
 }
@@ -1177,6 +1175,7 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 	to, toDNS, led := "", mitm.DNS{}, false
 	if claimed && p.Leads != nil && hello.ServerName != "" {
 		d.leader, to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
+		d.to = to
 		if led && p.echKnown(hello.ServerName, dst) != echHides {
 			// Whatever the extension says is made up: the router itself told
 			// the device that this name has no ECH configuration. The server
@@ -1317,14 +1316,6 @@ func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello
 	for _, list := range d.lists() {
 		if p.MITM.Wants(client, ids, list, hello.ServerName) {
 			return list, true
-		}
-	}
-	// A rule may lead the name elsewhere although the device was not led there:
-	// it looked the name up before, or elsewhere.
-	if d.leader == 0 && p.Leads != nil && p.MITM.OpensLed() {
-		id, _, _, led := p.Leads(client, p.neigh.mac(client), hello.ServerName)
-		if led && slices.Contains(d.lists(), id) && p.MITM.Wants(client, ids, config.Led(id), hello.ServerName) {
-			return config.Led(id), true
 		}
 	}
 	return 0, false

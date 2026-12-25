@@ -63,14 +63,6 @@ func (f *fakeMITM) Fakes(_ netip.Addr, _ []int, taker int, _ string) (bool, bool
 	yes := f.fakes && max(taker, -taker) == 2
 	return yes, yes
 }
-func (f *fakeMITM) OpensLed() bool {
-	for id := range f.lists {
-		if id < 0 {
-			return true
-		}
-	}
-	return false
-}
 func (f *fakeMITM) Ended() uint64 { return 0 }
 func (f *fakeMITM) EndFakes()     {}
 

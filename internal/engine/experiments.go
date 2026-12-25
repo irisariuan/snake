@@ -98,7 +98,7 @@ func mitmScope(cfg *config.Config) (config.FlagScope, bool) {
 // sees). Only bridges that are up are returned.
 func mitmIfaces(cfg *config.Config, live []fwnet.Iface) []string {
 	sc, on := mitmScope(cfg)
-	if !on {
+	if !on || !cfg.HasSites() {
 		return nil
 	}
 	var out []string

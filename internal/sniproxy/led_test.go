@@ -68,31 +68,26 @@ func TestClaimed(t *testing.T) {
 	}
 }
 
-// What a policy opens only because its rule leads it elsewhere also counts for a
-// device that was not led there, and for nothing else.
+// What a policy opens only because its rule leads it to another name counts for
+// nothing else.
 func TestLedByItself(t *testing.T) {
-	f := &fakeMITM{lists: map[int][]string{-7: {"www.example.com"}}, take: true}
-	p, _ := mitmHarness(t, f)
-	cfg := p.cfg
-	p.Stop()
-	var leader atomic.Int64
-	p.Leads = func(netip.Addr, string, string) (int, string, mitm.DNS, bool) {
-		id := int(leader.Load())
-		return id, "new.example.org", mitm.DNS{}, id != 0
-	}
-	if err := p.Configure(cfg); err != nil {
-		t.Fatal(err)
-	}
-	for id, want := range map[int]bool{0: false, 7: true, 8: false} {
-		leader.Store(int64(id))
-		if got := string(sendTo(t, p, helloWithALPN(t, "www.example.com"))) == "TAKEN"; got != want {
-			t.Errorf("led by %d: %v", id, got)
+	f := &fakeMITM{lists: map[int][]string{-7: {"www.example.com"}, 7: {"listed.example.com"}}}
+	p := &Proxy{MITM: f}
+	c, dst := netip.MustParseAddr("192.168.50.9"), netip.MustParseAddrPort("203.0.113.9:443")
+	pol := Policy{ID: 7}
+	for _, x := range []struct {
+		name string
+		d    decision
+		list int
+	}{
+		{"www.example.com", decision{pol: pol, routed: true, leader: 7, to: "new.example.org"}, -7},
+		{"www.example.com", decision{pol: pol, routed: true, leader: 7, to: "192.0.2.1"}, 0},
+		{"listed.example.com", decision{pol: pol, routed: true, leader: 7, to: "192.0.2.1"}, 7},
+		{"www.example.com", decision{pol: pol, routed: true}, 0}, // the old site itself
+	} {
+		if list, want := p.wantsMITM(c, dst, sni.Hello{ServerName: x.name}, x.d); list != x.list || want != (x.list != 0) {
+			t.Errorf("%s led to %q: %d %v", x.name, x.d.to, list, want)
 		}
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.reqs) != 1 || f.reqs[0].Policy != -7 || f.reqs[0].To != "new.example.org" || f.reqs[0].Elsewhere || f.reqs[0].Ours == nil {
-		t.Errorf("%+v", f.reqs)
 	}
 }
 

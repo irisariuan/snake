@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	shared "github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
@@ -314,8 +313,8 @@ func (e *Engine) ledSources(from netip.Addr, v6 bool) []netip.Addr {
 }
 
 // ledWants reports whether the connections of a device to name, which the
-// policy leads elsewhere, are to be intercepted.
-func (e *Engine) ledWants(st netfilter.PolicyState, from netip.Addr, name string) bool {
+// policy leads to another site, are to be intercepted.
+func (e *Engine) ledWants(st netfilter.PolicyState, from netip.Addr, name, to string) bool {
 	if !st.Led || !from.IsValid() || !e.isDaemon() {
 		return false
 	}
@@ -324,7 +323,7 @@ func (e *Engine) ledWants(st netfilter.PolicyState, from netip.Addr, name string
 		as = append(e.ledSources(from, false), e.ledSources(from, true)...)
 	}
 	if !slices.ContainsFunc(as, func(a netip.Addr) bool {
-		return e.mitm.Wants(a, append(e.sni.PoliciesOf(a), st.Policy.ID), shared.Led(st.Policy.ID), name)
+		return e.mitm.Wants(a, append(e.sni.PoliciesOf(a), st.Policy.ID), mitm.ListOf(st.Policy.ID, to), name)
 	}) {
 		return false
 	}
