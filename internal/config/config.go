@@ -1816,7 +1816,6 @@ func Load(path string) (*Config, error) {
 	if !c.MITM.QuotedSites && len(c.MITM.SiteRules) > 0 {
 		c.MITM.SiteRules, c.MITM.QuotedSites = UpgradeSites(c.MITM.SiteRules), true
 	}
-	c.shareSites()
 	c.ApplyDefaults()
 	return c, nil
 }
