@@ -286,7 +286,7 @@ function render() {
   // The interception experiment has its own tab in builds that carry it.
   if (state.expAvail) tabs.splice(tabs.length - 2, 0, ['mitm', tx`Interception`]);
   else if (state.tab === 'mitm' && state.exp) state.tab = 'settings';
-  root.appendChild(el('div', { class: 'tabs', role: 'navigation', 'aria-label': tx`Sections` }, tabs.map(function (t) {
+  var tabBar = el('div', { class: 'tabs', role: 'navigation', 'aria-label': tx`Sections` }, tabs.map(function (t) {
     return el('button', { type: 'button', class: 'tab' + (state.tab === t[0] ? ' on' : ''), 'aria-current': state.tab === t[0] ? 'page' : null, onclick: function () {
       function go() {
         if (state.tab === 'mitm' && t[0] !== 'mitm') liveStop();
@@ -298,7 +298,8 @@ function render() {
       else if (state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) ask(tx`Discard unsaved changes to this extension?`, go, { ok: tx`Discard`, danger: true });
       else go();
     } }, t[1]);
-  })));
+  }));
+  root.appendChild(tabBar);
   add(root, fullPageHint());
   bannerBox = el('div');
   root.appendChild(bannerBox);
@@ -311,6 +312,9 @@ function render() {
   saveBox = el('div', { class: 'savebar' });
   root.appendChild(saveBox);
   renderBanner();
+  // On a narrow page the tabs are one line that scrolls: show the chosen one.
+  var on = tabBar.querySelector('.on');
+  if (on) tabBar.scrollLeft = on.offsetLeft - (tabBar.clientWidth - on.offsetWidth) / 2;
   refocus();
   window.scrollTo(0, scrollY);
 }
@@ -1827,7 +1831,7 @@ function viewPolicies(b) {
 }
 function policyTable(b, pols) {
   b.appendChild(el('p', { class: 'muted small' }, tx`Policies are evaluated top to bottom; the first match wins.`));
-  b.appendChild(el('div', { class: 'scroll' }, el('table', null,
+  b.appendChild(el('div', { class: 'scroll' }, el('table', { class: 'stack' },
     el('tr', null, [unseen(tx`On`), tx`Name`, tx`Tunnels (failover order)`, tx`Matches`, tx`Protection`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
     pols.map(function (p, i) {
       var m = [];
@@ -1854,10 +1858,10 @@ function policyTable(b, pols) {
       return el('tr', null,
         el('td', null, toggle({ checked: p.enabled, 'aria-label': tx`Policy ${p.name} enabled`, title: tx`Enabled`, onchange: function (e) { p.enabled = e.target.checked; markDirty(); } })),
         el('td', null, el('b', null, p.name), p.expected_country ? el('div', { class: 'small muted' }, tx`expects ${p.expected_country}`) : null),
-        el('td', null, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),
+        el('td', { 'data-of': tx`Tunnels` }, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),
           p.selection && p.selection !== 'priority' ? el('div', { class: 'small muted' }, { latency: tx`auto: latency`, speed: tx`auto: speed`, balanced: tx`auto: balanced` }[p.selection] || p.selection) : null),
-        el('td', { class: 'small' }, m.join(', ')),
-        el('td', { class: 'small muted' }, prot.join(' · ')),
+        el('td', { class: 'small', 'data-of': tx`Matches` }, m.join(', ')),
+        el('td', { class: 'small muted', 'data-of': tx`Protection` }, prot.join(' · ')),
         el('td', { class: 'row' },
           btn('↑', function () { if (i > 0) { pols.splice(i - 1, 0, pols.splice(i, 1)[0]); markDirty(); render(); } }),
           btn('↓', function () { if (i < pols.length - 1) { pols.splice(i + 1, 0, pols.splice(i, 1)[0]); markDirty(); render(); } }),

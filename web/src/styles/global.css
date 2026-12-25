@@ -242,6 +242,17 @@
 @media (max-width: 640px) {
   #snake { @apply tw:p-2; }
   #snake th, #snake td { @apply tw:p-1; }
+  /* one line of tabs that scrolls sideways */
+  #snake .tabs { @apply tw:relative tw:flex-nowrap tw:overflow-x-auto; scrollbar-width: thin; }
+  #snake .tab { @apply tw:shrink-0 tw:whitespace-nowrap; }
+  /* a table whose rows are cards: the switch and the name, then a line for
+     each other column with its name, then the buttons */
+  #snake table.stack, #snake .stack tbody { @apply tw:block; }
+  #snake .stack tr { @apply tw:grid tw:gap-x-2 tw:border-b tw:border-line tw:py-2; grid-template-columns: auto minmax(0, 1fr); }
+  #snake .stack tr:first-child { display: none; }
+  #snake .stack td { @apply tw:border-0 tw:py-0.5; }
+  #snake .stack td:nth-child(n+3) { grid-column: 1 / -1; }
+  #snake .stack td[data-of]:not(:empty)::before { content: attr(data-of) ": "; @apply tw:text-muted; }
 }
 
 /* rule editor: a transparent textarea over a highlighted copy, with a gutter */
