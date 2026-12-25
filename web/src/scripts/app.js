@@ -192,6 +192,7 @@ function selecting() {
   var sel = window.getSelection();
   return !!sel && !sel.isCollapsed && root.contains(sel.anchorNode);
 }
+var waited = 0; // rounds left out for marked text, at most a minute
 function refreshStatus(timed) {
   if (document.hidden) return;
   api('GET', '/api/status').then(function (s) {
@@ -199,7 +200,9 @@ function refreshStatus(timed) {
     var flipped = !state.status || !!state.status.disabled !== !!s.disabled;
     state.status = s;
     // The next round shows what this one leaves out.
-    if (flipped || (state.tab === 'status' && !(timed === true && selecting()))) render();
+    var wait = timed === true && selecting() && waited < 6;
+    waited = wait ? waited + 1 : 0;
+    if (flipped || (state.tab === 'status' && !wait)) render();
   }).catch(function () {});
 }
 function save() {
@@ -237,20 +240,26 @@ var CONTROLS = ['button', 'a[href]', 'input', 'select', 'textarea', 'summary', '
 function sameKind(e) {
   var name = function (x) { return x.getAttribute('aria-label') || (x.tagName === 'INPUT' ? x.type : x.textContent); };
   // Tabs keep their place when others come or go; anything else its card or row.
-  var box = e.closest('tr, .card, .tabs, .subnav, .banner'), title = function (b) { var t = b && b.querySelector('b, td'); return t ? t.textContent : ''; };
+  var box = e.closest('tr, .card, .tabs, .subnav, .banner'), title = function (b) {
+    if (!b || b.dataset.key) return b ? b.dataset.key : '';
+    return [].slice.call(b.querySelectorAll('b, td')).map(function (t) { return t.textContent; }).filter(Boolean)[0] || '';
+  };
   var tag = e.tagName, n = name(e), of = title(box);
   return function (x) { return x.tagName === tag && name(x) === n && title(x.closest('tr, .card, .tabs, .subnav, .banner')) === of; };
 }
 function keepFocus() {
   var e = document.activeElement;
   if (!e || !root.contains(e) || e.closest('[data-keep]')) return function () {};
-  var id = e.id, same = sameKind(e);
+  var id = e.id, same = sameKind(e), from = null, to = null;
+  try { from = e.selectionStart; to = e.selectionEnd; } catch (x) {} // not a text field
   function all() { return [].slice.call(root.querySelectorAll(CONTROLS)).filter(function (x) { return !x.closest('[data-keep]') && same(x); }); }
   var at = all().indexOf(e);
   return function () {
     if (document.activeElement && document.activeElement !== document.body) return; // the new page chose
-    var to = (id && document.getElementById(id)) || all()[at];
-    if (to) to.focus({ preventScroll: true });
+    var now = (id && document.getElementById(id)) || all()[at];
+    if (!now) return;
+    now.focus({ preventScroll: true });
+    if (from != null) try { now.setSelectionRange(from, to); } catch (x) {}
   };
 }
 function render() {
@@ -1832,7 +1841,7 @@ function policyTable(b, pols) {
       if (p.platform.leak.sniff_sni) prot.push({ drop: tx`sni (ech: drop)`, route: tx`sni (ech: route)`, passthrough: tx`sni (ech: pass)` }[p.platform.leak.ech] || 'sni');
       prot.push('v6:' + (p.leak.ipv6 || 'off'));
       prot.push('rtc:' + (p.leak.webrtc ? 'track' : 'off'));
-      return el('tr', null,
+      return el('tr', { 'data-key': p.id + ' ' + p.name },
         el('td', null, toggle({ checked: p.enabled, 'aria-label': tx`Policy ${p.name} enabled`, title: tx`Enabled`, onchange: function (e) { p.enabled = e.target.checked; markDirty(); } })),
         el('td', null, el('b', null, p.name), p.expected_country ? el('div', { class: 'small muted' }, tx`expects ${p.expected_country}`) : null),
         el('td', null, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),

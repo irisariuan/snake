@@ -441,6 +441,16 @@ test('A redraw keeps the keyboard focus and the marked text', async ({ page }) =
   expect(await focused()).toBe('Policies');
   await page.keyboard.press('Tab');
   expect(await focused()).toBe('Tunnels');
+  // A policy moved twice goes up twice: the focus stays with it.
+  await go(page, 'Policies');
+  const names = () => page.locator('#snake table tr td:nth-child(2) b').allTextContents();
+  const before = await names();
+  await page.getByRole('button', { name: '↑' }).last().focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  expect(await names()).toEqual([before[before.length - 1], ...before.slice(0, -1)]);
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await expect.poll(names).toEqual(before);
   await go(page, 'Status');
   // The look every 10 seconds redraws the page: the same button, of the same policy.
   const redrawn = async () => {
