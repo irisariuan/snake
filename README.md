@@ -537,6 +537,7 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 | `header:example.com;set:"User-Agent: Test"` | sets a header of what a device sends (also `add:`, and `delete:Name`) |
 | `replace:example.com;field:user.name;to:Bob` | changes one field of JSON (also with `remove:`, and `append:` with `;value:`) |
 | `extension:example.com;run:NAME` | an [extension](#extensions-scripts-of-your-own) reads the requests and answers, and may change or block them |
+| `rewrite:example.com/v1;to:/v2` | asks the site for `/v2/a` when a device asks for `/v1/a`; `/old*` and `/new*` are for every path that begins so |
 | `slow[delay=2s;speed=50KB]:example.com` | waits before a request, at most a minute, and slows both ways |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
 
