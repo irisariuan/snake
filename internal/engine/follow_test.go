@@ -153,40 +153,46 @@ func TestEditFollowed(t *testing.T) {
 
 // A change that was saved is told as such, without the router's own words,
 // and the owner sees who made it.
-// A device cannot have a site opened on the router: a redirect: rule that it adds
-// turns off that the policy opens such sites by itself.
+// A device cannot have a site opened on the router: when it changes rules, no policy
+// with a redirect: rule opens sites by itself any more.
 func TestEditFollowedRedirect(t *testing.T) {
 	e := followEngine(t)
-	first := []string{"!bank.example", "redirect:a.example;to:b.example"}
-	for _, x := range []struct {
-		rules []string
-		auto  bool
+	lead := "redirect:a.example;to:b.example"
+	for what, x := range map[string]struct {
+		first []string // the policy's rules
+		other []string // those of a policy that the device does not see
+		edit  func(*follow.Policy)
+		auto  [2]bool
 	}{
-		{[]string{"site.example", "!bank.example", "redirect:a.example;to:b.example", "other.example"}, true},
-		{append([]string{"redirect:bank.example;to:b.example"}, first...), false},
-		{append([]string{"# x\nredirect:bank.example;to:b.example"}, first...), false},
-		{first[1:], false}, // what kept a site from it is gone
-		{[]string{first[1], first[0]}, false},
-		{first[:1], true},
+		"a new one":            {nil, nil, func(p *follow.Policy) { p.Domains = append(p.Domains, lead) }, [2]bool{false, true}},
+		"behind a comment":     {nil, nil, func(p *follow.Policy) { p.Domains = append(p.Domains, "# x\n"+lead) }, [2]bool{false, true}},
+		"another policy's":     {nil, []string{lead}, func(p *follow.Policy) { p.Domains = append(p.Domains, "!a.example") }, [2]bool{true, false}},
+		"what kept it closed":  {[]string{"!a.example", lead}, nil, func(p *follow.Policy) { p.Domains = p.Domains[1:] }, [2]bool{false, true}},
+		"an address":           {[]string{lead}, nil, func(p *follow.Policy) { p.CIDRs = []string{"203.0.113.0/24"} }, [2]bool{false, true}},
+		"no rule":              {[]string{lead}, []string{lead}, func(p *follow.Policy) { p.Name = "New" }, [2]bool{true, true}},
+		"none leads elsewhere": {nil, nil, func(p *follow.Policy) { p.Domains = append(p.Domains, "new.example") }, [2]bool{true, true}},
 	} {
 		c := e.Config()
-		c.Policies[0].Domains, c.Policies[0].MITMAuto = slices.Clone(first), true
+		other := len(c.Policies) - 1
+		c.Policies[0].Domains, c.Policies[0].CIDRs, c.Policies[0].MITMAuto = append([]string{"site.example"}, x.first...), nil, true
+		if x.first != nil {
+			c.Policies[0].Domains = x.first
+		}
+		c.Policies[other].Domains, c.Policies[other].MITMAuto = append([]string{"far.example"}, x.other...), true
 		if err := e.SetConfig(c); err != nil {
 			t.Fatal(err)
 		}
 		base := e.FollowPolicies(followMAC, followIP).Policies[0]
 		n := base
-		n.Domains = x.rules
+		n.Domains = slices.Clone(base.Domains)
+		x.edit(&n)
 		if err := e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil }); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", what, err)
 		}
-		if p := e.Config().Policies[0]; p.MITMAuto != x.auto {
-			t.Errorf("%q: %v", x.rules, p.MITMAuto)
+		c = e.Config()
+		if got := [2]bool{c.Policies[0].MITMAuto, c.Policies[other].MITMAuto}; got != x.auto {
+			t.Errorf("%s: %v", what, got)
 		}
-	}
-	rules := []string{"redirect:a.example;to:b.example"}
-	if !mayLeadMore(rules, rules, []string{"Not"}, nil) || mayLeadMore(rules, rules, nil, []string{"More"}) {
-		t.Error("lists")
 	}
 }
 

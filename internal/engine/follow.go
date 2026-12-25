@@ -184,12 +184,10 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 				return fmt.Errorf("unknown extension %q", n)
 			}
 		}
-		had := slices.Clone(p.Domains)
+		was := *p
 		editPolicy(p, ed)
-		// Which sites are opened is for the person at the router to say.
-		if p.MITMAuto && mayLeadMore(had, p.Domains, ed.Base.Lists, p.Lists) {
-			p.MITMAuto = false
-			logx.Infof("policy %s: %s changed what redirect: rules lead elsewhere, so the policy opens no sites by itself any more", p.Name, name)
+		if !slices.Equal(was.Domains, p.Domains) || !slices.Equal(was.Lists, p.Lists) || !slices.Equal(was.ASNs, p.ASNs) || !slices.Equal(was.CIDRs, p.CIDRs) {
+			keepClosed(c, name)
 		}
 		if err := check(*p); err != nil {
 			return err
@@ -220,36 +218,19 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 	return err
 }
 
-// mayLeadMore reports whether a change of a policy's rules and lists may have a
-// redirect: rule lead a site elsewhere that none did before: one is new, or
-// something is gone or moved that kept a site from it (the first rule counts).
-func mayLeadMore(was, now, wasLists, lists []string) bool {
-	leads := func(rules []string) (out []string) {
-		for _, r := range rules {
-			// An editor takes an entry with a line break apart.
-			for _, l := range strings.FieldsFunc(r, func(c rune) bool { return c == '\n' || c == '\r' }) {
-				if match.IsRedirect(l) {
-					out = append(out, l)
-				}
-			}
-		}
-		return out
-	}
-	had, has := leads(was), leads(now)
-	if len(has) == 0 {
-		return false
-	}
-	isNew := func(l string) bool { return !slices.Contains(had, l) }
-	isGone := func(n string) bool { return !slices.Contains(lists, n) }
-	if slices.ContainsFunc(has, isNew) || slices.ContainsFunc(wasLists, isGone) {
-		return true
-	}
-	for _, r := range now { // the old ones are all there, in their order
-		if len(was) > 0 && was[0] == r {
-			was = was[1:]
+// keepClosed has no policy open sites by itself any more (Policy.MITMAuto) that has
+// something like a redirect: rule: which sites are opened is for the person at the
+// router to say. After a change of rules it is not looked at what the change does:
+// the rules before a redirect: rule, those after it, and those of other policies all
+// say whether it leads a site elsewhere.
+func keepClosed(c *config.Config, device string) {
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		if p.MITMAuto && slices.ContainsFunc(p.Domains, func(r string) bool { return strings.Contains(strings.ToLower(r), "redirect") }) {
+			p.MITMAuto = false
+			logx.Infof("policy %s: opens no sites by itself any more, because %s changed rules", p.Name, device)
 		}
 	}
-	return len(was) > 0
 }
 
 // editPolicy sets what differs between the two versions, so what the app
