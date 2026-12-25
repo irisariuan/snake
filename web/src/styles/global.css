@@ -82,6 +82,8 @@
 #snake .row { @apply tw:flex tw:flex-wrap tw:gap-2 tw:items-center; }
 #snake .row > * { @apply tw:m-0; }
 #snake .scroll { @apply tw:overflow-x-auto; }
+/* what only screen readers see in a head stays in its cell */
+#snake th { @apply tw:relative; }
 /* The label column takes what it needs up to 45% and wraps beyond; the
    value column may shrink to the card (minmax(0, ...)), and what is in it
    wraps instead of pushing out of a narrow card. */
