@@ -1279,7 +1279,7 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: mac, Prefix: buf, Name: hello.ServerName, Policy: list,
 			ALPN: hello.ALPN, Ended: ended, Up: up, Redial: redial, Taker: id,
 			Later: again, DNS: dns, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), Elsewhere: d.leader != 0,
-			To: to, ToDNS: toDNS, Other: p.otherWay(client, mac, dst, hello.ServerName)})
+			To: to, ToDNS: toDNS, Other: p.otherWay(client, mac, dst, hello.ServerName, d)})
 		if done {
 			return
 		}
@@ -1452,7 +1452,7 @@ func (p *Proxy) fake(c net.Conn, client netip.Addr, dst netip.AddrPort, hello sn
 	}
 	_, done, _ := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: p.neigh.mac(client), Prefix: buf, Name: hello.ServerName, Policy: list, ALPN: hello.ALPN,
 		Ended: ended, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), Elsewhere: d.leader != 0,
-		Other: p.otherWay(client, p.neigh.mac(client), dst, hello.ServerName)})
+		Other: p.otherWay(client, p.neigh.mac(client), dst, hello.ServerName, d)})
 	return done
 }
 

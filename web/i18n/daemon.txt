@@ -1205,6 +1205,7 @@ the new path, such as /v2, or another site with it
 a request cannot go to another site from here
 a redirect: rule leads this site elsewhere: name that place in the rewrite: line
 this site is on your own network, where a rewrite: line cannot lead on a router
+this connection has a policy that is gone or that only an app can choose: a rewrite: line cannot lead to another site from here
 the MITM rule lists are larger than 1 MB together: delete some first
 too many redirects
 the settings are changing: try it again

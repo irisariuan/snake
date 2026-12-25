@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/irisariuan/snake-core/shared/match"
+
 	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/mitm"
 )
@@ -25,14 +27,18 @@ type other struct {
 	mac    string
 	dst    netip.AddrPort // of the connection
 	name   string         // the site that it is for
+	taker  int            // the policy that has the connection (0: none)
 }
 
 // otherWay is mitm.Request.Other: nil where requests go to no other site.
-func (p *Proxy) otherWay(client netip.Addr, mac string, dst netip.AddrPort, name string) func(string) mitm.Other {
+func (p *Proxy) otherWay(client netip.Addr, mac string, dst netip.AddrPort, name string, d decision) func(string) mitm.Other {
 	if p.MayReach == nil {
 		return nil
 	}
-	o := other{p, client.Unmap(), mac, dst, name}
+	o := other{p, client.Unmap(), mac, dst, name, 0}
+	if d.routed && !(dst.Addr().Unmap().Is6() && d.pol.V6Off) {
+		o.taker = d.pol.ID
+	}
 	return func(site string) mitm.Other {
 		return mitm.Other{Dial: func(ctx context.Context) (net.Conn, error) { return o.dial(ctx, site) },
 			DNS: func() (mitm.DNS, error) {
@@ -43,12 +49,21 @@ func (p *Proxy) otherWay(client netip.Addr, mac string, dst netip.AddrPort, name
 }
 
 // ways are what the connection itself goes by, and the policies that count for
-// the device.
+// the device. The policy that has it need not be one that its site and address
+// tell: a session, an app of the device or a set that has forgotten the address
+// may have chosen it.
 func (o other) ways() (kernel *[]Policy, pols []Policy, own decision, err error) {
-	if kernel = o.p.kernel.Load(); kernel == nil {
+	if kernel = o.p.errands.pols.Load(); kernel == nil {
 		return nil, nil, own, errNotRouted
 	}
 	pols = o.p.applicableTo(kernel, o.client, o.mac)
+	if o.taker != 0 {
+		i := slices.IndexFunc(*kernel, func(pol Policy) bool { return pol.ID == o.taker })
+		if i < 0 {
+			return nil, nil, own, errTakerGone
+		}
+		return kernel, pols, decision{pol: (*kernel)[i], routed: true}, nil
+	}
 	r, own, err := o.p.again(pols, o.client, o.dst, o.name, true)
 	if err != nil {
 		return nil, nil, own, err
@@ -80,7 +95,9 @@ func (o other) byName(site string) (kernel *[]Policy, pols []Policy, by decision
 	var there decision
 	led := false
 	for _, pol := range pols {
-		if pol.Set != nil && pol.Set.MatchAny(site).Drop {
+		// Also what an if: rule may block, before the site is looked up.
+		_, no := pol.Set.BlocksLookup(site, func(*match.Route) bool { return true })
+		if no || pol.Set != nil && pol.Set.MatchAny(site).Drop {
 			return nil, nil, by, blockedBy(pol)
 		}
 		// One that takes all of the device takes its lookups too.
@@ -101,7 +118,10 @@ func (o other) byName(site string) (kernel *[]Policy, pols []Policy, by decision
 	return kernel, pols, by, nil
 }
 
-var errOtherLed = errors.New("a redirect: rule leads this site elsewhere: name that place in the rewrite: line")
+var (
+	errOtherLed  = errors.New("a redirect: rule leads this site elsewhere: name that place in the rewrite: line")
+	errTakerGone = errors.New("this connection has a policy that is gone or that only an app can choose: a rewrite: line cannot lead to another site from here")
+)
 
 // dial connects to the site, by the policies of now.
 func (o other) dial(ctx context.Context, site string) (c net.Conn, err error) {
@@ -175,18 +195,26 @@ func (o other) to(ctx context.Context, kernel *[]Policy, pols []Policy, names []
 	}
 	r.Done()
 	for _, pol := range pols {
-		if !there.routed && len(names) > 1 && pol.Set != nil && pol.Set.MatchAny(names...).Matched {
+		if there.routed && there.pol.ID == pol.ID {
+			break
+		}
+		if len(names) > 1 && pol.Set != nil && pol.Set.MatchAny(names[1:]...).Matched {
 			there = decision{pol: pol, routed: true}
+			break
 		}
 	}
-	if there, err = scripts(pols, names[0], a, there); err != nil {
+	scripted := pols
+	if a.Is6() {
+		scripted = slices.DeleteFunc(slices.Clone(pols), func(pol Policy) bool { return pol.V6Off })
+	}
+	if there, err = scripts(scripted, names[0], a, there); err != nil {
 		return nil, err
 	}
 	by, first := guarded(own, there)
 	if first && a.Is6() && by.pol.V6Off {
 		by, _ = guarded(decision{}, there) // that one leaves IPv6 alone
 	}
-	if o.p.kernel.Load() != kernel {
+	if o.p.errands.pols.Load() != kernel {
 		return nil, errNewRules
 	}
 	done := func() {}
@@ -196,7 +224,7 @@ func (o other) to(ctx context.Context, kernel *[]Policy, pols []Policy, names []
 	}
 	// Without the name, which would be looked up again.
 	c, err := o.p.dialSite(ctx, by, "", dst)
-	if err == nil && o.p.kernel.Load() != kernel {
+	if err == nil && o.p.errands.pols.Load() != kernel {
 		_ = c.Close()
 		err = errNewRules
 	}
