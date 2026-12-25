@@ -39,7 +39,7 @@ func TestClaimed(t *testing.T) {
 	f.mu.Lock()
 	r, asked := f.reqs[0], append(f.asked[0], f.takers...)
 	f.mu.Unlock()
-	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || r.Policy != 8 || r.Taker != 9 || fmt.Sprint(asked[1:]) != "[9 8 8]" {
+	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || r.Policy != -8 || r.Taker != 9 || fmt.Sprint(asked[1:]) != "[9 8 -8]" {
 		t.Errorf("mark %#x, policies %v, %+v", m, asked, r)
 	}
 	// The list is that of the policy whose rule it is, which may be another one
@@ -65,6 +65,29 @@ func TestClaimed(t *testing.T) {
 	sendTo(t, p, helloWithALPN(t, "www.example.com"))
 	if m := <-marks; m != 0x70000 {
 		t.Errorf("not claimed: mark %#x", m)
+	}
+}
+
+// What a policy opens only because its rule leads it to another name counts for
+// nothing else.
+func TestLedByItself(t *testing.T) {
+	f := &fakeMITM{lists: map[int][]string{-7: {"www.example.com"}, 7: {"listed.example.com"}}}
+	p := &Proxy{MITM: f}
+	c, dst := netip.MustParseAddr("192.168.50.9"), netip.MustParseAddrPort("203.0.113.9:443")
+	pol := Policy{ID: 7}
+	for _, x := range []struct {
+		name string
+		d    decision
+		list int
+	}{
+		{"www.example.com", decision{pol: pol, routed: true, leader: 7, to: "new.example.org"}, -7},
+		{"www.example.com", decision{pol: pol, routed: true, leader: 7, to: "192.0.2.1"}, 0},
+		{"listed.example.com", decision{pol: pol, routed: true, leader: 7, to: "192.0.2.1"}, 7},
+		{"www.example.com", decision{pol: pol, routed: true}, 0}, // the old site itself
+	} {
+		if list, want := p.wantsMITM(c, dst, sni.Hello{ServerName: x.name}, x.d); list != x.list || want != (x.list != 0) {
+			t.Errorf("%s led to %q: %d %v", x.name, x.d.to, list, want)
+		}
 	}
 }
 

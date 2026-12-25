@@ -53,3 +53,12 @@ func TestCovers(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkCovers(b *testing.B) {
+	c := config.Default()
+	c.Groups = []config.Group{{Name: "Kids", MACs: []string{"aa:aa:aa:aa:aa:01", "10.8.0.0/24"}}}
+	covers := Covers(c, []config.Policy{{ID: 7, Enabled: true, Devices: []string{"group:Kids", "192.168.50.3"}}})[0]
+	for b.Loop() {
+		covers(netip.MustParseAddr("192.168.50.9"), "aa:aa:aa:aa:aa:01")
+	}
+}

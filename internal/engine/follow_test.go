@@ -153,6 +153,49 @@ func TestEditFollowed(t *testing.T) {
 
 // A change that was saved is told as such, without the router's own words,
 // and the owner sees who made it.
+// A device cannot have a site opened on the router: when it changes rules, no policy
+// with a redirect: rule opens sites by itself any more.
+func TestEditFollowedRedirect(t *testing.T) {
+	e := followEngine(t)
+	lead := "redirect:a.example;to:b.example"
+	for what, x := range map[string]struct {
+		first []string // the policy's rules
+		other []string // those of a policy that the device does not see
+		edit  func(*follow.Policy)
+		auto  [2]bool
+	}{
+		"a new one":            {nil, nil, func(p *follow.Policy) { p.Domains = append(p.Domains, lead) }, [2]bool{false, true}},
+		"behind a comment":     {nil, nil, func(p *follow.Policy) { p.Domains = append(p.Domains, "# x\n"+lead) }, [2]bool{false, true}},
+		"another policy's":     {nil, []string{lead}, func(p *follow.Policy) { p.Domains = append(p.Domains, "!a.example") }, [2]bool{true, false}},
+		"what kept it closed":  {[]string{"!a.example", lead}, nil, func(p *follow.Policy) { p.Domains = p.Domains[1:] }, [2]bool{false, true}},
+		"an address":           {[]string{lead}, nil, func(p *follow.Policy) { p.CIDRs = []string{"203.0.113.0/24"} }, [2]bool{false, true}},
+		"no rule":              {[]string{lead}, []string{lead}, func(p *follow.Policy) { p.Name = "New" }, [2]bool{true, true}},
+		"none leads elsewhere": {nil, nil, func(p *follow.Policy) { p.Domains = append(p.Domains, "new.example") }, [2]bool{true, true}},
+	} {
+		c := e.Config()
+		other := len(c.Policies) - 1
+		c.Policies[0].Domains, c.Policies[0].CIDRs, c.Policies[0].MITMAuto = append([]string{"site.example"}, x.first...), nil, true
+		if x.first != nil {
+			c.Policies[0].Domains = x.first
+		}
+		c.Policies[other].Domains, c.Policies[other].MITMAuto = append([]string{"far.example"}, x.other...), true
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		base := e.FollowPolicies(followMAC, followIP).Policies[0]
+		n := base
+		n.Domains = slices.Clone(base.Domains)
+		x.edit(&n)
+		if err := e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil }); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		c = e.Config()
+		if got := [2]bool{c.Policies[0].MITMAuto, c.Policies[other].MITMAuto}; got != x.auto {
+			t.Errorf("%s: %v", what, got)
+		}
+	}
+}
+
 func TestEditFollowedNotApplied(t *testing.T) {
 	e := followEngine(t)
 	e.R.(*system.Recorder).Fail = map[string]bool{"ip": true} // iptables, ipset, ip

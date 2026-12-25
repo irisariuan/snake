@@ -43,7 +43,10 @@ import (
 
 // Policy is a policy that is on.
 type Policy struct {
-	ID      int
+	ID int
+	// Covers says, by snake-core, whether the policy is for a device (mac ""
+	// if unknown); nil: by Devices.
+	Covers  func(client netip.Addr, mac string) bool
 	Devices dnsinspect.Devices
 	// Rules are nil for a policy that only takes connections apps send to it.
 	Rules *ruleset.Rules
@@ -342,9 +345,17 @@ func (c *Config) asker(f flow) says {
 	}
 }
 
+// covers reports whether the policy is for the device of f.
+func (p *Policy) covers(f flow) bool {
+	if p.Covers != nil {
+		return p.Covers(f.client, f.mac)
+	}
+	return p.Devices.Covers(f.client, f.mac)
+}
+
 // asks reports whether the policy asks extensions about connections like f.
 func (p *Policy) asks(f flow) bool {
-	return p.Rules != nil && !p.Whole && len(p.Rules.Extensions()) > 0 && !(f.dst.Is6() && p.NoIPv6) && p.Devices.Covers(f.client, f.mac)
+	return p.Rules != nil && !p.Whole && len(p.Rules.Extensions()) > 0 && !(f.dst.Is6() && p.NoIPv6) && p.covers(f)
 }
 
 // asks reports whether extensions could be asked about f.
@@ -383,7 +394,7 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 	var perhaps *Policy // the best that would take it if an extension had not failed
 	for i := range c.Policies {
 		p := &c.Policies[i]
-		if p.Rules == nil || f.dst.Is6() && p.NoIPv6 || !p.Devices.Covers(f.client, f.mac) {
+		if p.Rules == nil || f.dst.Is6() && p.NoIPv6 || !p.covers(f) {
 			continue
 		}
 		if p.Remembers && !remembers {

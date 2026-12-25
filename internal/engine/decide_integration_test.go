@@ -90,8 +90,9 @@ while True:
 	leak := config.Leak{IPv6: "off", WebRTC: "off"}
 	calls := leak
 	calls.WebRTC = config.WebRTCTrack
+	c.Groups = []config.Group{{Name: "left", MACs: []string{"192.168.77.2"}}}
 	c.Policies = []config.Policy{
-		{Name: "routes", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, Domains: []string{"!203.0.113.83", "example.com"}, CIDRs: []string{"203.0.113.80/32", "203.0.113.82/32", "203.0.113.83/32"}, ExcludeDevices: []string{"192.168.77.2"}, Leak: calls},
+		{Name: "routes", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, Domains: []string{"!203.0.113.83", "example.com"}, CIDRs: []string{"203.0.113.80/32", "203.0.113.82/32", "203.0.113.83/32"}, ExcludeDevices: []string{"group:left"}, Leak: calls},
 		{Name: "blocks", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, Domains: []string{"drop:cidr:203.0.113.82"}, Leak: leak},
 		{Name: "apps", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, ClientTag: config.ClientTags[0], Leak: leak},
 		{Name: "down", Enabled: true, Tunnels: []string{"wgc5"}, CIDRs: []string{"203.0.113.83/32"}, Leak: leak},

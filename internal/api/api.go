@@ -48,6 +48,7 @@ type Server struct {
 	// clientKey); handlers read it through clientKey only.
 	ClientKey     ed25519.PrivateKey
 	ClientKeyPath string
+	needs         sync.Mutex // mitmNeeds, one at a time
 	keyMu         sync.Mutex
 	keyTried      time.Time
 	keyLoading    bool

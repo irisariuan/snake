@@ -210,11 +210,14 @@ type Policy struct {
 	Content []ContentRule `json:"content,omitempty"`
 	// MITM are the sites the mitm experiment opens of the connections this
 	// policy takes: lines as in MITM.SiteRules. The policy's own rules open
-	// none.
+	// none, unless MITMAuto is on.
 	MITM []string `json:"mitm,omitempty"`
 	// MITMLists are the names of the lists (Config.MITMLists) whose lines count
 	// behind those of MITM.
 	MITMLists []string `json:"mitm_lists,omitempty"`
+	// MITMAuto also opens the sites that the policy's redirect: rules lead
+	// elsewhere, on the connections that they lead (see LedLines).
+	MITMAuto bool `json:"mitm_auto,omitempty"`
 	// ClientTag lets the snake app on a device choose this policy for
 	// connections it picks itself (by application, for instance): the app
 	// sets this DSCP value on the first packet of such a connection, or
