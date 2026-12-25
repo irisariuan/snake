@@ -157,18 +157,23 @@ func TestEditFollowed(t *testing.T) {
 // turns off that the policy opens such sites by itself.
 func TestEditFollowedRedirect(t *testing.T) {
 	e := followEngine(t)
-	c := e.Config()
-	c.Policies[0].Domains, c.Policies[0].MITMAuto = []string{"redirect:a.example;to:b.example"}, true
-	if err := e.SetConfig(c); err != nil {
-		t.Fatal(err)
-	}
+	first := []string{"!bank.example", "redirect:a.example;to:b.example"}
 	for _, x := range []struct {
 		rules []string
 		auto  bool
 	}{
-		{[]string{"site.example", "redirect:a.example;to:b.example"}, true},
-		{[]string{"redirect:bank.example;to:b.example", "redirect:a.example;to:b.example"}, false},
+		{[]string{"site.example", "!bank.example", "redirect:a.example;to:b.example", "other.example"}, true},
+		{append([]string{"redirect:bank.example;to:b.example"}, first...), false},
+		{append([]string{"# x\nredirect:bank.example;to:b.example"}, first...), false},
+		{first[1:], false}, // what kept a site from it is gone
+		{[]string{first[1], first[0]}, false},
+		{first[:1], true},
 	} {
+		c := e.Config()
+		c.Policies[0].Domains, c.Policies[0].MITMAuto = slices.Clone(first), true
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
 		base := e.FollowPolicies(followMAC, followIP).Policies[0]
 		n := base
 		n.Domains = x.rules
@@ -176,8 +181,12 @@ func TestEditFollowedRedirect(t *testing.T) {
 			t.Fatal(err)
 		}
 		if p := e.Config().Policies[0]; p.MITMAuto != x.auto {
-			t.Errorf("%q: %v", p.Domains, p.MITMAuto)
+			t.Errorf("%q: %v", x.rules, p.MITMAuto)
 		}
+	}
+	rules := []string{"redirect:a.example;to:b.example"}
+	if !mayLeadMore(rules, rules, []string{"Not"}, nil) || mayLeadMore(rules, rules, nil, []string{"More"}) {
+		t.Error("lists")
 	}
 }
 

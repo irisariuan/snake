@@ -184,12 +184,12 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 				return fmt.Errorf("unknown extension %q", n)
 			}
 		}
-		had := redirects(p.Domains)
+		had := slices.Clone(p.Domains)
 		editPolicy(p, ed)
 		// Which sites are opened is for the person at the router to say.
-		if p.MITMAuto && slices.ContainsFunc(redirects(p.Domains), func(r string) bool { return !slices.Contains(had, r) }) {
+		if p.MITMAuto && mayLeadMore(had, p.Domains, ed.Base.Lists, p.Lists) {
 			p.MITMAuto = false
-			logx.Infof("policy %s: %s added a redirect: rule, so sites that need interception are not intercepted by themselves any more", p.Name, name)
+			logx.Infof("policy %s: %s changed what redirect: rules lead elsewhere, so the policy opens no sites by itself any more", p.Name, name)
 		}
 		if err := check(*p); err != nil {
 			return err
@@ -220,8 +220,36 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 	return err
 }
 
-func redirects(rules []string) []string {
-	return slices.DeleteFunc(match.Lines(rules), func(r string) bool { return !match.IsRedirect(r) })
+// mayLeadMore reports whether a change of a policy's rules and lists may have a
+// redirect: rule lead a site elsewhere that none did before: one is new, or
+// something is gone or moved that kept a site from it (the first rule counts).
+func mayLeadMore(was, now, wasLists, lists []string) bool {
+	leads := func(rules []string) (out []string) {
+		for _, r := range rules {
+			// An editor takes an entry with a line break apart.
+			for _, l := range strings.FieldsFunc(r, func(c rune) bool { return c == '\n' || c == '\r' }) {
+				if match.IsRedirect(l) {
+					out = append(out, l)
+				}
+			}
+		}
+		return out
+	}
+	had, has := leads(was), leads(now)
+	if len(has) == 0 {
+		return false
+	}
+	isNew := func(l string) bool { return !slices.Contains(had, l) }
+	isGone := func(n string) bool { return !slices.Contains(lists, n) }
+	if slices.ContainsFunc(has, isNew) || slices.ContainsFunc(wasLists, isGone) {
+		return true
+	}
+	for _, r := range now { // the old ones are all there, in their order
+		if len(was) > 0 && was[0] == r {
+			was = was[1:]
+		}
+	}
+	return len(was) > 0
 }
 
 // editPolicy sets what differs between the two versions, so what the app

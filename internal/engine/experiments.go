@@ -98,7 +98,7 @@ func mitmScope(cfg *config.Config) (config.FlagScope, bool) {
 // sees). Only bridges that are up are returned.
 func mitmIfaces(cfg *config.Config, live []fwnet.Iface) []string {
 	sc, on := mitmScope(cfg)
-	if !on || !cfg.HasSites() {
+	if !on {
 		return nil
 	}
 	var out []string
@@ -111,6 +111,16 @@ func mitmIfaces(cfg *config.Config, live []fwnet.Iface) []string {
 		}
 	}
 	return out
+}
+
+// wholeIfaces are those of the experiment's networks whose whole HTTPS goes to the
+// proxy: none when policies only open sites by themselves (config.LedLines), which
+// have rules of their own.
+func wholeIfaces(cfg *config.Config, ifaces []string) []string {
+	if !cfg.HasSites() {
+		return nil
+	}
+	return ifaces
 }
 
 // takenScope reports whether the HTTPS connections that a policy claims go to the

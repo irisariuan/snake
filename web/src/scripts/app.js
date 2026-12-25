@@ -3112,10 +3112,10 @@ function sitesSummary(list) {
 // Whether the policy opens sites because its redirect: rules lead them elsewhere.
 // One from or to an address opens none.
 function opensByItself(p) {
-  function name(s) { return !/^(\d+\.){3}\d+(\/\d+)?$|:/.test(s); }
+  function name(s) { return !/^((\d+\.){3}\d+|[0-9a-f:.]*:[0-9a-f:.]*)(\/\d+)?$/i.test(s); }
   return !!p.mitm_auto && p.domains.some(function (d) {
     var m = /^\s*redirect\s*(?:\[[^\]]*\])?\s*:\s*([^;\s]+)\s*;\s*to\s*:\s*([^;\s]+)/i.exec(d);
-    return !!m && name(m[1].replace(/^re:/i, '')) && name(m[2]);
+    return !!m && !/mode\s*=\s*browser/i.test(d) && name(m[1]) && name(m[2]);
   });
 }
 function opensSites(p) { return openedSites(siteLines(state.cfg, p)).length > 0 || opensByItself(p); }
