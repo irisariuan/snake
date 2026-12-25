@@ -1496,7 +1496,7 @@
   "— Messages, the newest first —\n{0}": "— メッセージ（新しい順） —\n{0}",
   "— Request body —\n{0}": "— リクエスト本文 —\n{0}",
   "— Request headers —\n{0}": "— リクエストヘッダ —\n{0}",
-  "— Response body (first 64 KB, text only) —\n{0}": "— レスポンス本文（先頭 64 KB、テキストのみ） —\n{0}",
+  "— Response body (first 64 KB, only text and Protobuf) —\n{0}": "— レスポンス本文（先頭 64 KB、テキストと Protobuf のみ） —\n{0}",
   "— Response headers —\n{0}": "— レスポンスヘッダ —\n{0}",
   "“{0}” asks to follow these policies.": "「{0}」がこれらのポリシーに従うことを求めています。",
   "✗ not in a set": "✗ セットにありません",

@@ -1496,7 +1496,7 @@
   "— Messages, the newest first —\n{0}": "— 訊息，最新的在前 —\n{0}",
   "— Request body —\n{0}": "— 請求正文 —\n{0}",
   "— Request headers —\n{0}": "— 請求標頭 —\n{0}",
-  "— Response body (first 64 KB, text only) —\n{0}": "— 響應正文（前 64 KB，僅文字）—\n{0}",
+  "— Response body (first 64 KB, only text and Protobuf) —\n{0}": "— 響應正文（前 64 KB，僅文字和 Protobuf）—\n{0}",
   "— Response headers —\n{0}": "— 響應標頭 —\n{0}",
   "“{0}” asks to follow these policies.": "「{0}」要求跟隨這些策略。",
   "✗ not in a set": "✗ 不在集合中",

@@ -3673,7 +3673,7 @@ function liveMore(w, e) {
   if ((e.req_headers || []).length) parts.push(tx`— Request headers —\n${e.req_headers.join('\n')}`);
   if (e.req_body) parts.push(tx`— Request body —\n${e.req_body}`);
   if ((e.resp_headers || []).length) parts.push(tx`— Response headers —\n${e.resp_headers.join('\n')}`);
-  if (e.resp_body) parts.push(tx`— Response body (first 64 KB, text only) —\n${e.resp_body}`);
+  if (e.resp_body) parts.push(tx`— Response body (first 64 KB, only text and Protobuf) —\n${e.resp_body}`);
   if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
   var text = parts.join('\n\n'), at = w.pre.scrollTop;
   if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; }

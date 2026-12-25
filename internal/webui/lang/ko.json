@@ -1496,7 +1496,7 @@
   "— Messages, the newest first —\n{0}": "— 메시지(최신순) —\n{0}",
   "— Request body —\n{0}": "— 요청 본문 —\n{0}",
   "— Request headers —\n{0}": "— 요청 헤더 —\n{0}",
-  "— Response body (first 64 KB, text only) —\n{0}": "— 응답 본문(처음 64KB, 텍스트만) —\n{0}",
+  "— Response body (first 64 KB, only text and Protobuf) —\n{0}": "— 응답 본문(처음 64KB, 텍스트와 Protobuf만) —\n{0}",
   "— Response headers —\n{0}": "— 응답 헤더 —\n{0}",
   "“{0}” asks to follow these policies.": "“{0}”에서 이 정책을 따르겠다고 요청합니다.",
   "✗ not in a set": "✗ 세트에 없음",
