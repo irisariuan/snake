@@ -598,8 +598,8 @@ Paths that no such line names stay with the first site.
   site's policy has a kill switch.
 - What a policy blocks for the device stays blocked.
 - It cannot lead to your own network, nor to a site that a `redirect:` rule
-  leads elsewhere. Requests that a helper device handles cannot go to another
-  site: they fail.
+  leads elsewhere. Requests that a helper device handles, and those of an app
+  that chose its policy itself, cannot go to another site: they fail.
 - The first site has to be reachable, as the device connects to it first.
 
 `part=message` is for the messages of a WebSocket (chats, live prices), if

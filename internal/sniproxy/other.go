@@ -96,8 +96,9 @@ func (o other) byName(site string) (kernel *[]Policy, pols []Policy, by decision
 	led := false
 	for _, pol := range pols {
 		// Also what an if: rule may block, before the site is looked up.
-		_, no := pol.Set.BlocksLookup(site, func(*match.Route) bool { return true })
-		if no || pol.Set != nil && pol.Set.MatchAny(site).Drop {
+		_, then := pol.Set.BlocksLookup(site, func(*match.Route) bool { return true })
+		_, els := pol.Set.BlocksLookup(site, func(*match.Route) bool { return false })
+		if then || els || pol.Set != nil && pol.Set.MatchAny(site).Drop {
 			return nil, nil, by, blockedBy(pol)
 		}
 		// One that takes all of the device takes its lookups too.
@@ -198,7 +199,10 @@ func (o other) to(ctx context.Context, kernel *[]Policy, pols []Policy, names []
 		if there.routed && there.pol.ID == pol.ID {
 			break
 		}
-		if len(names) > 1 && pol.Set != nil && pol.Set.MatchAny(names[1:]...).Matched {
+		if len(names) == 1 || pol.Set == nil || pol.Set.Excludes(names...) || there.routed && pol.Guard < there.pol.Guard {
+			continue // nor may an if: rule that does not count now take it from one that protects better
+		}
+		if pol.Set.MatchAny(names[1:]...).Matched {
 			there = decision{pol: pol, routed: true}
 			break
 		}
