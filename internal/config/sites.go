@@ -103,6 +103,8 @@ func (c *Config) linesFor(p Policy, lines []string) []string {
 		case r.Negate:
 			if l := siteLine(r); l != "" {
 				t.not = append(t.not, l)
+			} else {
+				t.unsaid = true
 			}
 		default:
 			byAddress = byAddress || r.Session
@@ -126,6 +128,8 @@ type policySites struct {
 	below map[string][]match.Pattern // by that name and every name it is below of
 	every bool                       // there are sites that cannot be told by a name
 	not   []string                   // the lines that leave out what the policy does
+
+	unsaid bool // no line can say all that the policy leaves out
 }
 
 func (t *policySites) add(r match.Pattern) {
@@ -204,7 +208,7 @@ func (t *policySites) pick(lines []string, narrow bool) (out []string) {
 			opens = opens || here
 		}
 	}
-	if !opens {
+	if !opens || narrow && t.unsaid {
 		return nil
 	}
 	if narrow {

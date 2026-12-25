@@ -676,11 +676,16 @@ with conditions, or that apps can choose, gets lines for its own domain
 rules only: `*` becomes one line for each of them, and `!` for each it
 leaves out. Domains you add to it later need a line of their own in its
 **MITM** tab. A site that the old list names stays when the policy has rules
-with words or conditions, as it may take that site by them, and is then
+with words, patterns or conditions, as it may take that site by them (with a
+pattern such as `*.example.com` only sites below `example.com`), and is then
 opened there also when only its address belongs to the policy. The same goes
-for lines with words and for commands, which only test builds could save. If
-there are more than 10,000 lines, or 1,000 with patterns, the policy gets no
-list.
+for lines with words and for commands, which only test builds could save.
+
+A policy with only domain rules keeps the lines as they are. They then also
+count where it takes a connection by an address that was looked up before.
+If the lines are too many for a list (10,000, or 1,000 with patterns), it
+too gets lines for its own domain rules only. A policy gets no list if those
+are too many as well, or if what it leaves out cannot be written as a line.
 
 `mitm.per_policy` in the file says that this is done; a file edited by hand
 needs it next to a list, or the lines are shared again with the policies

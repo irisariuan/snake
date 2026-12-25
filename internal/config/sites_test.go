@@ -110,6 +110,7 @@ func TestShareSites(t *testing.T) {
 		{"*.a.cdn.test", "cdn.test", "*.a.cdn.test"},
 		{"redirect:203.0.113.9;to:new.test films.test", "bank.test films.test", "films.test"},
 		{"~film", "bank.test", "bank.test"},
+		{"films.test !/^www[.;]films/", "*", ""}, // no line can leave that out
 	} {
 		if got := Default().linesFor(Policy{Domains: strings.Fields(x[0]), ClientTag: 3, Leak: Leak{SniffSNI: true}}, strings.Fields(x[1])); strings.Join(got, " ") != x[2] {
 			t.Errorf("%s: %q, want %q", x[0], got, x[2])
