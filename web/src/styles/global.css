@@ -304,7 +304,7 @@
 #snake label.pick-row { @apply tw:cursor-pointer; }
 #snake .pick-row.st-include { box-shadow: inset 3px 0 0 var(--tw-color-ok); }
 #snake .pick-row.st-exclude { box-shadow: inset 3px 0 0 var(--tw-color-bad); }
-#snake .kind { @apply tw:rounded tw:px-1.5 tw:text-muted tw:bg-panel2 tw:whitespace-nowrap; font-size: 10px; }
+#snake .kind { @apply tw:rounded tw:px-1.5 tw:text-fg tw:bg-panel2 tw:whitespace-nowrap; font-size: 10px; }
 #snake .kind-group { color: #cfe7ff; background: #1c4466; }
 #snake .kind-vpn { color: #e4d2ff; background: #3f2a63; }
 /* include / - / exclude switch */

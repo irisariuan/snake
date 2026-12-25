@@ -7,7 +7,7 @@ import { mount, mountState, unmountAll } from './react-bridge.js';
 import DeviceSelector from '../components/DeviceSelector.jsx';
 import TunnelPicker from '../components/TunnelPicker.jsx';
 import ChecklistPicker from '../components/ChecklistPicker.jsx';
-import { el, add } from './dom.js';
+import { el, add, unseen } from './dom.js';
 import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { protoIcon } from './protoicons.js';
@@ -487,10 +487,10 @@ function takeoverCard(b) {
     if (!cl.length) { out.appendChild(el('p', { class: 'small muted' }, tx`The firmware has no VPN client set up.`)); return; }
     var picked = {};
     cl.forEach(function (c) { picked[c.id] = !c.error; });
-    out.appendChild(el('table', null, el('tr', null, el('th', null, ''), el('th', null, tx`Client`), el('th', null, tx`Server`), el('th', null, tx`Used by`), el('th', null, r.applied ? tx`Now` : tx`State`)),
+    out.appendChild(el('table', null, el('tr', null, el('th', null, unseen(tx`Take over`)), el('th', null, tx`Client`), el('th', null, tx`Server`), el('th', null, tx`Used by`), el('th', null, r.applied ? tx`Now` : tx`State`)),
       cl.map(function (c) {
         return el('tr', null,
-          el('td', null, r.applied || c.error ? null : checkbox({ checked: true, onchange: function (e) { picked[c.id] = e.target.checked; } })),
+          el('td', null, r.applied || c.error ? null : checkbox({ checked: true, 'aria-label': tx`Take over ${c.id}`, onchange: function (e) { picked[c.id] = e.target.checked; } })),
           el('td', null, c.id + (c.name ? ' (' + c.name + ')' : '')), el('td', null, c.server || ''), el('td', null, (c.used_by || []).join(', ') || '—'),
           el('td', null, c.into ? tx`runs as ${c.into}` : c.error ? el('span', { class: 'tw:text-warn' }, tx`Cannot be taken over: ${c.error}`) : c.enabled ? tx`on in the firmware` : tx`off in the firmware`));
       })));
@@ -535,15 +535,15 @@ function tunnelSection(b, kind) {
     b.appendChild(el('div', { class: 'card' },
       el('div', { class: 'row tw:justify-between' },
         el('span', { class: 'row' }, el('b', null, w.id),
-          textInput({ value: w.name, placeholder: tx`Name, e.g. Tokyo`, size: 24, maxlength: 40, onchange: function (e) { w.name = e.target.value.trim(); markDirty(); } }),
+          textInput({ value: w.name, 'aria-label': tx`Name of ${w.id}`, placeholder: tx`Name, e.g. Tokyo`, size: 24, maxlength: 40, onchange: function (e) { w.name = e.target.value.trim(); markDirty(); } }),
           el('label', { class: 'chk' }, toggle({ checked: w.enabled, onchange: function (e) { w.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, tx`Enabled`))),
         stateBadge),
       el('div', { class: 'small muted tw:my-1' }, users.length ? tx`Used by: ${users.join(', ')}${active.length < users.length ? tx` (disabled policies do not start it)` : ''}` : always ? tx`Saved, not used: kept running by "Always start saved tunnels".` : tx`Saved, not used: add it to a policy's tunnels to start it.`),
       sk ? el('div', { class: 'small tw:my-1' + (sk.up ? ' muted' : ' tw:text-warn') }, sk.up ? [protoIcon(sk.transport), tx`Connected over ${protoName(sk.transport)} since ${ago(sk.since)}, address ${(sk.addresses || []).join(', ')}`] : tx`Not connected: ${sk.error || tx`connecting`}`) : null,
       h && w.enabled && active.length ? el('div', { class: 'small muted tw:my-1' }, tx`${kind === 'wireguard' ? tx`Handshake ${ago(h.handshake)} · ` : ''}exit ${h.exit_ip || '?'} ${h.country || ''}${h.has_ipv6 ? (h.ipv6_broken ? tx` · IPv6 not working` : tx` · IPv6`) : ''}`) : null,
       kind === 'openvpn' ? el('div', { class: 'row tw:my-1.5' },
-        el('span', { class: 'small muted' }, tx`Username`), textInput({ value: w.username || '', size: 20, autocomplete: 'off', onchange: function (e) { w.username = e.target.value.trim(); markDirty(); } }),
-        el('span', { class: 'small muted' }, tx`Password`), passwordInput({ value: w.password || '', size: 20, autocomplete: 'new-password', onchange: function (e) { w.password = e.target.value; markDirty(); } }),
+        el('span', { class: 'small muted' }, tx`Username`), textInput({ value: w.username || '', 'aria-label': tx`Username`, size: 20, autocomplete: 'off', onchange: function (e) { w.username = e.target.value.trim(); markDirty(); } }),
+        el('span', { class: 'small muted' }, tx`Password`), passwordInput({ value: w.password || '', 'aria-label': tx`Password`, size: 20, autocomplete: 'new-password', onchange: function (e) { w.password = e.target.value; markDirty(); } }),
         el('span', { class: 'small muted' }, tx`for servers that ask for them (auth-user-pass)`)) : null,
       sc ? el('div', { class: 'kv tw:my-1.5' },
         el('span', null, tx`Server`), el('span', null, (sc.quic && sc.quic.addr) || (sc.mamba && sc.mamba.addr) || (sc.cobra && sc.cobra.addr) || (sc.ws && sc.ws.url) || (sc.krait && sc.krait.meet) || '?'),
@@ -715,7 +715,7 @@ function snakeyServerSection(b) {
   box.appendChild(el('p', { class: 'small muted' }, tx`Each device makes its own key. Easiest: "Pair a device" below, and enter the icons it shows on the device. Other way: 1. give the device the invite ("Show the invite"); 2. it shows its device code (snakey-device:…): paste it here and add the device; 3. Save & apply. "Passes": a device you tick may give other devices short-lived access (another router does this for its Snake Apps); off by default.`));
   if (sv.devices.length) box.appendChild(el('div', { class: 'scroll' }, el('table', null,
     el('tr', null, el('th', null, tx`Name`), el('th', null, tx`Pin`), (sv.mamba || sv.cobra) ? el('th', null, tx`Mamba key`) : null, el('th', null, tx`Address`),
-      el('th', { title: tx`Let this device hand out passes: short-lived access to this server for another device, such as another router letting its Snake Apps connect straight here.` }, tx`Passes`), el('th', null, tx`Now`), el('th', null, '')),
+      el('th', { title: tx`Let this device hand out passes: short-lived access to this server for another device, such as another router letting its Snake Apps connect straight here.` }, tx`Passes`), el('th', null, tx`Now`), el('th', null, unseen(tx`Actions`))),
     sv.devices.map(function (d) {
       var on = online[d.name];
       return el('tr', null,
@@ -1369,7 +1369,7 @@ function ruleEditor(opt) {
   var status = el('div', { class: 'small redit-status' });
   var issues = el('div', { class: 'small' });
   if (opt.id) ta.id = opt.id;
-  var testIn = textInput({ placeholder: tx`test a name against these rules`, class: 'tw:flex-1 tw:min-w-[180px]' });
+  var testIn = textInput({ placeholder: tx`test a name against these rules`, 'aria-label': tx`test a name against these rules`, class: 'tw:flex-1 tw:min-w-[180px]' });
   var testOut = el('span', { class: 'small' });
   var errLines = {}, warnLines = {}, last = null, timer = null, seq = 0;
   function paint() {
@@ -1650,7 +1650,7 @@ function viewRuleLists(b) {
     })));
   if (!lists.length) { b.appendChild(el('p', { class: 'muted' }, tx`No rule lists yet.`)); return; }
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
-    el('tr', null, [tx`List`, tx`Contents`, tx`Used by`, tx`Source`, ''].map(function (h) { return el('th', null, h); })),
+    el('tr', null, [tx`List`, tx`Contents`, tx`Used by`, tx`Source`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
     lists.map(function (l) {
       return el('tr', null,
         el('td', null, el('b', null, l.name), l.description ? el('div', { class: 'small muted' }, l.description) : null),
@@ -1828,7 +1828,7 @@ function viewPolicies(b) {
 function policyTable(b, pols) {
   b.appendChild(el('p', { class: 'muted small' }, tx`Policies are evaluated top to bottom; the first match wins.`));
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
-    el('tr', null, ['', tx`Name`, tx`Tunnels (failover order)`, tx`Matches`, tx`Protection`, ''].map(function (h) { return el('th', null, h); })),
+    el('tr', null, [unseen(tx`On`), tx`Name`, tx`Tunnels (failover order)`, tx`Matches`, tx`Protection`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
     pols.map(function (p, i) {
       var m = [];
       var nRules = p.domains.filter(function (d) { return d.trim() && d.trim()[0] !== '#'; }).length;
@@ -2034,7 +2034,7 @@ function viewEditor(b) {
       chk(p.platform, 'stop_idle', tx`Disconnect when idle`, tx`After ${own().settings.idle_stop_after || 300} seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware's clients stay connected.`),
       clientTagRow(p, picks.redraw), picks.el,
       el('label', { class: 'f' }, tx`Expected exit country (ISO code, optional)`),
-      textInput({ value: p.expected_country || '', maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
+      textInput({ value: p.expected_country || '', 'aria-label': tx`Expected exit country (ISO code, optional)`, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
       el('div', { class: 'small muted' }, tx`A tunnel whose exit country differs is treated as failed for this policy.`)], true),
     group('pol-leak', tx`Leak protection`, function () {
       var on = [D.dns_via_tunnel ? tx`DNS via tunnel` : '', K.hijack_dns ? tx`DNS redirect` : '', L.block_doh ? tx`DoH blocked` : '', L.block_dot ? tx`DoT blocked` : '', L.block_quic ? tx`QUIC blocked` : '', K.sniff_sni ? tx`SNI proxy` : '', 'IPv6: ' + (L.ipv6 === 'block' ? tx`block` : L.ipv6 ? tx`tunnel` : tx`off`), 'WebRTC: ' + (L.webrtc ? tx`track` : tx`off`)].filter(Boolean);
@@ -2257,7 +2257,7 @@ function viewDevices(b) {
       var named = net.devices.filter(function (x) { return x.id === d.mac; })[0];
       var gsel = select({ 'aria-label': tx`Group for ${d.name || d.mac}` }, el('option', { value: '' }, '-'), net.groups.map(function (g) { return el('option', { value: g.name }, g.name); }));
       return el('tr', null, el('td', null, d.name || ''), el('td', { class: 'mono' }, d.mac), el('td', null, d.ip || ''),
-        el('td', null, textInput({ value: named ? named.name : '', size: 14, onchange: function (e) {
+        el('td', null, textInput({ value: named ? named.name : '', 'aria-label': tx`Friendly name of ${d.name || d.mac}`, size: 14, onchange: function (e) {
           var v = e.target.value.trim();
           net.devices = net.devices.filter(function (x) { return x.id !== d.mac; });
           if (v) net.devices.push({ name: v, id: d.mac });
@@ -2571,9 +2571,9 @@ function dnsUpstream(L) {
     }
     var known = KNOWN_DNS[L.dns_server];
     extra.appendChild(el('div', { class: 'row' }, el('span', { class: 'small muted' }, tx`Certificate name`),
-      textInput({ value: L.dns_tls_name || '', size: 22, placeholder: known || tx`e.g. dns.quad9.net`, oninput: function (e) { L.dns_tls_name = e.target.value.trim(); } })));
+      textInput({ value: L.dns_tls_name || '', 'aria-label': tx`Certificate name`, size: 22, placeholder: known || tx`e.g. dns.quad9.net`, oninput: function (e) { L.dns_tls_name = e.target.value.trim(); } })));
     if (L.dns_protocol === 'doh') extra.appendChild(el('div', { class: 'row tw:mt-1' }, el('span', { class: 'small muted' }, tx`Path##of an address`),
-      textInput({ value: L.dns_doh_path || '/dns-query', size: 16, oninput: function (e) { L.dns_doh_path = e.target.value.trim(); } })));
+      textInput({ value: L.dns_doh_path || '/dns-query', 'aria-label': tx`Path##of an address`, size: 16, oninput: function (e) { L.dns_doh_path = e.target.value.trim(); } })));
     extra.appendChild(el('div', { class: 'small muted' }, (L.dns_protocol === 'dot' ? tx`DNS over TLS (port 853) from the router to the resolver, through the tunnel. ` : tx`DNS over HTTPS (port 443) from the router to the resolver, through the tunnel. `) + tx`Leave the name empty for well-known resolvers. If the resolver cannot be reached, lookups for this policy fail instead of falling back to plain DNS.`));
   }
   draw();
@@ -3225,7 +3225,7 @@ function mitmSites(x) {
   var box = el('div', { class: 'card', id: 'mitm-settings' }, el('b', null, tx`Intercepted sites`),
     el('div', { class: 'small muted' }, tx`Each policy has its own list, for the connections it takes.`),
     el('div', { class: 'scroll' }, el('table', { id: 'mitm-lists' },
-      el('tr', null, el('th', null, tx`Policy`), el('th', null, tx`Sites`), el('th')),
+      el('tr', null, el('th', null, tx`Policy`), el('th', null, tx`Sites`), el('th', null, unseen(tx`Actions`))),
       state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, siteLines(state.cfg, p), function () { toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
       row(tx`No policy`, mitmList(m), function () { toPolicies('mitm-rest', null); }))),
     more(tx`For a network ticked under Networks and certificate, its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, the connections of a policy with sites on its list pass through it. Connections that no policy takes do so only if the device belongs to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A connection is taken only if the device is not already using ECH itself.`));
@@ -4109,7 +4109,7 @@ function viewLearnedAddrs(b) {
   if (dnsKind && (v.rules || []).length) {
     out.appendChild(el('details', { class: 'card', open: la.rulesOpen ? true : null, ontoggle: function (e) { la.rulesOpen = e.target.open; } },
       el('summary', { class: 'tw:cursor-pointer' }, el('b', null, tx`By rule`), el('span', { class: 'small muted' }, ' (' + v.rules.length + ')')),
-      el('table', null, el('tr', null, [tx`Rule`, tx`From`, tx`Addresses`, ''].map(function (h) { return el('th', null, h); })),
+      el('table', null, el('tr', null, [tx`Rule`, tx`From`, tx`Addresses`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
         v.rules.map(function (r) {
           return el('tr', null,
             el('td', { class: 'mono' }, r.rule || el('span', { class: 'muted' }, tx`(no details)`)),
@@ -4177,7 +4177,7 @@ function groupCard(g) {
   routeSel.value = String(g.route_via);
   var routeNote = !g.enabled ? badge(tx`disabled: WAN`, 'bad') : g.route_via === 0 ? badge('WAN', 'bad') :
     !pol ? badge(tx`policy deleted: follows sessions`, 'warn') : !tracks(pol) ? badge(tx`inactive: follows sessions`, 'warn') : badge(tx`via ${pol.name}`, 'ok');
-  var nameIn = textInput({ value: g.name, size: 30, onchange: function (e) { learnCall('PUT', path, { name: e.target.value }, tx`Renamed`); } });
+  var nameIn = textInput({ value: g.name, 'aria-label': tx`Group name`, size: 30, onchange: function (e) { learnCall('PUT', path, { name: e.target.value }, tx`Renamed`); } });
   var ttlIn = numberInput({ min: 0, value: g.ttl || '', placeholder: tx`default ${fmtDur(state.learn.default_ttl)}`, 'aria-label': tx`Idle TTL in seconds`, class: 'tw:w-[170px]',
     onchange: function (e) { learnCall('PUT', path, { ttl: +e.target.value || 0 }, tx`TTL updated`); } });
   var open = !!state.learnOpen[g.id];
@@ -4194,13 +4194,13 @@ function groupCard(g) {
     el('span', { class: 'small muted' }, tx`Route via`), routeSel,
     el('label', { class: 'row small' }, checkbox({ checked: g.pinned, onchange: function (e) { learnCall('PUT', path, { pinned: e.target.checked }, e.target.checked ? tx`Pinned: never expires` : tx`Unpinned`); } }), tx`Pin (never expire)`),
     el('span', { class: 'small muted' }, tx`Idle TTL (s)`), ttlIn));
-  body.appendChild(textArea({ placeholder: tx`notes`, class: 'tw:min-h-[40px]', onchange: function (e) { learnCall('PUT', path, { notes: e.target.value }, tx`Notes saved`); } }, g.notes || ''));
+  body.appendChild(textArea({ placeholder: tx`notes`, 'aria-label': tx`notes`, class: 'tw:min-h-[40px]', onchange: function (e) { learnCall('PUT', path, { notes: e.target.value }, tx`Notes saved`); } }, g.notes || ''));
 
   // servers
   var addIn = ipInput({ placeholder: tx`add address(es), comma separated`, size: 34, 'aria-label': tx`Addresses to add` }, { list: true });
   body.appendChild(el('h3', null, tx`Servers`));
   body.appendChild(el('div', { class: 'scroll' }, el('table', null,
-    el('tr', null, [tx`Address`, tx`First seen`, tx`Last request`, tx`Last connection`, tx`Expires`, ''].map(function (h) { return el('th', null, h); })),
+    el('tr', null, [tx`Address`, tx`First seen`, tx`Last request`, tx`Last connection`, tx`Expires`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
     g.servers.map(function (x) {
       var mv = select({ 'aria-label': tx`Move ${x.addr} to a group`, onchange: function (e) { if (e.target.value) learnCall('POST', path + '/move', { servers: [x.addr], to: +e.target.value }, tx`Moved ${x.addr}`); } },
         el('option', { value: '' }, tx`Move to...`), others.map(function (o) { return el('option', { value: o.id }, '#' + o.id + ' ' + o.name); }));
@@ -4247,7 +4247,7 @@ function groupCard(g) {
 
 // ---------- import ----------
 function viewImport(b) {
-  var dir = textInput({ value: '/jffs/configs/domain_vpn_routing', size: 40 });
+  var dir = textInput({ 'aria-label': tx`Folder to import from`, value: '/jffs/configs/domain_vpn_routing', size: 40 });
   var out = el('div');
   function go(apply) {
     // Importing reloads the configuration, which would drop unsaved edits.

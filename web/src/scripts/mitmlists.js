@@ -1,7 +1,7 @@
 // MITM rule lists, on the Rule lists page: lines as in a policy's MITM card
 // that several policies can use. A list can follow an address. What that has
 // later waits here for the person's yes.
-import { el } from './dom.js';
+import { el, unseen } from './dom.js';
 import { tx, said } from './i18n.js';
 import { textInput, urlInput } from './controls.js';
 import { shown } from './extensions.js';
@@ -67,7 +67,7 @@ export function viewMITMLists(b, h) {
 
   if (!cfg.mitm_lists.length) { box.appendChild(el('p', { class: 'muted' }, tx`No MITM rule lists yet.`)); return; }
   box.appendChild(el('div', { class: 'scroll' }, el('table', null,
-    el('tr', null, [tx`List`, tx`Contents`, tx`Used by`, tx`Source`, ''].map((t) => el('th', null, t))),
+    el('tr', null, [tx`List`, tx`Contents`, tx`Used by`, tx`Source`, unseen(tx`Actions`)].map((t) => el('th', null, t))),
     cfg.mitm_lists.map((l) => {
       const users = listUsers(cfg, l.name);
       return el('tr', { 'data-list': l.name },
