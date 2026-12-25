@@ -104,17 +104,17 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 			_, err = fmt.Fprintf(w, "data: %s\n\n", b)
 			return err == nil
 		}
-		var hold []string
+		var hold holds
 		sendNew := func() bool {
 			for _, ev := range viewer.Events() {
 				if !send(ev) {
 					return false
 				}
 			}
-			// The sites whose requests are paused; that ends by itself too.
-			if now := s.E.Hub().Holding(); !slices.Equal(now, hold) {
+			// The sites that are paused; that ends by itself too.
+			if now := holdingNow(s.E.Hub()); !slices.Equal(now.Sites, hold.Sites) || now.What != hold.What {
 				hold = now
-				b, _ := json.Marshal(map[string][]string{"hold": append([]string{}, now...)})
+				b, _ := json.Marshal(now)
 				if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
 					return false
 				}
