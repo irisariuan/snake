@@ -1947,10 +1947,27 @@ test('Extensions: what the code asks for is switched on by itself, and what it s
   await expect(body).toContainText('Shared storage ads');
   await expect(body).toContainText('Nothing in it');
   await shot('storage');
-  await body.locator('[data-area]').first().getByRole('button', { name: 'Empty' }).click();
-  await expect(page.locator('#snake dialog')).toContainText('Delete everything in this storage?');
-  await page.locator('#snake dialog').getByRole('button', { name: 'Empty' }).click();
-  await expect(page.locator('#snake dialog')).toHaveCount(0);
+  const empty = async (n) => {
+    await body.locator('[data-area]').nth(n).getByRole('button', { name: 'Empty' }).click();
+    await expect(page.locator('#snake dialog')).toContainText('Delete everything in this storage?');
+    await page.locator('#snake dialog').getByRole('button', { name: 'Empty' }).click();
+    await expect(page.locator('#snake dialog')).toHaveCount(0);
+  };
+  await empty(0);
+  await page.getByRole('button', { name: 'Back' }).click();
+
+  // Emptied at once; what the router did not empty comes back.
+  const full = ['own', 'shared'].map((area, i) => ({ area, name: i ? 'ads' : '', size: 2000, count: 2, holds: ['the sites you visit'], values: [{ name: 'a<b>', value: 'one ' + area }] }));
+  await page.route('**/api/extensions/counter/storage*', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: full }) : new Promise((done) => setTimeout(done, 700)).then(() => r.fulfill({ status: 500, json: { error: 'the file is damaged' } }))));
+  await card.getByRole('button', { name: 'Storage' }).click();
+  await expect(body).toContainText('2 values · 2 KB');
+  await expect(body).toContainText('a<b>  one own');
+  await empty(0);
+  await expect(body.locator('[data-area]').nth(0)).toContainText('Nothing in it');
+  await empty(1);
+  await expect(body.locator('[data-area]').nth(0)).toContainText('one own');
+  await expect(body.locator('[data-area]').nth(1)).toContainText('one shared');
+  await page.unroute('**/api/extensions/counter/storage*');
   await page.getByRole('button', { name: 'Back' }).click();
 
   await card.getByRole('button', { name: 'Delete' }).click();

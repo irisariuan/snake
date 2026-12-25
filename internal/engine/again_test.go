@@ -1,12 +1,17 @@
 package engine
 
 import (
+	"errors"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
 func TestKernelPolicies(t *testing.T) {
@@ -86,6 +91,71 @@ func TestKernelPolicies(t *testing.T) {
 
 // For extensions: also without interception, and with what their own rules
 // mean when nobody answers.
+// Extensions reach sites only while policies are in force, also when there are
+// none, and never something at home.
+func TestErrands(t *testing.T) {
+	e, _ := lookupEngine(t)
+	e.DryRun, e.daemon = false, true
+	c := e.cfg
+	try := func(site string, want error) {
+		t.Helper()
+		c, err := e.errand(t.Context(), "", site)
+		if err == nil {
+			c.Close()
+		}
+		if want == nil && err != nil || want != nil && (err == nil || err.Error() != want.Error()) {
+			t.Errorf("%s: %v, not %v", site, err, want)
+		}
+	}
+	notRouted := errors.New("nothing is routed at the moment")
+	configure := func() {
+		if err := e.sni.Configure(sniproxy.Config{Kernel: e.kernelPolicies(c, nil)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure()
+	try("a.example", notRouted) // no extension, so the policies are not listed
+	c.Extensions = []config.Extension{{Name: "a", Code: "1"}}
+	e.sni.DNSServer = homeDNS(t)
+	configure()
+	try("a.example", errAtHome)
+	e.endErrands()
+	try("a.example", notRouted)
+	configure()
+	try("a.example", errAtHome)
+	e.stopSNI()
+	try("a.example", notRouted)
+}
+
+// homeDNS answers every lookup with an address at home.
+func homeDNS(t *testing.T) string {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var m dnsmessage.Message
+			if m.Unpack(buf[:n]) != nil {
+				continue
+			}
+			m.Response, m.Additionals = true, nil
+			m.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60},
+				Body: &dnsmessage.AResource{A: [4]byte{192, 168, 50, 7}}}}
+			if out, err := m.Pack(); err == nil {
+				_, _ = pc.WriteTo(out, from)
+			}
+		}
+	}()
+	return pc.LocalAddr().String()
+}
+
 func TestKernelPoliciesForExtensions(t *testing.T) {
 	e, _ := lookupEngine(t)
 	c := e.cfg

@@ -204,14 +204,20 @@ function wishes(h, s) {
 
 function storage(b, h, x) {
   const name = x.at.storage, list = el('div');
-  let turn = 0;
-  function draw(all) {
+  let turn = 0, all = [];
+  const load = (r) => { all = r; draw(); };
+  function draw() {
     list.replaceChildren(...all.map((s) => el('div', { class: 'card tw:mb-2', 'data-area': s.area },
       el('div', { class: 'row tw:justify-between' }, el('b', null, s.name ? tx`Shared storage ${s.name}` : tx`Its own storage`),
         h.btn(tx`Empty`, () => h.ask(tx`Delete everything in this storage?`, () => {
           const mine = ++turn;
-          draw(all.map((o) => (o.area === s.area ? Object.assign({}, o, { size: 0, count: 0, values: [], holds: [] }) : o)));
-          h.api('DELETE', path(name) + '/storage?area=' + encodeURIComponent(s.area)).then((r) => { if (mine === turn) draw(r); }, (e) => { if (mine === turn) draw(all); h.toast(e.message); });
+          all = all.map((o) => (o.area === s.area ? { area: s.area, name: s.name, size: 0, count: 0, values: [], holds: [], was: s.was || s } : o));
+          draw();
+          h.api('DELETE', path(name) + '/storage?area=' + encodeURIComponent(s.area)).then((r) => { if (mine === turn) load(r); }, (e) => {
+            h.toast(e.message);
+            all = all.map((o) => (o.area === s.area && o.was || o)); // as it was
+            draw();
+          });
         }, { ok: tx`Empty`, danger: true }), 'danger')),
       el('div', { class: 'small muted' }, s.count ? (s.count === 1 ? tx`1 value` : tx`${s.count} values`) + ' · ' + Math.ceil(s.size / 1024) + ' KB' : tx`Nothing in it`),
       s.holds && s.holds.length ? el('div', { class: 'small' }, tx`It can hold:`, el('ul', { class: 'tw:my-1 tw:pl-5' }, s.holds.map((t) => el('li', null, shown(said(t)))))) : null,
@@ -222,7 +228,7 @@ function storage(b, h, x) {
   b.appendChild(el('div', { class: 'row tw:mb-2' }, h.btn(tx`Back`, () => open(h, null))));
   b.appendChild(list);
   list.appendChild(el('p', { class: 'muted' }, tx`Reading…`));
-  h.api('GET', path(name) + '/storage').then((r) => { if (!turn) draw(r); }, (e) => { list.replaceChildren(el('div', { class: 'err' }, e.message)); });
+  h.api('GET', path(name) + '/storage').then((r) => { if (!turn) load(r); }, (e) => { list.replaceChildren(el('div', { class: 'err' }, e.message)); });
 }
 
 function permission(b, h, x) {

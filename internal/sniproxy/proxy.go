@@ -323,6 +323,12 @@ type Proxy struct {
 	content atomic.Pointer[[]Policy]
 	// kernel: Config.Kernel.
 	kernel atomic.Pointer[[]Policy]
+	// errands ends what extensions ask for (EndErrands).
+	errands struct {
+		sync.Mutex
+		life context.Context
+		end  context.CancelFunc
+	}
 	// hold: Config.Hold; held counts the connections handed to it.
 	hold atomic.Pointer[func(*net.TCPConn)]
 	held atomic.Uint64
@@ -396,8 +402,12 @@ func (p *Proxy) Configure(c Config) error {
 	}
 	content := append([]Policy(nil), c.Content...)
 	p.content.Store(&content)
-	kernel := append([]Policy(nil), c.Kernel...)
-	p.kernel.Store(&kernel)
+	if c.Kernel == nil {
+		p.kernel.Store(nil)
+	} else {
+		kernel := append([]Policy{}, c.Kernel...)
+		p.kernel.Store(&kernel)
+	}
 	hold := c.Hold
 	p.hold.Store(&hold)
 	refuse := c.RefuseQUIC
@@ -536,6 +546,7 @@ func (p *Proxy) closeLocked() {
 // Stop closes the listeners. Relayed connections keep running, those that
 // fake: lines may answer end.
 func (p *Proxy) Stop() {
+	p.EndErrands()
 	_ = p.Configure(Config{})
 	p.Settled()
 	if p.MITM != nil {

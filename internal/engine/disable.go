@@ -47,7 +47,7 @@ func (e *Engine) Disable(reason string) error {
 		}
 	}
 	e.disabled.Store(true)
-	e.carryErrands()
+	e.endErrands()
 	// Apps' direct passes end with snake.
 	go e.sk.StopPasses()
 

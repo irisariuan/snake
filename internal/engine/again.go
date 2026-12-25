@@ -29,7 +29,7 @@ func (e *Engine) kernelPolicies(cfg *config.Config, states []netfilter.PolicySta
 		return nil
 	}
 	decides := cfg.Experiment(config.FlagDecide, Experimental()).Router
-	var out []sniproxy.Policy
+	out := []sniproxy.Policy{} // not nil: they are in force, also when there are none
 	if cfg.Settings.BlockDoH == config.BlockAlways {
 		out = append(out, sniproxy.Policy{Claims: func(_, dst netip.Addr) (_, _ bool, err error) { return false, false, e.dohServer(dst) }})
 	}
