@@ -185,7 +185,7 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 		Domains: []string{"redirect:old.example.org;to:new.example.org"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
 	c.Settings.LANInterfaces = "br0"
-	c.MITM.Domains = []string{"old.example.org"}
+	c.Policies[0].MITM = []string{"old.example.org"}
 	c.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{1}}}
 	c.Normalize()
 	if err := c.Validate(); err != nil {
