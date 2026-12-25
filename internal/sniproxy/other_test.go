@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"net"
 	"net/netip"
-	"slices"
 	"strings"
 	"testing"
 
@@ -184,26 +183,20 @@ func TestOtherNeverWeaker(t *testing.T) {
 		r := rand.New(rand.NewSource(seed))
 		var pols []Policy
 		var said []string
-		own, cache := 0, map[string]v4CacheEntry{"0 site.test": {names: names[1:]}}
+		own, acted, cache := 0, false, map[string]v4CacheEntry{"0 site.test": {names: names[1:]}}
 		for i := range 1 + r.Intn(4) {
 			var rules []string
-			holds := map[string]bool{} // conditional rules whose condition is true
+			holds := r.Intn(2) == 0 // the conditions of its if: rules
 			for _, name := range names {
-				switch r.Intn(6) {
-				case 0:
-					rules = append(rules, name)
-				case 1:
-					rules = append(rules, "!"+name)
-				case 2:
-					rules = append(rules, "if:x.test;then:route:"+name)
-					holds[name] = r.Intn(2) == 0
+				for range 1 + r.Intn(2) {
+					rules = append(rules, []string{"", "", "", name, "=" + name, "!" + name, "session:" + name, "if:x.test;then:route:" + name}[r.Intn(8)])
 				}
 			}
 			ignoresCNAME, byAddr, whole := r.Intn(2) == 0, r.Intn(4) == 0, r.Intn(5) == 0
 			pol := Policy{ID: i + 1, Mark: uint32(i+1) << 16, Guard: r.Intn(3), Whole: whole, Set: match.MustCompile(rules)}
 			pol.Claims = func(_, a netip.Addr) (bool, bool, error) { return a == site && (byAddr || whole), false, nil }
 			pol.Route = func(_, _ netip.Addr, _, _ string) (string, error) {
-				if holds[names[0]] {
+				if holds {
 					return match.ActRoute, nil
 				}
 				return "", nil
@@ -217,8 +210,11 @@ func TestOtherNeverWeaker(t *testing.T) {
 				counts = names[:1]
 			}
 			takes := byAddr || whole
-			if !pol.Set.Excludes(counts...) {
-				takes = takes || slices.ContainsFunc(counts, func(n string) bool { return holds[n] || slices.Contains(rules, n) })
+			if res := pol.Set.MatchAny(counts...); res.Route || res.Session { // only the first of these acts
+				takes = takes || !acted && (res.Session || holds)
+				acted = true
+			} else if res.Matched {
+				takes = true
 			}
 			if takes && own == 0 {
 				own = pol.ID

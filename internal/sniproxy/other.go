@@ -87,26 +87,32 @@ func guarded(own, there decision) (d decision, first bool) {
 }
 
 // likely is the policy that takes a site by its names: the first with a rule for
-// one, or that takes is true for. One whose rule is only for some conditions may
-// not take it now, nor one that names or leaves out only what the first name is
-// another word for (its settings say whether that counts): of those before that
-// one the one that protects best counts.
+// one, or that takes is true for. Whether some take it cannot be told here: one
+// whose rule is only for some conditions, a session: rule after such a one (only
+// the first acts), and one with rules for what the first name is another word for
+// (its settings say whether those count). Of those before the first sure one, and
+// that one, the one that protects best counts.
 func likely(pols []Policy, names []string, takes func(Policy) bool) (best Policy, ok bool) {
+	acted := false // an earlier one has rules that act per device
 	for _, pol := range pols {
-		sure := takes(pol)
-		if pol.Set != nil && pol.Set.Excludes(names[1:]...) && !pol.Set.Excludes(names[0]) {
-			if res := pol.Set.MatchAny(names[0]); !sure && (!res.Matched || res.Drop) {
-				continue
+		may := takes(pol)
+		sure := may
+		if pol.Set != nil {
+			own := pol.Set.MatchAny(names[0])
+			perDevice := own.Route || own.Session
+			if own.Matched && !own.Drop {
+				may = true
+				sure = sure || !own.Route && !(own.Session && acted)
 			}
-			sure = false
-		} else if pol.Set != nil && !sure {
-			res := pol.Set.MatchAny(names...)
-			if !res.Matched || res.Drop {
-				continue
+			for _, name := range names[1:] {
+				res := pol.Set.MatchAny(name)
+				may = may || res.Matched && !res.Drop && own.Excluded == ""
+				sure = sure && res.Excluded == "" && !res.Drop && !res.Route && !res.Session
+				perDevice = perDevice || res.Route || res.Session
 			}
-			first := pol.Set.MatchAny(names[0])
-			sure = first.Matched && !first.Route
-		} else if !sure {
+			acted = acted || perDevice
+		}
+		if !may {
 			continue
 		}
 		if !ok || pol.Guard > best.Guard {
@@ -239,11 +245,11 @@ func (o other) to(ctx context.Context, kernel *[]Policy, pols []Policy, names []
 	}
 	r.Done()
 	// What the site is another word for may put its address with a policy that
-	// comes earlier.
-	if len(names) > 1 {
+	// comes earlier, and a session: rule acts only if no earlier policy has one.
+	if len(names) > 1 || there.routed && there.pol.Set != nil && there.pol.Set.MatchAny(names[0]).Session {
 		pol, ok := likely(pols, names, func(pol Policy) bool {
 			byAddr, _, _ := pol.Claims(o.client, a) // again has seen the errors
-			return byAddr || pol.Whole || there.routed && pol.ID == there.pol.ID
+			return byAddr || pol.Whole
 		})
 		if ok && (!there.routed || pol.Guard >= there.pol.Guard) {
 			there = decision{pol: pol, routed: true}
