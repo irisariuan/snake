@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,9 +57,33 @@ func TestWarnsOfEmptyGroups(t *testing.T) {
 		pol(4, "all", true, site),
 		pol(5, "nothing", true, nil, "group:Kids"), // routes nothing
 	}
-	e.cfg, e.rt = cfg, cfg.Runtime()
-	w := e.Warnings()
-	if len(w) != 1 || !strings.HasPrefix(w[0], `policy "empty" applies to every device`) {
-		t.Errorf("warnings: %q", w)
+	tag := pol(6, "tag", true, nil, "group:Kids")
+	tag.ClientTag = config.ClientTags[0]
+	cfg.Policies = append(cfg.Policies, tag)
+	for i, leak := range []config.Leak{{HijackDNS: true}, {BlockQUIC: true}, {BlockDoT: true}, {BlockDoH: true}} {
+		p := pol(7+i, fmt.Sprint("leak", i), true, nil, "group:Kids")
+		p.Leak = leak
+		cfg.Policies = append(cfg.Policies, p)
 	}
+	check := func(want string) {
+		t.Helper()
+		e.cfg, e.rt = cfg, cfg.Runtime()
+		var got []string
+		for _, w := range e.Warnings() {
+			name, _, ok := strings.Cut(strings.TrimPrefix(w, `policy "`), `" is not limited to any devices`)
+			if !ok {
+				t.Errorf("warning: %q", w)
+			}
+			got = append(got, name)
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("warned of %q, want %q", g, want)
+		}
+	}
+	check("empty tag leak0 leak1 leak2 leak3")
+	// Then it is not the policies that decide about encrypted DNS.
+	cfg.Settings.BlockDoT, cfg.Settings.BlockDoH = config.BlockAlways, config.BlockNever
+	check("empty tag leak0 leak1")
+	e.disabled.Store(true) // no rules are in force
+	check("")
 }
