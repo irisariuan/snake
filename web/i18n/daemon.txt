@@ -527,6 +527,7 @@ peer {0} needs AllowedIPs (0.0.0.0/0, ::/0 to send any traffic)
 peer {0} needs a PublicKey
 peer {0} needs an Endpoint (snake connects out to the VPN server)
 plain DNS
+policy "{0}" applies to every device, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device
 policy "{0}" has a rule for this name too: {1}. What it does for its other devices was not tested
 policy "{0}", content rule {1}: {2}
 policy "{0}": at most {1} content rules

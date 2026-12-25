@@ -2260,6 +2260,7 @@
   "peer {0} needs a PublicKey": "对端 {0} 需要 PublicKey",
   "peer {0} needs an Endpoint (snake connects out to the VPN server)": "对端 {0} 需要 Endpoint（由 snake 连接到 VPN 服务器）",
   "plain DNS": "普通 DNS",
+  "policy \"{0}\" applies to every device, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device": "策略“{0}”的设备分组是空的，因此该策略适用于所有设备。请向分组中添加设备；如果您确实想适用于所有设备，请从策略中移除这些分组。以后的版本将不再把它应用于任何设备",
   "policy \"{0}\" has a rule for this name too: {1}. What it does for its other devices was not tested": "策略“{0}”也有针对此域名的规则：{1}。未测试它对其他设备的作用",
   "policy \"{0}\", content rule {1}: {2}": "策略“{0}”，内容规则 {1}：{2}",
   "policy \"{0}\": at most {1} content rules": "策略“{0}”：最多 {1} 条内容规则",

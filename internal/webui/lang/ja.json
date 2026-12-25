@@ -2260,6 +2260,7 @@
   "peer {0} needs a PublicKey": "ピア {0} に PublicKey が必要です",
   "peer {0} needs an Endpoint (snake connects out to the VPN server)": "ピア {0} に Endpoint が必要です（snake から VPN サーバーに接続します）",
   "plain DNS": "通常の DNS",
+  "policy \"{0}\" applies to every device, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device": "ポリシー「{0}」のデバイスグループが空のため、このポリシーはすべてのデバイスに適用されています。グループにデバイスを追加してください。すべてのデバイスを対象にする場合は、ポリシーからグループを外してください。今後のバージョンでは、どのデバイスにも適用されなくなります",
   "policy \"{0}\" has a rule for this name too: {1}. What it does for its other devices was not tested": "ポリシー「{0}」にもこの名前のルールがあります：{1}。ほかのデバイスでの動作はテストしていません",
   "policy \"{0}\", content rule {1}: {2}": "ポリシー「{0}」、コンテンツルール {1}：{2}",
   "policy \"{0}\": at most {1} content rules": "ポリシー「{0}」：コンテンツルールは {1} 件までです",

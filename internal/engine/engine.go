@@ -2018,6 +2018,12 @@ func (e *Engine) Warnings() []string {
 	if caps.AdaptiveQoS && cfg.Settings.ConnMarkMask&config.AdaptiveQoSMask != 0 {
 		w = append(w, "connection policy marks overlap Adaptive QoS; use the default connection mark mask")
 	}
+	for _, p := range cfg.Policies {
+		acts := p.HasDestinations() || p.HasDrops() || cfg.Settings.DoTBlocked(p) || cfg.Settings.DoHBlocked(p)
+		if p.Enabled && p.ChoiceOf == 0 && acts && cfg.EmptyGroups(p) {
+			w = append(w, fmt.Sprintf("policy %q applies to every device, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device", p.Name))
+		}
+	}
 	if ts := usedTunnels(cfg); len(ts) > 0 && !e.DryRun {
 		var ifaces []string
 		for _, t := range ts {
