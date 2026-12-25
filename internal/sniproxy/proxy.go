@@ -46,6 +46,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,6 +135,14 @@ type Policy struct {
 	// Leads (Config.Kernel) are the addresses from which what the policy
 	// takes is led elsewhere.
 	Leads []netip.Prefix
+	// Whole (Config.Kernel): the policy takes all that its devices do.
+	Whole bool
+	// Script (Config.Kernel), if not nil, says what the policy's extension:
+	// rules mean for a site when no extension answers: it could take the
+	// connection, or blocks it.
+	Script func(name string, dst netip.Addr) (perhaps, blocks bool)
+	// Guard (Config.Kernel) is how well the policy protects what it takes.
+	Guard int
 }
 
 // ECH modes (config.ECHDrop, ... ; repeated to keep the package standalone).
@@ -260,6 +269,7 @@ var (
 
 type v4CacheEntry struct {
 	addrs []netip.Addr
+	names []string // the other names of the answer
 	exp   time.Time
 }
 
@@ -315,6 +325,14 @@ type Proxy struct {
 	content atomic.Pointer[[]Policy]
 	// kernel: Config.Kernel.
 	kernel atomic.Pointer[[]Policy]
+	// errands are what extensions ask for. pols is kernel, or nil while
+	// nothing is in force for them (EndErrands).
+	errands struct {
+		sync.Mutex
+		pols atomic.Pointer[[]Policy]
+		life context.Context
+		end  context.CancelFunc
+	}
 	// hold: Config.Hold; held counts the connections handed to it.
 	hold atomic.Pointer[func(*net.TCPConn)]
 	held atomic.Uint64
@@ -390,6 +408,11 @@ func (p *Proxy) Configure(c Config) error {
 	p.content.Store(&content)
 	kernel := append([]Policy(nil), c.Kernel...)
 	p.kernel.Store(&kernel)
+	if c.Kernel != nil {
+		p.errands.pols.Store(&kernel)
+	} else {
+		p.errands.pols.Store(nil)
+	}
 	hold := c.Hold
 	p.hold.Store(&hold)
 	refuse := c.RefuseQUIC
@@ -528,6 +551,7 @@ func (p *Proxy) closeLocked() {
 // Stop closes the listeners. Relayed connections keep running, those that
 // fake: lines may answer end.
 func (p *Proxy) Stop() {
+	p.EndErrands()
 	_ = p.Configure(Config{})
 	p.Settled()
 	if p.MITM != nil {
@@ -1539,7 +1563,8 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 	}
 	p.v4Mu.Unlock()
 
-	dial, server := p.policyDNS(pol)
+	dns := p.mitmDNS(pol, pol.ID != 0) // without a policy as the router itself does
+	dial, server := dns.Dial, dns.Server
 	lctx, cancel := context.WithTimeout(ctx, v4LookupTimeout)
 	defer cancel()
 	res := dnslookup.Lookup(lctx, dnslookup.Over(func(ctx context.Context, network string) (net.Conn, error) {
@@ -1549,8 +1574,12 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 		return nil, errors.New(res.Error)
 	}
 	var addrs []netip.Addr
+	var names []string
 	var minTTL uint32
 	for _, r := range res.Records {
+		if r.Section == "answer" && r.Type == "CNAME" {
+			names = append(names, strings.ToLower(strings.TrimSuffix(r.Data, ".")))
+		}
 		if r.Section != "answer" || r.Type != "A" {
 			continue
 		}
@@ -1586,9 +1615,16 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 			}
 		}
 	}
-	p.v4Cache[key] = v4CacheEntry{addrs: append([]netip.Addr(nil), addrs...), exp: now.Add(ttl)}
+	p.v4Cache[key] = v4CacheEntry{addrs: append([]netip.Addr(nil), addrs...), names: names, exp: now.Add(ttl)}
 	p.v4Mu.Unlock()
 	return addrs, nil
+}
+
+// aliasesV4 are the other names that the last lookup of resolveV4 went through.
+func (p *Proxy) aliasesV4(pol Policy, name string) []string {
+	p.v4Mu.Lock()
+	defer p.v4Mu.Unlock()
+	return p.v4Cache[strconv.Itoa(pol.ID)+" "+name].names
 }
 
 // relay copies both ways until both directions finish. Between two TCP

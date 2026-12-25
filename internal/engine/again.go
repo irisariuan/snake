@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/netip"
 
+	"github.com/irisariuan/snake-core/shared/ruleset"
+
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/netfilter"
@@ -20,12 +22,14 @@ var (
 )
 
 // kernelPolicies are the policies that connections go by, in their order
-// (netfilter.Build), for the requests that a person sends again.
+// (netfilter.Build), for the requests that a person sends again and those of
+// extensions.
 func (e *Engine) kernelPolicies(cfg *config.Config, states []netfilter.PolicyState) []sniproxy.Policy {
-	if _, on := mitmScope(cfg); !on {
+	if _, on := mitmScope(cfg); !on && len(cfg.Extensions) == 0 {
 		return nil
 	}
-	var out []sniproxy.Policy
+	decides := cfg.Experiment(config.FlagDecide, Experimental()).Router
+	out := []sniproxy.Policy{} // not nil: they are in force, also when there are none
 	if cfg.Settings.BlockDoH == config.BlockAlways {
 		out = append(out, sniproxy.Policy{Claims: func(_, dst netip.Addr) (_, _ bool, err error) { return false, false, e.dohServer(dst) }})
 	}
@@ -54,6 +58,14 @@ func (e *Engine) kernelPolicies(cfg *config.Config, states []netfilter.PolicySta
 		if len(st.Clients) > 0 && len(sp.MACs)+len(sp.Nets) == 0 {
 			continue // no usable device entry: the policy applies to no one here
 		}
+		sp.Whole, sp.Guard = len(st.Clients) > 0 && !p.HasDestinations(), int(guardOf(st))
+		if decides && p.AsksExtensions() {
+			rules := scriptsOf(p)
+			sp.Script = func(name string, dst netip.Addr) (perhaps, blocks bool) {
+				a := ruleset.Match(p.ID, []*ruleset.Rules{rules}, ruleset.Flow{Names: []string{name}, Dst: dst})
+				return a.Unsure != "" || a.What == ruleset.Route, a.What == ruleset.Drop
+			}
+		}
 		noDoH := cfg.Settings.DoHBlocked(p)
 		sp.Claims = func(client, dst netip.Addr) (takes, blocks bool, err error) {
 			if noDoH {
@@ -61,7 +73,7 @@ func (e *Engine) kernelPolicies(cfg *config.Config, states []netfilter.PolicySta
 					return false, false, err
 				}
 			}
-			takes = len(st.Clients) > 0 && !p.HasDestinations()
+			takes = sp.Whole
 			var route, drop []string
 			if p.HasDomains() {
 				route = append(route, netfilter.KindDomain)
@@ -95,7 +107,8 @@ func (e *Engine) kernelPolicies(cfg *config.Config, states []netfilter.PolicySta
 			for _, s := range e.Sessions(p.ID) {
 				// Also one that is shared, whoever it is shared with: rather
 				// through the tunnel than past it.
-				if s.Addr != addr || s.Client != client.String() && len(s.Share) == 0 {
+				// And all of them for an extension, which is no device.
+				if s.Addr != addr || s.Client != client.String() && len(s.Share) == 0 && client.IsValid() {
 					continue
 				}
 				if s.Source == SessionDrop {

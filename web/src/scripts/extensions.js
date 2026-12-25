@@ -94,12 +94,13 @@ export function viewExtensions(b, h) {
   if (x.at && x.at.edit) return editor(b, h, x);
   if (x.at && x.at.allow) return permission(b, h, x);
   if (x.at && x.at.log) return log(b, h, x);
+  if (x.at && x.at.storage) return storage(b, h, x);
 
   b.appendChild(el('p', { class: 'muted small' }, tx`An extension is a small script in JavaScript that you write. A rule asks it whether a policy takes a connection, or lets it change the requests and answers of a site.`));
   b.appendChild(el('div', { class: 'row tw:mb-2.5' }, btn(tx`+ New extension`, () => open(h, { edit: { old: '', name: '', code: START, before: null } }), 'pri')));
   const list = el('div');
   b.appendChild(list);
-  b.appendChild(el('p', { class: 'muted small' }, tx`Use one with the rule extension:NAME in a policy, or with extension:example.com;run:NAME in a list of intercepted sites. An extension has no access to files or the network. It runs only after you have allowed its code on this router, and again after each change.`));
+  b.appendChild(el('p', { class: 'muted small' }, tx`Use one with the rule extension:NAME in a policy, or with extension:example.com;run:NAME in a list of intercepted sites. An extension has no access to files. What else it needs, such as a storage or the network, its code asks for, and you switch each on by itself. It runs only after you have allowed its code on this router, and again after each change.`));
 
   let drawn = '';
   function draw() {
@@ -117,10 +118,13 @@ export function viewExtensions(b, h) {
         el('div', { class: 'row tw:justify-between' }, el('b', null, e.name), el('span', { class: 'row' },
           info && !info.allowed ? btn(tx`Allow…`, () => open(h, { allow: e.name }), 'pri') : null,
           btn(tx`Edit`, () => open(h, { edit: { old: e.name, name: e.name, code: e.code, before: e.code } })),
+          info && info.allowed && switches(info).length ? btn(tx`Permissions…`, () => open(h, { allow: e.name })) : null,
+          info && (info.wishes || []).some((w) => w.kind === 'storage' || w.kind === 'shared') ? btn(tx`Storage`, () => open(h, { storage: e.name })) : null,
           btn(tx`Log`, () => open(h, { log: e.name })),
           info && info.allowed ? btn(tx`Do not allow any more`, () => stop(e.name)) : null,
           btn(tx`Delete`, () => remove(e.name), 'danger'))),
         el('div', { class: 'small ' + (info && (!info.allowed || info.paused) ? 'tw:text-warn' : 'muted') }, [info ? status(info) : '', users(usersOf(state.cfg, e.name))].filter(Boolean).join(' · ')),
+        info && info.closed ? el('div', { class: 'small tw:text-warn' }, tx`It could know more by now than you were told, so it reaches no site and changes no page. Look at its permissions again.`) : null,
         info && info.allowed && info.problem ? el('div', { class: 'small tw:text-warn' }, shown(sentence(info.problem))) : null));
     }
   }
@@ -156,6 +160,9 @@ function asksInVain(state) {
   return x.decide ? '' : tx`The extension: rules in your policies do nothing yet: they need the experiment "Let the apps' engine choose the tunnel".`;
 }
 
+// What an extension asks for that has a switch.
+function switches(i) { return (i.wishes || []).filter((w) => w.kind !== 'except'); }
+
 function status(i) {
   if (!i.allowed) return i.before == null ? tx`Does not run: you have not allowed it here yet` : tx`Does not run: its code changed since you allowed it`;
   return i.paused ? tx`Paused: it failed several times` : tx`Allowed`;
@@ -178,12 +185,61 @@ function follow(node, every, ask) {
   })();
 }
 
+// The switches for what the code asks for, all off unless they were on for this
+// very code, and what could go out through them. doors() are those that are on.
+function wishes(h, s) {
+  const on = new Set(switches(s).filter((w) => w.open).map((w) => w.door)), out = el('div');
+  if (!switches(s).length) return { el: out, doors: () => [] };
+  const net = switches(s).some((w) => w.kind === 'network'), say = (s.say || []).map((t) => el('li', null, shown(said(t))));
+  out.append(el('p', { class: 'tw:mt-2' }, el('b', null, tx`It also asks for this. It runs without it too, so switch on only what you want:`)),
+    el('div', { class: 'tw:flex tw:flex-col tw:gap-1' }, (s.wishes || []).map((w) => (w.kind === 'except' ? el('div', { class: 'muted' }, shown(said(w.text)))
+      : h.check(shown(said(w.text)), (yes) => { if (yes) on.add(w.door); else on.delete(w.door); }, w.open)))));
+  if (say.length) {
+    out.append(el('p', { class: 'tw:mt-2 tw:text-warn' }, net && s.pages ? tx`With all of it on, it could know this, and send it to the sites named above or to those whose pages it changes:`
+      : net ? tx`With all of it on, it could know this, and send it to the sites named above:` : tx`With all of it on, it could know this, and send it to the sites whose pages it changes:`),
+    el('ul', { class: 'tw:my-1 tw:pl-5' }, say));
+  }
+  return { el: out, doors: () => [...on] };
+}
+
+function storage(b, h, x) {
+  const name = x.at.storage, list = el('div');
+  let turn = 0, all = [];
+  const load = (r) => { all = r; draw(); };
+  function draw() {
+    list.replaceChildren(...all.map((s) => el('div', { class: 'card tw:mb-2', 'data-area': s.area },
+      el('div', { class: 'row tw:justify-between' }, el('b', null, s.name ? tx`Shared storage ${s.name}` : tx`Its own storage`),
+        h.btn(tx`Empty`, () => h.ask(tx`Delete everything in this storage?`, () => {
+          const mine = ++turn;
+          all = all.map((o) => (o.area === s.area ? { area: s.area, name: s.name, size: 0, count: 0, values: [], holds: [], was: s.was || s } : o));
+          draw();
+          h.api('DELETE', path(name) + '/storage?area=' + encodeURIComponent(s.area)).then((r) => {
+            if (mine === turn) load(r);
+            else all.forEach((o) => { if (o.area === s.area) delete o.was; }); // it is empty now
+          }, (e) => {
+            h.toast(e.message);
+            all = all.map((o) => (o.area === s.area && o.was || o)); // as it was
+            draw();
+          });
+        }, { ok: tx`Empty`, danger: true }), 'danger')),
+      el('div', { class: 'small muted' }, s.count ? (s.count === 1 ? tx`1 value` : tx`${s.count} values`) + ' · ' + Math.ceil(s.size / 1024) + ' KB' : tx`Nothing in it`),
+      s.holds && s.holds.length ? el('div', { class: 'small' }, tx`It can hold:`, el('ul', { class: 'tw:my-1 tw:pl-5' }, s.holds.map((t) => el('li', null, shown(said(t)))))) : null,
+      s.values.length ? el('div', { class: 'xt-log' }, s.values.map((v) => el('div', null, el('b', null, shown(v.name)), '  ' + shown(v.value) + (v.cut ? '…' : '')))) : null,
+      s.count > s.values.length ? el('div', { class: 'small muted' }, tx`Only the first ${s.values.length} are shown.`) : null)));
+  }
+  b.appendChild(el('h3', null, tx`Storage of ${name}`));
+  b.appendChild(el('div', { class: 'row tw:mb-2' }, h.btn(tx`Back`, () => open(h, null))));
+  b.appendChild(list);
+  list.appendChild(el('p', { class: 'muted' }, tx`Reading…`));
+  h.api('GET', path(name) + '/storage').then((r) => { if (!turn) load(r); }, (e) => { list.replaceChildren(el('div', { class: 'err' }, e.message)); });
+}
+
 function permission(b, h, x) {
-  const name = x.at.allow, box = el('div'), foot = el('div');
-  b.appendChild(el('h3', null, tx`Allow ${name}?`));
+  const name = x.at.allow, box = el('div'), foot = el('div'), info = x.infos.find((i) => keyOf(i.name) === keyOf(name)), again = info && info.allowed;
+  b.appendChild(el('h3', null, again ? tx`Permissions of ${name}` : tx`Allow ${name}?`));
   b.appendChild(foot);
   b.appendChild(box);
-  const back = h.btn(tx`Not now`, () => open(h, null));
+  const back = h.btn(again ? tx`Back` : tx`Not now`, () => open(h, null));
   let turn = 0;
   function read(why) {
     const mine = ++turn;
@@ -194,10 +250,11 @@ function permission(b, h, x) {
       if (mine !== turn) return;
       const changed = s.lines.some((l) => l.kind), check = el('div');
       const code = el('div', null, codeLines(s.lines, 420));
-      const allow = h.btn(tx`Allow`, () => {
+      const asks = wishes(h, s);
+      const allow = h.btn(again ? tx`Save` : tx`Allow`, () => {
         allow.disabled = true;
         x.turn++;
-        h.api('POST', path(name) + '/allow', { code: s.code }).then((r) => { x.turn++; x.infos = r; open(h, null); }, (e) => { x.turn++; read(e.message); });
+        h.api('POST', path(name) + '/allow', { code: s.code, open: asks.doors(), told: s.knows || [] }).then((r) => { x.turn++; x.infos = r; open(h, null); }, (e) => { x.turn++; read(e.message); });
       }, 'pri');
       box.replaceChildren(
         el('p', null, changed ? tx`Its code changed since you allowed it on this router. Read what is new before you allow it again.` : tx`Read the code before you allow it. It runs on this router only, and Snake asks again when the code changes.`),
@@ -206,7 +263,8 @@ function permission(b, h, x) {
         el('ul', { class: 'tw:my-1 tw:pl-5' },
           el('li', null, tx`It learns the site, address and device of each connection that a rule asks it about.`),
           el('li', null, tx`It can read and change all of the requests and answers that an interception rule gives it, also passwords and what keeps you logged in.`),
-          el('li', null, tx`It has no access to files or the network.`)),
+          el('li', null, switches(s).length ? tx`It has no access to files, nor to anything it does not ask for here.` : tx`It has no access to files or the network.`)),
+        asks.el,
         s.lines.some((l) => l.odd) ? el('p', { class: 'tw:text-warn' }, tx`The code has characters that cannot be seen, or that change how others look. They are written as \\u{…} below. Allow it only if you know why they are there.`) : '',
         check, code);
       const only = !changed ? null : h.check(tx`Show only what changed`, (on) => code.replaceChildren(codeLines(on ? s.lines.filter((l) => l.kind) : s.lines, 420)));
