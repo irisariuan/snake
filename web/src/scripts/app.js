@@ -214,6 +214,7 @@ function selecting() {
   var sel = window.getSelection();
   return !!sel && !sel.isCollapsed && root.contains(sel.anchorNode);
 }
+var waited = 0; // rounds left out for marked text, at most a minute
 function refreshStatus(timed) {
   if (document.hidden) return;
   api('GET', '/api/status').then(function (s) {
@@ -221,7 +222,9 @@ function refreshStatus(timed) {
     var flipped = !state.status || !!state.status.disabled !== !!s.disabled;
     state.status = s;
     // The next round shows what this one leaves out.
-    if (flipped || (state.tab === 'status' && !(timed === true && selecting()))) render();
+    var wait = timed === true && selecting() && waited < 6;
+    waited = wait ? waited + 1 : 0;
+    if (flipped || (state.tab === 'status' && !wait)) render();
   }).catch(function () {});
 }
 function save() {
@@ -233,7 +236,10 @@ function save() {
   return pairBeforeSave().then(function () {
     return api('PUT', '/api/settings', state.cfg).catch(function (e) { throw failure(e); });
   }).then(function (c) {
-    state.cfg = fix(c); state.dirty = false; state.edit = null; state.exp = null;
+    state.cfg = fix(c); state.dirty = false; state.exp = null;
+    // A policy opened while this ran stays open. One that was new has its number now.
+    var ed = state.edit, was = ed && state.cfg.policies[ed.idx];
+    if (was && !ed.p.id) { var same = !policyChanged(); ed.p.id = was.id; if (same) ed.was = policyDraft(ed); }
     // The redraw in load() empties the page, a toast shown before it included.
     return load().then(function () { toast(tx`Saved and applied`); });
   }).catch(function (e) {
@@ -256,20 +262,26 @@ var CONTROLS = ['button', 'a[href]', 'input', 'select', 'textarea', 'summary', '
 function sameKind(e) {
   var name = function (x) { return x.getAttribute('aria-label') || (x.tagName === 'INPUT' ? x.type : x.textContent); };
   // Tabs keep their place when others come or go; anything else its card or row.
-  var box = e.closest('tr, .card, .tabs, .subnav, .banner'), title = function (b) { var t = b && b.querySelector('b, td'); return t ? t.textContent : ''; };
+  var box = e.closest('tr, .card, .tabs, .subnav, .banner'), title = function (b) {
+    if (!b || b.dataset.key) return b ? b.dataset.key : '';
+    return [].slice.call(b.querySelectorAll('b, td')).map(function (t) { return t.textContent; }).filter(Boolean)[0] || '';
+  };
   var tag = e.tagName, n = name(e), of = title(box);
   return function (x) { return x.tagName === tag && name(x) === n && title(x.closest('tr, .card, .tabs, .subnav, .banner')) === of; };
 }
 function keepFocus() {
   var e = document.activeElement;
   if (!e || !root.contains(e) || e.closest('[data-keep]')) return function () {};
-  var id = e.id, same = sameKind(e);
+  var id = e.id, same = sameKind(e), from = null, to = null;
+  try { from = e.selectionStart; to = e.selectionEnd; } catch (x) {} // not a text field
   function all() { return [].slice.call(root.querySelectorAll(CONTROLS)).filter(function (x) { return !x.closest('[data-keep]') && same(x); }); }
   var at = all().indexOf(e);
   return function () {
     if (document.activeElement && document.activeElement !== document.body) return; // the new page chose
-    var to = (id && document.getElementById(id)) || all()[at];
-    if (to) to.focus({ preventScroll: true });
+    var now = (id && document.getElementById(id)) || all()[at];
+    if (!now) return;
+    now.focus({ preventScroll: true });
+    if (from != null) try { now.setSelectionRange(from, to); } catch (x) {}
   };
 }
 function render() {
@@ -378,7 +390,7 @@ function renderBanner() {
   // A running update: what the router is doing, pinned the same way.
   if (state.updRun) at.appendChild(updBar());
   if (state.dirty) at.appendChild(el('div', { class: 'banner save' }, tx`You have unsaved changes.`,
-    el('span', { class: 'row' }, btn(tx`Discard`, function () { state.dirty = false; state.edit = null; load(); }), busyBtn('save-all', tx`Save & apply`, tx`Applying…`, save, 'pri'))));
+    el('span', { class: 'row' }, btn(tx`Discard`, function () { leavePolicy(function () { state.dirty = false; state.edit = null; load(); }); }), busyBtn('save-all', tx`Save & apply`, tx`Applying…`, save, 'pri'))));
 }
 
 // ---------- tunnels ----------
@@ -1851,7 +1863,7 @@ function policyTable(b, pols) {
       if (p.platform.leak.sniff_sni) prot.push({ drop: tx`sni (ech: drop)`, route: tx`sni (ech: route)`, passthrough: tx`sni (ech: pass)` }[p.platform.leak.ech] || 'sni');
       prot.push('v6:' + (p.leak.ipv6 || 'off'));
       prot.push('rtc:' + (p.leak.webrtc ? 'track' : 'off'));
-      return el('tr', null,
+      return el('tr', { 'data-key': p.id + ' ' + p.name },
         el('td', null, toggle({ checked: p.enabled, 'aria-label': tx`Policy ${p.name} enabled`, title: tx`Enabled`, onchange: function (e) { p.enabled = e.target.checked; markDirty(); } })),
         el('td', null, el('b', null, p.name), p.expected_country ? el('div', { class: 'small muted' }, tx`expects ${p.expected_country}`) : null),
         el('td', null, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),
@@ -1965,6 +1977,8 @@ function policyDraft(ed) {
   var p = ed.p;
   return JSON.stringify([p, ed.rules != null ? ed.rules : policyRulesText(p), ed.sites != null ? ed.sites : p.mitm.join('\n'), ed.dns || dnsOf(p)]);
 }
+// Something would be lost if the page went away.
+function unsaved() { return state.dirty || policyChanged() || !!(state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed); }
 function policyChanged() { return !!state.edit && state.edit.was != null && policyDraft(state.edit) !== state.edit.was; }
 // Leaves the open policy editor, if there is one; asks when that loses changes.
 function leavePolicy(go) {
@@ -2721,7 +2735,7 @@ function drawUpd() {
   add(updEl, el('div', { class: 'upd-row' },
     el('span', { class: 'upd-text' }, updText(run)),
     run.step === 'failed' ? btn(tx`Dismiss`, function () { updEnd(); }, 'btn-sm') : null,
-    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; location.reload(); }, 'btn-sm pri') : null));
+    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; state.edit = null; if (state.ext) state.ext.at = null; location.reload(); }, 'btn-sm pri') : null));
   add(updEl, el('div', { class: 'upd-track' + (run.step === 'restarting' || (run.step === 'downloading' && !run.total) || run.step === 'checking' ? ' busy' : ''),
     role: 'progressbar', 'aria-label': tx`Update progress`, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
     el('div', { class: 'upd-fill', style: 'width:' + pct + '%' })));
@@ -2800,7 +2814,7 @@ function updFinish(version) {
   run.step = 'reloading'; run.version = version;
   try { sessionStorage.setItem('snake_updated', version); } catch (e) {}
   // A reload would drop unsaved changes (and the browser would ask).
-  if (state.dirty) { run.manual = true; state.upd = null; render(); return; }
+  if (unsaved()) { run.manual = true; state.upd = null; render(); return; }
   drawUpd();
   if (CTX.mode !== 'asp') { setTimeout(function () { location.reload(); }, 800); return; }
   // The router's Addons page carries the interface inside it, and it is
@@ -4290,6 +4304,6 @@ function boot() {
     if (updated && state.status) toast(state.status.version === updated ? tx`Snake ${updated} is running` : tx`Snake ${state.status.version} is running (expected ${updated})`);
   });
   setInterval(function () { refreshStatus(true); }, 10000);
-  window.addEventListener('beforeunload', function (e) { if (state.dirty || policyChanged() || state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (e) { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
