@@ -1069,10 +1069,10 @@ extension: rules are asked for TCP connections only: this router's system lacks 
 this version of Snake does not have this setting: reload the page and try again: {0}
 the settings of the policy "{0}" are not complete: reload the page and try again
 Keep its own values on this device
-Keep its own values in your iCloud, for all your Apple devices
+Keep its own values in your iCloud, for all your Apple devices, while the sync with iCloud is on
 Keep its own values. It asks for iCloud, but here they stay on this device
 Read and write the shared storage “{0}” on this device
-Read and write the shared storage “{0}” in your iCloud, for all your Apple devices
+Read and write the shared storage “{0}” in your iCloud, for all your Apple devices, while the sync with iCloud is on
 Read and write the shared storage “{0}”. It asks for iCloud, but here it stays on this device
 Have Snake fetch {0} every hour
 Have Snake fetch {0} every {1} hours
