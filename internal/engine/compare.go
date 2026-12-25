@@ -17,6 +17,7 @@ import (
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/packet"
+	"github.com/irisariuan/snake/internal/settings"
 	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
@@ -91,7 +92,15 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		// Half, as the inspector renews an entry of a set only that often.
 		Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second / 2,
 		Ask:  e.asks.Says, Device: e.deviceName}
-	for _, st := range states {
+	var covers []func(netip.Addr, string) bool
+	if compares {
+		pols := make([]config.Policy, len(states))
+		for i := range states {
+			pols[i] = states[i].Policy
+		}
+		covers = settings.Covers(cfg, pols)
+	}
+	for i, st := range states {
 		p := st.Policy
 		cp := compare.Policy{ID: p.ID, Name: p.Name, Whole: len(st.Clients) > 0, QuestionOnly: p.IgnoreCNAME,
 			NoIPv6: st.IPv6Mode == netfilter.V6Off, Sniffs: p.Sniffs(), Calls: st.WebRTCMode != netfilter.RTCOff,
@@ -104,6 +113,9 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		// Without a usable device entry the policy applies to no one here.
 		if !p.TagOnly() && (len(st.Clients) == 0 || len(d.MACs)+len(d.Nets) > 0) {
 			cp.Rules = e.comparedRules(was, p)
+			if compares {
+				cp.Covers = covers[i]
+			}
 		}
 		ordered := cp.Remembers
 		if cp.Rules != nil && len(cp.Rules.Extensions()) > 0 {
