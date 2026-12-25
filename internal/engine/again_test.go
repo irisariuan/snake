@@ -83,3 +83,33 @@ func TestKernelPolicies(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// For extensions: also without interception, and with what their own rules
+// mean when nobody answers.
+func TestKernelPoliciesForExtensions(t *testing.T) {
+	e, _ := lookupEngine(t)
+	c := e.cfg
+	c.Extensions = []config.Extension{{Name: "a", Code: "1"}}
+	c.Experiments = map[string]config.FlagScope{config.FlagDecide: {Router: true}}
+	p := config.Policy{ID: 1, Name: "asks", Enabled: true, KillSwitch: true, Domains: []string{"extension:a", "!left.example", "plain.example"}}
+	hard := config.Policy{ID: 2, Name: "hard", Enabled: true, Domains: []string{"extension[onfail=block]:a"}}
+	all := config.Policy{ID: 3, Name: "all", Enabled: true, Devices: []string{"192.168.50.9"}}
+	pols := e.kernelPolicies(c, []netfilter.PolicyState{{Policy: p}, {Policy: hard}, {Policy: all, Clients: all.Devices}})
+	if len(pols) != 3 || pols[0].Whole || !pols[2].Whole || pols[2].Script != nil || pols[0].Guard <= pols[1].Guard {
+		t.Fatalf("%+v", pols)
+	}
+	dst := netip.MustParseAddr("203.0.113.5")
+	for _, x := range []struct {
+		pol             int
+		site            string
+		perhaps, blocks bool
+	}{{0, "any.example", true, false}, {0, "left.example", false, false}, {1, "any.example", false, true}} {
+		if a, b := pols[x.pol].Script(x.site, dst); a != x.perhaps || b != x.blocks {
+			t.Errorf("%+v: %v %v", x, a, b)
+		}
+	}
+	c.Experiments = nil
+	if pols := e.kernelPolicies(c, []netfilter.PolicyState{{Policy: p}}); pols[0].Script != nil {
+		t.Error("nobody asks extensions without the experiment")
+	}
+}

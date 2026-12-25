@@ -134,6 +134,14 @@ type Policy struct {
 	// Leads (Config.Kernel) are the addresses from which what the policy
 	// takes is led elsewhere.
 	Leads []netip.Prefix
+	// Whole (Config.Kernel): the policy takes all that its devices do.
+	Whole bool
+	// Script (Config.Kernel), if not nil, says what the policy's extension:
+	// rules mean for a site when no extension answers: it could take the
+	// connection, or blocks it.
+	Script func(name string, dst netip.Addr) (perhaps, blocks bool)
+	// Guard (Config.Kernel) is how well the policy protects what it takes.
+	Guard int
 }
 
 // ECH modes (config.ECHDrop, ... ; repeated to keep the package standalone).
@@ -1539,7 +1547,8 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 	}
 	p.v4Mu.Unlock()
 
-	dial, server := p.policyDNS(pol)
+	dns := p.mitmDNS(pol, pol.ID != 0) // without a policy as the router itself does
+	dial, server := dns.Dial, dns.Server
 	lctx, cancel := context.WithTimeout(ctx, v4LookupTimeout)
 	defer cancel()
 	res := dnslookup.Lookup(lctx, dnslookup.Over(func(ctx context.Context, network string) (net.Conn, error) {

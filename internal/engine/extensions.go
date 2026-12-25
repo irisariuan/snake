@@ -1,9 +1,13 @@
 package engine
 
 import (
+	"context"
+	"errors"
+	"net"
 	"net/netip"
 
 	"github.com/irisariuan/snake-core/shared/extension/keep"
+	"github.com/irisariuan/snake-core/shared/extension/reach"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
@@ -25,6 +29,34 @@ func (e *Engine) Extensions() *keep.Keeper {
 		e.ext.Store(x)
 	})
 	return e.ext.Load()
+}
+
+// carryErrands lets extensions reach sites while the policies are in force.
+func (e *Engine) carryErrands() {
+	x := e.ext.Load()
+	if x == nil || e.DryRun || !e.isDaemon() {
+		return
+	}
+	if e.Disabled() {
+		x.Host.Carry(nil)
+		return
+	}
+	x.Host.Carry(reach.New(e.errand, nil))
+}
+
+var errAtHome = errors.New("this site is on your own network, where extensions cannot go")
+
+// errand opens a connection to a site for an extension, by the policies.
+func (e *Engine) errand(ctx context.Context, _, site string) (net.Conn, error) {
+	if e.Disabled() {
+		return nil, errors.New("nothing is routed at the moment")
+	}
+	return e.sni.Errand(ctx, site, func(a netip.Addr) error {
+		if !reach.Public(a) || e.localNets.has(a) {
+			return errAtHome
+		}
+		return nil
+	})
 }
 
 // codes are those of the newest configuration.

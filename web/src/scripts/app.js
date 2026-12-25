@@ -1557,7 +1557,7 @@ function listFailed(e) {
 }
 function viewExt(b) {
   viewExtensions(b, { state: state, api: api, btn: btn, ask: ask, toast: toast, render: render, adopt: adoptConfig, failed: listFailed, pickFile: pickFile,
-    check: function (label, fn) { return el('label', { class: 'chk' }, checkbox({ onchange: function (e) { fn(e.target.checked); } }), ' ' + label); },
+    check: function (label, fn, on) { return el('label', { class: 'chk' }, checkbox({ checked: !!on, onchange: function (e) { fn(e.target.checked); } }), ' ' + label); },
     goTo: function (tab, sub) { setNav(tab, sub); render(); window.scrollTo(0, 0); },
     requests: function () { return live.events; } });
 }
