@@ -2261,6 +2261,7 @@
   "peer {0} needs an Endpoint (snake connects out to the VPN server)": "對端 {0} 需要 Endpoint（由 snake 連線到 VPN 伺服器）",
   "plain DNS": "普通 DNS",
   "policy \"{0}\" has a rule for this name too: {1}. What it does for its other devices was not tested": "策略「{0}」也有針對此網域的規則：{1}。未測試它對其他裝置的作用",
+  "policy \"{0}\" is not limited to any devices, because its device groups are empty: its rules and settings apply to every device. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device": "策略「{0}」的裝置群組是空的，因此該策略沒有限定任何裝置：它的規則和設定適用於所有裝置。請在群組中新增裝置；如果您確實想適用於所有裝置，請從策略中移除這些群組。以後的版本將不再把它套用到任何裝置",
   "policy \"{0}\", content rule {1}: {2}": "策略「{0}」，內容規則 {1}：{2}",
   "policy \"{0}\": at most {1} content rules": "策略「{0}」：最多 {1} 條內容規則",
   "policy \"{0}\": its MITM rules are too many together with the list \"{1}\": {2}": "策略「{0}」：加上列表「{1}」後 MITM 規則過多：{2}",

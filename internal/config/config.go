@@ -1669,6 +1669,12 @@ func (p Policy) AsksExtensions() bool {
 // addresses and subnets.
 func (c *Config) ResolveDevices(p Policy) []string { return c.resolve(p.Devices) }
 
+// EmptyGroups reports whether the policy is for device groups that have no
+// devices. ResolveDevices then returns none, which means every device.
+func (c *Config) EmptyGroups(p Policy) bool {
+	return len(p.Devices) > 0 && len(c.ResolveDevices(p)) == 0
+}
+
 // ResolveExcluded expands the policy's excluded devices.
 func (c *Config) ResolveExcluded(p Policy) []string { return c.resolve(p.ExcludeDevices) }
 
