@@ -358,7 +358,7 @@ type Settings struct {
 	FailbackHold    int      `json:"failback_hold"`
 	// SpeedTestURL is downloaded through a tunnel to measure its
 	// throughput, for policies selecting by speed or balanced. Only the
-	// first SpeedTestMaxBytes are read.
+	// first 50 MB (speedtest.MaxBytes) are read.
 	SpeedTestURL string `json:"speed_test_url"`
 	// SpeedTestInterval is how often each such tunnel is measured,
 	// seconds (also right after it becomes healthy).

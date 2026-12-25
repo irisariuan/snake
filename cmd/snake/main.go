@@ -619,7 +619,7 @@ func status() error {
 			avg = fmt.Sprintf("%.0fms", t.RTTMs)
 		}
 		if t.ThroughputMbps > 0 {
-			mbps = fmt.Sprintf("%.1f", t.ThroughputMbps)
+			mbps = fmt.Sprintf("%.1f", max(t.ThroughputMbps, 0.1))
 		}
 		v6 := "no"
 		switch {
