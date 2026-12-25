@@ -135,12 +135,13 @@ func (m *Proxy) Configure(c Config) error {
 	if was := m.cfg.Load(); was != nil && reflect.DeepEqual(*was, c) && (m.CA() != nil || !c.Enabled) {
 		return nil
 	}
-	lists := maps.Clone(c.Lists)
-	if lists == nil {
-		lists = map[int][]string{}
+	c.Sites, c.Lists = slices.Clone(c.Sites), maps.Clone(c.Lists)
+	// Without content rules: each connection brings its policy's (Request.Content).
+	lists := make(map[int]config.Intercept, len(c.Lists)+1)
+	for id, l := range c.Lists {
+		lists[id] = config.Intercept{Lines: l}
 	}
-	lists[0] = slices.Clone(c.Sites)
-	c.Sites, c.Lists = lists[0], maps.Clone(c.Lists)
+	lists[0] = config.Intercept{Lines: c.Sites}
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
 	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
