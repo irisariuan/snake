@@ -46,6 +46,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -268,6 +269,7 @@ var (
 
 type v4CacheEntry struct {
 	addrs []netip.Addr
+	names []string // the other names of the answer
 	exp   time.Time
 }
 
@@ -323,9 +325,11 @@ type Proxy struct {
 	content atomic.Pointer[[]Policy]
 	// kernel: Config.Kernel.
 	kernel atomic.Pointer[[]Policy]
-	// errands ends what extensions ask for (EndErrands).
+	// errands are what extensions ask for. pols is kernel, or nil while
+	// nothing is in force for them (EndErrands).
 	errands struct {
 		sync.Mutex
+		pols atomic.Pointer[[]Policy]
 		life context.Context
 		end  context.CancelFunc
 	}
@@ -402,11 +406,12 @@ func (p *Proxy) Configure(c Config) error {
 	}
 	content := append([]Policy(nil), c.Content...)
 	p.content.Store(&content)
-	if c.Kernel == nil {
-		p.kernel.Store(nil)
+	kernel := append([]Policy(nil), c.Kernel...)
+	p.kernel.Store(&kernel)
+	if c.Kernel != nil {
+		p.errands.pols.Store(&kernel)
 	} else {
-		kernel := append([]Policy{}, c.Kernel...)
-		p.kernel.Store(&kernel)
+		p.errands.pols.Store(nil)
 	}
 	hold := c.Hold
 	p.hold.Store(&hold)
@@ -1569,8 +1574,12 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 		return nil, errors.New(res.Error)
 	}
 	var addrs []netip.Addr
+	var names []string
 	var minTTL uint32
 	for _, r := range res.Records {
+		if r.Section == "answer" && r.Type == "CNAME" {
+			names = append(names, strings.ToLower(strings.TrimSuffix(r.Data, ".")))
+		}
 		if r.Section != "answer" || r.Type != "A" {
 			continue
 		}
@@ -1606,9 +1615,16 @@ func (p *Proxy) resolveV4(ctx context.Context, pol Policy, name string) ([]netip
 			}
 		}
 	}
-	p.v4Cache[key] = v4CacheEntry{addrs: append([]netip.Addr(nil), addrs...), exp: now.Add(ttl)}
+	p.v4Cache[key] = v4CacheEntry{addrs: append([]netip.Addr(nil), addrs...), names: names, exp: now.Add(ttl)}
 	p.v4Mu.Unlock()
 	return addrs, nil
+}
+
+// aliasesV4 are the other names that the last lookup of resolveV4 went through.
+func (p *Proxy) aliasesV4(pol Policy, name string) []string {
+	p.v4Mu.Lock()
+	defer p.v4Mu.Unlock()
+	return p.v4Cache[strconv.Itoa(pol.ID)+" "+name].names
 }
 
 // relay copies both ways until both directions finish. Between two TCP

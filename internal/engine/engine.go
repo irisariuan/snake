@@ -241,6 +241,7 @@ type Engine struct {
 	sharedKick   chan struct{} // see keepSettings
 	daemon       bool
 	disabled     atomic.Bool // emergency disable: see disable.go
+	stopping     atomic.Bool // the daemon ends: extensions ask no site any more
 }
 
 // New creates an engine.

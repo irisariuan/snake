@@ -89,8 +89,6 @@ func TestKernelPolicies(t *testing.T) {
 	}
 }
 
-// For extensions: also without interception, and with what their own rules
-// mean when nobody answers.
 // Extensions reach sites only while policies are in force, also when there are
 // none, and never something at home.
 func TestErrands(t *testing.T) {
@@ -156,6 +154,8 @@ func homeDNS(t *testing.T) string {
 	return pc.LocalAddr().String()
 }
 
+// For extensions: also without interception, and with what their own rules
+// mean when nobody answers.
 func TestKernelPoliciesForExtensions(t *testing.T) {
 	e, _ := lookupEngine(t)
 	c := e.cfg

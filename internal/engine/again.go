@@ -107,7 +107,8 @@ func (e *Engine) kernelPolicies(cfg *config.Config, states []netfilter.PolicySta
 			for _, s := range e.Sessions(p.ID) {
 				// Also one that is shared, whoever it is shared with: rather
 				// through the tunnel than past it.
-				if s.Addr != addr || s.Client != client.String() && len(s.Share) == 0 {
+				// And all of them for an extension, which is no device.
+				if s.Addr != addr || s.Client != client.String() && len(s.Share) == 0 && client.IsValid() {
 					continue
 				}
 				if s.Source == SessionDrop {

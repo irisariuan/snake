@@ -2457,6 +2457,7 @@
   "the server went away before it confirmed": "서버가 확인하기 전에 나감",
   "the server's address in the tunnel, {0}, is also one of this router's own addresses, so the router cannot reach it: the tunnel's server and this router (its own Snakey server, most likely) use the same network; change the network of one of them": "터널 안에서 서버의 주소 {0}이(가) 이 라우터 자체의 주소이기도 하여 라우터가 접근할 수 없음: 터널의 서버와 이 라우터(아마도 자체 Snakey 서버)가 같은 네트워크를 사용함. 둘 중 하나의 네트워크를 변경하십시오",
   "the server's key: {0}": "서버의 키: {0}",
+  "the settings are changing: try it again": "설정이 변경되고 있습니다. 다시 시도하십시오",
   "the settings of the policy \"{0}\" are not complete: reload the page and try again": "정책 \"{0}\"의 설정이 완전하지 않습니다. 페이지를 다시 불러온 후 다시 시도하십시오",
   "the site answered with status {0}": "사이트가 상태 {0}(으)로 답했습니다",
   "the site asks for a client certificate": "사이트가 클라이언트 인증서를 요구합니다",

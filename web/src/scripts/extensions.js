@@ -213,7 +213,10 @@ function storage(b, h, x) {
           const mine = ++turn;
           all = all.map((o) => (o.area === s.area ? { area: s.area, name: s.name, size: 0, count: 0, values: [], holds: [], was: s.was || s } : o));
           draw();
-          h.api('DELETE', path(name) + '/storage?area=' + encodeURIComponent(s.area)).then((r) => { if (mine === turn) load(r); }, (e) => {
+          h.api('DELETE', path(name) + '/storage?area=' + encodeURIComponent(s.area)).then((r) => {
+            if (mine === turn) load(r);
+            else all.forEach((o) => { if (o.area === s.area) delete o.was; }); // it is empty now
+          }, (e) => {
             h.toast(e.message);
             all = all.map((o) => (o.area === s.area && o.was || o)); // as it was
             draw();

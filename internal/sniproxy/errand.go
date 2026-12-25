@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 
 	"github.com/irisariuan/snake-core/shared/match"
 )
@@ -29,7 +30,7 @@ func (p *Proxy) Errand(ctx context.Context, site string, may func(netip.Addr) er
 	defer context.AfterFunc(life, cancel)()
 	var err error
 	for range 3 {
-		kernel := p.kernel.Load()
+		kernel := p.errands.pols.Load()
 		if kernel == nil {
 			return nil, errNotRouted
 		}
@@ -52,7 +53,7 @@ func (p *Proxy) Errand(ctx context.Context, site string, may func(netip.Addr) er
 // EndErrands ends all that extensions ask for, before the rules that hold it
 // in its tunnel go. More comes with the next configuration only.
 func (p *Proxy) EndErrands() {
-	p.kernel.Store(nil)
+	p.errands.pols.Store(nil)
 	p.errands.Lock()
 	defer p.errands.Unlock()
 	if p.errands.end != nil {
@@ -150,6 +151,8 @@ func scripts(pols []Policy, site string, a netip.Addr, d decision) (decision, er
 
 func blockedBy(pol Policy) error { return fmt.Errorf("the policy %q blocks this site", pol.Name) }
 
+// errandBy goes by the policies in kernel, and gives errNewRules when they are
+// replaced meanwhile.
 func (p *Proxy) errandBy(ctx context.Context, kernel *[]Policy, site string, may func(netip.Addr) error) (net.Conn, error) {
 	pols := forErrands(*kernel)
 	// What the name alone decides comes first: it is not even looked up then.
@@ -182,35 +185,55 @@ func (p *Proxy) errandBy(ctx context.Context, kernel *[]Policy, site string, may
 	if err != nil {
 		return nil, err
 	}
+	// Rules also match the names that this one is another word for.
+	names := append([]string{site}, p.aliasesV4(by.pol, site)...)
+	for _, pol := range pols {
+		if pol.Set != nil && pol.Set.Excludes(names...) {
+			continue
+		}
+		if slices.ContainsFunc(names[1:], func(n string) bool { return blocksName(pol, n) }) {
+			return nil, blockedBy(pol)
+		}
+	}
 	for i, a := range addrs {
 		if i == 3 {
 			break
 		}
 		var c net.Conn
-		if c, err = p.errandTo(ctx, kernel, pols, site, a, may); err == nil || ctx.Err() != nil || errors.Is(err, errNewRules) {
+		if c, err = p.errandTo(ctx, kernel, pols, names, a, may); err == nil || ctx.Err() != nil || errors.Is(err, errNewRules) {
 			return c, err
 		}
 	}
 	return nil, err
 }
 
-func (p *Proxy) errandTo(ctx context.Context, kernel *[]Policy, pols []Policy, site string, a netip.Addr, may func(netip.Addr) error) (net.Conn, error) {
+func (p *Proxy) errandTo(ctx context.Context, kernel *[]Policy, pols []Policy, names []string, a netip.Addr, may func(netip.Addr) error) (net.Conn, error) {
 	if err := may(a); err != nil {
 		return nil, err
 	}
 	dst := netip.AddrPortFrom(a, 443)
-	r, d, err := p.again(pols, netip.Addr{}, dst, site, false)
+	r, d, err := p.again(pols, netip.Addr{}, dst, names[0], false)
 	if err != nil {
 		return nil, err
 	}
 	r.Done()
-	if d, err = scripts(pols, site, a, d); err != nil {
+	for _, pol := range pols {
+		if !d.routed && len(names) > 1 && pol.Set != nil && pol.Set.MatchAny(names...).Matched {
+			d = decision{pol: pol, routed: true}
+		}
+	}
+	if d, err = scripts(pols, names[0], a, d); err != nil {
 		return nil, err
 	}
-	// The lookup and the sets took their time.
-	if p.kernel.Load() != kernel {
+	// The lookup and the sets took their time, and so does the dial.
+	if p.errands.pols.Load() != kernel {
 		return nil, errNewRules
 	}
 	// Without the name, which would be looked up again.
-	return p.dialSite(ctx, d, "", dst)
+	c, err := p.dialSite(ctx, d, "", dst)
+	if err == nil && p.errands.pols.Load() != kernel {
+		c.Close()
+		return nil, errNewRules
+	}
+	return c, err
 }

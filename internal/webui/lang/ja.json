@@ -2457,6 +2457,7 @@
   "the server went away before it confirmed": "サーバーが確認する前に離れました",
   "the server's address in the tunnel, {0}, is also one of this router's own addresses, so the router cannot reach it: the tunnel's server and this router (its own Snakey server, most likely) use the same network; change the network of one of them": "トンネル内のサーバーのアドレス {0} が、このルーター自身のアドレスでもあるため、ルーターから届きません。トンネルのサーバーとこのルーター（おそらく自身の Snakey サーバー）が同じネットワークを使っています。どちらかのネットワークを変更してください",
   "the server's key: {0}": "サーバーの鍵：{0}",
+  "the settings are changing: try it again": "設定を変更中です。もう一度試してください",
   "the settings of the policy \"{0}\" are not complete: reload the page and try again": "ポリシー「{0}」の設定が不完全です。ページを再読み込みしてからもう一度お試しください",
   "the site answered with status {0}": "サイトがステータス {0} を返しました",
   "the site asks for a client certificate": "サイトがクライアント証明書を求めています",

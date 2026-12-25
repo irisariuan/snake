@@ -1178,3 +1178,4 @@ end both paths in the same way, with * or without, as in rewrite:example.com/v1*
 the new path is the same as the old one
 ask the site for another path
 the new path, such as /v2
+the settings are changing: try it again

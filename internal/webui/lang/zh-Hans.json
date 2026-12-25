@@ -2457,6 +2457,7 @@
   "the server went away before it confirmed": "服务器在确认之前离开",
   "the server's address in the tunnel, {0}, is also one of this router's own addresses, so the router cannot reach it: the tunnel's server and this router (its own Snakey server, most likely) use the same network; change the network of one of them": "服务器在隧道中的地址 {0} 也是此路由器自己的地址之一，因此路由器无法访问它：隧道的服务器和此路由器（很可能是它自己的 Snakey 服务器）使用同一网络；请更改其中一个的网络",
   "the server's key: {0}": "服务器的密钥：{0}",
+  "the settings are changing: try it again": "设置正在更改：请重试",
   "the settings of the policy \"{0}\" are not complete: reload the page and try again": "策略“{0}”的设置不完整，请重新载入页面后再试",
   "the site answered with status {0}": "网站回答了状态码 {0}",
   "the site asks for a client certificate": "该网站要求客户端证书",

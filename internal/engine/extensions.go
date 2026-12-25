@@ -38,7 +38,7 @@ func (e *Engine) carryErrands(cfg *config.Config) {
 	if x == nil || e.DryRun || !e.isDaemon() {
 		return
 	}
-	if len(cfg.Extensions) == 0 || e.Disabled() {
+	if len(cfg.Extensions) == 0 || e.Disabled() || e.stopping.Load() {
 		x.Host.Carry(nil)
 		return
 	}

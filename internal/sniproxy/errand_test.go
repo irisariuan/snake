@@ -137,8 +137,37 @@ func TestErrandMeanwhile(t *testing.T) {
 		t.Errorf("by the old policy: %#x", m)
 	}
 
-	// An open connection ends with the policies.
+	// Another name of the site counts too.
+	for rule, want := range map[string]string{"drop:cdn.test": "blocks this site", "drop[ttl=1h]:cdn.test": "blocks this site", "cdn.test": ""} {
+		if err := p.Configure(Config{Kernel: []Policy{{ID: 5, Name: "cdn", Mark: 0x50000, Set: match.MustCompile([]string{rule}), Claims: func(netip.Addr, netip.Addr) (bool, bool, error) { return false, false, nil }}}}); err != nil {
+			t.Fatal(err)
+		}
+		p.v4Mu.Lock()
+		p.v4Cache = map[string]v4CacheEntry{"0 a.test": {names: []string{"cdn.test"}}}
+		p.v4Mu.Unlock()
+		c, err := p.Errand(t.Context(), "a.test", may)
+		if want != "" {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %v", rule, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(rule, err)
+		}
+		c.Close()
+		if m := <-marks; m != 0x50000 {
+			t.Errorf("%s: %#x", rule, m)
+		}
+	}
+
+	// An open connection ends with the policies; what a person sends again
+	// still goes by them.
+	set(0x20000)
 	p.EndErrands()
+	if len(p.applicableTo(p.kernel.Load(), site, "")) != 1 {
+		t.Error("no policies for devices any more")
+	}
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("still open: %v", err)
