@@ -284,9 +284,33 @@ function connection(c) {
   asked about again when it changes. The permission stays on the router
   (`extensions-allowed.json`) and is not a part of the configuration.
 * **Limits.** 10 ms for a connection, 250 ms for a request or answer, bodies up
-  to 256 KB, 4 MB of memory. No files, no network. It runs in a process of its
-  own without rights. What it writes with `log("text")` is shown in the tab
-  and never saved.
+  to 256 KB, 4 MB of memory. No files. It runs in a process of its own without
+  rights. What it writes with `log("text")` is shown in the tab and never saved.
+* **Storage, network, messages.** A script that needs them asks in lines at the
+  top of its code, and each line gets a switch of its own, off at first:
+
+  ```js
+  // @storage                    keeps values of its own
+  // @shared ads                 a storage that extensions share
+  // @download list https://example.com/list.txt every 6h
+  // @network example.com        requests, to the sites of this rule only
+  // @network !my.example.com    but never to these
+  // @message to sorter          and "from sorter": messages to and from another
+  ```
+
+  The question also says what the script could send out by then: the sites you
+  visit, the contents of pages. When that grows later, as when another extension
+  shares more with it, its requests stop until you look at it again. The
+  functions are listed in *RULES.md* of snake-core. Values are kept in
+  `extensions-storage` on the router, are not a part of the configuration or a
+  backup, and can be read and emptied under **Storage**. With `icloud` in the
+  line they stay on the router all the same.
+* **Where its requests go.** Only `https://`, never to your own network, and only
+  by IPv4. A policy that names the site decides, whichever devices it is for: its
+  tunnel is taken, and with a kill switch the request waits for no other way out.
+  A site that any policy blocks for some device, or redirects, is not reached.
+  That a policy takes all of a device does not count, as no device asks here. No extension is asked about another's requests:
+  where the answer would depend on one, the more protected way is taken.
 * **No answer** (an error, too slow, not allowed): the connection takes the more
   protected of the two ways it could go: a policy that takes it with a tunnel
   up or a kill switch wins over the way without a tunnel. A change of a
