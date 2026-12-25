@@ -86,28 +86,62 @@ func guarded(own, there decision) (d decision, first bool) {
 	return own, true
 }
 
+// likely is the policy that takes a site by its names: the first with a rule for
+// one, or that takes is true for. One whose rule is only for some conditions may
+// not take it now, so of those before that one the one that protects best counts.
+func likely(pols []Policy, names []string, takes func(Policy) bool) (best Policy, ok bool) {
+	for _, pol := range pols {
+		sure := takes(pol)
+		if pol.Set != nil && !sure {
+			res := pol.Set.MatchAny(names...)
+			if !res.Matched || res.Drop {
+				continue
+			}
+			sure = !res.Route
+		} else if !sure {
+			continue
+		}
+		if !ok || pol.Guard > best.Guard {
+			best, ok = pol, true
+		}
+		if sure {
+			break
+		}
+	}
+	return best, ok
+}
+
+// hidesName reports whether a rule of the policy refuses the lookup of a site,
+// or could.
+func hidesName(pol Policy, site string) bool {
+	if _, no := pol.Set.BlocksLookup(site, func(*match.Route) bool { return false }); no {
+		return true
+	}
+	if pol.Set == nil || pol.Set.Excludes(site) {
+		return false
+	}
+	return slices.ContainsFunc(pol.Set.Routes, func(r *match.Route) bool {
+		return r.MatchName(site) && slices.ContainsFunc(r.Branches(), func(a *match.Action) bool { return a.Kind == match.ActDrop && a.Opts.BlockDNS && a.Match(site) })
+	})
+}
+
 // byName is what is known before the site is looked up: whom to ask.
 func (o other) byName(site string) (kernel *[]Policy, pols []Policy, by decision, err error) {
 	kernel, pols, own, err := o.ways()
 	if err != nil {
 		return nil, nil, by, err
 	}
-	var there decision
 	led := false
 	for _, pol := range pols {
-		// Also what an if: rule may block, before the site is looked up.
-		_, then := pol.Set.BlocksLookup(site, func(*match.Route) bool { return true })
-		_, els := pol.Set.BlocksLookup(site, func(*match.Route) bool { return false })
-		if then || els || pol.Set != nil && pol.Set.MatchAny(site).Drop {
+		if pol.Set != nil && pol.Set.MatchAny(site).Drop || hidesName(pol, site) {
 			return nil, nil, by, blockedBy(pol)
 		}
-		// One that takes all of the device takes its lookups too.
-		if !there.routed && (pol.Whole || pol.Set != nil && pol.Set.MatchAny(site).Matched) {
-			there = decision{pol: pol, routed: true}
-			if pol.Set != nil {
-				_, led = pol.Set.Redirect(site, netip.Addr{})
-			}
-		}
+	}
+	there := decision{}
+	// One that takes all of the device takes its lookups too.
+	there.pol, there.routed = likely(pols, []string{site}, func(pol Policy) bool { return pol.Whole })
+	if there.routed && there.pol.Set != nil {
+		_, led = there.pol.Set.Redirect(site, netip.Addr{})
 	}
 	if there, err = scripts(pols, site, netip.Addr{}, there); err != nil {
 		return nil, nil, by, err
@@ -195,16 +229,12 @@ func (o other) to(ctx context.Context, kernel *[]Policy, pols []Policy, names []
 		return nil, err
 	}
 	r.Done()
-	for _, pol := range pols {
-		if there.routed && there.pol.ID == pol.ID {
-			break
-		}
-		if len(names) == 1 || pol.Set == nil || pol.Set.Excludes(names...) || there.routed && pol.Guard < there.pol.Guard {
-			continue // nor may an if: rule that does not count now take it from one that protects better
-		}
-		if pol.Set.MatchAny(names[1:]...).Matched {
+	// What the site is another word for may put its address with a policy that
+	// comes earlier.
+	if len(names) > 1 {
+		pol, ok := likely(pols, names, func(pol Policy) bool { return there.routed && pol.ID == there.pol.ID })
+		if ok && (!there.routed || pol.Guard >= there.pol.Guard) {
 			there = decision{pol: pol, routed: true}
-			break
 		}
 	}
 	scripted := pols
