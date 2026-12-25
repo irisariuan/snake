@@ -18,6 +18,7 @@ func (s *Server) mitmListRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/mitm/lists", s.deleteMITMList)
 	mux.HandleFunc("POST /api/mitm/lists/look", s.lookAtMITMList)
 	mux.HandleFunc("POST /api/mitm/lists/answer", s.answerMITMList)
+	mux.HandleFunc("POST /api/mitm/needs", s.mitmNeeds)
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, to any) bool {
@@ -26,6 +27,36 @@ func readBody(w http.ResponseWriter, r *http.Request, to any) bool {
 		writeErr(w, 400, err)
 	}
 	return err == nil
+}
+
+// mitmNeeds says which sites of a policy, maybe one that is not saved, need
+// interception, and whether they are intercepted: [{rule, site, state}]. The
+// lists that it names are the saved ones.
+func (s *Server) mitmNeeds(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Policy struct {
+			Domains   []string `json:"domains"`
+			MITM      []string `json:"mitm"`
+			MITMLists []string `json:"mitm_lists"`
+			MITMAuto  bool     `json:"mitm_auto"`
+		} `json:"policy"`
+		On bool `json:"on"` // the experiment is, for this policy
+	}
+	if !readBody(w, r, &req) {
+		return
+	}
+	s.needs.Lock() // its patterns are compiled
+	defer s.needs.Unlock()
+	if r.Context().Err() != nil {
+		return // nobody waits for it any more
+	}
+	p := req.Policy
+	sites, err := s.E.Config().MITMNeeds(config.Policy{Domains: p.Domains, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto}, req.On)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, sites)
 }
 
 // readMITMList reads a list from an address or a file's text. Nothing is saved:

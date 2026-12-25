@@ -8,6 +8,30 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 )
 
+func TestLedLines(t *testing.T) {
+	c := Default()
+	p := Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"x.example", "redirect:a.example;to:new.example", "redirect:c.example;to:192.0.2.1", "redirect:=b.example;to:new.example"},
+		MITM: []string{"!bank.example"}}
+	c.Policies = []Policy{p}
+	if c.LedLines(p) != nil || c.Intercepts() {
+		t.Error("the switch is off")
+	}
+	p.MITMAuto = true
+	c.Policies[0] = p
+	want := []string{"!bank.example", "a.example", "=b.example"}
+	if got := c.LedLines(p); !slices.Equal(got, want) || !slices.Equal(c.Runtime().LedLines(c.Runtime().Policies[0]), want) {
+		t.Errorf("%q", got)
+	}
+	// All connections of the policy pass the proxy only for a list of its own.
+	if !c.Intercepts() || c.InterceptsFor(p) {
+		t.Error("what it opens by itself")
+	}
+	c.Policies[0].Enabled = false
+	if c.Intercepts() {
+		t.Error("a policy that is off")
+	}
+}
+
 func TestMITMLists(t *testing.T) {
 	c := Default()
 	c.Policies = []Policy{{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a.example"}, MITM: []string{"own.example"}, MITMLists: []string{" Shared ", "Shared"}, Leak: Leak{IPv6: IPv6Off, WebRTC: WebRTCOff}}}
