@@ -73,7 +73,7 @@ func (s *Server) putMITMList(w http.ResponseWriter, r *http.Request) {
 			l.Lines = append(l.Lines, line)
 		}
 	}
-	s.changeMITMLists(w, r, func(c *config.Config) error { return c.SaveMITMList(l, req.Old) })
+	s.changeMITMLists(w, r, func(c *config.Config) error { return errors.Join(c.SaveMITMList(l, req.Old), c.CheckMITMSize()) })
 }
 
 func (s *Server) deleteMITMList(w http.ResponseWriter, r *http.Request) {
@@ -97,14 +97,13 @@ func (s *Server) lookAtMITMList(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &req) {
 		return
 	}
-	before := engine.PoliciesRevision(s.E.Config())
-	c, left, err := s.E.LookAtMITMList(r.Context(), req.Name)
-	more := map[string]any{"before": before, "left_out_count": left}
+	got, err := s.E.LookAtMITMList(r.Context(), req.Name)
+	more := map[string]any{"before": got.Before, "left_out_count": got.LeftOut}
 	if err != nil {
-		changeErr(w, r, err, c, more)
+		changeErr(w, r, err, got.Config, more)
 		return
 	}
-	writeChanged(w, r, c, more)
+	writeChanged(w, r, got.Config, more)
 }
 
 // changeMITMLists saves a change and answers like the other lists' calls.

@@ -90,3 +90,15 @@ func TestChangeMITMLists(t *testing.T) {
 		t.Errorf("a deleted list came back: %v", err)
 	}
 }
+
+func TestMITMListsSize(t *testing.T) {
+	c := Default()
+	c.MITMLists = []MITMList{{Name: "A", Lines: []string{strings.Repeat("a", maxMITMLists/2)}}}
+	if err := c.CheckMITMSize(); err != nil {
+		t.Error(err)
+	}
+	c.MITMLists[0].Offer([]string{strings.Repeat("b", maxMITMLists/2)})
+	if c.CheckMITMSize() == nil {
+		t.Error("what waits is not counted")
+	}
+}

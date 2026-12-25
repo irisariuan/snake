@@ -75,6 +75,30 @@ func ReadMITMList(text string) (config.ReadMITM, error) {
 	})
 }
 
+// maxMITMLists is how much all lists may hold, in bytes, with what waits: they
+// are on the router's flash, and the page sends all of them with each save.
+const maxMITMLists = 1 << 20
+
+// CheckMITMSize is asked when a list grows, not with every save: one that is
+// about something else must not fail for it.
+func (c *Config) CheckMITMSize() error {
+	n := 0
+	for _, l := range c.MITMLists {
+		for _, line := range l.Lines {
+			n += len(line) + 4
+		}
+		if l.Waiting != nil {
+			for _, line := range l.Waiting.Lines {
+				n += len(line) + 4
+			}
+		}
+	}
+	if n > maxMITMLists {
+		return errors.New("the MITM rule lists are larger than 1 MB together: delete some first")
+	}
+	return nil
+}
+
 // ErrNoMITMList: the list was deleted or renamed meanwhile.
 var ErrNoMITMList = errors.New("there is no such MITM rule list any more")
 

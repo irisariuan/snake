@@ -32,7 +32,7 @@ func TestLookAtMITMLists(t *testing.T) {
 	e := New(Paths{Base: dir, Config: filepath.Join(dir, "config.json"), DNSMasq: filepath.Join(dir, "dnsmasq")}, &system.Recorder{})
 	e.listRT = src.Client().Transport
 	c := config.Default()
-	c.MITMLists = []config.MITMList{{Name: "L", Source: src.URL, Lines: []string{"a.example"}}, {Name: "Own", Lines: []string{"b.example"}}}
+	c.MITMLists = []config.MITMList{{Name: "L", Source: src.URL, Lines: []string{"a.example"}}, {Name: "Same", Source: src.URL, Lines: []string{"a.example"}}, {Name: "Own", Lines: []string{"b.example"}}}
 	if err := config.Save(e.P.Config, c); err != nil {
 		t.Fatal(err)
 	}
@@ -52,16 +52,17 @@ func TestLookAtMITMLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.lookAtMITMLists(now)
-	if asked != 1 || list().Waiting != nil {
+	if asked != 2 || list().Waiting != nil { // two lists of one address
+
 		t.Errorf("asked %d, %+v", asked, list())
 	}
 	text = "a.example\nnew.example\n"
 	e.lookAtMITMLists(now.Add(time.Hour))
-	if asked != 1 {
+	if asked != 2 {
 		t.Error("asked again within the day")
 	}
 	e.lookAtMITMLists(now.Add(24 * time.Hour))
-	if l := list(); asked != 2 || l.Waiting == nil || !slices.Equal(l.Lines, []string{"a.example"}) {
+	if l := list(); asked != 4 || l.Waiting == nil || !slices.Equal(l.Lines, []string{"a.example"}) {
 		t.Fatalf("asked %d, %+v", asked, l)
 	}
 
@@ -69,18 +70,18 @@ func TestLookAtMITMLists(t *testing.T) {
 	text = ""
 	for i, h := range []int{48, 49, 50, 51} {
 		e.lookAtMITMLists(now.Add(time.Duration(h) * time.Hour))
-		if want := []int{3, 4, 4, 5}[i]; asked != want {
+		if want := []int{6, 8, 8, 10}[i]; asked != want {
 			t.Errorf("%d h: asked %d times, want %d", h, asked, want)
 		}
 	}
-	if _, _, err := e.LookAtMITMList(context.Background(), "L"); err == nil || !strings.Contains(err.Error(), "https://") {
+	if _, err := e.LookAtMITMList(context.Background(), "L"); err == nil || !strings.Contains(err.Error(), "https://") {
 		t.Errorf("a redirect to http: %v", err)
 	}
 	if list().Waiting == nil {
 		t.Error("what waited is gone")
 	}
 	text = "<html>"
-	if _, _, err := e.LookAtMITMList(context.Background(), "L"); err == nil {
+	if _, err := e.LookAtMITMList(context.Background(), "L"); err == nil {
 		t.Error("a web page was taken")
 	}
 }

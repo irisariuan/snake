@@ -70,23 +70,31 @@ func (e *Engine) FetchMITMList(ctx context.Context, address string) (string, err
 // errSame: nothing to save.
 var errSame = errors.New("nothing changed")
 
+// MITMLook is how a look at an address went.
+type MITMLook struct {
+	Config  *config.Config // the settings now, also with an ApplyError
+	Before  string         // PoliciesRevision of those it was made to
+	LeftOut int            // lines that could not be used
+}
+
 // LookAtMITMList asks the address of a list what it has now. Something else
-// than the lines in use waits for the person's yes. It returns the settings
-// (also with an ApplyError) and how many lines were left out.
-func (e *Engine) LookAtMITMList(ctx context.Context, name string) (*config.Config, int, error) {
+// than the lines in use waits for the person's yes.
+func (e *Engine) LookAtMITMList(ctx context.Context, name string) (MITMLook, error) {
 	l, ok := e.Config().MITMList(name)
 	if !ok || l.Source == "" {
-		return nil, 0, config.ErrNoMITMList
+		return MITMLook{}, config.ErrNoMITMList
 	}
 	text, err := e.FetchMITMList(ctx, l.Source)
 	if err != nil {
-		return nil, 0, err
+		return MITMLook{}, err
 	}
 	got, err := config.ReadMITMList(text)
 	if err != nil {
-		return nil, 0, err
+		return MITMLook{}, err
 	}
+	out := MITMLook{LeftOut: got.LeftOutCount}
 	c, err := e.UpdateConfig(func(c *config.Config) error {
+		out.Config, out.Before = c, PoliciesRevision(c)
 		i := slices.IndexFunc(c.MITMLists, func(x config.MITMList) bool { return x.Name == name && x.Source == l.Source })
 		if i < 0 {
 			return config.ErrNoMITMList
@@ -96,12 +104,13 @@ func (e *Engine) LookAtMITMList(ctx context.Context, name string) (*config.Confi
 		if shared.SameMITMLists(was, c.MITMLists) {
 			return errSame
 		}
-		return nil
+		return c.CheckMITMSize()
 	})
 	if errors.Is(err, errSame) {
-		return e.Config(), got.LeftOutCount, nil
+		return out, nil
 	}
-	return c, got.LeftOutCount, err
+	out.Config = c
+	return out, err
 }
 
 // The router looks at an address once a day, and again soon after a failure.
@@ -110,11 +119,12 @@ const (
 	mitmListRetry = 50 * time.Minute
 )
 
-// mitmLooks says when an address is to be asked again.
+// mitmLooks says when the address of a list is to be asked again, by name and
+// address.
 type mitmLooks struct {
 	busy sync.Mutex
-	next map[string]time.Time
-	wait map[string]time.Duration // after failures
+	next map[[2]string]time.Time
+	wait map[[2]string]time.Duration // after failures
 }
 
 // lookAtMITMLists asks the addresses of the lists whose time has come, while the
@@ -126,25 +136,26 @@ func (e *Engine) lookAtMITMLists(now time.Time) {
 	}
 	defer m.busy.Unlock()
 	if m.next == nil {
-		m.next, m.wait = map[string]time.Time{}, map[string]time.Duration{}
+		m.next, m.wait = map[[2]string]time.Time{}, map[[2]string]time.Duration{}
 	}
 	cfg := e.Config()
 	if e.Disabled() || !cfg.Experiment(config.FlagMITM, Experimental()).Any() {
 		return
 	}
 	for _, l := range cfg.MITMLists {
-		if l.Source == "" || now.Before(m.next[l.Source]) {
+		at := [2]string{l.Name, l.Source}
+		if l.Source == "" || now.Before(m.next[at]) {
 			continue
 		}
-		_, _, err := e.LookAtMITMList(context.Background(), l.Name)
+		_, err := e.LookAtMITMList(context.Background(), l.Name)
 		var apply *ApplyError
 		if err == nil || errors.As(err, &apply) {
-			delete(m.wait, l.Source)
-			m.next[l.Source] = now.Add(mitmListEvery)
+			delete(m.wait, at)
+			m.next[at] = now.Add(mitmListEvery)
 			continue
 		}
-		wait := min(max(2*m.wait[l.Source], mitmListRetry), mitmListEvery)
-		m.wait[l.Source], m.next[l.Source] = wait, now.Add(wait)
+		wait := min(max(2*m.wait[at], mitmListRetry), mitmListEvery)
+		m.wait[at], m.next[at] = wait, now.Add(wait)
 		logx.Warnf("MITM rule list %q: %v", l.Name, err)
 	}
 }

@@ -108,12 +108,12 @@ function review(l, h) {
   const box = el('div', { class: 'card tw:mt-2.5', id: 'mitm-review' }, el('b', null, tx`New version of ${nameShown(l.name)}`),
     el('p', { class: 'small muted' }, tx`Snake uses the version you have until you choose. The rules decide whose secure traffic Snake can read and change.`),
     d.opened ? el('p', { class: 'small tw:text-warn' }, tx`It no longer leaves everything alone that your version does: see the removed lines with !.`) : null,
-    d.added.length + d.removed.length ? null : el('p', { class: 'small' }, tx`Only the order of the rules is different.`));
+    d.added.length + d.removed.length ? null : el('p', { class: 'small' }, tx`Only the order of the rules is different, or how often one is there. The new version:`));
   function part(title, mark, lines) {
     if (!lines.length) return;
     // Whole, however long: this is what the person says yes to.
     const list = el('div', { class: 'xt-code', tabindex: '0', role: 'group', 'aria-label': title, style: 'max-height:260px' });
-    const row = (t) => el('div', { class: mark === '+' ? 'xt-new' : 'xt-gone' }, el('span', { class: 'xt-no' }, mark), shown(t));
+    const row = (t) => el('div', { class: mark === '+' ? 'xt-new' : mark ? 'xt-gone' : null }, el('span', { class: 'xt-no' }, mark), shown(t));
     lines.slice(0, LINES).forEach((t) => list.appendChild(row(t)));
     box.append(el('div', { class: 'f' }, title), list);
     if (lines.length > LINES) {
@@ -121,6 +121,7 @@ function review(l, h) {
       box.appendChild(all);
     }
   }
+  if (!d.added.length && !d.removed.length) part(tx`Rules`, '', l.waiting.lines);
   part(tx`Added lines`, '+', d.added);
   part(tx`Removed lines`, '-', d.removed);
   // Only to what is on the screen: another version may wait by now.
@@ -141,15 +142,17 @@ export function editMITMList(b, h) {
     if (!d.name.trim()) { h.toast(tx`Name required`); return; }
     d.saving = true;
     const text = d.text = ed.get(), old = d.old, name = d.name.trim();
+    // Also the policies on this page, saved or not, follow the new name.
+    const follow = () => { if (old && old !== name) renamed(state.cfg.policies.concat(state.edit ? [state.edit.p] : []), old, name); };
     h.api('PUT', '/api/mitm/lists', { old, name, description: d.description, source: d.source.trim(), text }).then((r) => {
-      if (old && old !== name) renamed(state.cfg.policies.concat(state.edit ? [state.edit.p] : []), old, name);
+      follow();
       h.adopt(r);
       if (state.mitmEdit === d) state.mitmEdit = null;
       h.toast(tx`Saved the MITM rule list ${nameShown(name)}`);
       h.render();
     }).catch((e) => {
       d.saving = false;
-      if (e.body && e.body.config) d.old = name; // saved, but not applied
+      if (e.body && e.body.config) { follow(); d.old = name; } // saved, but not applied
       h.failed(e);
     });
   }
