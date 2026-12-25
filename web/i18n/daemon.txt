@@ -1086,3 +1086,9 @@ end both paths in the same way, with * or without, as in rewrite:example.com/v1*
 the new path is the same as the old one
 ask the site for another path
 the new path, such as /v2
+choose what the rule does
+write what to put there, or choose to remove it
+write the text to look for
+write the name of the header
+the address of this request cannot be read
+these are too many rules

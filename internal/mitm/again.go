@@ -71,10 +71,33 @@ func (r Request) later(ctx context.Context) (net.Conn, intercept.Ask, error) {
 	return c, way.DNS.ask, err
 }
 
-// elsewhere is the Origin.Way of a request that went where a redirect: rule
-// led. It is not sent again there, also when the rule is gone: the device
-// itself would go to the site.
-type elsewhere struct{}
+// went is the Origin.Way of a device's own request.
+type went struct {
+	// policy whose list of sites counted for the connection (0: none's).
+	policy int
+	// elsewhere: a redirect: rule led it. It is not sent again there, also
+	// when the rule is gone: the device itself would go to the site.
+	elsewhere bool
+}
+
+// Took returns the policy whose list of sites counted for a request that is
+// still kept (0: the list for no policy). ok: it is known, which it is not for
+// one that a person sent.
+func (m *Proxy) Took(id uint64) (policy int, ok bool) {
+	d, err := m.Hub().Draft(id)
+	if err != nil {
+		return 0, false
+	}
+	from, err := m.Hub().Origin(d)
+	if err != nil {
+		return 0, false
+	}
+	if from.Remote {
+		return 0, true // a helper has no other list
+	}
+	w, ok := from.Way.(went)
+	return w.policy, ok
+}
 
 // Send sends a request in the name of the device that made the one it was
 // edited from, to the same site at the same address. route says how a
@@ -90,7 +113,7 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, 
 	if from.Remote {
 		return 0, errHelper
 	}
-	if from.Way == (elsewhere{}) {
+	if w, _ := from.Way.(went); w.elsewhere {
 		return 0, errMoved
 	}
 	u, err := d.Address()

@@ -1059,6 +1059,77 @@ test('requests in the live viewer are paused, changed, sent again and saved', as
   expect(problems).toEqual([]);
 });
 
+test('a rule is made from a request, tried on it, and what rules changed is shown', async ({ page }) => {
+  const problems = watch(page);
+  await open(page);
+  await tab(page, 'Interception').click();
+  await section(page, 'live');
+  const live = page.locator('#live'), box = page.locator('dialog');
+  await live.locator('#live-content').click();
+  await box.getByRole('button', { name: 'Show content' }).click();
+  await live.locator('#live-toggle').click();
+  const calls = [];
+  await page.route(/\/api\/mitm\/(rule|fake|try|live\/7\/changes)$/, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/changes')) {
+      return route.fulfill({ json: { changes: [{ of: 'answer', part: 'body', lines: [{ kind: 'skip', n: 3 },
+        { kind: 'old', pieces: [{ text: '"ads": ' }, { text: 'true', changed: true }] }, { kind: 'new', pieces: [{ text: '"ads": ' }, { text: 'false', changed: true }] }] }] } });
+    }
+    const sent = route.request().postDataJSON();
+    calls.push([path, sent]);
+    if (path.endsWith('/fake')) return route.fulfill({ json: { line: 'fake[status=' + sent.status + ']:example.com/feed' } });
+    if (path.endsWith('/try')) return route.fulfill({ json: { opened: true, blocked: 'upload', lines: sent.lines.map((l) => ({ state: /^drop/.test(l) ? 'matched' : 'other', count: 1 })), content: [] } });
+    if (sent.make.do === 'fake') return route.fulfill({ json: { policy: 0, fake: { site: 'example.com/feed', status: 200, type: 'text/plain', headers: [], body: 'a\r\nb' } } });
+    if (sent.make.do === 'change') return route.fulfill({ json: { policy: 0, line: 'replace:example.com/feed;text:' + sent.make.find + ';to:' + sent.make.to } });
+    return route.fulfill({ json: { policy: 0, line: 'drop:example.com/feed' } });
+  });
+  await page.evaluate((e) => window.dispatchEvent(new CustomEvent('snake-live-test', { detail: e })), {
+    id: 7, time: new Date().toISOString(), client: '192.168.1.20', host: 'example.com', method: 'GET', path: '/feed', proto: 'h2',
+    req_headers: ['accept: */*'], status: 200, done: true, ms: 3, compares: true });
+  await live.locator('tr[data-live="7"]').click();
+  await expect(live.locator('.xt-gone')).toContainText('"ads": true');
+  await expect(live.locator('.xt-new .tr-mark')).toHaveText('false');
+  await expect(live).toContainText('3 lines are the same');
+  if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/changes.png' });
+
+  await live.getByRole('button', { name: 'New rule' }).click();
+  await expect(box.locator('[data-rule]')).toHaveText('drop:example.com/feed');
+  await expect(box).toContainText('The request would be blocked.');
+  await expect(box.getByLabel('Text to look for')).toBeHidden();
+  await expect(box.getByLabel('Status', { exact: true })).toBeHidden();
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/rule-block.png' });
+  await choose(box.getByLabel('What it does'), 'change');
+  await box.getByRole('button', { name: 'Save' }).click();
+  await expect(box).toContainText('Fill in what the rule is to change.');
+  await box.getByLabel('Text to look for').fill('true');
+  await box.getByLabel('Replace with').fill('false');
+  await expect(box.locator('[data-rule]')).toHaveText('replace:example.com/feed;text:true;to:false');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/rule-change.png' });
+  await choose(box.getByLabel('What it does'), 'fake');
+  await expect(box.getByLabel('Body', { exact: true })).toHaveValue('a\nb');
+  await box.getByLabel('Status', { exact: true }).fill('x');
+  await expect(box).toContainText('The status has to be a number');
+  await box.getByLabel('Status', { exact: true }).fill('404');
+  await expect(box.locator('[data-rule]')).toHaveText('fake[status=404]:example.com/feed');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/rule-fake.png', fullPage: true });
+  // What was not typed goes back as it came, line ends included.
+  expect(calls.filter((c) => c[0].endsWith('/fake')).pop()[1]).toMatchObject({ status: 404, body: 'a\r\nb' });
+  await choose(box.getByLabel('What it does'), 'block');
+  await box.getByRole('button', { name: 'Save' }).click();
+  await expect(live).toContainText('The rule is in the list for no policy. It counts when you press "Save & apply".');
+
+  // The list with the new rule is tried on the request that was kept.
+  await section(page, 'sites');
+  await page.locator('#mitm-lists tr', { hasText: 'No policy' }).getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#mitm-rest').getByRole('button', { name: 'Test on a request' }).click();
+  await expect(box).toContainText('drop:example.com/feed');
+  await expect(box).toContainText('Matches');
+  expect(calls.pop()[1].lines).toContain('drop:example.com/feed');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/try.png' });
+  await box.getByRole('button', { name: 'Done' }).click();
+  expect(problems).toEqual([]);
+});
+
 test('A network of the interception experiment can require the certificate', async ({ page }) => {
   // The harness router has no extra networks: add one to what the API reports.
   await page.route('**/api/experiments', async (route) => {

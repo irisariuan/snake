@@ -122,6 +122,17 @@ func TestAgainRoutes(t *testing.T) {
 	id := strconv.FormatUint(e.Hub().Has(nil)[0], 10)
 	want("GET", "/api/mitm/live/"+id+"/request", "", 200, `"url":"https://example.com/a"`)
 	want("GET", "/api/mitm/live/"+id+"/curl", "", 200, "curl ")
+	want("POST", "/api/mitm/rule", `{"id":5000,"make":{"do":"block"}}`, 404, "no longer kept")
+	want("POST", "/api/mitm/rule", `{"id":`+id+`,"make":{"do":"block","method":"GET"}}`, 200, `{"line":"drop[method=GET]:example.com/a","policy":0}`) // a helper's
+	want("POST", "/api/mitm/rule", `{"id":`+id+`,"make":{"do":"change","what":"text","in":"download","remove":true}}`, 200, `"error":"write the text to look for"`)
+	want("POST", "/api/mitm/rule", `{"id":`+id+`,"make":{"do":"fake"}}`, 200, `"fake":{"site":"example.com/a"`)
+	want("POST", "/api/mitm/fake", `{"site":"example.com/a","status":404,"body":"no \"x\""}`, 200, `{"line":"fake[status=404]:example.com/a;body:`)
+	want("POST", "/api/mitm/fake", `{"site":"example.com/a","status":200,"headers":[{"name":"a b","value":"c"}]}`, 200, `{"error":`)
+	want("POST", "/api/mitm/try", `{"id":`+id+`,"lines":["header:example.com;set:\"x-a: 1\"","drop:example.org","drop["],"content":[{"direction":"upload","where":"headers","pattern":"a=b","action":"route"},{"disabled":true,"direction":"upload","where":"url","pattern":"a","action":"block"}]}`,
+		200, `"lines":[{"state":"matched","count":1},{"state":"other"},{"state":"wrong"`)
+	want("POST", "/api/mitm/try", `{"id":`+id+`,"content":[`+strings.Repeat(`{},`, 64)+`{}]}`, 400, "too many rules")
+	want("GET", "/api/mitm/live/"+id+"/changes", "", 200, `{"changes":[]}`)
+	want("GET", "/api/mitm/live/5000/changes", "", 404, "no longer kept")
 	want("POST", "/api/mitm/send", `{"method":"GET","url":"https://example.com/a","from":`+id+`}`, 400, "")
 	want("GET", "/api/mitm/har?id=x", "", 400, "number")
 	want("GET", "/api/mitm/har?id="+id, "", 200, `"creator"`)

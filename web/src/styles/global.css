@@ -282,6 +282,9 @@
 #snake .t-wild { @apply tw:font-bold; color: #ff9cac; }
 #snake .t-dom { @apply tw:text-fg; }
 
+#snake .tr-code { @apply tw:max-h-[260px] tw:whitespace-pre-wrap tw:break-all; }
+#snake .tr-mark { font-weight: inherit; text-decoration: underline; text-underline-offset: 3px; background: rgba(255, 255, 255, .16); }
+
 /* ---- React components (src/components) ---- */
 #snake button.btn-sm { @apply tw:px-2 tw:py-0.5; font-size: 12px; }
 #snake .picker { @apply tw:my-1; }
