@@ -244,6 +244,7 @@ function render() {
         if (t[0] === 'learn') loadLearnings();
       }
       if ((state.listEdit && state.listEdit.changed) || (state.mitmEdit && state.mitmEdit.changed)) ask(tx`Discard unsaved changes to the rule list?`, go, { ok: tx`Discard`, danger: true });
+      else if (policyChanged()) leavePolicy(go);
       else if (state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) ask(tx`Discard unsaved changes to this extension?`, go, { ok: tx`Discard`, danger: true });
       else go();
     } }, t[1]);
@@ -1908,8 +1909,19 @@ function clientTagRow(p, changed) {
   } });
   return el('label', { class: 'chk', id: 'client-tag' }, box, el('span', null, tx`Offer to the Snake App on devices`, note, print));
 }
+// What the policy editor holds, as text: tells whether something was changed.
+function policyDraft(ed) {
+  var p = ed.p;
+  return JSON.stringify([p, ed.rules != null ? ed.rules : policyRulesText(p), ed.sites != null ? ed.sites : p.mitm.join('\n'), ed.dns || dnsOf(p)]);
+}
+function policyChanged() { return !!state.edit && state.edit.was != null && policyDraft(state.edit) !== state.edit.was; }
+// Leaves the open policy editor, if there is one; asks when that loses changes.
+function leavePolicy(go) {
+  if (policyChanged()) ask(tx`Leave the policy you are editing? Its changes are lost.`, go, { ok: tx`Discard`, danger: true }); else go();
+}
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
+  if (ed.was == null) ed.was = policyDraft(ed);
   b.appendChild(el('h3', null, ed.idx < 0 ? tx`New policy` : tx`Edit policy ${p.name}`));
   var picks = clientTunnels(p);
   var tunBox = el('div');
@@ -2019,7 +2031,7 @@ function viewEditor(b) {
   b.appendChild(contentRulesCard(p));
 
   b.appendChild(el('div', { class: 'row tw:mt-2.5' },
-    btn(tx`Cancel`, function () { state.edit = null; render(); }),
+    btn(tx`Cancel`, function () { leavePolicy(function () { state.edit = null; render(); }); }),
     btn(ed.idx < 0 ? tx`Add policy` : tx`Update policy`, function () {
       if (!p.name) { toast(tx`Name required`); return; }
       if (!p.tunnels.length) { toast(tx`Add at least one tunnel`); return; }
@@ -3157,7 +3169,7 @@ function mitmSites(x) {
   function row(name, list, go) { return el('tr', null, el('td', null, name), el('td', { class: 'small' }, sitesSummary(list)), el('td', null, btn(tx`Edit`, go))); }
   function toPolicies(open, edit) {
     function go() { state.open[open] = true; state.edit = edit; setNav('policies'); render(); }
-    if (state.edit) ask(tx`Leave the policy you are editing? Its changes are lost.`, go); else go();
+    leavePolicy(go);
   }
   var box = el('div', { class: 'card', id: 'mitm-settings' }, el('b', null, tx`Intercepted sites`),
     el('div', { class: 'small muted' }, tx`Each policy has its own list, for the connections it takes.`),
@@ -4227,6 +4239,6 @@ function boot() {
     if (updated && state.status) toast(state.status.version === updated ? tx`Snake ${updated} is running` : tx`Snake ${state.status.version} is running (expected ${updated})`);
   });
   setInterval(refreshStatus, 10000);
-  window.addEventListener('beforeunload', function (e) { if (state.dirty || state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (e) { if (state.dirty || policyChanged() || state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) { e.preventDefault(); e.returnValue = ''; } });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

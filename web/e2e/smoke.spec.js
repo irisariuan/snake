@@ -430,6 +430,34 @@ test('A device that asks may follow the policies, then change them', async ({ pa
 
 // With unsaved changes pending, "Save & apply" while a policy is open in
 // the editor must not close the editor and lose what was typed there.
+test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  const edit = () => page.locator('#snake table').getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const name = page.locator('#pol-name');
+  const dlg = page.locator('#snake dialog.dlg');
+  // Untouched: no question, by a tab or by Cancel.
+  await edit();
+  await expect(name).toBeVisible();
+  await go(page, 'Tunnels');
+  await go(page, 'Policies');
+  await edit();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(name).toHaveCount(0);
+  await expect(dlg).toHaveCount(0);
+  // Changed: the question, and "Cancel" stays with the draft.
+  await edit();
+  await name.fill('Another name');
+  await tab(page, 'Tunnels').click();
+  await expect(dlg).toContainText('Leave the policy you are editing?');
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await expect(name).toHaveValue('Another name');
+  await page.locator('#snake .row').getByRole('button', { name: 'Cancel', exact: true }).last().click();
+  await dlg.getByRole('button', { name: 'Discard' }).click();
+  await expect(name).toHaveCount(0);
+  await expect(page.locator('#snake')).not.toContainText('Another name');
+});
+
 test('Save & apply keeps an open policy editor and its rule text', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');
