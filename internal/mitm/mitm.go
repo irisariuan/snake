@@ -289,6 +289,9 @@ type Request struct {
 	// the site cannot prove to be Name, it is asked for as To. "": no rule.
 	To    string
 	ToDNS DNS
+	// Other is the way of this device's requests to another site, to which a
+	// rewrite: line leads them. nil: none can go there.
+	Other func(site string) Other
 	// Elsewhere: Dst is the address of To, not of Name.
 	Elsewhere bool
 }
@@ -312,10 +315,16 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			if r.Content != nil {
 				w.content = r.Content.PolicyID
 			}
+			if r.Other != nil {
+				w.other = r.Other
+			}
 			o.Way = w
 		}}
 	if r.Later != nil {
 		q.Later = r.later
+	}
+	if r.Other != nil {
+		q.Elsewhere = otherWay(r.Other)
 	}
 	if r.Up == nil {
 		q.Began = func() uint64 { m.alone.Add(1); return 0 }

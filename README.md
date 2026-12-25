@@ -568,6 +568,7 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 | `replace:example.com;field:user.name;to:Bob` | changes one field of JSON (also with `remove:`, and `append:` with `;value:`) |
 | `extension:example.com;run:NAME` | an [extension](#extensions-scripts-of-your-own) reads the requests and answers, and may change or block them |
 | `rewrite:example.com/v1;to:/v2` | asks the site for `/v2/a` when a device asks for `/v1/a`; `/old*` and `/new*` are for every path that begins so |
+| `rewrite:example.com/v1;to:example.net/v2` | asks another site, see below |
 | `slow[delay=2s;speed=50KB]:example.com` | waits before a request, at most a minute, and slows both ways |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
 
@@ -583,6 +584,23 @@ of the address), `reqheader="X-Test: 1"` (a header of the request) and
 `fake:`). The value is the whole value, `*` in it is any text, and with only
 the name any value will do. A line with several needs all of them:
 `drop[param="id=1";reqheader=Authorization]:example.com/api`.
+
+A `rewrite:` line with a site in front of the new path asks that site instead.
+Paths that no such line names stay with the first site.
+
+- Cookies and sign-in headers of the first site are left out, and cookies of
+  the other one are not taken over. Its certificate is checked as its own. To
+  the device the answer comes from the first site, so lead only to sites you
+  trust.
+- The request goes by the policy that has the connection to the first site,
+  through its tunnel and its DNS. Without a tunnel it goes as the device's own
+  connection to the other site would. That is also so when only the other
+  site's policy has a kill switch.
+- What a policy blocks for the device stays blocked.
+- It cannot lead to your own network, nor to a site that a `redirect:` rule
+  leads elsewhere. Requests that a helper device handles, and those of an app
+  that chose its policy itself, cannot go to another site: they fail.
+- The first site has to be reachable, as the device connects to it first.
 
 `part=message` is for the messages of a WebSocket (chats, live prices), if
 they are text: `replace[part=message]:example.com;text:old;to:new`. A blocked

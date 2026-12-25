@@ -1196,11 +1196,16 @@ the web address must start with https://
 the list is larger than 512 KB
 the address answered with a web page, not a list
 behind the site goes ;to: with the new path, as in rewrite:example.com/v1;to:/v2
-write the new path as in rewrite:example.com/v1;to:/v2: the site and what is behind ? stay the same, and it has no spaces, no // and no ..
+write the new path as in rewrite:example.com/v1;to:/v2: what is behind ? stays the same, and it has no spaces, no // and no ..
+behind ;to: goes a path, as in ;to:/v2, or another site with its path, as in ;to:example.net/v2, without a port
 end both paths in the same way, with * or without, as in rewrite:example.com/v1*;to:/v2*
 the new path is the same as the old one
-ask the site for another path
-the new path, such as /v2
+ask the site for another path, or another site
+the new path, such as /v2, or another site with it
+a request cannot go to another site from here
+a redirect: rule leads this site elsewhere: name that place in the rewrite: line
+this site is on your own network, where a rewrite: line cannot lead on a router
+this connection has a policy that is gone or that only an app can choose: a rewrite: line cannot lead to another site from here
 the MITM rule lists are larger than 1 MB together: delete some first
 too many redirects
 the settings are changing: try it again

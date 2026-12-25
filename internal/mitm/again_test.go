@@ -171,3 +171,63 @@ func TestLater(t *testing.T) {
 		t.Errorf("%d still counted", open)
 	}
 }
+
+// One that a rewrite: line led to another site goes there again, the way that
+// the connection gave, also when that one is sent once more.
+func TestSendAgainToOther(t *testing.T) {
+	keys := newSite(t)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.Host) }))
+	srv.TLS = &tls.Config{Certificates: keys.cfg.Certificates}
+	srv.StartTLS()
+	defer srv.Close()
+	m := newProxy(t, keys)
+	cfg := *m.cfg.Load()
+	cfg.Plain = true
+	if err := m.Configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.Hub().SetContent(true)
+	defer m.Hub().Subscribe().Close()
+	asked := make(chan string, 9)
+	o := inspect.Options{Hub: m.Hub(), Host: "first.example", Proto: "h2"}
+	(*inspect.Set)(nil).Describe(&o, netip.MustParseAddr("192.168.52.9"), "aa:bb:cc:00:00:01", netip.MustParseAddr("203.0.113.5"))
+	o.Way = wentOther{to: secretName, other: func(site string) Other {
+		return Other{DNS: func() (DNS, error) { return (&front{}).dns(t), nil }, Dial: func(ctx context.Context) (net.Conn, error) {
+			asked <- site
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		}}
+	}}
+	x := shared.Begin(o)
+	req, _ := http.NewRequest("GET", "https://first.example/a", nil)
+	x.Request(req, "first.example")
+	x.Finish(nil)
+	id := m.Hub().Has(nil)[0]
+	never := func(netip.Addr, string, netip.AddrPort, string) (Route, error) {
+		t.Error("asked for a way to the first site")
+		return Route{}, errOtherSite
+	}
+	for range 2 {
+		d, err := m.Hub().Draft(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.URL = "https://" + secretName + "/b"
+		if id, err = m.Send(d, never); err != nil {
+			t.Fatal(err)
+		}
+		ev, _ := m.Hub().Event(id)
+		for end := time.Now().Add(5 * time.Second); !ev.Done && time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+			ev, _ = m.Hub().Event(id)
+		}
+		if ev.RespBody != secretName || ev.Client != "192.168.52.9" || <-asked != secretName {
+			t.Errorf("%+v", ev)
+		}
+		if _, _, ok := m.Took(id, nil); ok {
+			t.Error("a person's request has no list")
+		}
+		d.URL = "https://else.example/"
+		if _, err := m.Send(d, never); !errors.Is(err, errOtherSite) {
+			t.Error(err)
+		}
+	}
+}

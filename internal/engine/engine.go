@@ -276,6 +276,7 @@ func New(p Paths, r system.Runner) *Engine {
 		kick:        make(chan struct{}, 1),
 		sharedKick:  make(chan struct{}, 1),
 	}
+	e.sni.MayReach = e.mayLeadTo
 	e.sks.Host = e.snakeyHost
 	e.sks.Next = e.snakeyOnward
 	e.sk.OnInvite = e.saveSnakeyInvite

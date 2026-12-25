@@ -56,14 +56,29 @@ func (e *Engine) endErrands() {
 
 var errAtHome = errors.New("this site is on your own network, where extensions cannot go")
 
+var errLedHome = errors.New("this site is on your own network, where a rewrite: line cannot lead on a router")
+
 // errand opens a connection to a site for an extension, by the policies.
 func (e *Engine) errand(ctx context.Context, _, site string) (net.Conn, error) {
 	return e.sni.Errand(ctx, site, func(a netip.Addr) error {
-		if !reach.Public(a) || e.localNets.has(a) {
+		if e.atHome(a) {
 			return errAtHome
 		}
 		return nil
 	})
+}
+
+// atHome reports whether an address is one of the router or its networks, or
+// no address of the internet.
+func (e *Engine) atHome(a netip.Addr) bool { return !reach.Public(a) || e.localNets.has(a) }
+
+// mayLeadTo refuses what a rewrite: line may not lead to: a device could reach
+// networks that it is kept away from.
+func (e *Engine) mayLeadTo(a netip.Addr) error {
+	if e.atHome(a) {
+		return errLedHome
+	}
+	return nil
 }
 
 // codes are those of the newest configuration.
