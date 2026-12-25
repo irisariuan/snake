@@ -266,7 +266,8 @@ func (c *Comparer) take(answers, proxied bool) {
 // have changed).
 func sameRules(a, b []Policy) bool {
 	return slices.EqualFunc(a, b, func(x, y Policy) bool {
-		return x.ID == y.ID && x.Rules == y.Rules && x.Whole == y.Whole && x.QuestionOnly == y.QuestionOnly && x.Sniffs == y.Sniffs && reflect.DeepEqual(x.Devices, y.Devices)
+		return x.ID == y.ID && x.Rules == y.Rules && x.Whole == y.Whole && x.QuestionOnly == y.QuestionOnly && x.Sniffs == y.Sniffs &&
+			(x.Covers == nil) == (y.Covers == nil) && reflect.DeepEqual(x.Devices, y.Devices)
 	})
 }
 
@@ -535,7 +536,8 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 // compareDevice compares once for which policies a device counts. c.mu is held.
 func (c *Comparer) compareDevice(client netip.Addr, mac string) {
 	d := device{client, mac}
-	if _, done := c.asked[d]; done || len(c.asked) >= maxDevices {
+	if _, done := c.asked[d]; done || len(c.asked) >= maxDevices ||
+		!slices.ContainsFunc(c.cfg.Policies, func(p Policy) bool { return p.Covers != nil }) {
 		return
 	}
 	c.asked[d] = struct{}{}
