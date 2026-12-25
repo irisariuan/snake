@@ -187,13 +187,19 @@ function load() {
       if (!state.exp && !state.expLoading) loadExperiments();
     }).catch(function (e) { state.error = e.message; render(); });
 }
-function refreshStatus() {
+// Text of the page is marked, to be copied: a redraw would take it away.
+function selecting() {
+  var sel = window.getSelection();
+  return !!sel && !sel.isCollapsed && root.contains(sel.anchorNode);
+}
+function refreshStatus(timed) {
   if (document.hidden) return;
   api('GET', '/api/status').then(function (s) {
     watchUpdates(s);
     var flipped = !state.status || !!state.status.disabled !== !!s.disabled;
     state.status = s;
-    if (state.tab === 'status' || flipped) render();
+    // The next round shows what this one leaves out.
+    if (flipped || (state.tab === 'status' && !(timed === true && selecting()))) render();
   }).catch(function () {});
 }
 function save() {
@@ -222,8 +228,30 @@ function markDirty() { if (state.dirty) return; state.dirty = true; renderBanner
 // ---------- layout ----------
 var TABS = [['status', tx`Status`], ['policies', tx`Policies`], ['tunnels', tx`Tunnels`], ['lists', tx`Rule lists`], ['extensions', tx`Extensions`], ['devices', tx`Devices & groups`], ['learn', tx`Learnings`], ['diag', tx`Diagnostics`], ['settings', tx`Settings`], ['import', tx`Import`]];
 var bannerBox, saveBox;
+// The control with the keyboard focus, as something to find again after a
+// redraw: by its id, else as the nth one of its kind with its name.
+var CONTROLS = ['button', 'a[href]', 'input', 'select', 'textarea', 'summary', '[tabindex]'].join(', ');
+function sameKind(e) {
+  var name = function (x) { return x.getAttribute('aria-label') || (x.tagName === 'INPUT' ? x.type : x.textContent); };
+  // Tabs keep their place when others come or go; anything else its card or row.
+  var box = e.closest('tr, .card, .tabs, .subnav, .banner'), title = function (b) { var t = b && b.querySelector('b, td'); return t ? t.textContent : ''; };
+  var tag = e.tagName, n = name(e), of = title(box);
+  return function (x) { return x.tagName === tag && name(x) === n && title(x.closest('tr, .card, .tabs, .subnav, .banner')) === of; };
+}
+function keepFocus() {
+  var e = document.activeElement;
+  if (!e || !root.contains(e) || e.closest('[data-keep]')) return function () {};
+  var id = e.id, same = sameKind(e);
+  function all() { return [].slice.call(root.querySelectorAll(CONTROLS)).filter(function (x) { return !x.closest('[data-keep]') && same(x); }); }
+  var at = all().indexOf(e);
+  return function () {
+    if (document.activeElement && document.activeElement !== document.body) return; // the new page chose
+    var to = (id && document.getElementById(id)) || all()[at];
+    if (to) to.focus({ preventScroll: true });
+  };
+}
 function render() {
-  var scrollY = window.scrollY;
+  var scrollY = window.scrollY, refocus = keepFocus();
   unmountAll();
   // Everything is redrawn but what floats over the page (an open dialog).
   [].slice.call(root.childNodes).forEach(function (n) { if (!(n.hasAttribute && n.hasAttribute('data-keep'))) n.remove(); });
@@ -236,8 +264,8 @@ function render() {
   // The interception experiment has its own tab in builds that carry it.
   if (state.expAvail) tabs.splice(tabs.length - 2, 0, ['mitm', tx`Interception`]);
   else if (state.tab === 'mitm' && state.exp) state.tab = 'settings';
-  root.appendChild(el('div', { class: 'tabs' }, tabs.map(function (t) {
-    return el('button', { type: 'button', class: 'tab' + (state.tab === t[0] ? ' on' : ''), onclick: function () {
+  root.appendChild(el('div', { class: 'tabs', role: 'navigation', 'aria-label': tx`Sections` }, tabs.map(function (t) {
+    return el('button', { type: 'button', class: 'tab' + (state.tab === t[0] ? ' on' : ''), 'aria-current': state.tab === t[0] ? 'page' : null, onclick: function () {
       function go() {
         if (state.tab === 'mitm' && t[0] !== 'mitm') liveStop();
         setNav(t[0]); state.edit = null; state.listEdit = null; state.mitmEdit = null; if (state.ext) state.ext.at = null; render();
@@ -261,6 +289,7 @@ function render() {
   saveBox = el('div', { class: 'savebar' });
   root.appendChild(saveBox);
   renderBanner();
+  refocus();
   window.scrollTo(0, scrollY);
 }
 // ---------- full page ----------
@@ -4238,7 +4267,7 @@ function boot() {
     // This load followed an update the page watched.
     if (updated && state.status) toast(state.status.version === updated ? tx`Snake ${updated} is running` : tx`Snake ${state.status.version} is running (expected ${updated})`);
   });
-  setInterval(refreshStatus, 10000);
+  setInterval(function () { refreshStatus(true); }, 10000);
   window.addEventListener('beforeunload', function (e) { if (state.dirty || policyChanged() || state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) { e.preventDefault(); e.returnValue = ''; } });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
