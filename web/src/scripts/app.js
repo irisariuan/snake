@@ -3722,7 +3722,7 @@ function liveChanges(w, e) {
   if (!key) { w.diff.replaceChildren(); return; }
   var failed = false, fail = function (err) { failed = true; return [el('div', { class: 'small tw:text-warn' }, shown(err.message))]; };
   api('GET', '/api/mitm/live/' + e.id + '/changes').then(function (r) { return changesView(r.changes); }, fail)
-    .then(function (list) { if (w.diffKey === key) w.diff.replaceChildren.apply(w.diff, list); if (failed && w.diffKey === key) w.diffKey = ''; }); // the next event asks again
+    .then(function (list) { if (w.diffKey === key) w.diff.replaceChildren.apply(w.diff, list); if (failed && w.diffKey === key) w.diffKey = null; }); // the next event asks again
 }
 function liveSelected(node) {
   var s = window.getSelection();

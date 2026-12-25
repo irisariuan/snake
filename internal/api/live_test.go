@@ -133,6 +133,7 @@ func TestAgainRoutes(t *testing.T) {
 	want("POST", "/api/mitm/try", `{"id":`+id+`,"lines":["header:example.com;set:\"x-a: 1\"","drop:example.org","drop["],"content":[{"direction":"upload","where":"headers","pattern":"a=b","action":"route"},{"disabled":true,"direction":"upload","where":"url","pattern":"a","action":"block"}]}`,
 		200, `"lines":[{"state":"matched","count":1},{"state":"other"},{"state":"wrong"`)
 	want("POST", "/api/mitm/try", `{"id":`+id+`,"content":[`+strings.Repeat(`{},`, 64)+`{}]}`, 400, "too many rules")
+	want("POST", "/api/mitm/try", `{"id":`+id+`,"lines":[`+strings.Repeat(`"drop:a.example",`, 64)+`"drop:b.example"]}`, 200, `"limit":"more than 64 rules that do something`)
 	want("GET", "/api/mitm/live/"+id+"/changes", "", 200, `{"changes":[]}`)
 	want("GET", "/api/mitm/live/5000/changes", "", 404, "no longer kept")
 	want("POST", "/api/mitm/send", `{"method":"GET","url":"https://example.com/a","from":`+id+`}`, 400, "")
