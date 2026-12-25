@@ -399,11 +399,17 @@ func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.Site
 // out. It does not compile the lists.
 func (c *Config) Intercepts() bool {
 	return c.MITM.Intercepts() ||
-		slices.ContainsFunc(c.Policies, Policy.Intercepts)
+		slices.ContainsFunc(c.Policies, c.InterceptsFor)
 }
 
-// Intercepts reports whether the policy is on and its own list has any site.
-func (p Policy) Intercepts() bool { return p.Enabled && opensSites(p.MITM) }
+// InterceptsFor reports whether the policy is on and has any site, of its own
+// or in a list it uses.
+func (c *Config) InterceptsFor(p Policy) bool {
+	return p.Enabled && (opensSites(p.MITM) || slices.ContainsFunc(p.MITMLists, func(n string) bool {
+		l, _ := c.MITMList(n)
+		return opensSites(l.Lines)
+	}))
+}
 
 // Intercepts reports whether the list for connections that no policy takes has
 // any site.
@@ -462,6 +468,9 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 		if err := checkSiteLines(p.MITM); err != nil {
 			add("policy %s: interception rules: %v", p.Name, err)
 		}
+	}
+	if err := c.checkMITMLists(); err != nil {
+		add("%v", err)
 	}
 	for _, n := range c.MITM.StrictNetworks {
 		if !validIfname(n) {

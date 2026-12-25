@@ -212,6 +212,9 @@ type Policy struct {
 	// policy takes: lines as in MITM.SiteRules. The policy's own rules open
 	// none.
 	MITM []string `json:"mitm,omitempty"`
+	// MITMLists are the names of the lists (Config.MITMLists) whose lines count
+	// behind those of MITM.
+	MITMLists []string `json:"mitm_lists,omitempty"`
 	// ClientTag lets the snake app on a device choose this policy for
 	// connections it picks itself (by application, for instance): the app
 	// sets this DSCP value on the first packet of such a connection, or
@@ -667,7 +670,10 @@ type Config struct {
 	// Extensions are the scripts that extension: rules ask. Which may run is
 	// in a file of its own (package extension/keep of snake-core).
 	Extensions []Extension `json:"extensions,omitempty"`
-	Policies   []Policy    `json:"policies"`
+	// MITMLists are lists of lines as in Policy.MITM that several policies can
+	// use, or that follow an address (mitmlists.go).
+	MITMLists []MITMList `json:"mitm_lists,omitempty"`
+	Policies  []Policy   `json:"policies"`
 	// WireGuard are tunnels snake creates and runs itself (wgx1...),
 	// for more VPNs than the firmware's ten clients.
 	WireGuard []WireGuard `json:"wireguard"`
@@ -764,6 +770,7 @@ func (c *Config) Expand(p Policy) Policy {
 	q.ASNs = dedupInt(q.ASNs)
 	q.CIDRs = dedup(q.CIDRs)
 	q.Lists = nil
+	q.MITM, q.MITMLists = c.SiteLines(p), nil
 	return q
 }
 
@@ -1273,6 +1280,9 @@ func (c *Config) NormalizeAfter(running *Config) {
 			p.ASNs = []int{}
 		}
 		p.Lists = dedup(mapStr(p.Lists, strings.TrimSpace))
+		if len(p.MITMLists) > 0 {
+			p.MITMLists = dedup(mapStr(p.MITMLists, strings.TrimSpace))
+		}
 	}
 	c.normalizeClientTunnels(used, picks)
 	for i := range c.RuleLists {

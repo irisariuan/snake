@@ -65,13 +65,13 @@ func (c *Config) shareSites() {
 		m := MITM{Domains: mapStr(c.MITM.Domains, normalizeMITMDomain), SiteRules: c.MITM.SiteRules}
 		if lines := m.SiteLines(); opensSites(lines) {
 			for i := range c.Policies {
-				if p := &c.Policies[i]; len(p.MITM) == 0 {
+				if p := &c.Policies[i]; len(p.MITM)+len(p.MITMLists) == 0 {
 					p.MITM = c.linesFor(*p, lines)
 				}
 			}
 		}
 	}
-	c.MITM.PerPolicy = len(c.MITM.Domains)+len(c.MITM.SiteRules) > 0 || slices.ContainsFunc(c.Policies, func(p Policy) bool { return len(p.MITM) > 0 })
+	c.MITM.PerPolicy = len(c.MITM.Domains)+len(c.MITM.SiteRules) > 0 || slices.ContainsFunc(c.Policies, func(p Policy) bool { return len(p.MITM)+len(p.MITMLists) > 0 })
 }
 
 // linesFor are the lines of a list that matter to a policy: those for sites it

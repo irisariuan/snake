@@ -31,6 +31,7 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/lists/{name}", s.putList)
 	mux.HandleFunc("DELETE /api/lists/{name}", s.deleteList)
 	mux.HandleFunc("POST /api/lists/{name}/refresh", s.refreshList)
+	s.mitmListRoutes(mux)
 }
 
 type parseReq struct {

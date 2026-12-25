@@ -12,6 +12,7 @@ import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
+import { viewMITMLists, editMITMList, siteLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
@@ -125,7 +126,7 @@ function clone(o) { return JSON.parse(JSON.stringify(o)); }
 function api(method, path, body) {
   var opt = { method: method, headers: {} };
   // Their answers hold the settings: in the page's format (settings.js).
-  if (/^\/api\/(lists|extensions)\b/.test(path)) path += (path.indexOf('?') < 0 ? '?' : '&') + 'format=apps';
+  if (/^\/api\/(lists|extensions|mitm\/lists)\b/.test(path)) path += (path.indexOf('?') < 0 ? '?' : '&') + 'format=apps';
   if (CTX.token) opt.headers['Authorization'] = 'Bearer ' + CTX.token;
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   return fetch((CTX.apiBase || '') + path, opt).then(function (r) {
@@ -238,10 +239,10 @@ function render() {
     return el('button', { type: 'button', class: 'tab' + (state.tab === t[0] ? ' on' : ''), onclick: function () {
       function go() {
         if (state.tab === 'mitm' && t[0] !== 'mitm') liveStop();
-        setNav(t[0]); state.edit = null; state.listEdit = null; if (state.ext) state.ext.at = null; render();
+        setNav(t[0]); state.edit = null; state.listEdit = null; state.mitmEdit = null; if (state.ext) state.ext.at = null; render();
         if (t[0] === 'learn') loadLearnings();
       }
-      if (state.listEdit && state.listEdit.changed) ask(tx`Discard unsaved changes to the rule list?`, go, { ok: tx`Discard`, danger: true });
+      if ((state.listEdit && state.listEdit.changed) || (state.mitmEdit && state.mitmEdit.changed)) ask(tx`Discard unsaved changes to the rule list?`, go, { ok: tx`Discard`, danger: true });
       else if (state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) ask(tx`Discard unsaved changes to this extension?`, go, { ok: tx`Discard`, danger: true });
       else go();
     } }, t[1]);
@@ -1544,6 +1545,7 @@ function adoptConfig(r) {
     if (r.before === state.cfg.revision) state.cfg.revision = c.revision;
     state.cfg.rule_lists = lists;
     state.cfg.extensions = c.extensions;
+    state.cfg.mitm_lists = c.mitm_lists;
     var byId = {};
     c.policies.forEach(function (p) { byId[p.id] = p; });
     state.cfg.policies.forEach(function (p) { if (byId[p.id]) p.lists = byId[p.id].lists; });
@@ -1562,8 +1564,14 @@ function viewExt(b) {
     requests: function () { return live.events; } });
 }
 function viewLists(b) {
-  var lists = state.cfg.rule_lists;
   if (state.listEdit) return viewListEditor(b);
+  var h = { state: state, api: api, btn: btn, ask: ask, toast: toast, render: render, adopt: adoptConfig, failed: listFailed, pickFile: pickFile, ruleEditor: ruleEditor };
+  if (state.mitmEdit) return editMITMList(b, h);
+  viewRuleLists(b);
+  if (state.expAvail || state.cfg.mitm_lists.length) viewMITMLists(b, h);
+}
+function viewRuleLists(b) {
+  var lists = state.cfg.rule_lists;
   b.appendChild(el('p', { class: 'muted small' }, tx`Rule lists are reusable .rules files (domain rules, ASNs, CIDRs) that policies include by name. Import them from a file or URL, edit them here, and export them to share.`));
   var urlIn = urlInput({ placeholder: 'https://example.com/streaming.rules', size: 40, 'aria-label': tx`Address of a rule file` });
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
@@ -1777,7 +1785,7 @@ function policyTable(b, pols) {
       if (p.apps.length) m.push(tx`${p.apps.length} devices/groups`);
       if (p.exclude_apps.length) m.push(tx`${p.exclude_apps.length} excluded`);
       if (p.lists.length) m.push(tx`lists: ${p.lists.join(', ')}`);
-      if (openedSites(p.mitm).length) m.push(tx`MITM: ${sitesSummary(p.mitm)}`);
+      if (openedSites(siteLines(state.cfg, p)).length) m.push(tx`MITM: ${sitesSummary(siteLines(state.cfg, p))}`);
       var prot = [];
       if (p.kill_switch) prot.push('kill');
       if (p.platform.stop_idle) prot.push('idle-stop');
@@ -1992,10 +2000,18 @@ function viewEditor(b) {
       devBox]));
   b.appendChild(rulesCard);
   var sitesEd = siteRules({ id: 'pol-mitm-rules', text: ed.sites != null ? ed.sites : p.mitm.join('\n'), onChange: function (text, list) { ed.sites = text; p.mitm = list; } });
-  var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return sitesSummary(p.mitm); }, [
+  var siteLists = el('div', { id: 'pol-mitm-lists' });
+  mountState(siteLists, ChecklistPicker, {
+    initial: p.mitm_lists.slice(),
+    onChange: function (v) { p.mitm_lists = v; },
+    props: { label: tx`MITM rule lists`, empty: tx`No MITM rule lists yet: create or import them in the Rule lists tab.`, items: choices(state.cfg) },
+  });
+  var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return sitesSummary(siteLines(state.cfg, p)); }, [
     el('div', { class: 'small muted tw:mb-1.5' }, tx`The router opens the HTTPS traffic of these sites, of the connections that this policy takes. The policy's own rules open nothing. The experiment has to be on for the devices (Interception tab), and they have to trust the router's certificate.`),
     more(tx`With a site here, all HTTPS connections of this policy pass through the router's processor, which reads the site's name. Those to other sites are passed on unread. QUIC (HTTP/3) of this policy is refused, so that programs use the connections the router can open. Both can slow fast downloads down.`),
-    sitesEd.el]);
+    sitesEd.el,
+    el('label', { class: 'f' }, tx`Include MITM rule lists`), siteLists,
+    more(tx`Their rules count here like the ones above, and a line with ! in one of them leaves a site alone in all. Edit them in the Rule lists tab.`)]);
   sitesCard.id = 'mitm-card';
   b.appendChild(sitesCard);
   b.appendChild(contentRulesCard(p));
@@ -3037,13 +3053,13 @@ function mitmOverview(x) {
   var m = state.cfg.mitm, st = x.mitm || {}, po = x.portal || {};
   var sc = flagScope('mitm');
   var where = [sc.router ? tx`the whole router` : '', sc.policies.length ? sc.policies.length + (sc.policies.length === 1 ? ' policy' : ' policies') : '', sc.networks.length ? sc.networks.length + (sc.networks.length === 1 ? ' network' : ' networks') : ''].filter(Boolean).join(', ');
-  var withSites = state.cfg.policies.filter(function (p) { return p.enabled && openedSites(p.mitm).length; });
+  var withSites = state.cfg.policies.filter(function (p) { return p.enabled && openedSites(siteLines(state.cfg, p)).length; });
   var nowhere = openedSites(mitmList(m)).length ? '' : withSites.length ? tx`none` : tx`none listed (nothing is intercepted)`;
   var box = el('div', { class: 'card', id: 'mitm-overview' },
     el('div', null, el('b', null, tx`TLS interception`), ' ', mitmOn() ? badge(tx`on`, 'warn') : badge(tx`off`)),
     el('div', { class: 'kv tw:my-1.5' },
       el('span', null, tx`On for`), el('span', null, where || tx`nothing yet (tick a network or policy under Networks and certificate)`),
-      withSites.map(function (p) { return [el('span', null, tx`Sites of policy ${p.name}`), el('span', null, sitesSummary(p.mitm))]; }),
+      withSites.map(function (p) { return [el('span', null, tx`Sites of policy ${p.name}`), el('span', null, sitesSummary(siteLines(state.cfg, p)))]; }),
       el('span', null, tx`Sites, no policy`), el('span', null, nowhere || sitesSummary(mitmList(m))),
       el('span', null, tx`Certificate required on`), el('span', null, (own().mitm.strict_networks || []).length ? own().mitm.strict_networks.join(', ') : tx`no network`),
       el('span', null, tx`Devices that trust the certificate`), el('span', null, String(po.enrolled || 0))));
@@ -3132,7 +3148,7 @@ function mitmSites(x) {
     el('div', { class: 'small muted' }, tx`Each policy has its own list, for the connections it takes.`),
     el('div', { class: 'scroll' }, el('table', { id: 'mitm-lists' },
       el('tr', null, el('th', null, tx`Policy`), el('th', null, tx`Sites`), el('th')),
-      state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, p.mitm, function () { toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
+      state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, siteLines(state.cfg, p), function () { toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
       row(tx`No policy`, mitmList(m), function () { toPolicies('mitm-rest', null); }))),
     more(tx`For a network ticked under Networks and certificate, its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, the connections of a policy with sites on its list pass through it. Connections that no policy takes do so only if the device belongs to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A connection is taken only if the device is not already using ECH itself.`));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
