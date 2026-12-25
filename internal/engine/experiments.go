@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/config"
+
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/decide"
@@ -111,12 +113,25 @@ func mitmIfaces(cfg *config.Config, live []fwnet.Iface) []string {
 	return out
 }
 
+// wholeIfaces are those of the experiment's networks whose whole HTTPS goes to the
+// proxy: none when policies only open sites by themselves (config.LedLines), which
+// have rules of their own.
+func wholeIfaces(cfg *config.Config, ifaces []string) []string {
+	if !cfg.HasSites() {
+		return nil
+	}
+	return ifaces
+}
+
 // takenScope reports whether the HTTPS connections that a policy claims go to the
 // SNI proxy: the experiment is on for it or for some networks, and its list has
 // sites. A policy that an app's pick of a tunnel makes has no list.
 func takenScope(cfg *config.Config, p config.Policy) bool {
+	if !cfg.InterceptsFor(p) {
+		return false
+	}
 	sc, on := mitmScope(cfg)
-	return on && cfg.InterceptsFor(p) && (sc.ForPolicy(p.ID) || len(sc.Networks) > 0)
+	return on && (sc.ForPolicy(p.ID) || len(sc.Networks) > 0)
 }
 
 // takenPolicies returns these policies for the proxy, and notes the port and the
@@ -156,8 +171,14 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 		c.Sites = cfg.MITM.SiteLines()
 		c.Lists = map[int][]string{}
 		for _, p := range cfg.Policies {
-			if lines := cfg.SiteLines(p); p.Enabled && len(lines) > 0 {
+			if !p.Enabled {
+				continue
+			}
+			if lines := cfg.SiteLines(p); len(lines) > 0 {
 				c.Lists[p.ID] = lines
+			}
+			if lines := cfg.LedLines(p); lines != nil {
+				c.Lists[shared.Led(p.ID)] = lines
 			}
 		}
 		c.MaxConns = cfg.MITM.Max()

@@ -61,6 +61,19 @@ func TestConfigureCompare(t *testing.T) {
 	if e.comparing.rules[1].rules != r1 || e.comparing.rules[2].rules == r2 {
 		t.Error("rules not kept, or kept after a change")
 	}
+	// The decide experiment goes by snake-core's word for the devices.
+	cfg.Experiments, e.decides = nil, true
+	apply()
+	in := e.decider.InForce()
+	if in == nil || len(in.Policies) != 2 {
+		t.Fatalf("decides by %+v", in)
+	}
+	for i, tv := range []bool{true, false} {
+		if c := in.Policies[i].Covers; c == nil || !c(netip.MustParseAddr("192.168.50.20"), "") || c(netip.MustParseAddr("192.168.50.10"), "") == tv {
+			t.Errorf("policy %d is not asked about its devices", i)
+		}
+	}
+	e.decides = false
 	Version = "v2.1.0" // a release ignores the flag
 	if apply(); e.compare.On() || e.comparing.rules != nil {
 		t.Error("a release compares")

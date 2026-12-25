@@ -233,6 +233,30 @@ test('A policy and the rest have their own sites to intercept', async ({ page })
   expect(sent.network.platform.mitm.quoted_sites).toBe(true);
 });
 
+test('A policy opens the sites that its redirect: rules need', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const card = page.locator('#mitm-card'), needs = page.locator('#pol-mitm-needs'), auto = page.locator('#pol-mitm-auto');
+  await card.locator('summary').click();
+  await expect(needs).toContainText('No site of this policy needs it now.');
+  await expect(auto).not.toBeChecked(); // a policy from before
+  await page.locator('#pol-rules textarea, [data-group=pol-rules] textarea').first().fill('redirect:old.example;to:new.example\nredirect:192.0.2.0/24;to:new.example');
+  await expect(needs.locator('[data-need=needed]')).toContainText('old.example');
+  await expect(needs.locator('[data-need=address]')).toContainText('192.0.2.0/24');
+  await auto.check();
+  await expect(needs.locator('[data-need=auto], [data-need=off]')).toContainText('old.example');
+  await page.locator('#pol-mitm-rules').fill('!old.example');
+  await expect(needs.locator('[data-need=left_out]')).toContainText('old.example');
+  await page.locator('#pol-mitm-rules').fill('');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(page.locator('#snake table').first()).toContainText('MITM: those that redirect: rules need');
+  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/settings'));
+  await page.route('**/api/settings', (route) => (route.request().method() === 'PUT' ? route.fulfill({ json: {} }) : route.continue()));
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  expect((await put).postDataJSON().policies[0].mitm_auto).toBe(true);
+});
+
 test('A MITM rule list is shared by policies, and a new version waits for a yes', async ({ page }) => {
   await open(page);
   await go(page, 'Rule lists');
