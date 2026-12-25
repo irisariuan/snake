@@ -634,16 +634,6 @@ that this policy takes. The policy's own rules never open anything.
 | a policy takes it | that policy's `mitm` |
 | no policy takes it (it goes out via WAN) | *Intercepted sites, no policy* under Policies: `mitm.domains` and `mitm.site_rules` |
 
-Before there were lists per policy, that last list was for every
-connection. When such settings are loaded, each policy whose connections
-could be intercepted until then (it sorts HTTPS by server name) gets the lines for the sites
-it can take, those with `!` and the commands. The list itself stays as it
-is. No site is opened that was not before. `mitm.per_policy` in the file
-says that this is done; a file edited by hand needs it next to a list, or
-the lines are shared again with the policies that have none. An older
-version ignores the lists of the policies, uses the last one for every
-connection, and drops the others at its next save.
-
 Several policies can share lines: *Rule lists → MITM rule lists* holds named
 lists (`mitm_lists` in the settings file), and a policy names those it uses
 (*MITM → Include MITM rule lists*, `mitm_lists` in the policy). Their lines
