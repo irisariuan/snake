@@ -18,12 +18,13 @@ export function fix(c) {
   // Another version of the daemon runs since the page was loaded. Saving would
   // lose what it says in its own way.
   if (!c || !c.network) throw another();
-  fill(c, ['policies', 'rule_lists', 'extensions', 'tunnels']);
+  fill(c, ['policies', 'rule_lists', 'extensions', 'mitm_lists', 'tunnels']);
   fill(c.network, ['devices', 'groups']);
   c.network.groups.forEach((g) => fill(g, ['devices']));
   c.rule_lists.forEach((l) => fill(l, ['domains', 'asns', 'cidrs']));
+  c.mitm_lists.forEach((l) => fill(l, ['lines']));
   c.policies.forEach((p) => {
-    fill(p, ['tunnels', 'domains', 'asns', 'cidrs', 'apps', 'exclude_apps', 'lists', 'mitm']);
+    fill(p, ['tunnels', 'domains', 'asns', 'cidrs', 'apps', 'exclude_apps', 'lists', 'mitm', 'mitm_lists']);
     p.leak = p.leak || {};
     p.platform = p.platform || {};
     p.platform.leak = p.platform.leak || {};
@@ -61,7 +62,7 @@ export function setDNS(p, d) {
 /** A policy to begin with. */
 export function newPolicy() {
   return {
-    id: 0, name: '', enabled: true, tunnels: [], kill_switch: true, domains: [], lists: [], asns: [], cidrs: [], apps: [], exclude_apps: [], mitm: [],
+    id: 0, name: '', enabled: true, tunnels: [], kill_switch: true, domains: [], lists: [], asns: [], cidrs: [], apps: [], exclude_apps: [], mitm: [], mitm_lists: [],
     leak: { dns_server: '9.9.9.9', dns_protocol: 'udp', block_dot: true, block_doh: true, block_quic: false, ipv6: 'tunnel', webrtc: true },
     platform: { stop_idle: false, ignore_cname: false, content: [], leak: { hijack_dns: true, sniff_sni: false, ech: 'relay' } },
   };

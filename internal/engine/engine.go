@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -122,9 +123,12 @@ type Event struct {
 // Engine owns the running state.
 type Engine struct {
 	followed followed // follow.go
-	P        Paths
-	R        system.Runner
-	DryRun   bool
+	// mitmLooks and listRT (tests): mitmlists.go.
+	mitmLooks mitmLooks
+	listRT    http.RoundTripper
+	P         Paths
+	R         system.Runner
+	DryRun    bool
 
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates

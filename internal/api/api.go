@@ -509,6 +509,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	if c.Extensions == nil { // an older page does not know them
 		c.Extensions = s.E.Config().Extensions
 	}
+	if c.MITMLists == nil { // nor these
+		c.MITMLists = s.E.Config().MITMLists
+	}
 	if err := c.MITM.CheckQuoted(); err != nil {
 		writeErr(w, 400, err)
 		return

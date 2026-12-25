@@ -130,7 +130,7 @@ func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 			WebRTC: p.Leak.WebRTC != config.WebRTCOff, BlockIPv6: p.Leak.IPv6 == config.IPv6Block,
 		},
 		Whole:   len(p.Devices) > 0 && !cfg.Expand(p).HasDestinations(),
-		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM) > 0,
+		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM)+len(p.MITMLists) > 0,
 	}
 	for _, id := range p.Tunnels {
 		f.Tunnels = append(f.Tunnels, follow.Tunnel{ID: id, Name: shownTunnel(cfg, id)})
@@ -276,11 +276,13 @@ func setList[T comparable](at *[]T, old, want []T) {
 	}
 }
 
-// PoliciesRevision names the policies, rule lists and extensions of c as they are. The
+// PoliciesRevision names the policies, lists and extensions of c as they are. The
 // router's page sends back the one it read, so that saving a page that was
-// open for a while does not undo what a device changed meanwhile.
+// open for a while does not undo what a device changed meanwhile. The versions
+// of MITM lists that wait are no part of it: the router finds them by itself
+// (keepWaiting).
 func PoliciesRevision(c *config.Config) string {
-	b, _ := json.Marshal([]any{c.Policies, c.RuleLists, c.Extensions})
+	b, _ := json.Marshal([]any{c.Policies, c.RuleLists, c.Extensions, inUse(c.MITMLists)})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
 }
@@ -296,7 +298,9 @@ var ErrPoliciesChanged = errors.New("the policies changed meanwhile, on a device
 func (e *Engine) SetConfigFrom(c *config.Config, revision string) (*config.Config, error) {
 	e.cfgMu.Lock()
 	defer e.cfgMu.Unlock()
-	if cur := e.Config(); revision != "" && revision != PoliciesRevision(cur) {
+	cur := e.Config()
+	keepWaiting(c, cur)
+	if revision != "" && revision != PoliciesRevision(cur) {
 		same := cloneConfig(c)
 		same.ApplyDefaults()
 		same.NormalizeAfter(cur)

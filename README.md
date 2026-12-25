@@ -613,6 +613,23 @@ the lines are shared again with the policies that have none. An older
 version ignores the lists of the policies, uses the last one for every
 connection, and drops the others at its next save.
 
+Several policies can share lines: *Rule lists → MITM rule lists* holds named
+lists (`mitm_lists` in the settings file), and a policy names those it uses
+(*MITM → Include MITM rule lists*, `mitm_lists` in the policy). Their lines
+count behind the policy's own, and a `!` line in one of them leaves the site
+alone in all. A list cannot have `extension:` lines.
+
+```
+ address ──once a day──► new version ──► waits ──your yes──► in use
+                                           └─────your no───► not offered again
+```
+
+A list can follow an address (https only, up to 512 KB). The router looks at
+it about once a day while the experiment is on for something, or when you press
+Refresh. What has changed there waits until you have read it and said yes: such
+a list decides whose traffic is opened. A line that cannot be used is left out,
+but one with `!` that cannot be read refuses the whole version.
+
 In the settings file, the list for no policy is in `mitm.domains` if it
 has only plain names, `*` and `!name`. Any other is in `mitm.site_rules`,
 whole, and `mitm.domains` is empty: a version from before these rules (also
