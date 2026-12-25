@@ -537,6 +537,19 @@ test('Re-apply and Save show that they work and take one press', async ({ page }
   await expect(save).toHaveCount(0);
 });
 
+test('Every field and column has a name for screen readers', async ({ page }) => {
+  await open(page);
+  for (const name of ['Policies', 'Tunnels', 'Rule lists', 'Devices & groups', 'Learnings', 'Diagnostics', 'Settings', 'Import']) {
+    await go(page, name);
+    const bare = await page.locator('#snake').evaluate((root) => [
+      ...[...root.querySelectorAll('input, textarea, select')].filter((e) => !(e.getAttribute('aria-label') || '').trim() && !e.getAttribute('aria-labelledby')
+        && ![...(e.labels || [])].some((l) => l.textContent.trim())),
+      ...[...root.querySelectorAll('th')].filter((e) => !e.textContent.trim()),
+    ].map((e) => e.outerHTML.slice(0, 120)));
+    expect(bare, name).toEqual([]);
+  }
+});
+
 test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');

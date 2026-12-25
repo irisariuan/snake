@@ -34,3 +34,6 @@ export function withClass(attrs, cls) {
   a.class = cls + (a.class ? ' ' + a.class : '');
   return a;
 }
+
+/** Words for screen readers only, such as the head of a column of buttons. */
+export function unseen(text) { return el('span', { class: 'tw:sr-only' }, text); }
