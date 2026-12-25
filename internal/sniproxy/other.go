@@ -88,11 +88,18 @@ func guarded(own, there decision) (d decision, first bool) {
 
 // likely is the policy that takes a site by its names: the first with a rule for
 // one, or that takes is true for. One whose rule is only for some conditions may
-// not take it now, so of those before that one the one that protects best counts.
+// not take it now, nor one that leaves out what the first name is another word for
+// (its settings say whether that counts): of those before that one the one that
+// protects best counts.
 func likely(pols []Policy, names []string, takes func(Policy) bool) (best Policy, ok bool) {
 	for _, pol := range pols {
 		sure := takes(pol)
-		if pol.Set != nil && !sure {
+		if pol.Set != nil && pol.Set.Excludes(names[1:]...) && !pol.Set.Excludes(names[0]) {
+			if res := pol.Set.MatchAny(names[0]); !sure && (!res.Matched || res.Drop) {
+				continue
+			}
+			sure = false
+		} else if pol.Set != nil && !sure {
 			res := pol.Set.MatchAny(names...)
 			if !res.Matched || res.Drop {
 				continue
@@ -189,13 +196,8 @@ func (o other) try(ctx context.Context, site string) (net.Conn, error) {
 		// Rules also match the names that this one is another word for.
 		names = append(names, o.p.aliasesV4(by.pol, site)...)
 	}
-	pols = slices.Clone(pols)
-	for i, pol := range pols {
-		if pol.Set == nil {
-			continue
-		}
-		if pol.Set.Excludes(names...) { // one of them is enough for all, as in a lookup
-			pols[i].Set = nil
+	for _, pol := range pols {
+		if pol.Set == nil || pol.Set.Excludes(names...) {
 			continue
 		}
 		if slices.ContainsFunc(names[1:], func(n string) bool { return blocksName(pol, n) }) {

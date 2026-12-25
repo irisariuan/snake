@@ -81,6 +81,7 @@ func TestOther(t *testing.T) {
 		{"maybe not to be looked up", 0, "second.test", []Policy{kept, pol(8, 1, "if:x.test;then:drop[blockdns=1]:second.test")}, 0, none, `"p8" blocks`},
 		{"an alias, of two policies", 0, "alias.test", []Policy{pol(6, 0, "if:x.test;then:route:carrier.test"), pol(5, 2, "carrier.test")}, 0x50000, 0, ""},
 		{"an alias that is left out", 0, "alias.test", []Policy{pol(6, 0, "alias.test", "!carrier.test"), pol(5, 2, "alias.test")}, 0x50000, 0x60000, ""},
+		{"an alias that is left out, by the only policy", 0, "alias.test", []Policy{pol(6, 2, "alias.test", "!carrier.test")}, 0x60000, 0x60000, ""},
 		{"led by a rule that may not count now", 0, "second.test", []Policy{pol(6, 0, "if:x.test;then:route:second.test", "redirect:second.test;to:third.test"), ownKept}, 0, none, "redirect: rule leads"},
 		{"a rule that may not count now", 0, "second.test", []Policy{pol(6, 0, "if:x.test;then:route:second.test"), ownKept}, 0x50000, 0x50000, ""},
 		{"nor if another rule allows it", 0, "second.test", []Policy{kept, pol(8, 1, "if:x.test;then:drop[blockdns=1]:second.test", "if:y.test;then:route:second.test")}, 0, none, `"p8" blocks`},
