@@ -71,10 +71,38 @@ func (r Request) later(ctx context.Context) (net.Conn, intercept.Ask, error) {
 	return c, way.DNS.ask, err
 }
 
-// elsewhere is the Origin.Way of a request that went where a redirect: rule
-// led. It is not sent again there, also when the rule is gone: the device
-// itself would go to the site.
-type elsewhere struct{}
+// went is the Origin.Way of a device's own request.
+type went struct {
+	// policy whose list of sites counted for the connection (0: none's).
+	policy int
+	// content: the policy whose content rules act on it (0: no policy's).
+	content int
+	// elsewhere: a redirect: rule led it. It is not sent again there, also
+	// when the rule is gone: the device itself would go to the site.
+	elsewhere bool
+}
+
+// Took returns the policy whose list of sites counted for a request that is
+// still kept (0: the list for no policy), and the one whose content rules did
+// (0: no policy's). ok: they are known, which they are not for one that a
+// person sent. contentFor says whose content rules act on a client's requests
+// to a site: a helper, which handles some of them, does not.
+func (m *Proxy) Took(id uint64, contentFor func(client netip.Addr, name string) int) (policy, content int, ok bool) {
+	d, err := m.Hub().Draft(id)
+	if err != nil {
+		return 0, 0, false
+	}
+	from, err := m.Hub().Origin(d)
+	if err != nil {
+		return 0, 0, false
+	}
+	if from.Remote {
+		client, _ := netip.ParseAddr(from.Client)
+		return 0, contentFor(client, from.Host), true // a helper has no other list of sites
+	}
+	w, ok := from.Way.(went)
+	return w.policy, w.content, ok
+}
 
 // Send sends a request in the name of the device that made the one it was
 // edited from, to the same site at the same address. route says how a
@@ -90,7 +118,7 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, 
 	if from.Remote {
 		return 0, errHelper
 	}
-	if from.Way == (elsewhere{}) {
+	if w, _ := from.Way.(went); w.elsewhere {
 		return 0, errMoved
 	}
 	u, err := d.Address()

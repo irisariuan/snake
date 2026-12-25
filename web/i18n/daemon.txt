@@ -1203,3 +1203,9 @@ the new path, such as /v2
 the MITM rule lists are larger than 1 MB together: delete some first
 too many redirects
 the settings are changing: try it again
+choose what the rule does
+write what to put there, or choose to remove it
+write the text to look for
+write the name of the header
+the address of this request cannot be read
+these are too many rules

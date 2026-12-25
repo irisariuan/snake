@@ -41,6 +41,7 @@ func TestSendAgain(t *testing.T) {
 
 	o := inspect.Options{Hub: m.Hub(), Host: secretName, Proto: "h2"}
 	(*inspect.Set)(nil).Describe(&o, netip.MustParseAddr("192.168.52.9"), "aa:bb:cc:00:00:01", netip.MustParseAddr("203.0.113.5"))
+	o.Way = went{policy: 3, content: 5}
 	x := shared.Begin(o)
 	req, _ := http.NewRequest("GET", "https://"+secretName+"/a", nil)
 	x.Request(req, secretName)
@@ -48,6 +49,9 @@ func TestSendAgain(t *testing.T) {
 	d, err := m.Hub().Draft(m.Hub().Has(nil)[0])
 	if err != nil {
 		t.Fatal(err)
+	}
+	if policy, content, ok := m.Took(d.From, nil); policy != 3 || content != 5 || !ok {
+		t.Errorf("the rules of policies %d and %d, %v", policy, content, ok)
 	}
 	done := make(chan struct{}, 1)
 	var client netip.Addr

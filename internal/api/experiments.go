@@ -159,6 +159,7 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]string{"result": "cleared"})
 	})
 	s.againRoutes(mux)
+	s.tryRoutes(mux)
 	// The helper (package helper). Its two requests carry no API token:
 	// they are sealed with the pairing token, and so are the answers (the
 	// first holds the authority's private key).

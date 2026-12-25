@@ -307,9 +307,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
 		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
 		Exchange: func(o *inspect.Options) {
-			if r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst); r.Elsewhere {
-				o.Way = elsewhere{}
+			r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst)
+			w := went{policy: r.Policy, elsewhere: r.Elsewhere}
+			if r.Content != nil {
+				w.content = r.Content.PolicyID
 			}
+			o.Way = w
 		}}
 	if r.Later != nil {
 		q.Later = r.later

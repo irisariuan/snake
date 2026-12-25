@@ -705,6 +705,15 @@ func (p *Proxy) contentFor(client netip.Addr, name string) *inspect.Set {
 	return nil
 }
 
+// ContentPolicy returns the policy whose content rules act on a client's
+// connection to a site (0: none's).
+func (p *Proxy) ContentPolicy(client netip.Addr, name string) int {
+	if set := p.contentFor(client, name); set != nil {
+		return set.PolicyID
+	}
+	return 0
+}
+
 // applicableIn lists, in order, the policies of pols that apply to the
 // client.
 func (p *Proxy) applicableIn(pols *[]Policy, client netip.Addr) []Policy {

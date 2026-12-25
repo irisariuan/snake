@@ -777,6 +777,16 @@ While content is kept, requests can be used:
 - **Copy as cURL** and **Save as HAR**. A HAR file leaves out cookies and login
   headers unless you ask for them; bodies stay as they are.
 
+- **New rule**: block the request, change something in it or in its answer, or
+  fake the answer. Snake writes the line, shows what it would have done with
+  this request, and puts it in the list of a policy (to begin with, the one that
+  took the connection). It counts after "Save & apply".
+
+What rules changed stands above the contents of a request: red is what came,
+green what was passed on. "Test on a request", below each list of intercepted
+sites, tries all its rules on a request that the viewer kept. Neither sends
+anything.
+
 Requests that a helper device handles can be exported, not paused or sent
 again, and their answers cannot be paused.
 

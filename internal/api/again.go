@@ -29,6 +29,20 @@ func holdingNow(h *inspect.Hub) holds {
 	return holds{append([]string{}, sites...), what}
 }
 
+func badRequest(w http.ResponseWriter, err error) {
+	code := 400
+	if errors.Is(err, inspect.ErrGone) {
+		code = 404
+	}
+	// The switch has another name on this page.
+	writeErr(w, code, errors.New(strings.Replace(err.Error(), "Live Traffic", `"Show content"`, 1)))
+}
+
+func pathID(r *http.Request) uint64 {
+	n, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	return n
+}
+
 // againRoutes are what a viewer can do with requests: pause them, change
 // them, send them again and take them along. Nothing of it is saved.
 func (s *Server) againRoutes(mux *http.ServeMux) {
@@ -39,18 +53,7 @@ func (s *Server) againRoutes(mux *http.ServeMux) {
 		}
 		return true
 	}
-	bad := func(w http.ResponseWriter, err error) {
-		code := 400
-		if errors.Is(err, inspect.ErrGone) {
-			code = 404
-		}
-		// The switch has another name on this page.
-		writeErr(w, code, errors.New(strings.Replace(err.Error(), "Live Traffic", `"Show content"`, 1)))
-	}
-	id := func(r *http.Request) uint64 {
-		n, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
-		return n
-	}
+	bad, id := badRequest, pathID
 	// Requests to these sites wait until the person lets them go, their
 	// answers or both ("what"). The stream tells what is paused.
 	mux.HandleFunc("PUT /api/mitm/live/hold", func(w http.ResponseWriter, r *http.Request) {

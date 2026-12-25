@@ -12,6 +12,7 @@ import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
+import { adding, askRule, askTry, changesView } from './tryrules.js';
 import { viewMITMLists, editMITMList, siteLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
@@ -144,7 +145,7 @@ function api(method, path, body) {
 // fields below, wherever they are. Never in a configuration, which goes
 // back to the daemon, nor in the log.
 var SAID = { error: 1, last_error: 1, speed_error: 1, ipv6_error: 1, geo_error: 1, ca_error: 1, asn_errors: 1, warnings: 1, reason: 1, message: 1, msg: 1, ok: 1, warn: 1, notes: 1, what: 1, detail: 1, title: 1, description: 1, risk: 1, scope: 1 };
-var NOT_SAID = /^\/api\/(settings|logs|learnings|snakey\/pair\/icons|mitm\/har|mitm\/live\/\d+\/request|extensions|update\/releases)\b/;
+var NOT_SAID = /^\/api\/(settings|logs|learnings|snakey\/pair\/icons|mitm\/har|mitm\/live\/\d+\/(request|changes|took)|mitm\/(rule|fake|try)|extensions|update\/releases)\b/;
 // The names the daemon itself gives (fwnet.go, vpnclients.go).
 var NAMED = /^(Main network|Network on [\w.]+|OpenVPN server \d clients)$/;
 function sayReply(path, j) {
@@ -2011,7 +2012,8 @@ function viewEditor(b) {
     more(tx`With a site here, all HTTPS connections of this policy pass through the router's processor, which reads the site's name. Those to other sites are passed on unread. QUIC (HTTP/3) of this policy is refused, so that programs use the connections the router can open. Both can slow fast downloads down.`),
     sitesEd.el,
     el('label', { class: 'f' }, tx`Include MITM rule lists`), siteLists,
-    more(tx`Their rules count here like the ones above, and a line with ! in one of them leaves a site alone in all. Edit them in the Rule lists tab.`)]);
+    more(tx`Their rules count here like the ones above, and a line with ! in one of them leaves a site alone in all. Edit them in the Rule lists tab.`),
+    tryRow(function () { return { id: p.id, lines: siteLines(state.cfg, p), content: p.platform.content }; })]);
   sitesCard.id = 'mitm-card';
   b.appendChild(sitesCard);
   b.appendChild(contentRulesCard(p));
@@ -3121,6 +3123,18 @@ function siteRules(opt) {
     more(tx`A value with a space, a colon, a semicolon or a quotation mark in it goes in quotation marks, as in replace:example.com;text:old;to:"new text". A backslash takes away the meaning of the character behind it: write \\" for a quotation mark and \\\\ for a backslash.`),
     more(tx`A line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites.`)) };
 }
+// The lists of sites as they are on the page, saved or not; 0: that of no policy.
+function listsOfSites() {
+  var ed = state.edit && state.edit.p;
+  return state.cfg.policies.map(function (p) { return ed && ed.id === p.id ? ed : p; })
+    .map(function (p) { return { id: p.id, name: p.name, lines: p.mitm, more: siteLines(state.cfg, p).slice(p.mitm.length), content: p.platform.content }; })
+    .concat({ id: 0, name: tx`No policy`, lines: mitmList(state.cfg.mitm), more: [], content: [] });
+}
+// Tries a list, saved or not, on a request of the live viewer.
+function tryRow(own) {
+  return el('div', { class: 'row tw:mt-1.5' }, btn(tx`Test on a request`, function () { askTry(api, live.events, own(), listsOfSites()); }, 'btn-sm'),
+    el('span', { class: 'small muted' }, tx`See what these rules would have done with a request that the live viewer kept. Nothing is sent.`));
+}
 var restTyped = { text: '', list: '' }; // the editor's text, and the list it gave: a redraw keeps blank lines and spaces
 // The sites to intercept of connections that no policy takes.
 function restSites() {
@@ -3132,7 +3146,7 @@ function restSites() {
       own().mitm.quoted_sites = true; // else the daemon takes them for lines of an older page
       restTyped = { text: text, list: lines.join('\n') };
       markDirty();
-    } }).el]);
+    } }).el, tryRow(function () { return { id: 0, lines: mitmList(m), content: [] }; })]);
   box.id = 'mitm-rest';
   return box;
 }
@@ -3670,12 +3684,15 @@ function liveMore(w, e) {
     w.acts = el('div', { class: 'tw:mb-1.5' });
     w.key = '';
     w.pre = el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto', 'data-of': String(e.id) });
-    w.more = el('tr', null, el('td', { colspan: '7' }, w.acts, w.pre));
+    w.diff = el('div');
+    w.diffKey = '';
+    w.more = el('tr', null, el('td', { colspan: '7' }, w.acts, w.diff, w.pre));
   }
   liveActs(w, e);
   if (was && w.shown === e) return;
-  if (was && liveSelected(w.pre)) { liveSoon(); return; } // what is being copied stays
+  if (was && (liveSelected(w.pre) || liveSelected(w.diff))) { liveSoon(); return; } // what is being copied stays
   w.shown = e;
+  liveChanges(w, e);
   var parts = [e.method + ' https://' + e.host + e.path];
   if (e.again) parts.push(tx`You sent this request.`);
   if (e.held === 'changed') parts.push(tx`You changed this request before it was sent.`);
@@ -3695,12 +3712,24 @@ function liveMore(w, e) {
   var text = parts.join('\n\n'), at = w.pre.scrollTop;
   if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; }
 }
+// What rules changed of it, above what it held. Asked again only when that can
+// be something else: not for each message of a WebSocket.
+function liveChanges(w, e) {
+  var size = function (s) { return (s || '').length; };
+  var key = !e.compares ? '' : JSON.stringify([e.method, e.path, e.status, e.held, e.held_answer, e.req_headers, e.resp_headers, size(e.req_body), size(e.resp_body), !!e.websocket || e.done]);
+  if (key === w.diffKey) return;
+  w.diffKey = key;
+  if (!key) { w.diff.replaceChildren(); return; }
+  var failed = false, fail = function (err) { failed = true; return [el('div', { class: 'small tw:text-warn' }, shown(err.message))]; };
+  api('GET', '/api/mitm/live/' + e.id + '/changes').then(function (r) { return changesView(r.changes); }, fail)
+    .then(function (list) { if (w.diffKey === key) w.diff.replaceChildren.apply(w.diff, list); if (failed && w.diffKey === key) w.diffKey = null; }); // the next event asks again
+}
 function liveSelected(node) {
   var s = window.getSelection();
   return !!s && !s.isCollapsed && s.rangeCount > 0 && s.getRangeAt(0).intersectsNode(node);
 }
 function liveDropContent() {
-  live.events.slice().forEach(function (e) { liveWithout(e, ['messages', 'req_headers', 'req_body', 'resp_headers', 'resp_body']); });
+  live.events.slice().forEach(function (e) { liveWithout(e, ['messages', 'req_headers', 'req_body', 'resp_headers', 'resp_body', 'compares']); });
 }
 // Its buttons are not built again while they stay the same.
 function liveActs(w, e) {
@@ -3721,6 +3750,7 @@ function liveActs(w, e) {
     can.push(btn(tx`Change and send`, function () { liveEdit(id, true); }, 'btn-sm'));
     can.push(btn(tx`Stop it`, function () { liveAnswer(id, waits, { stop: true }); }, 'btn-sm danger'));
   } else if (!e.websocket) can.push(btn(tx`Send again`, function () { liveEdit(id, false); }, 'btn-sm'));
+  can.push(btn(tx`New rule`, function () { liveRule(id); }, 'btn-sm'));
   can.push(btn(tx`Copy as cURL`, function () { liveCurl(id); }, 'btn-sm'));
   can.push(btn(tx`Save as HAR`, function () { liveHAR(id); }, 'btn-sm'));
   w.acts.appendChild(el('div', { class: 'row' }, can));
@@ -3803,6 +3833,22 @@ function liveEditAnswer(id) {
       });
     })();
   }).catch(function (e) { liveSay(id, e.message, true); });
+}
+// A rule made from a request goes into a list of sites, saved or not as the
+// rest of the settings.
+function liveRule(id) {
+  liveSay(id, '');
+  if (!live.byID[id]) return;
+  askRule(api, live.byID[id], listsOfSites()).then(function (r) {
+    if (!r) return;
+    var m = state.cfg.mitm, p = policyByID(r.id);
+    if (r.id && !p) { liveSay(id, tx`This policy is no longer there.`, true); return; }
+    if (p && state.edit && state.edit.p.id === p.id) { state.edit.p.mitm = adding(r.line, state.edit.p.mitm); state.edit.sites = null; }
+    if (p) p.mitm = adding(r.line, p.mitm);
+    else { m.site_rules = adding(r.line, mitmList(m)); m.domains = []; own().mitm.quoted_sites = true; }
+    markDirty();
+    liveSay(id, p ? tx`The rule is in the MITM list of ${p.name}. It counts when you press "Save & apply".` : tx`The rule is in the list for no policy. It counts when you press "Save & apply".`);
+  });
 }
 function liveCurl(id) {
   var cmd = /win/i.test(navigator.platform || '') ? '?shell=cmd' : '';

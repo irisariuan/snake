@@ -421,6 +421,11 @@ func (e *Engine) strictSync() {
 // Hub returns the live viewer's event hub.
 func (e *Engine) Hub() *inspect.Hub { return e.mitm.Hub() }
 
+// TookRequest is mitm.Proxy.Took.
+func (e *Engine) TookRequest(id uint64) (policy, content int, ok bool) {
+	return e.mitm.Took(id, e.sni.ContentPolicy)
+}
+
 // contentPolicies returns the policies with content rules, in policy
 // order, with the clients they apply to: what the SNI proxy resolves a
 // device's content rules from, the same way as its domain rules. Content
