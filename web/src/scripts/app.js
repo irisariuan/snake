@@ -196,21 +196,35 @@ function refreshStatus() {
     if (state.tab === 'status' || flipped) render();
   }).catch(function () {});
 }
+// Takes the settings the router has saved; sent: the policies as they went
+// out, in the order of the answer. A policy opened meanwhile stays open: the
+// list may have been sorted or cut since, so its place is looked up again,
+// and one that was new has its number now.
+function saved(c, sent) {
+  var ed = state.edit, from = ed && ed.idx >= 0 ? sent.indexOf(state.cfg.policies[ed.idx]) : -1;
+  state.cfg = fix(c); state.dirty = false; state.exp = null;
+  if (!ed || ed.idx < 0) return;
+  ed.idx = ed.p.id ? state.cfg.policies.findIndex(function (p) { return p.id === ed.p.id; }) : from;
+  var now = state.cfg.policies[ed.idx];
+  if (now && !ed.p.id) { var same = !policyChanged(); ed.p.id = now.id; if (same) ed.was = policyDraft(ed); }
+}
 function save() {
   // An open policy editor holds changes that are not in the configuration
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast(state.edit.idx < 0 ? tx`Finish the policy you are editing first ("Add policy" or "Cancel")` : tx`Finish the policy you are editing first ("Update policy" or "Cancel")`); return Promise.resolve(); }
   if (state.saving) return Promise.resolve();
   state.saving = true;
+  var sent = [];
   return pairBeforeSave().then(function () {
+    sent = state.cfg.policies.slice();
     return api('PUT', '/api/settings', state.cfg).catch(function (e) { throw failure(e); });
   }).then(function (c) {
-    state.cfg = fix(c); state.dirty = false; state.edit = null; state.exp = null;
+    saved(c, sent);
     // The redraw in load() empties the page, a toast shown before it included.
     return load().then(function () { toast(tx`Saved and applied`); });
   }).catch(function (e) {
     // Saved, but the router could not apply it.
-    if (e.body && e.body.config) { state.cfg = fix(e.body.config); state.dirty = false; state.exp = null; }
+    if (e.body && e.body.config) saved(e.body.config, sent);
     state.error = e.message; render();
   }).then(function () { state.saving = false; });
 }
@@ -244,6 +258,7 @@ function render() {
         if (t[0] === 'learn') loadLearnings();
       }
       if ((state.listEdit && state.listEdit.changed) || (state.mitmEdit && state.mitmEdit.changed)) ask(tx`Discard unsaved changes to the rule list?`, go, { ok: tx`Discard`, danger: true });
+      else if (policyChanged()) leavePolicy(go);
       else if (state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) ask(tx`Discard unsaved changes to this extension?`, go, { ok: tx`Discard`, danger: true });
       else go();
     } }, t[1]);
@@ -326,7 +341,7 @@ function renderBanner() {
   // A running update: what the router is doing, pinned the same way.
   if (state.updRun) at.appendChild(updBar());
   if (state.dirty) at.appendChild(el('div', { class: 'banner save' }, tx`You have unsaved changes.`,
-    el('span', { class: 'row' }, btn(tx`Discard`, function () { state.dirty = false; state.edit = null; load(); }), btn(tx`Save & apply`, save, 'pri'))));
+    el('span', { class: 'row' }, btn(tx`Discard`, function () { leavePolicy(function () { state.dirty = false; state.edit = null; load(); }); }), btn(tx`Save & apply`, save, 'pri'))));
 }
 
 // ---------- tunnels ----------
@@ -1908,8 +1923,21 @@ function clientTagRow(p, changed) {
   } });
   return el('label', { class: 'chk', id: 'client-tag' }, box, el('span', null, tx`Offer to the Snake App on devices`, note, print));
 }
+// What the policy editor holds, as text: tells whether something was changed.
+function policyDraft(ed) {
+  var p = ed.p;
+  return JSON.stringify([p, ed.rules != null ? ed.rules : policyRulesText(p), ed.sites != null ? ed.sites : p.mitm.join('\n'), ed.dns || dnsOf(p)]);
+}
+// Something would be lost if the page went away.
+function unsaved() { return state.dirty || policyChanged() || !!(state.listEdit && state.listEdit.changed) || !!(state.mitmEdit && state.mitmEdit.changed) || !!(state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed); }
+function policyChanged() { return !!state.edit && state.edit.was != null && policyDraft(state.edit) !== state.edit.was; }
+// Leaves the open policy editor, if there is one; asks when that loses changes.
+function leavePolicy(go) {
+  if (policyChanged()) ask(tx`Leave the policy you are editing? Its changes are lost.`, go, { ok: tx`Discard`, danger: true }); else go();
+}
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
+  if (ed.was == null) ed.was = policyDraft(ed);
   b.appendChild(el('h3', null, ed.idx < 0 ? tx`New policy` : tx`Edit policy ${p.name}`));
   var picks = clientTunnels(p), needs = neededSites(ed);
   var tunBox = el('div');
@@ -2021,7 +2049,7 @@ function viewEditor(b) {
   b.appendChild(contentRulesCard(p));
 
   b.appendChild(el('div', { class: 'row tw:mt-2.5' },
-    btn(tx`Cancel`, function () { state.edit = null; render(); }),
+    btn(tx`Cancel`, function () { leavePolicy(function () { state.edit = null; render(); }); }),
     btn(ed.idx < 0 ? tx`Add policy` : tx`Update policy`, function () {
       if (!p.name) { toast(tx`Name required`); return; }
       if (!p.tunnels.length) { toast(tx`Add at least one tunnel`); return; }
@@ -2660,7 +2688,7 @@ function drawUpd() {
   add(updEl, el('div', { class: 'upd-row' },
     el('span', { class: 'upd-text' }, updText(run)),
     run.step === 'failed' ? btn(tx`Dismiss`, function () { updEnd(); }, 'btn-sm') : null,
-    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; location.reload(); }, 'btn-sm pri') : null));
+    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; state.edit = state.listEdit = state.mitmEdit = null; if (state.ext) state.ext.at = null; location.reload(); }, 'btn-sm pri') : null));
   add(updEl, el('div', { class: 'upd-track' + (run.step === 'restarting' || (run.step === 'downloading' && !run.total) || run.step === 'checking' ? ' busy' : ''),
     role: 'progressbar', 'aria-label': tx`Update progress`, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
     el('div', { class: 'upd-fill', style: 'width:' + pct + '%' })));
@@ -2739,7 +2767,7 @@ function updFinish(version) {
   run.step = 'reloading'; run.version = version;
   try { sessionStorage.setItem('snake_updated', version); } catch (e) {}
   // A reload would drop unsaved changes (and the browser would ask).
-  if (state.dirty) { run.manual = true; state.upd = null; render(); return; }
+  if (unsaved()) { run.manual = true; state.upd = null; render(); return; }
   drawUpd();
   if (CTX.mode !== 'asp') { setTimeout(function () { location.reload(); }, 800); return; }
   // The router's Addons page carries the interface inside it, and it is
@@ -3215,7 +3243,7 @@ function mitmSites(x) {
   function row(name, sites, go) { return el('tr', null, el('td', null, name), el('td', { class: 'small' }, sites), el('td', null, btn(tx`Edit`, go))); }
   function toPolicies(open, edit) {
     function go() { state.open[open] = true; state.edit = edit; setNav('policies'); render(); }
-    if (state.edit) ask(tx`Leave the policy you are editing? Its changes are lost.`, go); else go();
+    leavePolicy(go);
   }
   var box = el('div', { class: 'card', id: 'mitm-settings' }, el('b', null, tx`Intercepted sites`),
     el('div', { class: 'small muted' }, tx`Each policy has its own list, for the connections it takes.`),
@@ -4285,6 +4313,6 @@ function boot() {
     if (updated && state.status) toast(state.status.version === updated ? tx`Snake ${updated} is running` : tx`Snake ${state.status.version} is running (expected ${updated})`);
   });
   setInterval(refreshStatus, 10000);
-  window.addEventListener('beforeunload', function (e) { if (state.dirty || state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (e) { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
