@@ -183,7 +183,8 @@ func TestOtherNeverWeaker(t *testing.T) {
 		r := rand.New(rand.NewSource(seed))
 		var pols []Policy
 		var said []string
-		own, acted, cache := 0, false, map[string]v4CacheEntry{"0 site.test": {names: names[1:]}}
+		own, acted, cache := 0, r.Intn(2) == 0, // another device's policy may have the first such rule
+			map[string]v4CacheEntry{"0 site.test": {names: names[1:]}}
 		for i := range 1 + r.Intn(4) {
 			var rules []string
 			holds := r.Intn(2) == 0 // the conditions of its if: rules
