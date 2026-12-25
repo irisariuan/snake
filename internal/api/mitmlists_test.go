@@ -2,12 +2,46 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	shared "github.com/irisariuan/snake-core/shared/config"
+
+	"github.com/irisariuan/snake/internal/config"
 )
+
+func TestMITMNeeds(t *testing.T) {
+	r := newFollowRouter(t)
+	c := r.s.E.Config()
+	c.MITMLists = append(c.MITMLists, config.MITMList{Name: "Not", Lines: []string{"!b.example"}})
+	if err := r.s.E.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	for body, want := range map[string]string{
+		`{"on":true,"policy":{"domains":["x.example","redirect:a.example;to:new.example","redirect:b.example;to:new.example"],"mitm_lists":["Not"],"mitm_auto":true}}`: "a.example auto, b.example left_out, ",
+		`{"policy":{"domains":["redirect:a.example;to:new.example"],"mitm_auto":true}}`:                                                                                "a.example off, ",
+		`{"on":true,"policy":{"domains":["redirect:a.example;to:new.example","redirect:c.example;to:new.example"],"mitm":["c.example"]}}`:                              "a.example needed, c.example listed, ",
+		`{"on":true,"policy":{}}`:                    "",
+		`{"on":true,"policy":{"mitm":["bad line"]}}`: "400",
+	} {
+		rr := r.send(r.page, "POST", "/api/mitm/needs", body, "192.168.50.2")
+		var out []shared.NeedSite
+		got := ""
+		if rr.Code != 200 {
+			got = fmt.Sprint(rr.Code)
+		} else if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || out == nil {
+			t.Errorf("%s: %s", body, rr.Body)
+		}
+		for _, s := range out {
+			got += s.Site + " " + s.State + ", "
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", body, got, want)
+		}
+	}
+}
 
 func TestMITMLists(t *testing.T) {
 	r := newFollowRouter(t)

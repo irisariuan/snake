@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/match"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/logx"
 )
 
 // The policies as a device's app follows them (package follow; the app is
@@ -130,7 +131,7 @@ func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 			WebRTC: p.Leak.WebRTC != config.WebRTCOff, BlockIPv6: p.Leak.IPv6 == config.IPv6Block,
 		},
 		Whole:   len(p.Devices) > 0 && !cfg.Expand(p).HasDestinations(),
-		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM)+len(p.MITMLists) > 0,
+		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM)+len(p.MITMLists) > 0 || cfg.LedLines(p) != nil,
 	}
 	for _, id := range p.Tunnels {
 		f.Tunnels = append(f.Tunnels, follow.Tunnel{ID: id, Name: shownTunnel(cfg, id)})
@@ -183,7 +184,11 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 				return fmt.Errorf("unknown extension %q", n)
 			}
 		}
+		was := *p
 		editPolicy(p, ed)
+		if !slices.Equal(was.Domains, p.Domains) || !slices.Equal(was.Lists, p.Lists) || !slices.Equal(was.ASNs, p.ASNs) || !slices.Equal(was.CIDRs, p.CIDRs) {
+			keepClosed(c, name)
+		}
 		if err := check(*p); err != nil {
 			return err
 		}
@@ -211,6 +216,21 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 		return errors.New("the change is saved, but the router could not apply everything: look at its page")
 	}
 	return err
+}
+
+// keepClosed has no policy open sites by itself any more (Policy.MITMAuto) that has
+// something like a redirect: rule: which sites are opened is for the person at the
+// router to say. After a change of rules it is not looked at what the change does:
+// the rules before a redirect: rule, those after it, and those of other policies all
+// say whether it leads a site elsewhere.
+func keepClosed(c *config.Config, device string) {
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		if p.MITMAuto && slices.ContainsFunc(p.Domains, func(r string) bool { return strings.Contains(strings.ToLower(r), "redirect") }) {
+			p.MITMAuto = false
+			logx.Infof("policy %s: opens no sites by itself any more, because %s changed rules", p.Name, device)
+		}
+	}
 }
 
 // editPolicy sets what differs between the two versions, so what the app

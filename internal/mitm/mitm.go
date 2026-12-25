@@ -45,7 +45,9 @@ import (
 type Config struct {
 	Enabled bool
 	// Sites are the rules (config.MITM.SiteLines) for connections that no
-	// policy takes, Lists those of the policies (config.Policy.MITM), by id.
+	// policy takes, Lists those of the policies (config.Policy.MITM), by id,
+	// and by config.Led of it for what its redirect: rules lead elsewhere, if
+	// that is another list.
 	Sites    []string
 	Lists    map[int][]string
 	MaxConns int // intercepted connections at once
@@ -209,7 +211,8 @@ func (m *Proxy) Ended() uint64 { return m.engine.Ended() }
 func (m *Proxy) EndFakes() { m.engine.EndFakes() }
 
 // Wants reports whether a connection from client (a client of the given
-// policies), taken by the policy taker (0: by none), to name is a candidate for
+// policies), taken by the policy taker (0: by none; config.Led of it for one
+// that its rule leads elsewhere), to name is a candidate for
 // interception. It does no I/O.
 func (m *Proxy) Wants(client netip.Addr, policies []int, taker int, name string) bool {
 	if !m.onFor(client, policies) {
@@ -252,6 +255,17 @@ func (m *Proxy) Plain() bool {
 	return c != nil && c.Enabled && c.Plain
 }
 
+// ListOf is the taker, for Wants, Fakes and Request.Policy, of a connection that a
+// redirect: rule of a policy leads to another site: config.Led of the policy, with
+// the sites that it opens by itself. Not for an address: the server there is asked
+// for the old name, and needs no other certificate.
+func ListOf(policy int, to string) int {
+	if _, err := netip.ParseAddr(to); err == nil {
+		return policy
+	}
+	return config.Led(policy)
+}
+
 // NoteQUICDrop counts a QUIC connection refused for interception (unless a
 // policy has claimed it, which only the kernel knows).
 func (m *Proxy) NoteQUICDrop() { m.engine.NoteQUICDrop() }
@@ -263,11 +277,14 @@ type Request struct {
 	MAC        string     // and its hardware address ("": not known)
 	Prefix     []byte     // what was already read from it (the ClientHello)
 	Name       string     // TLS server name
-	Policy     int        // the policy that takes the connection (0: none)
+	Policy     int        // the policy that takes the connection (0: none), as for Wants
 	ALPN       []string   // protocols the device offered
 	// Ended is Proxy.Ended from before Wants or Fakes was asked about the
 	// connection.
 	Ended uint64
+	// Ours reports whether the router itself has ended Client, which then says
+	// nothing about the device (nil: it does not).
+	Ours func() bool
 	// Up is a connection to the site, nothing sent yet. nil: there is none,
 	// and only fake: lines can answer (Fakes).
 	Up net.Conn
@@ -308,10 +325,10 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	q := intercept.Request{App: who(r.ClientAddr, id), Policy: r.Policy, Name: r.Name, ALPN: r.ALPN,
 		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
-		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
+		Ended:  r.Ended, Ours: r.Ours, Up: r.Up, Redial: r.Redial,
 		Exchange: func(o *inspect.Options) {
 			r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst)
-			w := went{policy: r.Policy, elsewhere: r.Elsewhere}
+			w := went{policy: max(r.Policy, -r.Policy), elsewhere: r.Elsewhere}
 			if r.Content != nil {
 				w.content = r.Content.PolicyID
 			}

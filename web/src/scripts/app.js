@@ -1856,7 +1856,7 @@ function policyTable(b, pols) {
       if (p.apps.length) m.push(tx`${p.apps.length} devices/groups`);
       if (p.exclude_apps.length) m.push(tx`${p.exclude_apps.length} excluded`);
       if (p.lists.length) m.push(tx`lists: ${p.lists.join(', ')}`);
-      if (openedSites(siteLines(state.cfg, p)).length) m.push(tx`MITM: ${sitesSummary(siteLines(state.cfg, p))}`);
+      if (opensSites(p)) m.push(tx`MITM: ${policySites(p)}`);
       var prot = [];
       if (p.kill_switch) prot.push('kill');
       if (p.platform.stop_idle) prot.push('idle-stop');
@@ -1998,7 +1998,7 @@ function viewEditor(b) {
   var ed = state.edit, p = ed.p;
   if (ed.was == null) ed.was = policyDraft(ed);
   b.appendChild(el('h3', null, ed.idx < 0 ? tx`New policy` : tx`Edit policy ${p.name}`));
-  var picks = clientTunnels(p);
+  var picks = clientTunnels(p), needs = neededSites(ed);
   var tunBox = el('div');
   mountState(tunBox, TunnelPicker, {
     initial: p.tunnels.slice(),
@@ -2015,7 +2015,7 @@ function viewEditor(b) {
   // The rule text reaches the policy only at "Update policy": keep what was
   // typed in the edit state, so a redraw (status refresh, a toggle of
   // snake) does not put the old rules back.
-  var rulesEd = ruleEditor({ value: ed.rules != null ? ed.rules : policyRulesText(p), height: 240, onChange: function (v) { ed.rules = v; },
+  var rulesEd = ruleEditor({ value: ed.rules != null ? ed.rules : policyRulesText(p), height: 240, onChange: function (v) { ed.rules = v; needs.look(); },
     placeholder: 'netflix.com\n**.nflxvideo.net\n/^ipv4-c\\d+-.*\\.oca\\.nflxvideo\\.net$/\n!=ads.netflix.com\nasn:2906\ncidr:23.246.0.0/18' });
   var listBox = el('div');
   mountState(listBox, ChecklistPicker, {
@@ -2087,15 +2087,16 @@ function viewEditor(b) {
       el('div', { class: 'small muted tw:mb-1.5' }, tx`Include nothing to cover every device. Included devices only (no rules) → those whole devices go through the tunnel; with rules → only the matching destinations, only for them. Excluded devices are never handled by this policy: not routed, not blocked by its drop: rules, not under its leak protection.`),
       devBox]));
   b.appendChild(rulesCard);
-  var sitesEd = siteRules({ id: 'pol-mitm-rules', text: ed.sites != null ? ed.sites : p.mitm.join('\n'), onChange: function (text, list) { ed.sites = text; p.mitm = list; } });
+  var sitesEd = siteRules({ id: 'pol-mitm-rules', text: ed.sites != null ? ed.sites : p.mitm.join('\n'), onChange: function (text, list) { ed.sites = text; p.mitm = list; needs.look(); } });
   var siteLists = el('div', { id: 'pol-mitm-lists' });
   mountState(siteLists, ChecklistPicker, {
     initial: p.mitm_lists.slice(),
-    onChange: function (v) { p.mitm_lists = v; },
+    onChange: function (v) { p.mitm_lists = v; needs.look(); },
     props: { label: tx`MITM rule lists`, empty: tx`No MITM rule lists yet: create or import them in the Rule lists tab.`, items: choices(state.cfg) },
   });
-  var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return sitesSummary(siteLines(state.cfg, p)); }, [
-    el('div', { class: 'small muted tw:mb-1.5' }, tx`The router opens the HTTPS traffic of these sites, of the connections that this policy takes. The policy's own rules open nothing. The experiment has to be on for the devices (Interception tab), and they have to trust the router's certificate.`),
+  var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return policySites(p); }, [
+    needs.el,
+    el('div', { class: 'small muted tw:my-1.5' }, tx`The router opens the HTTPS traffic of the sites below, of the connections that this policy takes. Of the sites in the policy's other rules, only those above can be opened by themselves. The experiment has to be on for the devices (Interception tab), and they have to trust the router's certificate.`),
     more(tx`With a site here, all HTTPS connections of this policy pass through the router's processor, which reads the site's name. Those to other sites are passed on unread. QUIC (HTTP/3) of this policy is refused, so that programs use the connections the router can open. Both can slow fast downloads down.`),
     sitesEd.el,
     el('label', { class: 'f' }, tx`Include MITM rule lists`), siteLists,
@@ -2103,6 +2104,7 @@ function viewEditor(b) {
     tryRow(function () { return { id: p.id, lines: siteLines(state.cfg, p), content: p.platform.content }; })]);
   sitesCard.id = 'mitm-card';
   b.appendChild(sitesCard);
+  needs.look();
   b.appendChild(contentRulesCard(p));
 
   b.appendChild(el('div', { class: 'row tw:mt-2.5' },
@@ -3142,13 +3144,13 @@ function mitmOverview(x) {
   var m = state.cfg.mitm, st = x.mitm || {}, po = x.portal || {};
   var sc = flagScope('mitm');
   var where = [sc.router ? tx`the whole router` : '', sc.policies.length ? sc.policies.length + (sc.policies.length === 1 ? ' policy' : ' policies') : '', sc.networks.length ? sc.networks.length + (sc.networks.length === 1 ? ' network' : ' networks') : ''].filter(Boolean).join(', ');
-  var withSites = state.cfg.policies.filter(function (p) { return p.enabled && openedSites(siteLines(state.cfg, p)).length; });
+  var withSites = state.cfg.policies.filter(function (p) { return p.enabled && opensSites(p); });
   var nowhere = openedSites(mitmList(m)).length ? '' : withSites.length ? tx`none` : tx`none listed (nothing is intercepted)`;
   var box = el('div', { class: 'card', id: 'mitm-overview' },
     el('div', null, el('b', null, tx`TLS interception`), ' ', mitmOn() ? badge(tx`on`, 'warn') : badge(tx`off`)),
     el('div', { class: 'kv tw:my-1.5' },
       el('span', null, tx`On for`), el('span', null, where || tx`nothing yet (tick a network or policy under Networks and certificate)`),
-      withSites.map(function (p) { return [el('span', null, tx`Sites of policy ${p.name}`), el('span', null, sitesSummary(siteLines(state.cfg, p)))]; }),
+      withSites.map(function (p) { return [el('span', null, tx`Sites of policy ${p.name}`), el('span', null, policySites(p))]; }),
       el('span', null, tx`Sites, no policy`), el('span', null, nowhere || sitesSummary(mitmList(m))),
       el('span', null, tx`Certificate required on`), el('span', null, (own().mitm.strict_networks || []).length ? own().mitm.strict_networks.join(', ') : tx`no network`),
       el('span', null, tx`Devices that trust the certificate`), el('span', null, String(po.enrolled || 0))));
@@ -3193,6 +3195,62 @@ function sitesSummary(list) {
   var sites = openedSites(list), out = list.filter(function (d) { return d.trim().charAt(0) === '!'; }).length;
   var every = sites.some(function (d) { return /^\*\*?(\s+#.*)?$/.test(d); });
   return (every ? tx`every site` : sites.length ? tx`${sites.length} listed` : tx`none`) + (out ? tx`, ${out} excluded` : '');
+}
+// Whether the policy opens sites because its redirect: rules lead them elsewhere.
+// One from or to an address opens none.
+function opensByItself(p) {
+  function name(s) { return !/^((\d+\.){3}\d+|[0-9a-f:.]*:[0-9a-f:.]*)(\/\d+)?$/i.test(s); }
+  return !!p.mitm_auto && p.domains.some(function (d) {
+    var m = /^\s*redirect\s*(?:\[[^\]]*\])?\s*:\s*([^;\s]+)\s*;\s*to\s*:\s*([^;\s]+)/i.exec(d);
+    return !!m && !/mode\s*=\s*browser/i.test(d) && name(m[1]) && name(m[2]);
+  });
+}
+function opensSites(p) { return openedSites(siteLines(state.cfg, p)).length > 0 || opensByItself(p); }
+// Which sites of a policy are opened, in a few words.
+function policySites(p) {
+  var lines = siteLines(state.cfg, p), s = sitesSummary(lines);
+  if (!opensByItself(p)) return s;
+  return lines.length ? tx`${s}, and those that redirect: rules need` : tx`those that redirect: rules need`;
+}
+// The switch that opens the sites that need it, and the list of them, for the
+// policy as it is in the editor (ed). look() asks again.
+function neededSites(ed) {
+  var p = ed.p, asked = 0, timer, most = 20;
+  var list = el('div', { id: 'pol-mitm-needs', class: 'small', role: 'status' });
+  function words(s) {
+    return { listed: tx`Intercepted: a MITM rule names it`, auto: tx`Intercepted by itself`,
+      needed: tx`Not intercepted: the browser will warn that the page is not secure`, left_out: tx`Not intercepted: a MITM rule leaves it out`,
+      address: tx`Not intercepted: this is an address, and Snake intercepts sites by name`,
+      off: tx`Not intercepted: interception is off for this policy (Interception tab)` }[s] || s;
+  }
+  function draw() {
+    list.textContent = '';
+    if (!ed.needs) return;
+    if (ed.needs.error) { list.appendChild(el('div', { class: 'muted' }, ed.needs.error)); return; }
+    if (!ed.needs.length) { list.appendChild(el('div', { class: 'muted' }, tx`No site of this policy needs it now.`)); return; }
+    ed.needs.slice(0, most).forEach(function (n) {
+      var on = n.state === 'listed' || n.state === 'auto';
+      list.appendChild(el('div', { class: 'tw:my-1', 'data-need': n.state }, el('b', null, shown((n.site || n.rule).slice(0, 200))),
+        el('div', { class: on ? 'muted' : 'tw:text-warn' }, words(n.state))));
+    });
+    if (ed.needs.length > most) list.appendChild(el('div', { class: 'muted' }, tx`and ${ed.needs.length - most} more`));
+  }
+  function ask() {
+    var mine = ++asked, sc = own().experiments.mitm || {};
+    var on = !!state.expAvail && !!(sc.router || (sc.networks || []).length || (sc.policies || []).indexOf(p.id) >= 0);
+    var domains = (ed.rules != null ? ed.rules : policyRulesText(p)).split('\n');
+    api('POST', '/api/mitm/needs', { on: on, policy: { domains: domains, mitm: p.mitm, mitm_lists: p.mitm_lists, mitm_auto: !!p.mitm_auto } })
+      .then(function (r) { return r; }, function (e) { return { error: e.message }; })
+      .then(function (r) { if (mine === asked) { ed.needs = r; draw(); } });
+  }
+  draw();
+  return { look: function () { clearTimeout(timer); timer = setTimeout(ask, ed.needs ? 400 : 0); },
+    el: el('div', null,
+      el('label', { class: 'chk' }, checkbox({ id: 'pol-mitm-auto', checked: !!p.mitm_auto, onchange: function (e) { p.mitm_auto = e.target.checked; ask(); } }),
+        el('span', null, tx`Intercept sites that need it`)),
+      more(tx`A redirect: rule shows another site under the old name. The browser warns that such a page is not secure, unless Snake intercepts the old site and gives its own certificate.`),
+      more(tx`With the switch on, Snake does that by itself for the sites of this policy that need it, while interception is on for the devices. It can read everything sent to them. !name in the rules below still leaves a site alone.`),
+      el('label', { class: 'f' }, tx`Sites that need interception`), list) };
 }
 // An editor for a list of sites to intercept, with its explanations.
 function siteRules(opt) {
@@ -3241,7 +3299,7 @@ function restSites() {
 // Settings of the interception; the sites are with the policies.
 function mitmSites(x) {
   var m = state.cfg.mitm;
-  function row(name, list, go) { return el('tr', null, el('td', null, name), el('td', { class: 'small' }, sitesSummary(list)), el('td', null, btn(tx`Edit`, go))); }
+  function row(name, sites, go) { return el('tr', null, el('td', null, name), el('td', { class: 'small' }, sites), el('td', null, btn(tx`Edit`, go))); }
   function toPolicies(open, edit) {
     function go() { state.open[open] = true; state.edit = edit; setNav('policies'); render(); }
     leavePolicy(go);
@@ -3250,8 +3308,8 @@ function mitmSites(x) {
     el('div', { class: 'small muted' }, tx`Each policy has its own list, for the connections it takes.`),
     el('div', { class: 'scroll' }, el('table', { id: 'mitm-lists' },
       el('tr', null, el('th', null, tx`Policy`), el('th', null, tx`Sites`), el('th', null, unseen(tx`Actions`))),
-      state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, siteLines(state.cfg, p), function () { toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
-      row(tx`No policy`, mitmList(m), function () { toPolicies('mitm-rest', null); }))),
+      state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, policySites(p), function () { toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
+      row(tx`No policy`, sitesSummary(mitmList(m)), function () { toPolicies('mitm-rest', null); }))),
     more(tx`For a network ticked under Networks and certificate, its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, the connections of a policy with sites on its list pass through it. Connections that no policy takes do so only if the device belongs to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A connection is taken only if the device is not already using ECH itself.`));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
     numberInput({ id: 'mitm-max-conns', min: 0, max: 4096, value: own().mitm.max_conns || 0, onchange: function (e) { own().mitm.max_conns = parseInt(e.target.value, 10) || 0; markDirty(); } })));
