@@ -23,7 +23,10 @@ export function siteLines(cfg, p) {
 export function changes(from, to) {
   const was = new Set(from), now = new Set(to);
   const removed = from.filter((l) => !now.has(l));
-  return { added: to.filter((l) => !was.has(l)), removed, opened: removed.some((l) => l.startsWith('!')) };
+  // The first line that fits counts, so the order of what stays matters too.
+  const stays = from.filter((l) => now.has(l)), still = to.filter((l) => was.has(l));
+  return { added: to.filter((l) => !was.has(l)), removed, opened: removed.some((l) => l.startsWith('!')),
+    reordered: stays.length !== still.length || stays.some((l, i) => l !== still[i]) };
 }
 
 /** Has the policies of cfg use a list by its new name. */
@@ -108,7 +111,7 @@ function review(l, h) {
   const box = el('div', { class: 'card tw:mt-2.5', id: 'mitm-review' }, el('b', null, tx`New version of ${nameShown(l.name)}`),
     el('p', { class: 'small muted' }, tx`Snake uses the version you have until you choose. The rules decide whose secure traffic Snake can read and change.`),
     d.opened ? el('p', { class: 'small tw:text-warn' }, tx`It no longer leaves everything alone that your version does: see the removed lines with !.`) : null,
-    d.added.length + d.removed.length ? null : el('p', { class: 'small' }, tx`Only the order of the rules is different, or how often one is there. The new version:`));
+    d.reordered ? el('p', { class: 'small' }, tx`The order of the rules is different, or how often one is there: see the whole new version below.`) : null);
   function part(title, mark, lines) {
     if (!lines.length) return;
     // Whole, however long: this is what the person says yes to.
@@ -121,9 +124,9 @@ function review(l, h) {
       box.appendChild(all);
     }
   }
-  if (!d.added.length && !d.removed.length) part(tx`Rules`, '', l.waiting.lines);
   part(tx`Added lines`, '+', d.added);
   part(tx`Removed lines`, '-', d.removed);
+  if (d.reordered) part(tx`Rules`, '', l.waiting.lines);
   // Only to what is on the screen: another version may wait by now.
   const answer = (yes) => h.api('POST', '/api/mitm/lists/answer', { name: l.name, mark: l.waiting.mark, yes })
     .then((r) => { state.mitmReview = ''; h.adopt(r); h.render(); }).catch(h.failed);

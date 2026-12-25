@@ -17,6 +17,8 @@ test('the lines of a policy are its own and those of its lists', () => {
 });
 
 test('what a new version changes', () => {
-  assert.deepEqual(changes(['a', '!b', 'c'], ['c', 'a', 'd']), { added: ['d'], removed: ['!b'], opened: true });
-  assert.deepEqual(changes(['a', 'b'], ['b', 'a']), { added: [], removed: [], opened: false });
+  assert.deepEqual(changes(['a', '!b', 'c'], ['c', 'a', 'd']), { added: ['d'], removed: ['!b'], opened: true, reordered: true });
+  assert.equal(changes(['a', '!b', 'c'], ['a', 'd', 'c']).reordered, false);
+  assert.equal(changes(['a', 'b'], ['a', 'b', 'a', 'c']).reordered, true);
+  assert.deepEqual(changes(['a', 'b'], ['b', 'a']), { added: [], removed: [], opened: false, reordered: true });
 });
