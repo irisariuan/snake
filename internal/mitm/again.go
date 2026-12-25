@@ -80,6 +80,43 @@ type went struct {
 	// elsewhere: a redirect: rule led it. It is not sent again there, also
 	// when the rule is gone: the device itself would go to the site.
 	elsewhere bool
+	other     otherWay // Request.Other
+}
+
+// wentOther is the Origin.Way of a request that was sent again to another
+// site, to.
+type wentOther struct {
+	other otherWay
+	to    string
+}
+
+// Other is how requests of a device reach another site, to which a rewrite:
+// line leads them.
+type Other struct {
+	Dial func(ctx context.Context) (net.Conn, error)
+	// DNS is the resolver that is asked about the site.
+	DNS func() (DNS, error)
+}
+
+// otherWay is Request.Other as an intercept.Way.
+type otherWay func(site string) Other
+
+func (w otherWay) Dial(ctx context.Context, _ config.App, name string, port uint16) (net.Conn, intercept.Led, error) {
+	if port != 443 {
+		return nil, intercept.Led{}, errOtherSite
+	}
+	c, err := w(name).Dial(ctx)
+	return c, intercept.Led{}, err
+}
+
+func (w otherWay) Asker(_ config.App, name string) intercept.Ask {
+	return func(ctx context.Context, network string, q []byte) []byte {
+		dns, err := w(name).DNS()
+		if err != nil {
+			return nil
+		}
+		return dns.ask(ctx, network, q)
+	}
 }
 
 // Took returns the policy whose list of sites counted for a request that is
@@ -118,12 +155,26 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, 
 	if from.Remote {
 		return 0, errHelper
 	}
-	if w, _ := from.Way.(went); w.elsewhere {
-		return 0, errMoved
+	w, _ := from.Way.(went)
+	sent, _ := from.Way.(wentOther)
+	if w.other != nil && from.To != "" {
+		sent = wentOther{w.other, from.To}
 	}
 	u, err := d.Address()
 	if err != nil {
 		return 0, err
+	}
+	if sent.other != nil && strings.Trim(u.Hostname(), "[]") == sent.to {
+		// It went there because of a rewrite: line, and goes the same way.
+		return m.engine.Send(d, sent.other, func(o *inspect.Options) {
+			client, _ := netip.ParseAddr(from.Client)
+			mac, _ := from.App.(string)
+			(*inspect.Set)(nil).Describe(o, client, mac, netip.Addr{})
+			o.Way = sent
+		})
+	}
+	if w.elsewhere {
+		return 0, errMoved
 	}
 	name := strings.ToLower(strings.TrimSuffix(from.Host, "."))
 	if u.Hostname() != name || u.Port() != "" && u.Port() != "443" {
