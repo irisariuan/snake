@@ -964,17 +964,17 @@ test('requests in the live viewer are paused, changed, sent again and saved', as
   await tab(page, 'Interception').click();
   await section(page, 'live');
   const live = page.locator('#live');
-  await expect(live.locator('#live-pause')).toContainText('you can pause requests');
+  await expect(live.locator('#live-pause')).toContainText('you can pause requests and answers');
   await live.locator('#live-content').click();
   await page.locator('dialog').getByRole('button', { name: 'Show content' }).click();
   await live.locator('#live-toggle').click();
   await live.getByLabel('Sites to pause').fill('example.com, *.example.org');
-  await live.getByRole('button', { name: 'Pause requests' }).click();
+  await live.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect(live.locator('#live-pause')).toContainText('Requests to example.com');
   // What was typed comes back.
   await live.getByRole('button', { name: 'Stop pausing' }).click();
   await expect(live.getByLabel('Sites to pause')).toHaveValue('example.com, *.example.org');
-  await live.getByRole('button', { name: 'Pause requests' }).click();
+  await live.getByRole('button', { name: 'Pause', exact: true }).click();
 
   const event = (more) => page.evaluate((e) => window.dispatchEvent(new CustomEvent('snake-live-test', { detail: e })), {
     id: 7, time: new Date().toISOString(), client: '192.168.1.20', host: 'example.com', method: 'POST', path: '/login', proto: 'h2', req_headers: ['accept: */*'], held: 'waiting', ...more });
@@ -1023,10 +1023,39 @@ test('requests in the live viewer are paused, changed, sent again and saved', as
   expect((await file).suggestedFilename()).toBe('Snake.har');
   expect(calls.pop()).toBe('/api/mitm/har?id=7&logins=1');
   if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/done.png' });
+  // Answers too: the buttons for the answer come after those for the request.
+  await live.getByRole('button', { name: 'Stop pausing' }).click();
+  await choose(live.getByLabel('What to pause'), 'both');
+  await live.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(live.locator('#live-pause')).toContainText('and their answers are paused');
+  const answer = { status: 200, headers: ['content-type: application/json'], body: '\n{"price":20}', body_state: '' };
+  await page.route('**/api/mitm/live/7/answer', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: answer });
+    calls.push(['answer', route.request().postDataJSON()]);
+    return route.fulfill({ json: { result: 'sent' } });
+  });
+  await event({});
+  await live.getByRole('button', { name: 'Send as it is' }).click();
+  await expect(live.getByRole('button', { name: 'Stop it' })).toHaveCount(0);
+  expect(calls.pop()).toEqual(['/api/mitm/live/7/go', { stop: false }]);
+  await event({ held: 'sent', held_answer: 'waiting', status: 200 });
+  await expect(live.locator('#live-pause')).toContainText('1 answer waits for you.');
+  if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/answer.png' });
+  await live.getByRole('button', { name: 'Change and pass on' }).click();
+  await box.getByLabel('Status').fill('abc');
+  await box.getByRole('button', { name: 'Pass on' }).click();
+  await expect(box).toContainText('The status has to be a number');
+  await box.getByLabel('Status').fill('404');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/edit-answer.png' });
+  await box.getByRole('button', { name: 'Pass on' }).click();
+  await expect(live.getByRole('button', { name: 'Stop it' })).toHaveCount(0);
+  expect(calls.pop()).toEqual(['answer', { answer: { ...answer, status: 404 } }]);
+  await event({ held: 'sent', held_answer: 'changed', done: true, status: 404, ms: 3 });
+  await expect(live.locator('pre')).toContainText('You changed this answer before the app got it.');
   await live.getByRole('button', { name: 'Stop pausing' }).click();
   await live.locator('#live-toggle').click();
   await live.locator('#live-content').click();
-  await expect(live.locator('#live-pause')).toContainText('you can pause requests');
+  await expect(live.locator('#live-pause')).toContainText('you can pause requests and answers');
   expect(problems).toEqual([]);
 });
 
