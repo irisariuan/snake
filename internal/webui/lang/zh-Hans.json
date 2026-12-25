@@ -1075,7 +1075,7 @@
   "The test page itself and the STUN test servers are not policy destinations, so they normally exit via WAN. A WAN IP here is expected unless this device is in a whole-device policy. To test a policy, add api.ipify.org and the STUN server host to it temporarily.": "测试页面本身和 STUN 测试服务器不是策略的目标地址，因此通常经 WAN 离开。除非此设备属于整台设备走隧道的策略，否则这里显示 WAN IP 是正常的。要测试某个策略，请暂时将 api.ipify.org 和 STUN 服务器的主机添加到其中。",
   "The tunnels of this policy have not been checked yet. Try again in a moment.": "此策略的隧道尚未检查。请稍后重试。",
   "They differ": "不一致",
-  "They go on by themselves after 5 minutes, or soon after you leave this page.": "请求会在 5 分钟后，或在您离开此页面后不久自动继续。",
+  "They go on by themselves after 5 minutes, or soon after you leave this page.": "它们会在 5 分钟后，或在您离开此页面后不久自动继续。",
   "They match": "一致",
   "This address was also looked up under another name, and the router went by that one.": "这个地址也曾用另一个名称查询到，路由器依据的是那个名称。",
   "This browser cannot copy here: select the text and copy it by hand": "此浏览器无法在此处拷贝：请选中文本并手动拷贝",
