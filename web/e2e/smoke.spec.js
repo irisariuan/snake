@@ -452,6 +452,50 @@ test('A device that asks may follow the policies, then change them', async ({ pa
   await expect(box.locator('[data-follows]', { hasText: 'Work laptop' })).toBeVisible();
 });
 
+test('A redraw keeps the keyboard focus and the marked text', async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  // A tab chosen with the keyboard keeps the focus.
+  await tab(page, 'Policies').focus();
+  await page.keyboard.press('Enter');
+  await expect(tab(page, 'Policies')).toHaveAttribute('aria-current', 'page');
+  expect(await focused()).toBe('Policies');
+  await page.keyboard.press('Tab');
+  expect(await focused()).toBe('Tunnels');
+  // A policy moved twice goes up twice: the focus stays with it.
+  await go(page, 'Policies');
+  const names = () => page.locator('#snake table tr td:nth-child(2) b').allTextContents();
+  const before = await names();
+  await page.getByRole('button', { name: '↑' }).last().focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  expect(await names()).toEqual([before[before.length - 1], ...before.slice(0, -1)]);
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await expect.poll(names).toEqual(before);
+  await go(page, 'Status');
+  // The look every 10 seconds redraws the page: the same button, of the same policy.
+  const redrawn = async () => {
+    await page.locator('#snake h2').evaluate((e) => { e.dataset.old = '1'; });
+    const seen = page.waitForResponse('**/api/status');
+    await page.clock.fastForward(10_000);
+    await seen;
+  };
+  const choose = page.getByRole('button', { name: 'Choose tunnel…' }).nth(1);
+  await choose.focus();
+  await redrawn();
+  await expect(page.locator('#snake h2[data-old]')).toHaveCount(0);
+  await expect(choose).toBeFocused();
+  // Marked text stays; what stands still is shown at the next look.
+  await page.evaluate(() => getSelection().selectAllChildren(document.querySelector('#snake .kv')));
+  await redrawn();
+  expect(await page.evaluate(() => String(getSelection()).length)).toBeGreaterThan(0);
+  await expect(page.locator('#snake h2[data-old]')).toHaveCount(1);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await redrawn();
+  await expect(page.locator('#snake h2[data-old]')).toHaveCount(0);
+});
+
 test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');
