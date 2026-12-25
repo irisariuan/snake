@@ -724,6 +724,10 @@ While content is kept, requests can be used:
   minutes, or soon after no viewer is open. A paused request stays at its site,
   and ends when a `redirect:` rule that led it changes.
   A body goes as it is when it is compressed, binary or above 256 KB.
+- **Pause answers** of these sites, alone or with the requests: you see the
+  status, the headers and the body before the app does, change them, pass the
+  answer on or stop it. An answer whose body goes as it is waits for 2 minutes
+  at most.
 - **Send again**, changed or not: only to the site it was made for, from the
   router, the way the device's own request would go now. A policy that blocks
   the site also blocks this. Content rules do not change it.
@@ -733,7 +737,7 @@ While content is kept, requests can be used:
   headers unless you ask for them; bodies stay as they are.
 
 Requests that a helper device handles can be exported, not paused or sent
-again.
+again, and their answers cannot be paused.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks

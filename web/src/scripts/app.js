@@ -3482,7 +3482,7 @@ function viewExperiments() {
 // The viewer keeps its own state and updates its own table: events can
 // arrive many times a second, and the page must not be redrawn for each.
 var live = { on: false, ctl: null, events: [], byID: {}, open: {}, filter: { device: '', site: '', matched: false }, content: false, body: null, note: null, rows: {}, soon: 0,
-  hold: [], sites: '', pause: null, said: {}, busy: {} };
+  hold: [], what: '', sites: '', pauseWhat: '', pause: null, said: {}, busy: {} };
 function liveStop() {
   if (live.ctl) { try { live.ctl.abort(); } catch (e) {} }
   live.ctl = null; live.on = false; live.hold = [];
@@ -3567,7 +3567,7 @@ function liveTalk(e) {
   }).join('\n\n');
 }
 function liveAdd(ev) {
-  if (ev.hold) { live.hold = ev.hold; return; } // which sites are paused, not a request
+  if (ev.hold) { live.hold = ev.hold; live.what = ev.hold_what || ''; return; } // which sites are paused, not a request
   var old = live.byID[ev.id];
   // The same ID with another time is another request: the router started again.
   if (ev.websocket) ev.messages = liveMessages(old && old.time === ev.time && old.messages || [], ev.messages || []);
@@ -3628,7 +3628,8 @@ function liveDraw(fresh) {
 function liveMatches(e) {
   return (e.matches || []).map(function (y) { return (y.direction === 'upload' ? '↑ ' : '↓ ') + y.rule + ' (' + y.action + (y.count > 1 ? ' ×' + y.count : '') + ')' + (y.problem ? ': ' + shown(said(y.problem)) : ''); }).join(', ');
 }
-function liveWaits(e) { return e.held === 'waiting' && !e.done; }
+// What of it waits for the person: 'request', 'answer' or nothing ('').
+function liveWaits(e) { return e.done ? '' : e.held_answer === 'waiting' ? 'answer' : e.held === 'waiting' ? 'request' : ''; }
 function liveRow(id) {
   return el('tr', { 'data-live': String(id), class: 'tw:cursor-pointer', onclick: function () { live.open[id] = !live.open[id]; liveDraw(); } },
     ['', '', ' live-cut', ' live-cut', '', '', ' live-cut'].map(function (c) { return el('td', { class: 'small' + c }); }));
@@ -3636,14 +3637,14 @@ function liveRow(id) {
 function liveCells(tr, e) {
   var m = liveMatches(e);
   [[new Date(e.time).toLocaleTimeString()], [e.client], [e.host, e.host], [(e.again ? '↻ ' : '') + e.method + ' ' + e.path, e.method + ' https://' + e.host + e.path],
-    [liveWaits(e) ? tx`waits for you` : e.held === 'stopped' ? tx`stopped by you` : e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'],
+    [liveWaits(e) ? tx`waits for you` : e.held === 'stopped' || e.held_answer === 'stopped' ? tx`stopped by you` : e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'],
     ['↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0), tx`sent ${e.sent || 0} bytes, received ${e.received || 0} bytes`], [m, m],
   ].forEach(function (c, i) {
     var td = tr.children[i];
     if (td.textContent !== c[0]) td.textContent = c[0];
     if (c[1] !== undefined && td.title !== c[1]) td.title = c[1];
   });
-  tr.children[4].classList.toggle('tw:text-warn', liveWaits(e));
+  tr.children[4].classList.toggle('tw:text-warn', !!liveWaits(e));
 }
 // liveMore fills the opened row of a request: what can be done with it, and
 // what it held.
@@ -3662,6 +3663,8 @@ function liveMore(w, e) {
   var parts = [e.method + ' https://' + e.host + e.path];
   if (e.again) parts.push(tx`You sent this request.`);
   if (e.held === 'changed') parts.push(tx`You changed this request before it was sent.`);
+  if (e.held_answer === 'changed') parts.push(tx`You changed this answer before the app got it.`);
+  if (e.held_answer === 'stopped') parts.push(tx`You stopped this answer, so the app did not get it.`);
   if (m) parts.push(tx`Matches: ${m}`);
   if (e.error) parts.push(tx`Error: ${said(e.error)}`);
   if (e.websocket) parts.push(tx`Messages: ${e.msgs_sent || 0} sent, ${e.msgs_received || 0} received, ${e.msgs_blocked || 0} blocked`);
@@ -3685,17 +3688,22 @@ function liveDropContent() {
 }
 // Its buttons are not built again while they stay the same.
 function liveActs(w, e) {
-  var note = live.said[e.id], waits = liveWaits(e) && !live.busy[e.id];
+  var note = live.said[e.id], waits = liveWaits(e);
+  if (waits && live.busy[e.id] === waits) waits = ''; // answered: the router does not say so yet
   var key = JSON.stringify([waits, live.content, note, !!e.websocket, !!e.req_headers]);
   if (key === w.key) return;
   w.key = key;
   w.acts.textContent = '';
   if (!live.content || !e.req_headers && !waits) return;
   var id = e.id, can = [];
-  if (waits) {
-    can.push(btn(tx`Send as it is`, function () { liveAnswer(id, { stop: false }); }, 'btn-sm pri'));
+  if (waits === 'answer') {
+    can.push(btn(tx`Pass on as it is`, function () { liveAnswer(id, waits, { stop: false }); }, 'btn-sm pri'));
+    can.push(btn(tx`Change and pass on`, function () { liveEditAnswer(id); }, 'btn-sm'));
+    can.push(btn(tx`Stop it`, function () { liveAnswer(id, waits, { stop: true }); }, 'btn-sm danger'));
+  } else if (waits) {
+    can.push(btn(tx`Send as it is`, function () { liveAnswer(id, waits, { stop: false }); }, 'btn-sm pri'));
     can.push(btn(tx`Change and send`, function () { liveEdit(id, true); }, 'btn-sm'));
-    can.push(btn(tx`Stop it`, function () { liveAnswer(id, { stop: true }); }, 'btn-sm danger'));
+    can.push(btn(tx`Stop it`, function () { liveAnswer(id, waits, { stop: true }); }, 'btn-sm danger'));
   } else if (!e.websocket) can.push(btn(tx`Send again`, function () { liveEdit(id, false); }, 'btn-sm'));
   can.push(btn(tx`Copy as cURL`, function () { liveCurl(id); }, 'btn-sm'));
   can.push(btn(tx`Save as HAR`, function () { liveHAR(id); }, 'btn-sm'));
@@ -3707,11 +3715,12 @@ function liveSay(id, text, bad) {
   live.said[id] = text ? { text: text, bad: bad } : undefined;
   liveDraw();
 }
-// Lets a paused request go, changed or not, or stops it. The buttons go at
-// once and come back when that fails.
-function liveAnswer(id, answer) {
-  live.busy[id] = true; liveSay(id, '');
-  api('POST', '/api/mitm/live/' + id + '/go', answer).catch(function (e) { delete live.busy[id]; liveSay(id, e.message, true); });
+// Lets a paused request or its answer (what) go as it is, or stops it. The
+// buttons go at once and come back when that fails.
+function liveAnswer(id, what, answer) {
+  var was = live.busy[id];
+  live.busy[id] = what; liveSay(id, '');
+  api('POST', '/api/mitm/live/' + id + (what === 'answer' ? '/answer' : '/go'), answer).catch(function (e) { if (live.busy[id] === what) live.busy[id] = was; liveSay(id, e.message, true); });
 }
 function liveBodyNote(state) {
   return { cut: tx`Only the start of the body was kept. What you send is what is written here.`,
@@ -3746,9 +3755,35 @@ function liveEdit(id, held) {
         var out = { method: method.value.trim(), url: url.value.trim(), headers: headers.value.split('\n').filter(function (l) { return l.trim(); }),
           body: body.value === shown ? d.body : body.value, body_state: d.body_state, from: d.from };
         api('POST', held ? '/api/mitm/live/' + id + '/go' : '/api/mitm/send', held ? { draft: out } : out).then(function () {
-          if (held) { live.busy[id] = true; liveSay(id, ''); }
+          if (held) { live.busy[id] = 'request'; liveSay(id, ''); }
           else liveSay(id, tx`It was sent. The answer is at the top of the list.`);
         }, function (e) { wrong.textContent = e.message; ask(); }); // with what was typed
+      });
+    })();
+  }).catch(function (e) { liveSay(id, e.message, true); });
+}
+// Shows an answer that waits, to be changed and passed on.
+function liveEditAnswer(id) {
+  liveSay(id, '');
+  api('GET', '/api/mitm/live/' + id + '/answer').then(function (d) {
+    var wide = 'tw:w-full tw:font-mono', label = 'small tw:block tw:mt-1.5';
+    var status = textInput({ value: String(d.status), inputmode: 'numeric', 'aria-label': tx`Status`, class: wide });
+    var headers = textArea({ rows: 6, 'aria-label': tx`Headers`, class: wide, spellcheck: 'false' }, (d.headers || []).join('\n'));
+    var body = textArea({ rows: 8, 'aria-label': tx`Body`, class: wide, spellcheck: 'false' }, d.body);
+    var shown = body.value; // the browser may have changed how its lines end
+    var fixed = d.body_state === 'fixed', wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
+    var kids = [wrong, el('label', { class: label }, tx`Status`, status), el('label', { class: label }, tx`Headers`, headers),
+      el('div', { class: 'small muted' }, tx`One per line, as Name: value. Snake adds the length of the body.`),
+      fixed ? el('div', { class: 'small muted' }, tx`The body goes as it is. It cannot be changed because it is long, still on its way or not plain text. Such an answer waits for 2 minutes at most.`)
+        : el('label', { class: label }, tx`Body`, body)];
+    (function ask() {
+      formBox(tx`Change the answer\n\nThe app gets what is written here, not what the site sent.`, kids, { ok: tx`Pass on` }).then(function (ok) {
+        if (!ok) return;
+        var code = status.value.trim();
+        if (!/^\d{1,3}$/.test(code)) { wrong.textContent = tx`The status has to be a number, such as 200.`; ask(); return; }
+        api('POST', '/api/mitm/live/' + id + '/answer', { answer: { status: Number(code), headers: headers.value.split('\n').filter(function (l) { return l.trim(); }),
+          body: body.value === shown ? d.body : body.value, body_state: d.body_state } })
+          .then(function () { live.busy[id] = 'answer'; liveSay(id, ''); }, function (e) { wrong.textContent = e.message; ask(); }); // with what was typed
       });
     })();
   }).catch(function (e) { liveSay(id, e.message, true); });
@@ -3779,38 +3814,58 @@ function liveHAR(id) {
       .catch(function (e) { toast(e.message); });
   });
 }
-// Pausing: requests to these sites wait until the person lets them go.
-function liveHold(sites) {
-  var was = live.hold;
-  live.hold = sites; liveDraw();
-  api('PUT', '/api/mitm/live/hold', { sites: sites }).then(function (r) { live.hold = r.hold || []; liveDraw(); })
-    .catch(function (e) { live.hold = was; liveDraw(); toast(e.message); });
+// Pausing: what these sites are asked, their answers or both (what: '',
+// 'answers', 'both') wait until the person lets them go.
+function liveHold(sites, what) {
+  var was = live.hold, wasWhat = live.what;
+  live.hold = sites; live.what = what; liveDraw();
+  api('PUT', '/api/mitm/live/hold', { sites: sites, what: what }).then(function (r) { live.hold = r.hold || []; live.what = r.hold_what || ''; liveDraw(); })
+    .catch(function (e) { live.hold = was; live.what = wasWhat; liveDraw(); toast(e.message); });
+}
+// What waits, or what would, in words.
+function livePaused(asked, answers) {
+  if (asked + answers === 0) {
+    var all = live.hold.length === 1 && live.hold[0] === '*', sites = live.hold.join(', ');
+    if (live.what === 'answers') return all ? tx`Answers of all sites are paused.` : tx`Answers of ${sites} are paused.`;
+    if (live.what === 'both') return all ? tx`Requests to all sites and their answers are paused.` : tx`Requests to ${sites} and their answers are paused.`;
+    return all ? tx`Requests to all sites are paused.` : tx`Requests to ${sites} are paused.`;
+  }
+  if (!answers) return asked === 1 ? tx`1 request waits for you.` : tx`${asked} requests wait for you.`;
+  if (!asked) return answers === 1 ? tx`1 answer waits for you.` : tx`${answers} answers wait for you.`;
+  return tx`${asked + answers} requests and answers wait for you.`;
 }
 function livePause() {
   var box = live.pause;
   if (!box) return;
-  var n = live.events.filter(liveWaits).length, on = live.hold.length > 0, can = live.on && live.content;
+  var n = live.events.filter(liveWaits).length, answers = live.events.filter(function (e) { return liveWaits(e) === 'answer'; }).length, on = live.hold.length > 0, can = live.on && live.content;
   live.har.disabled = !live.content || !live.events.length;
-  var key = JSON.stringify([can, live.hold, n]);
+  var key = JSON.stringify([can, live.hold, live.what, n, answers]);
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   box.textContent = '';
-  if (!can) { box.appendChild(el('div', { class: 'small muted' }, tx`While you watch with "Show content" on, you can pause requests to change them, and send, copy and save requests.`)); return; }
+  if (!can) { box.appendChild(el('div', { class: 'small muted' }, tx`While you watch with "Show content" on, you can pause requests and answers to change them, and send, copy and save requests.`)); return; }
   if (on) {
-    var all = live.hold.length === 1 && live.hold[0] === '*';
     box.appendChild(el('div', { class: 'row' },
-      el('span', { class: n ? 'tw:text-warn' : '', role: 'status' }, n === 1 ? tx`1 request waits for you.` : n ? tx`${n} requests wait for you.` : all ? tx`Requests to all sites are paused.` : tx`Requests to ${live.hold.join(', ')} are paused.`),
-      btn(tx`Stop pausing`, function () { liveHold([]); }, 'btn-sm')));
+      el('span', { class: n ? 'tw:text-warn' : '', role: 'status' }, livePaused(n - answers, answers)),
+      btn(tx`Stop pausing`, function () { liveHold([], ''); }, 'btn-sm')));
     box.appendChild(el('div', { class: 'small muted' }, tx`They go on by themselves after 5 minutes, or soon after you leave this page.`));
     return;
   }
-  var go = function () { var list = lines(live.sites); if (list.length) liveHold(list); };
+  var go = function () { var list = lines(live.sites); if (list.length) liveHold(list, live.pauseWhat); };
   var sites = textInput({ value: live.sites, placeholder: tx`example.com, or * for all`, 'aria-label': tx`Sites to pause`, oninput: function (e) { live.sites = e.target.value; b.disabled = !lines(live.sites).length; } });
   sites.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); go(); } });
-  var b = btn(tx`Pause requests`, go, 'btn-sm');
+  var what = select({ 'aria-label': tx`What to pause`, onchange: function (e) { live.pauseWhat = e.target.value; note.textContent = noteText(); } },
+    [['', tx`Requests`], ['answers', tx`Answers`], ['both', tx`Requests and answers`]].map(function (o) { return el('option', { value: o[0], selected: live.pauseWhat === o[0] ? true : null }, o[1]); }));
+  var noteText = function () {
+    return live.pauseWhat === 'answers' ? tx`What these sites answer waits until you pass it on, change it or stop it. Answers that a helper device handles cannot be paused.`
+      : live.pauseWhat === 'both' ? tx`New requests to these sites, and then their answers, wait until you let them go, change them or stop them. What a helper device handles cannot be paused.`
+      : tx`New requests to these sites wait until you send, change or stop them. Requests that a helper device handles cannot be paused or sent again.`;
+  };
+  var note = el('div', { class: 'small muted' }, noteText());
+  var b = btn(tx`Pause`, go, 'btn-sm');
   b.disabled = !lines(live.sites).length;
-  box.appendChild(el('div', { class: 'row' }, sites, b));
-  box.appendChild(el('div', { class: 'small muted' }, tx`New requests to these sites wait until you send, change or stop them. Requests that a helper device handles cannot be paused or sent again.`));
+  box.appendChild(el('div', { class: 'row' }, sites, what, b));
+  box.appendChild(note);
 }
 function liveButtons() {
   var b = document.getElementById('live-toggle');

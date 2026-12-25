@@ -17,6 +17,18 @@ import (
 // which JSON can make six times as long.
 const againMax = 2 << 20
 
+// holds is what the page is told of the pause: never null, as an empty list
+// means that nothing is paused.
+type holds struct {
+	Sites []string `json:"hold"`
+	What  string   `json:"hold_what"`
+}
+
+func holdingNow(h *inspect.Hub) holds {
+	sites, what := h.Holding()
+	return holds{append([]string{}, sites...), what}
+}
+
 // againRoutes are what a viewer can do with requests: pause them, change
 // them, send them again and take them along. Nothing of it is saved.
 func (s *Server) againRoutes(mux *http.ServeMux) {
@@ -39,20 +51,21 @@ func (s *Server) againRoutes(mux *http.ServeMux) {
 		n, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
 		return n
 	}
-	// Requests to these sites wait until the person lets them go. The
-	// stream tells what is paused.
+	// Requests to these sites wait until the person lets them go, their
+	// answers or both ("what"). The stream tells what is paused.
 	mux.HandleFunc("PUT /api/mitm/live/hold", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Sites []string `json:"sites"`
+			What  string   `json:"what"`
 		}
 		if !read(w, r, &in) {
 			return
 		}
-		if err := s.E.Hub().Hold(in.Sites); err != nil {
+		if err := s.E.Hub().Hold(in.Sites, in.What); err != nil {
 			bad(w, err)
 			return
 		}
-		writeJSON(w, map[string]any{"hold": append([]string{}, s.E.Hub().Holding()...)})
+		writeJSON(w, holdingNow(s.E.Hub()))
 	})
 	mux.HandleFunc("POST /api/mitm/live/{id}/go", func(w http.ResponseWriter, r *http.Request) {
 		var a inspect.Answer
@@ -60,6 +73,25 @@ func (s *Server) againRoutes(mux *http.ServeMux) {
 			return
 		}
 		if err := s.E.Hub().LetGo(id(r), a); err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, map[string]string{"result": "sent"})
+	})
+	mux.HandleFunc("GET /api/mitm/live/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		a, err := s.E.Hub().Reply(id(r))
+		if err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, a)
+	})
+	mux.HandleFunc("POST /api/mitm/live/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		var a inspect.ReplyAnswer
+		if !read(w, r, &a) {
+			return
+		}
+		if err := s.E.Hub().LetReplyGo(id(r), a); err != nil {
 			bad(w, err)
 			return
 		}

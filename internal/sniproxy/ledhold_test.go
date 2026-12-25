@@ -128,7 +128,7 @@ func ledRequestWaits(t *testing.T, now string, used bool) {
 			t.Fatal(err)
 		}
 	}
-	if err := m.Hub().Hold([]string{"old.example.org"}); err != nil {
+	if err := m.Hub().Hold([]string{"old.example.org"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Nobody reads this body while it waits, or sees the connection end.

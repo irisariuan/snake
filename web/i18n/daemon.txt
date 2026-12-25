@@ -150,6 +150,12 @@ this is not a name DNS can look up
 this is not a Snake release file (choose {0})
 this is not the {0} file of a release: it has no checksum for {1}
 this request is no longer waiting
+this answer is no longer waiting
+the body of this answer goes as it is and cannot be changed
+the status has to be a number from 200 to 599
+the answer to a HEAD request has no body
+an answer with the status {0} has no body: leave the body empty
+only requests, answers or both can be paused
 this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router
 Compare decisions with the apps' engine
 For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. The connection always goes the router's way. This prepares one engine for the router and the apps.
