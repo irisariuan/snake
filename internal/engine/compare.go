@@ -114,7 +114,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		if p.AsksExtensions() && cp.Rules != nil {
 			r := e.comparing.rules[p.ID]
 			if r.scripts == nil {
-				r.scripts = ruleset.Compile("", slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) && !strings.HasPrefix(strings.TrimSpace(r), "!") }), nil, nil, nil)
+				r.scripts = scriptsOf(p)
 				e.comparing.rules[p.ID] = r
 			}
 			scripts = r.scripts
@@ -137,6 +137,11 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 			e.decider.Answer(names, addrs)
 		}
 	})
+}
+
+// scriptsOf are the extension: rules of a policy, and what it leaves out.
+func scriptsOf(p config.Policy) *ruleset.Rules {
+	return ruleset.Compile("", slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) && !strings.HasPrefix(strings.TrimSpace(r), "!") }), nil, nil, nil)
 }
 
 // guardOf says how well a policy protects what it takes.

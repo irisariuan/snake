@@ -1068,6 +1068,98 @@ a list from elsewhere cannot use your extensions: write the rule in the policy i
 extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules
 this version of Snake does not have this setting: reload the page and try again: {0}
 the settings of the policy "{0}" are not complete: reload the page and try again
+Keep its own values on this device
+Keep its own values in your iCloud, for all your Apple devices
+Keep its own values. It asks for iCloud, but here they stay on this device
+Read and write the shared storage “{0}” on this device
+Read and write the shared storage “{0}” in your iCloud, for all your Apple devices
+Read and write the shared storage “{0}”. It asks for iCloud, but here it stays on this device
+Have Snake fetch {0} every hour
+Have Snake fetch {0} every {1} hours
+Send anything it knows to every site
+Send anything it knows to {0} and everything below it
+Send anything it knows to {0} only
+Send anything it knows to everything below {0}
+Send anything it knows to every site with “{0}” in its name
+Send anything it knows to every site that the rule “{0}” stands for
+Never to every site
+Never to {0} and everything below it
+Never to {0} only
+Never to everything below {0}
+Never to every site with “{0}” in its name
+Never to every site that the rule “{0}” stands for
+Send messages to the extension “{0}”
+Get messages from the extension “{0}”
+the sites you visit
+the contents of pages you open
+the sites you visit, from the extension “{0}”
+the contents of pages you open, from the extension “{0}”
+there is a sign in this line that cannot be seen
+an extension can ask for {0} things at most
+an extension can have {0} downloads at most
+this name is there twice with different words behind it
+behind @{0} only icloud can stand
+name the storage, as in @shared ads
+write it as in @download list https://example.com/list.txt every 6h
+write it as in @message to sorter, or @message from reader
+say how often in hours or days, from 1h to 30d, as in every 6h
+name the sites, as in @network example.com
+name only the site, without https:// and a path
+only sites can stand here, without a command
+"{0}" is no name of a site, as in api.example.com
+name a site, not an address
+only addresses with https:// can be used
+an address with a user name cannot be used
+only the usual port of https can be used
+a value can only be set inside a function that Snake calls
+the name of a value has 1 to {0} letters
+one call can change {0} values at most
+the storage is full: it has room for {0} KB
+the storage is full: it has room for {0} values
+this is too much for one call
+a message can only be sent inside a function that Snake calls
+a message to an extension has {0} KB at most
+one call can send {0} messages at most
+a request can only be made inside a function that Snake calls
+one call can make {0} requests at most
+the request cannot be read
+there is no such function
+an address has {0} KB at most
+a note has {0} KB at most
+the code does not ask for this site at its top: // @network {0}
+the code does not ask for this at its top: // @shared {0}
+a request with this method has no body
+this header cannot be sent: {0}
+a header has no value: {0}
+the headers are too long
+the network is closed until the extension is allowed again
+nothing is routed at the moment
+{0} requests are on their way already
+the site answered with status {0}
+the download {0} failed: {1}
+this cannot be opened
+the code does not ask for "{0}"
+what extensions stored cannot be read now: try it again later
+there is no such storage
+this site is on your own network, where extensions cannot go
+a redirect rule leads this site elsewhere
+{0} is not one of the sites that it may reach
+the site leads from one address to the next
+the site leads elsewhere: {0}
+the request cannot be made
+the answer is longer than {0} KB
+the answer is not text
+the site did not answer in time
+it made more than {0} requests in a minute: the others are lost
+its network is closed: it could know more by now than you were told. Allow it again to open it
+it could know more by now than you were told, and pass that on in pages: allow it again
+a value was not saved: the storages are full
+it sent more than {0} messages in a minute: the others are lost
+the extension {0} takes no messages from this one: they are lost
+the extension {0} does not keep up: messages are lost
+it does not keep up: messages or answers are lost
+it does not keep up
+a message or an answer is lost: {0}
 respheader= is about the answer: a request goes out before the site answers
 write a parameter as in param="id=1", or only its name
 one parameter each, as in drop[param="id=1";param="lang=en"]:example.com, and * for an & in a value
@@ -1110,3 +1202,4 @@ ask the site for another path
 the new path, such as /v2
 the MITM rule lists are larger than 1 MB together: delete some first
 too many redirects
+the settings are changing: try it again

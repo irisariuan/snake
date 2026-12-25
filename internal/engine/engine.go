@@ -245,6 +245,7 @@ type Engine struct {
 	sharedKick   chan struct{} // see keepSettings
 	daemon       bool
 	disabled     atomic.Bool // emergency disable: see disable.go
+	stopping     atomic.Bool // the daemon ends: extensions ask no site any more
 }
 
 // New creates an engine.
@@ -1158,6 +1159,7 @@ func (e *Engine) Apply(reason string) error {
 	// Last, as compiling its rules takes a while.
 	e.configureCompare(cfg, states, wan, applied, setsOK)
 	e.ext.Load().Apply(cfg.Extensions, e.codes)
+	e.carryErrands(cfg)
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))
 		return fmt.Errorf("%s", strings.Join(errs, " | "))

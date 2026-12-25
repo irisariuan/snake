@@ -1964,6 +1964,71 @@ test('Extensions: write one, allow its code, try it, change it, delete it', asyn
   await expect(body).toContainText('No extensions yet.');
 });
 
+test('Extensions: what the code asks for is switched on by itself, and what it stored is shown', async ({ page }) => {
+  const shot = async (name) => { if (process.env.SNAKE_SHOTS) await page.screenshot({ path: process.env.SNAKE_SHOTS + '/ext-' + name + '.png', fullPage: true }); };
+  await open(page);
+  await go(page, 'Extensions');
+  const body = page.locator('#snake'), card = page.locator('[data-extension="counter"]');
+  await page.getByRole('button', { name: '+ New extension' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('counter');
+  await page.getByLabel('The code').fill('// @storage\n// @shared ads\n// @network example.org\n// @network !private.example.org\n// @message to sorter\nfunction connection(c) {\n  storage.set("seen", "1");\n  return false;\n}\n');
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+
+  // Each wish has a switch, and all are off.
+  await card.getByRole('button', { name: 'Allow…' }).click();
+  await expect(body.getByRole('checkbox')).toHaveCount(4);
+  for (const c of await body.getByRole('checkbox').all()) await expect(c).not.toBeChecked();
+  await expect(body).toContainText('Never to private.example.org and everything below it');
+  await expect(body).toContainText('it could know this, and send it to the sites named above:');
+  await expect(body.getByRole('listitem').filter({ hasText: /^The sites you visit$|^the sites you visit$/ })).toHaveCount(1);
+  await page.getByLabel('Keep its own values on this device').check();
+  await shot('wishes');
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(card).toContainText('Allowed');
+
+  // The switches stay as they were set, and can be changed later.
+  await card.getByRole('button', { name: 'Permissions…' }).click();
+  await expect(page.getByLabel('Keep its own values on this device')).toBeChecked();
+  await expect(page.getByLabel('Send anything it knows to example.org and everything below it')).not.toBeChecked();
+  await page.getByLabel('Read and write the shared storage “ads” on this device').check();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(card).toContainText('Allowed');
+
+  await card.getByRole('button', { name: 'Storage' }).click();
+  await expect(body.locator('[data-area]')).toHaveCount(2);
+  await expect(body).toContainText('Its own storage');
+  await expect(body).toContainText('Shared storage ads');
+  await expect(body).toContainText('Nothing in it');
+  await shot('storage');
+  const empty = async (n) => {
+    await body.locator('[data-area]').nth(n).getByRole('button', { name: 'Empty' }).click();
+    await expect(page.locator('#snake dialog')).toContainText('Delete everything in this storage?');
+    await page.locator('#snake dialog').getByRole('button', { name: 'Empty' }).click();
+    await expect(page.locator('#snake dialog')).toHaveCount(0);
+  };
+  await empty(0);
+  await page.getByRole('button', { name: 'Back' }).click();
+
+  // Emptied at once; what the router did not empty comes back.
+  const full = ['own', 'shared'].map((area, i) => ({ area, name: i ? 'ads' : '', size: 2000, count: 2, holds: ['the sites you visit'], values: [{ name: 'a<b>', value: 'one ' + area }] }));
+  await page.route('**/api/extensions/counter/storage*', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: full }) : new Promise((done) => setTimeout(done, 700)).then(() => r.fulfill({ status: 500, json: { error: 'the file is damaged' } }))));
+  await card.getByRole('button', { name: 'Storage' }).click();
+  await expect(body).toContainText('2 values · 2 KB');
+  await expect(body).toContainText('a<b>  one own');
+  await empty(0);
+  await expect(body.locator('[data-area]').nth(0)).toContainText('Nothing in it');
+  await empty(1);
+  await expect(body.locator('[data-area]').nth(0)).toContainText('one own');
+  await expect(body.locator('[data-area]').nth(1)).toContainText('one shared');
+  await page.unroute('**/api/extensions/counter/storage*');
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('500'))); // those made here
+  await page.getByRole('button', { name: 'Back' }).click();
+
+  await card.getByRole('button', { name: 'Delete' }).click();
+  await page.locator('#snake dialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(card).toHaveCount(0);
+});
+
 // The page works with the settings in the format of the Snake Apps; the router
 // keeps them in its own. Read here in the router's own.
 test('What is changed on the page is what the router has', async ({ page }) => {

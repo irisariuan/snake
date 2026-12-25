@@ -1,12 +1,17 @@
 package engine
 
 import (
+	"errors"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
 func TestKernelPolicies(t *testing.T) {
@@ -81,5 +86,100 @@ func TestKernelPolicies(t *testing.T) {
 	delete(rec.Fail, "ipset test "+netfilter.DoHSet4)
 	if _, _, err := pols[0].Claims(client, dst); err != errDoHServer {
 		t.Error(err)
+	}
+}
+
+// Extensions reach sites only while policies are in force, also when there are
+// none, and never something at home.
+func TestErrands(t *testing.T) {
+	e, _ := lookupEngine(t)
+	e.DryRun, e.daemon = false, true
+	c := e.cfg
+	try := func(site string, want error) {
+		t.Helper()
+		c, err := e.errand(t.Context(), "", site)
+		if err == nil {
+			c.Close()
+		}
+		if want == nil && err != nil || want != nil && (err == nil || err.Error() != want.Error()) {
+			t.Errorf("%s: %v, not %v", site, err, want)
+		}
+	}
+	notRouted := errors.New("nothing is routed at the moment")
+	configure := func() {
+		if err := e.sni.Configure(sniproxy.Config{Kernel: e.kernelPolicies(c, nil)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure()
+	try("a.example", notRouted) // no extension, so the policies are not listed
+	c.Extensions = []config.Extension{{Name: "a", Code: "1"}}
+	e.sni.DNSServer = homeDNS(t)
+	configure()
+	try("a.example", errAtHome)
+	e.endErrands()
+	try("a.example", notRouted)
+	configure()
+	try("a.example", errAtHome)
+	e.stopSNI()
+	try("a.example", notRouted)
+}
+
+// homeDNS answers every lookup with an address at home.
+func homeDNS(t *testing.T) string {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var m dnsmessage.Message
+			if m.Unpack(buf[:n]) != nil {
+				continue
+			}
+			m.Response, m.Additionals = true, nil
+			m.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60},
+				Body: &dnsmessage.AResource{A: [4]byte{192, 168, 50, 7}}}}
+			if out, err := m.Pack(); err == nil {
+				_, _ = pc.WriteTo(out, from)
+			}
+		}
+	}()
+	return pc.LocalAddr().String()
+}
+
+// For extensions: also without interception, and with what their own rules
+// mean when nobody answers.
+func TestKernelPoliciesForExtensions(t *testing.T) {
+	e, _ := lookupEngine(t)
+	c := e.cfg
+	c.Extensions = []config.Extension{{Name: "a", Code: "1"}}
+	c.Experiments = map[string]config.FlagScope{config.FlagDecide: {Router: true}}
+	p := config.Policy{ID: 1, Name: "asks", Enabled: true, KillSwitch: true, Domains: []string{"extension:a", "!left.example", "plain.example"}}
+	hard := config.Policy{ID: 2, Name: "hard", Enabled: true, Domains: []string{"extension[onfail=block]:a"}}
+	all := config.Policy{ID: 3, Name: "all", Enabled: true, Devices: []string{"192.168.50.9"}}
+	pols := e.kernelPolicies(c, []netfilter.PolicyState{{Policy: p}, {Policy: hard}, {Policy: all, Clients: all.Devices}})
+	if len(pols) != 3 || pols[0].Whole || !pols[2].Whole || pols[2].Script != nil || pols[0].Guard <= pols[1].Guard {
+		t.Fatalf("%+v", pols)
+	}
+	dst := netip.MustParseAddr("203.0.113.5")
+	for _, x := range []struct {
+		pol             int
+		site            string
+		perhaps, blocks bool
+	}{{0, "any.example", true, false}, {0, "left.example", false, false}, {1, "any.example", false, true}} {
+		if a, b := pols[x.pol].Script(x.site, dst); a != x.perhaps || b != x.blocks {
+			t.Errorf("%+v: %v %v", x, a, b)
+		}
+	}
+	c.Experiments = nil
+	if pols := e.kernelPolicies(c, []netfilter.PolicyState{{Policy: p}}); pols[0].Script != nil {
+		t.Error("nobody asks extensions without the experiment")
 	}
 }

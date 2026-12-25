@@ -22,7 +22,7 @@ import (
 // is learned from it. (A rule that only the name's CNAME matches counts while
 // the address is in its set.)
 func (p *Proxy) Again(client netip.Addr, mac string, dst netip.AddrPort, name string) (mitm.Route, error) {
-	r, _, err := p.again(client, mac, dst, name, false)
+	r, _, err := p.again(p.applicableTo(p.kernel.Load(), client.Unmap(), mac), client, dst, name, false)
 	return r, err
 }
 
@@ -33,7 +33,7 @@ func (p *Proxy) ledAgain(l *ledConn, dst netip.AddrPort, claimed bool) (mitm.Rou
 	if _, to, _, still := p.Leads(l.client, l.mac, l.name); !still || to != l.to || l.ended() {
 		return mitm.Route{}, errLeadGone
 	}
-	r, by, err := p.again(l.client, l.mac, dst, l.name, true)
+	r, by, err := p.again(p.applicableTo(p.kernel.Load(), l.client.Unmap(), l.mac), l.client, dst, l.name, true)
 	if err != nil {
 		return r, err
 	}
@@ -50,15 +50,15 @@ func (p *Proxy) ledAgain(l *ledConn, dst netip.AddrPort, claimed bool) (mitm.Rou
 	return r, nil
 }
 
-// again also gives the decision. known: that a rule for the name leads
+// again also gives the decision. pols are those that count. known: that a rule for the name leads
 // elsewhere is known.
-func (p *Proxy) again(client netip.Addr, mac string, dst netip.AddrPort, name string, known bool) (mitm.Route, decision, error) {
+func (p *Proxy) again(pols []Policy, client netip.Addr, dst netip.AddrPort, name string, known bool) (mitm.Route, decision, error) {
 	client = client.Unmap()
 	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
 	v6 := dst.Addr().Is6()
 	var by Policy // the first that takes it
 	routed, asked, named := false, false, false
-	for _, pol := range p.applicableTo(p.kernel.Load(), client, mac) {
+	for _, pol := range pols {
 		led := false
 		takes, blocks, err := pol.Claims(client, dst.Addr())
 		if err != nil {
