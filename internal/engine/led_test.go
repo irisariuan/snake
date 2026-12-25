@@ -98,6 +98,14 @@ func TestLedWantsByNetwork(t *testing.T) {
 			t.Errorf("%s: %v", from, got)
 		}
 	}
+	// A site that the policy opens by itself.
+	if err := e.mitm.Configure(mitm.Config{Enabled: true, Lists: map[int][]string{-1: {"old.example"}}, MaxConns: 9, Plain: true, Router: true}); err != nil {
+		t.Fatal(err)
+	}
+	a := netip.MustParseAddr("192.168.1.5")
+	if !e.ledWants(st, a, "old.example") || e.ledWants(st, a, "other.example") || e.mitm.Wants(a, nil, 1, "old.example") {
+		t.Error("a site that is opened by itself")
+	}
 }
 
 func TestLedPairs(t *testing.T) {

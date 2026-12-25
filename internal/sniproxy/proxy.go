@@ -51,6 +51,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni"
@@ -199,6 +200,8 @@ type Taken struct {
 // connection after the proxy has decided where it goes and dialed there.
 type Interceptor interface {
 	Wants(client netip.Addr, policies []int, taker int, name string) bool
+	// OpensLed: a policy opens sites only because its rules lead them elsewhere.
+	OpensLed() bool
 	// Fakes: fake: lines answer some of the device's requests to the site, or
 	// all, so that the site is not needed for them.
 	Fakes(client netip.Addr, policies []int, taker int, name string) (some, all bool)
@@ -833,10 +836,11 @@ func (d decision) taker() int {
 }
 
 // lists are the policies whose lists of sites to intercept count for the
-// connection (0: the list for no policy), the first that has the site.
+// connection (0: the list for no policy, config.Led of one whose rule leads it
+// elsewhere), the first that has the site.
 func (d decision) lists() []int {
 	if d.leader != 0 {
-		return []int{d.leader}
+		return []int{config.Led(d.leader)}
 	}
 	return append([]int{d.taker()}, d.byName...)
 }
@@ -1242,10 +1246,12 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		mac := p.neigh.mac(client)
 		dns := p.mitmDNS(pol, ok)
 		again := func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }
+		var ours func() bool
 		if led {
 			l := &ledConn{lead: lead{client, mac, hello.ServerName, to}, sites: []net.Conn{up}}
 			p.track(c, l)
 			defer func() { p.track(c, nil); l.end() }()
+			ours = l.ended
 			open := redial
 			redial = func(ctx context.Context) (net.Conn, error) { return l.site(open(ctx)) }
 			again = func() (mitm.Route, error) { return p.ledAgain(l, dst, claimed) }
@@ -1277,7 +1283,7 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
 		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: mac, Prefix: buf, Name: hello.ServerName, Policy: list,
-			ALPN: hello.ALPN, Ended: ended, Up: up, Redial: redial, Taker: id,
+			ALPN: hello.ALPN, Ended: ended, Ours: ours, Up: up, Redial: redial, Taker: id,
 			Later: again, DNS: dns, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), Elsewhere: d.leader != 0,
 			To: to, ToDNS: toDNS, Other: p.otherWay(client, mac, dst, hello.ServerName, d)})
 		if done {
@@ -1311,6 +1317,14 @@ func (p *Proxy) wantsMITM(client netip.Addr, dst netip.AddrPort, hello sni.Hello
 	for _, list := range d.lists() {
 		if p.MITM.Wants(client, ids, list, hello.ServerName) {
 			return list, true
+		}
+	}
+	// A rule may lead the name elsewhere although the device was not led there:
+	// it looked the name up before, or elsewhere.
+	if d.leader == 0 && p.Leads != nil && p.MITM.OpensLed() {
+		id, _, _, led := p.Leads(client, p.neigh.mac(client), hello.ServerName)
+		if led && slices.Contains(d.lists(), id) && p.MITM.Wants(client, ids, config.Led(id), hello.ServerName) {
+			return config.Led(id), true
 		}
 	}
 	return 0, false

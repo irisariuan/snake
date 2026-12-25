@@ -645,7 +645,13 @@ content rules of the policy; at most 64 lines of a list can have one.
 
 **One list per policy.** Each policy has its own list (policy editor,
 *MITM*, or `mitm` in the policy), and it counts only for the connections
-that this policy takes. The policy's own rules never open anything.
+that this policy takes. The policy's own rules open nothing, unless
+*MITM → Intercept sites that need it* is on (`mitm_auto`; on for a new policy,
+off for one from before): then the sites that its `redirect:` rules lead to
+another name are opened too, on the connections that a rule leads there. The
+card lists them and says of each whether it is intercepted now. A `!` line still
+leaves a site alone, and a rule from or to an address opens none. After a restart
+of Snake such a site opens again once the device has looked it up anew.
 
 | The connection | List that counts |
 |---|---|

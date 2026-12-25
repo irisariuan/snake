@@ -396,10 +396,11 @@ func (m MITM) CheckQuoted() error {
 func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
 
 // Intercepts reports whether some list has any site, not only some to leave
-// out. It does not compile the lists.
+// out, or a policy opens some by itself. It does not compile the lists.
 func (c *Config) Intercepts() bool {
 	return c.MITM.Intercepts() ||
-		slices.ContainsFunc(c.Policies, c.InterceptsFor)
+		slices.ContainsFunc(c.Policies, c.InterceptsFor) ||
+		slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.Enabled && c.LedLines(p) != nil })
 }
 
 // InterceptsFor reports whether the policy is on and has any site, of its own

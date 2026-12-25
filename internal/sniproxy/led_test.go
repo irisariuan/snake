@@ -39,7 +39,7 @@ func TestClaimed(t *testing.T) {
 	f.mu.Lock()
 	r, asked := f.reqs[0], append(f.asked[0], f.takers...)
 	f.mu.Unlock()
-	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || r.Policy != 8 || r.Taker != 9 || fmt.Sprint(asked[1:]) != "[9 8 8]" {
+	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || r.Policy != -8 || r.Taker != 9 || fmt.Sprint(asked[1:]) != "[9 8 -8]" {
 		t.Errorf("mark %#x, policies %v, %+v", m, asked, r)
 	}
 	// The list is that of the policy whose rule it is, which may be another one
@@ -65,6 +65,34 @@ func TestClaimed(t *testing.T) {
 	sendTo(t, p, helloWithALPN(t, "www.example.com"))
 	if m := <-marks; m != 0x70000 {
 		t.Errorf("not claimed: mark %#x", m)
+	}
+}
+
+// What a policy opens only because its rule leads it elsewhere also counts for a
+// device that was not led there, and for nothing else.
+func TestLedByItself(t *testing.T) {
+	f := &fakeMITM{lists: map[int][]string{-7: {"www.example.com"}}, take: true}
+	p, _ := mitmHarness(t, f)
+	cfg := p.cfg
+	p.Stop()
+	var leader atomic.Int64
+	p.Leads = func(netip.Addr, string, string) (int, string, mitm.DNS, bool) {
+		id := int(leader.Load())
+		return id, "new.example.org", mitm.DNS{}, id != 0
+	}
+	if err := p.Configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int]bool{0: false, 7: true, 8: false} {
+		leader.Store(int64(id))
+		if got := string(sendTo(t, p, helloWithALPN(t, "www.example.com"))) == "TAKEN"; got != want {
+			t.Errorf("led by %d: %v", id, got)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.reqs) != 1 || f.reqs[0].Policy != -7 || f.reqs[0].To != "new.example.org" || f.reqs[0].Elsewhere || f.reqs[0].Ours == nil {
+		t.Errorf("%+v", f.reqs)
 	}
 }
 

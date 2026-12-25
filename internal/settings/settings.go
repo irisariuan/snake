@@ -138,7 +138,7 @@ func toPolicy(p config.Policy) (shared.Policy, error) {
 	out := shared.Policy{
 		ID: p.ID, Name: p.Name, Enabled: p.Enabled, Tunnels: p.Tunnels, Selection: p.Selection,
 		KillSwitch: shared.Ptr(p.KillSwitch), DropMode: p.DropMode, Country: p.ExpectedCountry,
-		Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists, MITM: p.MITM, MITMLists: p.MITMLists,
+		Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto,
 		Apps: toApps(p.Devices), ExcludeApps: toApps(p.ExcludeDevices),
 		Leak: shared.Leak{
 			BlockDoT: shared.Ptr(l.BlockDoT), BlockDoH: shared.Ptr(l.BlockDoH), BlockQUIC: shared.Ptr(l.BlockQUIC),
@@ -164,7 +164,7 @@ func toPolicy(p config.Policy) (shared.Policy, error) {
 		}
 	}
 	platform, err := rest(p, "id", "name", "enabled", "tunnels", "selection", "kill_switch", "drop_mode", "expected_country",
-		"domains", "asns", "cidrs", "lists", "mitm", "mitm_lists", "devices", "exclude_devices", "leak")
+		"domains", "asns", "cidrs", "lists", "mitm", "mitm_lists", "mitm_auto", "devices", "exclude_devices", "leak")
 	if err != nil {
 		return out, err
 	}
@@ -243,7 +243,7 @@ func fromPolicy(s shared.Policy) (p config.Policy, err error) {
 		p.Selection = config.SelectPriority
 	}
 	p.KillSwitch, p.DropMode, p.ExpectedCountry = shared.On(s.KillSwitch), s.DropMode, s.Country
-	p.Domains, p.ASNs, p.CIDRs, p.Lists, p.MITM, p.MITMLists = s.Domains, s.ASNs, s.CIDRs, s.Lists, s.MITM, s.MITMLists
+	p.Domains, p.ASNs, p.CIDRs, p.Lists, p.MITM, p.MITMLists, p.MITMAuto = s.Domains, s.ASNs, s.CIDRs, s.Lists, s.MITM, s.MITMLists, s.MITMAuto
 	if p.Devices, err = fromApps(s.Apps); err != nil {
 		return p, err
 	}

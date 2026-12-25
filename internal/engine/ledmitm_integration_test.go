@@ -290,6 +290,21 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 	check("off the list", get("old.example.org", caFile), "bad certificate")
 	check("off the list, the new site", get("new.example.org", pemFile), "tunnel new.example.org")
 
+	// Not on the list, but the policy opens what its rules lead elsewhere.
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].MITM, c.Policies[0].MITMAuto = nil, true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	apply("by itself")
+	lookup("old.example.org")
+	check("by itself", get("old.example.org", caFile), "tunnel new.example.org")
+	check("by itself, the new site", get("new.example.org", pemFile), "tunnel new.example.org")
+	check("by itself, QUIC", udp(), "refused")
+	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].MITM = []string{"!old.example.org"}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	apply("left out")
+	check("left out", get("old.example.org", caFile), "bad certificate")
+
 	// The tunnel is down: the kill switch holds these connections too.
 	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].MITM = []string{"old.example.org"}; return nil }); err != nil {
 		t.Fatal(err)
