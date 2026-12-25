@@ -102,7 +102,8 @@ func TestMITMNetworkRedirect(t *testing.T) {
 	for name, change := range map[string]func(c *config.Config){
 		"router scope": func(c *config.Config) { c.Experiments[config.FlagMITM] = config.FlagScope{Router: true} },
 		"no domains":   func(c *config.Config) { c.MITM.Domains = nil },
-		"flag off":     func(c *config.Config) { c.Experiments = nil },
+
+		"flag off": func(c *config.Config) { c.Experiments = nil },
 	} {
 		c2 := config.Default()
 		c2.MITM.Domains = []string{"example.com"}
@@ -111,6 +112,14 @@ func TestMITMNetworkRedirect(t *testing.T) {
 		if got := mitmIfaces(c2, live); len(got) != 0 {
 			t.Errorf("%s: redirected %v", name, got)
 		}
+	}
+	// Sites that a policy opens by itself: the join page is there, for the
+	// certificate, but not the network's whole HTTPS.
+	c3 := config.Default()
+	c3.Policies = []config.Policy{{ID: 1, Enabled: true, Domains: []string{"redirect:a.example;to:b.example"}, MITMAuto: true}}
+	c3.Experiments = cfg.Experiments
+	if got := mitmIfaces(c3, live); len(got) != 1 || wholeIfaces(c3, got) != nil || len(wholeIfaces(cfg, got)) != 1 {
+		t.Errorf("by itself: %v", got)
 	}
 	was := config.Flags[0].Stable
 	config.Flags[0].Stable = ""

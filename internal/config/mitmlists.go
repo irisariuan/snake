@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
@@ -62,6 +63,37 @@ func (c *Config) SiteLines(p Policy) []string {
 		return p.MITM
 	}
 	return (&config.Config{MITMLists: c.MITMLists}).SiteLines(config.Policy{MITM: p.MITM, MITMLists: p.MITMLists})
+}
+
+// LedLines are the lines for the connections that the policy's redirect: rules
+// lead elsewhere: SiteLines, and with MITMAuto one for each site of such a rule,
+// which has no certificate at the new place. nil: the policy opens none by
+// itself.
+func (c *Config) LedLines(p Policy) []string {
+	if !p.MITMAuto {
+		return nil
+	}
+	var rules []string // a rule list has none (checkList)
+	for _, d := range p.Domains {
+		if match.IsRedirect(d) {
+			rules = append(rules, d)
+		}
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+	own := c.SiteLines(p)
+	if out := config.LedLines(own, rules); len(out) > len(own) {
+		return out
+	}
+	return nil
+}
+
+// MITMNeeds are the sites of a policy, saved or not, that need interception, and
+// whether they are intercepted. on: the experiment is, for this policy.
+func (c *Config) MITMNeeds(p Policy, on bool) ([]config.NeedSite, error) {
+	s := &config.Config{MITMLists: c.MITMLists, MITM: config.MITM{On: on}}
+	return s.MITMNeeds(config.Policy{Domains: p.Domains, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto})
 }
 
 // ReadMITMList reads the text of a list from elsewhere. Lines for something the

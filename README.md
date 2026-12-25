@@ -647,7 +647,13 @@ content rules of the policy; at most 64 lines of a list can have one.
 
 **One list per policy.** Each policy has its own list (policy editor,
 *MITM*, or `mitm` in the policy), and it counts only for the connections
-that this policy takes. The policy's own rules never open anything.
+that this policy takes. The policy's own rules open nothing, unless
+*MITM → Intercept sites that need it* is on (`mitm_auto`; on for a new policy,
+off for one from before): then the sites that its `redirect:` rules lead to
+another name are opened too, on the connections that a rule leads there. The
+card lists them and says of each whether it is intercepted now. A `!` line still
+leaves a site alone, and a rule from or to an address opens none. After a restart
+of Snake such a site opens again once the device has looked it up anew.
 
 | The connection | List that counts |
 |---|---|
@@ -1058,7 +1064,10 @@ up on the **Policies** tab with a code; allow it if the app shows the same one.
   so a `share=` option shows the devices or group it names.
 - **May change these policies** lets the device change their names,
   rules, protection and how a tunnel is chosen. It is off until you tick it, for each device. Which tunnels and
-  devices a policy has, and whether it is on, is changed here only.
+  devices a policy has, and whether it is on, is changed here only. When
+  such a device changes rules, *Intercept sites that need it* goes off in every
+  policy with a `redirect:` rule: turn it on here again once you have seen the
+  change.
 - A device that is removed keeps what it has and gets no more changes.
 
 Requests are signed with the device's key, answers are signed with the

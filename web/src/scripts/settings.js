@@ -62,7 +62,7 @@ export function setDNS(p, d) {
 /** A policy to begin with. */
 export function newPolicy() {
   return {
-    id: 0, name: '', enabled: true, tunnels: [], kill_switch: true, domains: [], lists: [], asns: [], cidrs: [], apps: [], exclude_apps: [], mitm: [], mitm_lists: [],
+    id: 0, name: '', enabled: true, tunnels: [], kill_switch: true, domains: [], lists: [], asns: [], cidrs: [], apps: [], exclude_apps: [], mitm: [], mitm_lists: [], mitm_auto: true,
     leak: { dns_server: '9.9.9.9', dns_protocol: 'udp', block_dot: true, block_doh: true, block_quic: false, ipv6: 'tunnel', webrtc: true },
     platform: { stop_idle: false, ignore_cname: false, content: [], leak: { hijack_dns: true, sniff_sni: false, ech: 'relay' } },
   };
