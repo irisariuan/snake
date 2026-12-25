@@ -136,6 +136,7 @@
   "Append file…": "ファイルを追記…",
   "Apple profile": "Apple プロファイル",
   "Applied": "適用しました",
+  "Applying…": "適用中…",
   "Apps' engine": "アプリのエンジン",
   "Ask a resolver directly and see the route the query took and how long it took. WAN uses the router's own WAN DNS setting (including DNS-over-TLS) unless you type a resolver. Compare paths to spot answers that differ by country, or DNS that leaves by the WAN.": "リゾルバに直接問い合わせて、クエリが通った経路と所要時間を確認します。リゾルバを入力しない限り、WAN ではルーター自身の WAN DNS 設定（DNS-over-TLS を含む）を使います。経路を比べると、国によって異なる応答や、WAN から出ていく DNS を見つけられます。",
   "Ask about this connection": "この接続について尋ねる",

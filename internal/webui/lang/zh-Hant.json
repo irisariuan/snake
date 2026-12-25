@@ -136,6 +136,7 @@
   "Append file…": "追加檔案…",
   "Apple profile": "Apple 描述檔",
   "Applied": "已套用",
+  "Applying…": "正在套用…",
   "Apps' engine": "App 的引擎",
   "Ask a resolver directly and see the route the query took and how long it took. WAN uses the router's own WAN DNS setting (including DNS-over-TLS) unless you type a resolver. Compare paths to spot answers that differ by country, or DNS that leaves by the WAN.": "直接詢問解析器，檢視查詢所走的路徑和用時。除非輸入解析器，否則 WAN 使用路由器自己的 WAN DNS 設定（包括 DNS-over-TLS）。比較路徑可以發現因國家/地區而異的回應，或從 WAN 發出的 DNS。",
   "Ask about this connection": "詢問此連線",

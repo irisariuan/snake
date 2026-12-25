@@ -118,6 +118,7 @@
 #snake button.btn:hover { @apply tw:border-accent; }
 #snake button.pri { @apply tw:border-accent tw:text-white; background: #8a6d00; }
 #snake button.danger { @apply tw:border-bad; color: #ffd0d0; }
+#snake button[aria-busy=true] { @apply tw:opacity-60; cursor: progress; }
 #snake button:disabled { @apply tw:opacity-50 tw:cursor-default; }
 #snake button.kill { @apply tw:border-bad tw:text-white tw:font-bold; background: #8b1e1e; }
 #snake button.kill:hover { @apply tw:border-white; background: #a82424; }

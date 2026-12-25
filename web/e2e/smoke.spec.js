@@ -464,6 +464,47 @@ test('A redraw keeps the keyboard focus and the marked text', async ({ page }) =
   await expect(page.locator('#snake h2[data-old]')).toHaveCount(0);
 });
 
+test('Re-apply and Save show that they work and take one press', async ({ page }) => {
+  let calls = 0, go1 = [];
+  const hold = async (route) => {
+    if (route.request().method() === 'GET') return route.continue();
+    calls++;
+    await new Promise((done) => go1.push(done));
+    return route.continue();
+  };
+  await page.route('**/api/apply', hold);
+  await page.route('**/api/settings', hold);
+  await open(page);
+  const apply = page.locator('#reapply');
+  await expect(apply).toHaveText('Re-apply rules');
+  await apply.click();
+  await expect(apply).toHaveText('Applying…');
+  await apply.click();
+  // A redraw meanwhile still shows it.
+  await go(page, 'Policies');
+  await go(page, 'Status');
+  await expect(apply).toHaveAttribute('aria-busy', 'true');
+  await apply.click();
+  expect(calls).toBe(1);
+  go1.shift()();
+  await expect(apply).toHaveText('Re-apply rules');
+  await expect(page.locator('#snake .toast')).toContainText('Applied');
+
+  await go(page, 'Policies');
+  await page.locator('#snake table input.sw').first().click();
+  const save = page.locator('#save-all');
+  await save.click();
+  await expect(save).toHaveText('Applying…');
+  await expect.poll(() => calls).toBe(2);
+  go1.shift()();
+  await expect(save).toHaveCount(0);
+  // As it was, for the tests after this one.
+  await page.unroute('**/api/settings');
+  await page.locator('#snake table input.sw').first().click();
+  await save.click();
+  await expect(save).toHaveCount(0);
+});
+
 test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');
