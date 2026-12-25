@@ -61,8 +61,9 @@ var Flags = []Flag{
 			"Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.",
 	},
 	{
-		Name:  FlagCompare,
-		Title: "Compare decisions with the apps' engine",
+		Name:   FlagCompare,
+		Stable: "2.2.0",
+		Title:  "Compare decisions with the apps' engine",
 		Description: "For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. " +
 			"The connection always goes the router's way. This prepares one engine for the router and the apps.",
 		Risk: "It uses more memory and a little processor time, most with long rule lists. " +
@@ -70,8 +71,9 @@ var Flags = []Flag{
 		RouterOnly: true,
 	},
 	{
-		Name:  FlagDecide,
-		Title: "Let the apps' engine choose the tunnel",
+		Name:   FlagDecide,
+		Stable: "2.2.0",
+		Title:  "Let the apps' engine choose the tunnel",
 		Description: "For each new connection, the engine of the Snake Apps goes through your rules and picks the policy. " +
 			"The router still carries the traffic. What the engine routes nowhere goes by the router's own rules, and so does everything when Snake is not running. " +
 			"Blocking and rules that remember (session:, if:, route:, drop[...]:) stay with the router.",
@@ -80,8 +82,9 @@ var Flags = []Flag{
 		RouterOnly: true,
 	},
 	{
-		Name:  FlagManage,
-		Title: "Manage the router from the Snake Apps",
+		Name:   FlagManage,
+		Stable: "2.2.0",
+		Title:  "Manage the router from the Snake Apps",
 		Description: "Devices you pair here find the router on the Computers page of the Snake App: they see its policies and tunnels and turn policies on and off. " +
 			"It works on the main home network only. Everything else is still set on this page.",
 		Risk: "Every paired device can turn policies off, also those that block, for the whole home. " +
@@ -89,8 +92,9 @@ var Flags = []Flag{
 		RouterOnly: true,
 	},
 	{
-		Name:  FlagSettings,
-		Title: "Use the settings file of the Snake Apps",
+		Name:   FlagSettings,
+		Stable: "2.2.0",
+		Title:  "Use the settings file of the Snake Apps",
 		Description: "The router keeps its settings twice: in its own format and in the format of the Snake Apps. " +
 			"With this on, it starts from the second file, as long as both hold the same settings. " +
 			"This prepares one kind of settings for the router and the apps.",

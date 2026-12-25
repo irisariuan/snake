@@ -126,6 +126,10 @@ releases since 2.0.0. It is off until you turn it on in Settings →
 Experiments or on the Interception tab, and a release behaves as before
 without it.
 
+`compare`, `decide`, `manage` and `settings` (below) are part of releases
+since 2.2.0. They too are off until you turn them on in Settings →
+Experiments, and few routers have run them.
+
 Unfinished features are developed on the `experiment` branch. Every push
 there is published as an experimental build, `v<version>-exp.<n>` (for
 example `v2.0.0-exp.1`), as a GitHub pre-release. `<version>` is the
