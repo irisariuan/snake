@@ -308,8 +308,8 @@ function connection(c) {
 * **Where its requests go.** Only `https://`, never to your own network, and only
   by IPv4. A policy that names the site decides, whichever devices it is for: its
   tunnel is taken, and with a kill switch the request waits for no other way out.
-  A blocked or redirected site is not reached. Policies for whole devices do not
-  count, as no device asks here. No extension is asked about another's requests:
+  A site that any policy blocks for some device, or redirects, is not reached.
+  That a policy takes all of a device does not count, as no device asks here. No extension is asked about another's requests:
   where the answer would depend on one, the more protected way is taken.
 * **No answer** (an error, too slow, not allowed): the connection takes the more
   protected of the two ways it could go: a policy that takes it with a tunnel
