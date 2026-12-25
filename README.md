@@ -570,6 +570,13 @@ Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
 `method=POST` or `status=404` (also `4xx`, `400-499`) limits a line to such
 requests or answers.
 
+More conditions, for every command: `param="id=1"` (a parameter behind the `?`
+of the address), `reqheader="X-Test: 1"` (a header of the request) and
+`respheader="Content-Type: text/html*"` (a header of the answer, not with
+`fake:`). The value is the whole value, `*` in it is any text, and with only
+the name any value will do. A line with several needs all of them:
+`drop[param="id=1";reqheader=Authorization]:example.com/api`.
+
 `part=message` is for the messages of a WebSocket (chats, live prices), if
 they are text: `replace[part=message]:example.com;text:old;to:new`. A blocked
 message is left out and the connection goes on. `drop:` and `record:` with a

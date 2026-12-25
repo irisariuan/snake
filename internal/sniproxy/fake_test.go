@@ -133,6 +133,18 @@ func TestFakeSomeOfSite(t *testing.T) {
 	}
 }
 
+// A condition leaves other requests to the site.
+func TestFakeCondition(t *testing.T) {
+	h := newFakeHarness(t, `fake[param="id=1"]:www.example.com;body:fake`)
+	c := h.client(t)
+	if _, body := get(t, c, "https://www.example.com/?id=1"); body != "fake" {
+		t.Errorf("%q", body)
+	}
+	if _, body := get(t, c, "https://www.example.com/?id=10"); body != "site" {
+		t.Errorf("%q", body)
+	}
+}
+
 // A device that the experiment is off for now gets the site again, also where
 // it keeps its connection.
 func TestFakeEnds(t *testing.T) {
