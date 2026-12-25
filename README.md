@@ -213,7 +213,9 @@ every device, and the Status page warns of it.
 ### Experiment `decide`: let the apps' engine choose the tunnel
 
 With this experiment the apps' engine (`shared/ruleset` in snake-core) picks
-the policy of each new connection. The kernel still carries the traffic. It
+the policy of each new connection, and says which policies are for the device
+(`shared/decide`; a policy whose device groups are all empty is still for every
+device). The kernel still carries the traffic. It
 is on for the whole router or off, and needs a kernel with NFQUEUE, the raw
 table and ipset over netlink.
 
