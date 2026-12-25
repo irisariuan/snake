@@ -88,9 +88,9 @@ func guarded(own, there decision) (d decision, first bool) {
 
 // likely is the policy that takes a site by its names: the first with a rule for
 // one, or that takes is true for. One whose rule is only for some conditions may
-// not take it now, nor one that leaves out what the first name is another word for
-// (its settings say whether that counts): of those before that one the one that
-// protects best counts.
+// not take it now, nor one that names or leaves out only what the first name is
+// another word for (its settings say whether that counts): of those before that
+// one the one that protects best counts.
 func likely(pols []Policy, names []string, takes func(Policy) bool) (best Policy, ok bool) {
 	for _, pol := range pols {
 		sure := takes(pol)
@@ -104,7 +104,8 @@ func likely(pols []Policy, names []string, takes func(Policy) bool) (best Policy
 			if !res.Matched || res.Drop {
 				continue
 			}
-			sure = !res.Route
+			first := pol.Set.MatchAny(names[0])
+			sure = first.Matched && !first.Route
 		} else if !sure {
 			continue
 		}
@@ -240,7 +241,10 @@ func (o other) to(ctx context.Context, kernel *[]Policy, pols []Policy, names []
 	// What the site is another word for may put its address with a policy that
 	// comes earlier.
 	if len(names) > 1 {
-		pol, ok := likely(pols, names, func(pol Policy) bool { return there.routed && pol.ID == there.pol.ID })
+		pol, ok := likely(pols, names, func(pol Policy) bool {
+			byAddr, _, _ := pol.Claims(o.client, a) // again has seen the errors
+			return byAddr || pol.Whole || there.routed && pol.ID == there.pol.ID
+		})
 		if ok && (!there.routed || pol.Guard >= there.pol.Guard) {
 			there = decision{pol: pol, routed: true}
 		}
