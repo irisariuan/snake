@@ -954,7 +954,7 @@ behind the site goes ;text: with the text to look for, as in drop:example.com;te
 behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new
 say in front what to do, as in drop:example.com;text:secret
 this is not a whole site name: write one such as block.example, or =block for a device with that name
-a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1
+a path ends before ? and #: for a parameter behind them write drop[param="id=1"]:example.com
 in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret
 put a value with a space, a colon or a quotation mark in "", as in replace:example.com;text:old;to:"new text"
 the quotation mark at the end of the value is missing: write \" for one that belongs to the value
@@ -1062,3 +1062,15 @@ a list from elsewhere cannot use your extensions: write the rule in the policy i
 extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules
 this version of Snake does not have this setting: reload the page and try again: {0}
 the settings of the policy "{0}" are not complete: reload the page and try again
+respheader= is about the answer: a request goes out before the site answers
+write a parameter as in param="id=1", or only its name
+one parameter each, as in drop[param="id=1";param="lang=en"]:example.com, and * for an & in a value
+write the parameter as it reads: a space, not %20
+* stands for any text only in the value, not in the name
+a header has no line breaks or other control characters in its value
+write a header as in reqheader="X-Test: 1", or only its name
+the header Host is the site: write it behind the command
+this header is only about the connection: a line cannot go by it
+only with this in the address, as in "id=1"
+only if the request has this header, as in "X-Test: 1"
+only if the answer has this header, as in "Content-Type: text/html*"
