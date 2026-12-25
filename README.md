@@ -561,6 +561,7 @@ other rules: `COMMAND[options]:SITE;part:VALUE`.
 | `header:example.com;set:"User-Agent: Test"` | sets a header of what a device sends (also `add:`, and `delete:Name`) |
 | `replace:example.com;field:user.name;to:Bob` | changes one field of JSON (also with `remove:`, and `append:` with `;value:`) |
 | `extension:example.com;run:NAME` | an [extension](#extensions-scripts-of-your-own) reads the requests and answers, and may change or block them |
+| `rewrite:example.com/v1;to:/v2` | asks the site for `/v2/a` when a device asks for `/v1/a`; `/old*` and `/new*` are for every path that begins so |
 | `slow[delay=2s;speed=50KB]:example.com` | waits before a request, at most a minute, and slows both ways |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
 
@@ -727,7 +728,7 @@ router. `mitm.keep_private_relay` leaves the relay alone.
 
 **Live viewer.** The Interception tab shows the intercepted requests as
 they happen (device, site, request, status, sizes, matching rules), with
-filters. "Show content" also keeps headers, the first 64 KB of text
+filters. "Show content" also keeps headers, the first 64 KB of text and Protobuf
 bodies, and the messages of a WebSocket both ways: the newest 100 of a
 connection, of a binary one the first 64 bytes as numbers. Everything is in the router's memory only (the last 200
 requests, and at most 4 MB of content, the oldest going first). Content is

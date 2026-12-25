@@ -1279,7 +1279,7 @@ var QUOTED = '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'';
 var SITE_OPTION = new RegExp('^(?:=\\s*(?:' + QUOTED + ')|\\\\.|[^\\]])');
 // siteHead is a command with its options and the colon; '' if there is none.
 function siteHead(t) {
-  var m = /^(?:drop|record|replace|remove|append|header|slow|extension|fake)\s*([:[])/i.exec(t), n = m ? m[0].length : 0, o;
+  var m = /^(?:drop|record|replace|remove|append|header|rewrite|slow|extension|fake)\s*([:[])/i.exec(t), n = m ? m[0].length : 0, o;
   if (!m || m[1] === ':') return t.slice(0, n);
   while ((o = SITE_OPTION.exec(t.slice(n)))) n += o[0].length;
   o = /^\]\s*:/.exec(t.slice(n));
@@ -3099,6 +3099,7 @@ function siteRules(opt) {
     more(tx`A command in front says what to do with the site's traffic: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers, body or message (of a WebSocket), regex=true. These come after the content rules of the policies.`),
     more(tx`More commands: append:example.com;body:text adds to the end of what the site sends, header:example.com;set:"User-Agent: Test" changes a header of what a device sends (add: and delete: work too), and slow[delay=2s;speed=50KB]:example.com slows a site down. In JSON, replace:example.com;field:user.name;to:Bob changes one field. method=POST or status=404 in the brackets limits a line to such requests or answers.`),
     more(tx`The brackets also limit a line to some requests: param="id=1" to those with this in the address, reqheader="X-Test: 1" to those with this header, and respheader="Content-Type: text/html*" to answers with this header (not with fake:). * is any text, and a line with several needs all of them.`),
+    more(tx`rewrite:example.com/v1;to:/v2 asks the same site for another path: /v1/a becomes /v2/a, and the device keeps the old address.`),
     more(tx`Answer requests yourself: fake:example.com/api;body:'{"ok":true}' gives everything below that path your own answer, and the site gets nothing of it. In the brackets go status=404, type=text/html, header="X-Test: 1", method=POST, delay=2s, vars=true ({path} and others in the body stand for the request's own) and as=base64 (for pictures and other files). With ;text: in front of ;body: it is only for requests that contain the text. drop: lines and the content rules that block come first, then the first fake: line that fits.`),
     more(tx`The site itself still needs an address, or the device never connects. When the site is down, a browser that sends the Encrypted Client Hello extension (Chrome and Firefox do) gets your answers only if the site worked within the last hour. If only sites that publish Encrypted Client Hello are intercepted, a site without it, or one that is down, is left alone, unless your lines answer every request to it.`),
     more(tx`A value with a space, a colon, a semicolon or a quotation mark in it goes in quotation marks, as in replace:example.com;text:old;to:"new text". A backslash takes away the meaning of the character behind it: write \\" for a quotation mark and \\\\ for a backslash.`),
@@ -3673,7 +3674,7 @@ function liveMore(w, e) {
   if ((e.req_headers || []).length) parts.push(tx`— Request headers —\n${e.req_headers.join('\n')}`);
   if (e.req_body) parts.push(tx`— Request body —\n${e.req_body}`);
   if ((e.resp_headers || []).length) parts.push(tx`— Response headers —\n${e.resp_headers.join('\n')}`);
-  if (e.resp_body) parts.push(tx`— Response body (first 64 KB, text only) —\n${e.resp_body}`);
+  if (e.resp_body) parts.push(tx`— Response body (first 64 KB, only text and Protobuf) —\n${e.resp_body}`);
   if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
   var text = parts.join('\n\n'), at = w.pre.scrollTop;
   if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; }
@@ -3723,7 +3724,7 @@ function liveAnswer(id, what, answer) {
 }
 function liveBodyNote(state) {
   return { cut: tx`Only the start of the body was kept. What you send is what is written here.`,
-    missing: tx`The body was not kept. What you send is what is written here.`,
+    missing: tx`The body is not text, or was not kept. What you send is what is written here.`,
     other: tx`The body is not plain text, so some of it may not be as it was.`,
     fixed: tx`The body goes as it is. It cannot be changed because it is long, compressed or not plain text.` }[state] || '';
 }
@@ -3895,7 +3896,7 @@ function viewLive(x) {
           liveDraw();
         }).catch(function (err) { toast(err.message); box.checked = !on; }); }
         if (!on) { send(); return; }
-        confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
+        confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text and Protobuf bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
           .then(function (ok) { if (ok) send(); else box.checked = false; });
       } }), tx` Show content`),
       btn(tx`Clear`, function () { api('POST', '/api/mitm/live/clear').catch(function () {}); live.events = []; live.byID = {}; live.open = {}; live.said = {}; live.busy = {}; liveDraw(); }, 'btn-sm'),

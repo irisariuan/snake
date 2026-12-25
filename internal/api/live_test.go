@@ -63,6 +63,13 @@ func TestLiveStream(t *testing.T) {
 	if ev := next(); ev.ID != first.ID || !ev.Done {
 		t.Errorf("%+v", ev)
 	}
+	// Protobuf comes as a text.
+	e.Hub().SetContent(true)
+	e.Hub().Remote(inspect.Event{ID: 2, Path: "/buf", HasContent: true, ReqHeaders: []string{"content-type: application/protobuf"}, ReqData: []byte("\x08\x01"),
+		RespHeaders: []string{"content-type: application/grpc"}, RespData: []byte("\x00\x00\x00\x00\x04\x0a\x02hi")})
+	if ev := next(); ev.ReqBody != "1: 1" || ev.RespBody != `1: "hi"` || ev.ReqData != nil || ev.RespData != nil {
+		t.Errorf("%+v", ev)
+	}
 	cancel()
 	for end := time.Now().Add(5 * time.Second); e.Hub().Viewers() != 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
