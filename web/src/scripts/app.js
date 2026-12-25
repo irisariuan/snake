@@ -3723,7 +3723,7 @@ function liveAnswer(id, what, answer) {
 }
 function liveBodyNote(state) {
   return { cut: tx`Only the start of the body was kept. What you send is what is written here.`,
-    missing: tx`The body was not kept. What you send is what is written here.`,
+    missing: tx`The body is not text, or was not kept. What you send is what is written here.`,
     other: tx`The body is not plain text, so some of it may not be as it was.`,
     fixed: tx`The body goes as it is. It cannot be changed because it is long, compressed or not plain text.` }[state] || '';
 }
@@ -3895,7 +3895,7 @@ function viewLive(x) {
           liveDraw();
         }).catch(function (err) { toast(err.message); box.checked = !on; }); }
         if (!on) { send(); return; }
-        confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
+        confirmBox(tx`Keep headers and bodies of intercepted requests for the viewer?\n\nThey can hold passwords and messages. They stay in the router's memory only (first 64 KB of text and Protobuf bodies, last 200 requests, at most 4 MB in all) and are dropped when you untick this.`, { ok: tx`Show content` })
           .then(function (ok) { if (ok) send(); else box.checked = false; });
       } }), tx` Show content`),
       btn(tx`Clear`, function () { api('POST', '/api/mitm/live/clear').catch(function () {}); live.events = []; live.byID = {}; live.open = {}; live.said = {}; live.busy = {}; liveDraw(); }, 'btn-sm'),

@@ -192,20 +192,11 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 // readable is an event for the page, which shows texts only: what is Protobuf
 // is laid out as one.
 func readable(ev inspect.Event) inspect.Event {
-	text := func(headers []string, data []byte, cut bool) string {
-		var s strings.Builder
-		for _, block := range parsed.Protobuf(headers, data, cut).Blocks {
-			for _, r := range block {
-				s.WriteString(r.Text)
-			}
-		}
-		return s.String()
-	}
 	if len(ev.ReqData) > 0 {
-		ev.ReqBody = text(ev.ReqHeaders, ev.ReqData, ev.ReqCut)
+		ev.ReqBody = parsed.ProtobufText(ev.ReqHeaders, ev.ReqData, ev.ReqCut)
 	}
 	if len(ev.RespData) > 0 {
-		ev.RespBody = text(ev.RespHeaders, ev.RespData, ev.RespCut)
+		ev.RespBody = parsed.ProtobufText(ev.RespHeaders, ev.RespData, ev.RespCut)
 	}
 	return ev.WithoutData()
 }
