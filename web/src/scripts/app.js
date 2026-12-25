@@ -28,6 +28,28 @@ var root;
 function ask(question, fn, opt) { confirmBox(question, opt).then(function (ok) { if (ok) fn(); }); }
 function badge(text, kind) { return el('span', { class: 'badge' + (kind ? ' b-' + kind : '') }, text); }
 function btn(text, fn, cls) { return el('button', { type: 'button', class: 'btn ' + (cls || ''), onclick: fn }, text); }
+// A button whose work takes a moment: until the promise of fn settles it
+// says so and takes no more presses, also when the page is redrawn
+// meanwhile. It is not disabled, which would drop the keyboard focus.
+var busy = {};
+function busyBtn(id, text, during, fn, cls) {
+  function show(b) {
+    b.textContent = busy[id] ? during : text;
+    if (busy[id]) b.setAttribute('aria-busy', 'true'); else b.removeAttribute('aria-busy');
+  }
+  var b = btn(text, function () {
+    if (busy[id]) return;
+    busy[id] = true; show(b);
+    Promise.resolve().then(fn).catch(function (e) { toast(e.message); }).then(function () {
+      delete busy[id];
+      var now = document.getElementById(id);
+      if (now) show(now);
+    });
+  }, cls);
+  b.id = id;
+  show(b);
+  return b;
+}
 // A collapsible card. Closed, it shows a one-line summary of what is
 // inside (sum: text, or a function evaluated when drawn and when closed).
 // Whether it is open is remembered while the page stays loaded.
@@ -379,7 +401,7 @@ function renderBanner() {
   // A running update: what the router is doing, pinned the same way.
   if (state.updRun) at.appendChild(updBar());
   if (state.dirty) at.appendChild(el('div', { class: 'banner save' }, tx`You have unsaved changes.`,
-    el('span', { class: 'row' }, btn(tx`Discard`, function () { leavePolicy(function () { state.dirty = false; state.edit = null; load(); }); }), btn(tx`Save & apply`, save, 'pri'))));
+    el('span', { class: 'row' }, btn(tx`Discard`, function () { leavePolicy(function () { state.dirty = false; state.edit = null; load(); }); }), busyBtn('save-all', tx`Save & apply`, tx`Applying…`, save, 'pri'))));
 }
 
 // ---------- tunnels ----------
@@ -1186,7 +1208,7 @@ function viewStatus(b) {
   if (s.last_error) b.appendChild(el('div', { class: 'err' }, tx`Last apply error: ${s.last_error}`));
   (s.warnings || []).forEach(function (w) { b.appendChild(el('div', { class: 'banner' }, w)); });
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
-    btn(tx`Re-check tunnels`, function () { api('POST', '/api/recheck').then(function () { toast(tx`Health check scheduled`); setTimeout(refreshStatus, 4000); }); }),
+    busyBtn('recheck', tx`Re-check tunnels`, tx`Checking…`, function () { return api('POST', '/api/recheck').then(function () { toast(tx`Health check scheduled`); setTimeout(refreshStatus, 4000); }); }),
     btn(tx`Reconsider tunnels`, function () { reconsider(); }),
     btn(tx`Re-check speed`, function () {
       api('POST', '/api/recheck-speed').then(function (r) {
@@ -1196,7 +1218,7 @@ function viewStatus(b) {
       }).catch(function (e) { toast(e.message); });
     }),
     btn(tx`Restart tunnels`, function () { restartTunnels(); }),
-    btn(tx`Re-apply rules`, function () { api('POST', '/api/apply').then(function () { toast(tx`Applied`); refreshStatus(); }).catch(function (e) { toast(e.message); }); }),
+    busyBtn('reapply', tx`Re-apply rules`, tx`Applying…`, function () { return api('POST', '/api/apply').then(function () { toast(tx`Applied`); refreshStatus(); }); }),
     el('span', { class: 'muted small' }, tx`WAN ${s.wan_ip || '?'} · uptime ${s.uptime} · applied ${ago(s.last_apply)} · IPv6 ${s.caps.ipv6 ? tx`yes` : tx`no`} · NFQUEUE ${s.caps.nfqueue ? tx`yes` : tx`no`} · ipset netlink ${s.caps.ipset_netlink ? tx`yes` : tx`no`}${s.dns_inspector ? tx` · DNS inspector: ${s.dns_inspector.answers} answers${s.dns_inspector.tcp ? tx` (${s.dns_inspector.tcp} over TCP)` : ''}, ${s.dns_inspector.matched} matched${s.dns_inspector.dropped ? tx` (${s.dns_inspector.dropped} blocked)` : ''}, ${s.dns_inspector.added} IPs added` : ''}${s.sni_proxy ? tx` · SNI proxy ${s.sni_proxy.listen ? s.sni_proxy.listen : tx`not running`}: ${s.sni_proxy.conns} conns${s.sni_proxy.quic_queue ? tx` + ${s.sni_proxy.quic || 0} QUIC` : ''}, ${s.sni_proxy.matched} matched, ${s.sni_proxy.active} open${s.sni_proxy.ech ? tx`, ${s.sni_proxy.ech} ECH${[s.sni_proxy.ech_refused ? tx`${s.sni_proxy.ech_refused} dropped` : '', s.sni_proxy.ech_routed ? tx`${s.sni_proxy.ech_routed} routed` : '', s.sni_proxy.ech_passed ? tx`${s.sni_proxy.ech_passed} passed through` : ''].filter(Boolean).map(function (x) { return ' (' + x + ')'; }).join('')}` : ''}${s.sni_proxy.dropped ? tx`, ${s.sni_proxy.dropped} blocked` : ''}${s.sni_proxy.errors ? tx`, ${s.sni_proxy.errors} failed` : ''}` : ''}`)));
   if (s.drop_sink)
     b.appendChild(el('div', { class: 'small muted tw:mb-2' }, tx`Blocked connections held open (drop mode "pretend"): ${s.drop_sink.open} now, ${s.drop_sink.total} in total${s.drop_sink.evicted ? tx`, ${s.drop_sink.evicted} closed early to make room` : ''}`));
