@@ -8,14 +8,16 @@ import (
 
 // The viewer's parts, which the client apps use too.
 type (
-	Hub      = inspect.Hub
-	Event    = inspect.Event
-	Exchange = inspect.Exchange
-	Viewer   = inspect.Viewer
-	Draft    = inspect.Draft
-	Answer   = inspect.Answer
-	Options  = inspect.Options
-	Origin   = inspect.Origin
+	Hub         = inspect.Hub
+	Event       = inspect.Event
+	Exchange    = inspect.Exchange
+	Viewer      = inspect.Viewer
+	Draft       = inspect.Draft
+	Answer      = inspect.Answer
+	Reply       = inspect.Reply
+	ReplyAnswer = inspect.ReplyAnswer
+	Options     = inspect.Options
+	Origin      = inspect.Origin
 )
 
 // ErrGone: an event is no longer kept.
