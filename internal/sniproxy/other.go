@@ -131,18 +131,19 @@ func (o other) byName(site string) (kernel *[]Policy, pols []Policy, by decision
 	if err != nil {
 		return nil, nil, by, err
 	}
-	led := false
+	led, named := false, false // as in again: the first policy with a rule for the name says it
 	for _, pol := range pols {
 		if pol.Set != nil && pol.Set.MatchAny(site).Drop || hidesName(pol, site) {
 			return nil, nil, by, blockedBy(pol)
+		}
+		if !named && pol.Set != nil && pol.Set.MatchAny(site).Matched {
+			named = true
+			_, led = pol.Set.Redirect(site, netip.Addr{})
 		}
 	}
 	there := decision{}
 	// One that takes all of the device takes its lookups too.
 	there.pol, there.routed = likely(pols, []string{site}, func(pol Policy) bool { return pol.Whole })
-	if there.routed && there.pol.Set != nil {
-		_, led = there.pol.Set.Redirect(site, netip.Addr{})
-	}
 	if there, err = scripts(pols, site, netip.Addr{}, there); err != nil {
 		return nil, nil, by, err
 	}
@@ -188,8 +189,13 @@ func (o other) try(ctx context.Context, site string) (net.Conn, error) {
 		// Rules also match the names that this one is another word for.
 		names = append(names, o.p.aliasesV4(by.pol, site)...)
 	}
-	for _, pol := range pols {
-		if pol.Set == nil || pol.Set.Excludes(names...) {
+	pols = slices.Clone(pols)
+	for i, pol := range pols {
+		if pol.Set == nil {
+			continue
+		}
+		if pol.Set.Excludes(names...) { // one of them is enough for all, as in a lookup
+			pols[i].Set = nil
 			continue
 		}
 		if slices.ContainsFunc(names[1:], func(n string) bool { return blocksName(pol, n) }) {

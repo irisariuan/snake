@@ -43,7 +43,7 @@ func TestOther(t *testing.T) {
 	byAddr.Claims = claims(site.String(), "")
 	addrOpen := pol(6, 0)
 	addrOpen.Claims = byAddr.Claims
-	p.v4Cache = map[string]v4CacheEntry{"0 alias.test": {names: []string{"carrier.test"}}, "3 alias.test": {names: []string{"carrier.test"}}}
+	p.v4Cache = map[string]v4CacheEntry{"0 alias.test": {names: []string{"carrier.test"}}, "6 alias.test": {names: []string{"carrier.test"}}, "3 alias.test": {names: []string{"carrier.test"}}}
 	whole := pol(7, 1)
 	whole.Whole, whole.Claims = true, claims(site.String()+dst.Addr().String(), "")
 	blocksAddr := pol(8, 1)
@@ -80,6 +80,8 @@ func TestOther(t *testing.T) {
 		{"a blocked alias", 0, "alias.test", []Policy{kept, pol(5, 2, "drop:carrier.test")}, 0, 0x30000, `"p5" blocks`},
 		{"maybe not to be looked up", 0, "second.test", []Policy{kept, pol(8, 1, "if:x.test;then:drop[blockdns=1]:second.test")}, 0, none, `"p8" blocks`},
 		{"an alias, of two policies", 0, "alias.test", []Policy{pol(6, 0, "if:x.test;then:route:carrier.test"), pol(5, 2, "carrier.test")}, 0x50000, 0, ""},
+		{"an alias that is left out", 0, "alias.test", []Policy{pol(6, 0, "alias.test", "!carrier.test"), pol(5, 2, "alias.test")}, 0x50000, 0x60000, ""},
+		{"led by a rule that may not count now", 0, "second.test", []Policy{pol(6, 0, "if:x.test;then:route:second.test", "redirect:second.test;to:third.test"), ownKept}, 0, none, "redirect: rule leads"},
 		{"a rule that may not count now", 0, "second.test", []Policy{pol(6, 0, "if:x.test;then:route:second.test"), ownKept}, 0x50000, 0x50000, ""},
 		{"nor if another rule allows it", 0, "second.test", []Policy{kept, pol(8, 1, "if:x.test;then:drop[blockdns=1]:second.test", "if:y.test;then:route:second.test")}, 0, none, `"p8" blocks`},
 		{"nor in the other branch", 0, "second.test", []Policy{kept, pol(8, 1, "if:x.test;then:route:else.test;else:drop[blockdns=1]:second.test")}, 0, none, `"p8" blocks`},
