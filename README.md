@@ -668,7 +668,13 @@ Before there were lists per policy, that last list was for every
 connection. When such settings are loaded, each policy whose connections
 could be intercepted until then (it sorts HTTPS by server name) gets the lines for the sites
 it can take, those with `!` and the commands. The list itself stays as it
-is. No site is opened that was not before. `mitm.per_policy` in the file
+is. Connections that a policy takes by address (AS numbers, IP ranges, apps
+that choose it) were never intercepted until then. So in a policy with such
+rules a line for more than its own domain rules, such as `*`, becomes one line
+for each of these rules; domains you add to it later need a line of their own
+in its **MITM** tab. What cannot be written that way (more than 10,000 lines,
+rules with conditions) is left out. A line that names a site stays when the
+policy has rules with words or patterns. `mitm.per_policy` in the file
 says that this is done; a file edited by hand needs it next to a list, or
 the lines are shared again with the policies that have none. An older
 version ignores the lists of the policies, uses the last one for every

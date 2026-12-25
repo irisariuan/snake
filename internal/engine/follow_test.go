@@ -291,7 +291,7 @@ func TestFollowExtensions(t *testing.T) {
 // A device that changes a policy names only extensions that it has.
 func TestEditFollowedExtensions(t *testing.T) {
 	defer func(v string) { Version = v }(Version)
-	Version = "v2.1.0-exp.1" // a release has no flag for it
+	Version = "v2.2.0"
 	e := followEngine(t)
 	c := e.Config()
 	c.Extensions = []config.Extension{{Name: "X", Code: "function connection() { return true; }"}, {Name: "Secret", Code: "function connection() { return true; }"}}

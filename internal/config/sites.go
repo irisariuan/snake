@@ -58,8 +58,8 @@ func trimLines(lines []string) (out []string) {
 // lists of their own, once. No site is opened for it that was not: until then
 // the experiment got only the connections that the SNI proxy routed by name and
 // those to sites that a redirect: rule leads elsewhere, so only policies with
-// such get lines. The list itself stays, for the
-// connections that no policy takes.
+// such get lines, and only for sites they take by name (linesFor). The list
+// itself stays, for the connections that no policy takes.
 func (c *Config) shareSites() {
 	if !c.MITM.PerPolicy {
 		m := MITM{Domains: mapStr(c.MITM.Domains, normalizeMITMDomain), SiteRules: c.MITM.SiteRules}
@@ -76,10 +76,17 @@ func (c *Config) shareSites() {
 
 // linesFor are the lines of a list that matter to a policy: those for sites it
 // can take, and with them all that leave a site out or do something.
+//
+// A policy that also takes connections by their address got none of those
+// intercepted before, and its list counts for them too. So a line for more
+// than the policy's own sites, such as "*", becomes the lines for these sites,
+// and what does something with other sites stays out.
 func (c *Config) linesFor(p Policy, lines []string) (out []string) {
 	p = c.Expand(p)
-	names, above := map[string]bool{}, map[string]bool{} // the policy's names, and those they are below of
-	every := false                                       // it takes sites that cannot be told by a name
+	var sites []match.Pattern                                       // the sites it takes
+	names, above := map[string][]match.Pattern{}, map[string]bool{} // those by name, and the names they are below of
+	every := false                                                  // it takes sites that cannot be told by a name
+	byAddress := len(p.CIDRs)+len(p.ASNs) > 0 || p.ClientTag > 0 || !p.Sniffs()
 	for _, d := range p.Domains {
 		if match.StripComment(d) == "" {
 			continue
@@ -89,41 +96,99 @@ func (c *Config) linesFor(p Policy, lines []string) (out []string) {
 		if !p.Sniffs() && (err != nil || r.To == "" || r.Kind == match.CIDR) {
 			continue
 		}
-		switch n := plainName(r); {
-		case err != nil:
+		if err == nil && (r.Negate || r.Drop) {
+			continue
+		}
+		if err != nil || r.Session || r.Kind == match.CIDR || r.Kind == match.ASN {
+			byAddress = true
+		}
+		if err == nil {
+			sites = append(sites, r)
+		}
+		n := plainName(r)
+		if err != nil || n == "" {
 			every = true
-		case r.Negate || r.Drop:
-		case n == "":
-			every = true
-		default:
-			for names[n] = true; n != ""; _, n, _ = strings.Cut(n, ".") {
-				above[n] = true
-			}
+			continue
+		}
+		for names[n] = append(names[n], r); n != ""; _, n, _ = strings.Cut(n, ".") {
+			above[n] = true
 		}
 	}
-	opens := false
+	opens, seen := false, map[string]bool{}
+	add := func(line string) {
+		if !seen[line] {
+			seen[line] = true
+			out = append(out, line)
+		}
+	}
 	for _, line := range lines {
 		l, err := sitelist.Read(line)
 		if err != nil || l.Blank {
 			continue
 		}
-		here := false // it opens a site that the policy takes
-		if !l.Pattern.Negate && (l.Action == nil || !l.Action.Global) {
-			n := plainName(l.Pattern)
-			here = every || n == "" && len(names) > 0 || above[n]
-			for ; n != "" && !here; _, n, _ = strings.Cut(n, ".") {
-				here = names[n]
+		if l.Pattern.Negate || l.Action != nil && l.Action.Global {
+			add(line)
+			continue
+		}
+		n := plainName(l.Pattern)
+		here := every || n == "" && len(names) > 0 || above[n] // it opens a site that the policy takes
+		within := every && n != ""                             // and none beside
+		for ; n != ""; _, n, _ = strings.Cut(n, ".") {
+			here = here || names[n] != nil
+			within = within || slices.ContainsFunc(names[n], func(s match.Pattern) bool { return covers(s, l.Pattern) })
+		}
+		switch {
+		case byAddress && here && !within && l.Action == nil && (plainName(l.Pattern) != "" || everySite(l.Pattern)):
+			for _, s := range sites {
+				if !covers(l.Pattern, s) {
+					continue
+				}
+				if own := siteLine(s); own != "" {
+					add(own)
+					opens = true
+				}
 			}
+		case here || l.Action != nil && !byAddress:
+			add(line)
+			opens = opens || here
 		}
-		if here || l.Pattern.Negate || l.Action != nil {
-			out = append(out, line)
-		}
-		opens = opens || here
 	}
-	if !opens {
+	// The sites of a long rule list can be more than a list may have.
+	if !opens || byAddress && checkSiteLines(out) != nil {
 		return nil
 	}
 	return out
+}
+
+// everySite reports whether a line of a site list is the one for every site.
+func everySite(p match.Pattern) bool { return p.Kind == match.Glob && p.Value == "**" }
+
+// covers reports whether a, every site or a rule for a name, has all the
+// sites of b.
+func covers(a, b match.Pattern) bool {
+	if everySite(a) {
+		return true
+	}
+	n := plainName(b)
+	if n == "" {
+		return false
+	}
+	return a.Match(n) && (a.Kind != match.Exact || b.Kind == match.Exact) ||
+		a.Kind == match.Subdomains && b.Kind == match.Subdomains && plainName(a) == n
+}
+
+// siteLine is the line of a site list for the sites of a policy's rule; "":
+// there is none.
+func siteLine(p match.Pattern) string {
+	before, ok := map[match.Kind]string{match.Suffix: "", match.Exact: "=", match.Subdomains: ".", match.Glob: "", match.Keyword: "~", match.Regex: "re:"}[p.Kind]
+	if !ok {
+		return ""
+	}
+	line := before + p.Value
+	if _, err := sitelist.Read(line); err != nil {
+		return ""
+	}
+	return line
 }
 
 // plainName is the name of a rule for a name, alone or with what is below;

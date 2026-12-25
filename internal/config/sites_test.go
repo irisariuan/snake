@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,6 +71,42 @@ func TestShareSites(t *testing.T) {
 	}
 	if o, err := Load(path); err != nil || strings.Join(o.Policies[0].MITM, " ") != "* !bank.test" {
 		t.Errorf("%+v %v", o, err)
+	}
+	// A policy that also takes connections by address: those were left alone,
+	// so a line for more than the policy's names becomes these names.
+	for _, x := range []struct{ policy, want string }{
+		{`"domains":["films.test"]`, "* !bank.test"},
+		{`"domains":["films.test","!no.films.test","drop:ads.test"],"cidrs":["203.0.113.0/24"]`, "films.test !bank.test"},
+		{`"domains":["films.test","www.video.test","=video.test","a.www.video.test"],"asns":[64500]`, "films.test www.video.test =video.test a.www.video.test !bank.test"},
+		{`"domains":["test.example","live.video.test","# note"],"client_tag":3`, "test.example live.video.test !bank.test"},
+		{`"domains":["~film","*.cdn.test","/^a[0-9]\\.test$/","cidr:203.0.113.0/24"],"cidrs":["203.0.113.0/24"]`, `~film *.cdn.test re:^a[0-9]\.test$ video.test !bank.test`},
+		{`"domains":["session:films.test"]`, "films.test !bank.test"},
+		{`"domains":["films.test"],"lists":["L"]`, "films.test !bank.test"},
+	} {
+		if err := os.WriteFile(path, []byte(`{"mitm":{"domains":["*","video.test","!bank.test"]},"rule_lists":[{"name":"L","cidrs":["203.0.113.0/24"]}],"policies":[{"id":1,`+x.policy+`,"leak":{"sniff_sni":true}}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if o, err := Load(path); err != nil || strings.Join(o.Policies[0].MITM, " ") != x.want {
+			t.Errorf("%s: %+v %v", x.policy, o.Policies[0].MITM, err)
+		}
+	}
+	// So does a policy that takes its sites by looked-up address, without a
+	// proxy by name: only what its redirect: rules lead elsewhere counted.
+	if got := Default().linesFor(Policy{Domains: []string{"films.test", "redirect:old.test;to:new.test"}}, []string{"*"}); strings.Join(got, " ") != "old.test" {
+		t.Errorf("%q", got)
+	}
+	// More names than a list may have: none, and the settings still load.
+	many := Policy{CIDRs: []string{"203.0.113.0/24"}, Leak: Leak{SniffSNI: true}}
+	for i := range 10001 {
+		many.Domains = append(many.Domains, fmt.Sprintf("a%d.test", i))
+	}
+	if got := Default().linesFor(many, []string{"*"}); got != nil {
+		t.Errorf("%d lines", len(got))
+	}
+	// Commands for sites that such a policy does not name stay out.
+	if got := Default().linesFor(Policy{Domains: []string{"films.test"}, ASNs: []int{64500}, Leak: Leak{SniffSNI: true}},
+		[]string{"films.test", "drop:bank.test/x", "drop:films.test/ads", "record:*;text:x"}); strings.Join(got, " ") != "films.test drop:films.test/ads record:*;text:x" {
+		t.Errorf("%q", got)
 	}
 	// Without a proxy by name, only sites that a rule leads elsewhere count.
 	if err := os.WriteFile(path, []byte(`{"mitm":{"domains":["old.test","other.test"]},"policies":[{"id":1,"domains":["other.test","redirect:old.test;to:new.test"]},{"id":2,"domains":["other.test"]}]}`), 0o600); err != nil {

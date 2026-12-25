@@ -74,9 +74,14 @@ func TestConfigureCompare(t *testing.T) {
 		}
 	}
 	e.decides = false
-	Version = "v2.1.0" // a release ignores the flag
+	// A release has the experiment too, and only with its flag.
+	Version = "v2.2.0"
 	if apply(); e.compare.On() || e.comparing.rules != nil {
-		t.Error("a release compares")
+		t.Error("a release compares without the flag")
+	}
+	cfg.Experiments = map[string]config.FlagScope{config.FlagCompare: {Router: true}}
+	if apply(); !e.compare.On() {
+		t.Error("a release does not compare")
 	}
 }
 
