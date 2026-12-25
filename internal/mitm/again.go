@@ -85,8 +85,9 @@ type went struct {
 // Took returns the policy whose list of sites counted for a request that is
 // still kept (0: the list for no policy), and the one whose content rules did
 // (0: no policy's). ok: they are known, which they are not for one that a
-// person sent.
-func (m *Proxy) Took(id uint64) (policy, content int, ok bool) {
+// person sent. contentFor says whose content rules act on a client's requests
+// to a site: a helper, which handles some of them, does not.
+func (m *Proxy) Took(id uint64, contentFor func(client netip.Addr, name string) int) (policy, content int, ok bool) {
 	d, err := m.Hub().Draft(id)
 	if err != nil {
 		return 0, 0, false
@@ -96,7 +97,8 @@ func (m *Proxy) Took(id uint64) (policy, content int, ok bool) {
 		return 0, 0, false
 	}
 	if from.Remote {
-		return 0, 0, true // a helper has no other list
+		client, _ := netip.ParseAddr(from.Client)
+		return 0, contentFor(client, from.Host), true // a helper has no other list of sites
 	}
 	w, ok := from.Way.(went)
 	return w.policy, w.content, ok

@@ -233,6 +233,59 @@ test('A policy and the rest have their own sites to intercept', async ({ page })
   expect(sent.network.platform.mitm.quoted_sites).toBe(true);
 });
 
+test('A MITM rule list is shared by policies, and a new version waits for a yes', async ({ page }) => {
+  await open(page);
+  await go(page, 'Rule lists');
+  const box = page.locator('#mitm-rule-lists');
+  await expect(box).toContainText('No MITM rule lists yet.');
+  await box.getByRole('button', { name: '+ New MITM rule list' }).click();
+  await page.locator('#mitm-list-name').fill('Ads');
+  await page.locator('#mitm-list-source').fill('https://lists.example/ads.txt');
+  await page.locator('#mitm-list-rules').fill('ads.example\n!bank.example');
+  await page.locator('#mitm-list-save button').click();
+  const row = box.locator('tr[data-list=Ads]');
+  await expect(row).toContainText('2 rules');
+
+  // A policy uses it, not saved yet: another name goes along.
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  await page.locator('#mitm-card summary').click();
+  await page.locator('#pol-mitm-lists .pick-row', { hasText: 'Ads' }).locator('input').check();
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(page.locator('#snake table').first()).toContainText('MITM: 1 listed, 1 excluded');
+  await go(page, 'Rule lists');
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#mitm-list-name').fill('Ads 2');
+  await page.locator('#mitm-list-save button').click();
+  const now = box.locator('tr[data-list="Ads 2"]');
+  await expect(now.locator('td').nth(2)).not.toContainText('unused');
+
+  // The address has another version: what it changes shows, and the yes names it.
+  const headers = { Authorization: 'Bearer ' + TOKEN };
+  await page.route('**/api/mitm/lists/look*', async (route) => {
+    const config = await (await page.request.get('/api/settings', { headers })).json();
+    config.mitm_lists[0].waiting = { lines: ['ads.example', 'replace:shop.example;text:a;to:"<b>\u202e"'], mark: 'm1' };
+    await route.fulfill({ json: { config, before: config.revision, left_out_count: 0 } });
+  });
+  await now.getByRole('button', { name: 'Refresh' }).click();
+  await expect(now).toContainText('A new version waits for your yes.');
+  await now.getByRole('button', { name: 'Review…' }).click();
+  const review = page.locator('#mitm-review');
+  await expect(review).toContainText('no longer leaves everything alone');
+  await expect(review.locator('.xt-new')).toContainText('to:"<b>\\u{202e}"');
+  await expect(review.locator('.xt-gone')).toContainText('!bank.example');
+  let said;
+  await page.route('**/api/mitm/lists/answer*', async (route) => {
+    said = route.request().postDataJSON();
+    const config = await (await page.request.get('/api/settings', { headers })).json();
+    await route.fulfill({ json: { config, before: config.revision } });
+  });
+  await review.getByRole('button', { name: 'Use new version' }).click();
+  await expect(review).toHaveCount(0);
+  expect(said).toEqual({ name: 'Ads 2', mark: 'm1', yes: true });
+  await page.request.delete('/api/mitm/lists?name=Ads%202', { headers });
+});
+
 // Settings from before the switch for ECH: only sites with ECH until the
 // person says otherwise.
 test('An earlier choice to intercept only sites with ECH can be taken back', async ({ page }) => {
@@ -1100,6 +1153,11 @@ test('a rule is made from a request, tried on it, and what rules changed is show
   expect(asked).toBe(1);
   if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/changes.png' });
 
+  // Saved at once, before anything was tried: still in the list that counts.
+  await live.getByRole('button', { name: 'New rule' }).click();
+  await box.getByRole('button', { name: 'Save' }).click();
+  await expect(live).toContainText('The rule is in the list for no policy.');
+  await page.getByRole('button', { name: 'Discard' }).click();
   await live.getByRole('button', { name: 'New rule' }).click();
   await expect(box.locator('[data-rule]')).toHaveText('drop:example.com/feed');
   await expect(box).toContainText('The request would be blocked.');

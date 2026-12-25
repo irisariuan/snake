@@ -1172,12 +1172,36 @@ this header is only about the connection: a line cannot go by it
 only with this in the address, as in "id=1"
 only if the request has this header, as in "X-Test: 1"
 only if the answer has this header, as in "Content-Type: text/html*"
+a list of MITM rules has no name
+MITM rule list "{0}" exists twice
+MITM rule list "{0}": {1}
+policy "{0}": unknown MITM rule list "{1}"
+policy "{0}": its MITM rules are too many together with the list "{1}": {2}
+more than {0} sites
+more than {0} lines
+a list cannot use your extensions: write the line in the policy itself
+the line is too long
+the patterns in this list are too much work: use fewer or shorter ones (*, regular expressions)
+there is no MITM rule in it
+this does not look like a list of MITM rules: most of its lines are none
+line {0} leaves a site alone and cannot be read, so the list is not used: {1}
+MITM rule list "{0}": "{1}": {2}
+a MITM rule list named "{0}" already exists
+there is no such MITM rule list any more
+MITM rule list "{0}" is used by the policy "{1}"
+another version of the list waits now: look at it again
+the list needs a name
+the web address must start with https://
+the list is larger than 512 KB
+the address answered with a web page, not a list
 behind the site goes ;to: with the new path, as in rewrite:example.com/v1;to:/v2
 write the new path as in rewrite:example.com/v1;to:/v2: the site and what is behind ? stay the same, and it has no spaces, no // and no ..
 end both paths in the same way, with * or without, as in rewrite:example.com/v1*;to:/v2*
 the new path is the same as the old one
 ask the site for another path
 the new path, such as /v2
+the MITM rule lists are larger than 1 MB together: delete some first
+too many redirects
 the settings are changing: try it again
 choose what the rule does
 write what to put there, or choose to remove it

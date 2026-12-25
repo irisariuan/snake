@@ -165,7 +165,7 @@ func wholeWay(cfg *config.Config, device netip.Addr) (config.Policy, pass.Why) {
 			whole = p
 		}
 	}
-	if sc, on := mitmScope(cfg); whole != nil && on && whole.Intercepts() && (sc.ForPolicy(whole.ID) || len(sc.Networks) > 0) {
+	if sc, on := mitmScope(cfg); whole != nil && on && cfg.InterceptsFor(*whole) && (sc.ForPolicy(whole.ID) || len(sc.Networks) > 0) {
 		some = true // the router opens some of it
 	}
 	switch {

@@ -94,7 +94,7 @@ func To(c *config.Config) (*shared.Config, error) {
 		out.RuleLists = append(out.RuleLists, shared.RuleList{Name: l.Name, Description: l.Description, Source: l.Source,
 			Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
 	}
-	out.Extensions = c.Extensions
+	out.Extensions, out.MITMLists = c.Extensions, c.MITMLists
 	system := map[string]bool{}
 	for _, p := range c.Policies {
 		sp, err := toPolicy(p)
@@ -114,7 +114,7 @@ func To(c *config.Config) (*shared.Config, error) {
 	out.MITM = shared.MITM{Domains: c.MITM.Domains, SiteRules: c.MITM.SiteRules,
 		ECHAsSent: c.MITM.ECHAsSent, ECHOnly: c.MITM.ECHOnly, BlockRefused: c.MITM.BlockRefused}
 
-	platform, err := rest(c, "extensions", "devices", "groups", "rule_lists", "policies", "wireguard", "openvpn", "snakey", "settings", "mitm")
+	platform, err := rest(c, "extensions", "mitm_lists", "devices", "groups", "rule_lists", "policies", "wireguard", "openvpn", "snakey", "settings", "mitm")
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func toPolicy(p config.Policy) (shared.Policy, error) {
 	out := shared.Policy{
 		ID: p.ID, Name: p.Name, Enabled: p.Enabled, Tunnels: p.Tunnels, Selection: p.Selection,
 		KillSwitch: shared.Ptr(p.KillSwitch), DropMode: p.DropMode, Country: p.ExpectedCountry,
-		Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists, MITM: p.MITM,
+		Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists, MITM: p.MITM, MITMLists: p.MITMLists,
 		Apps: toApps(p.Devices), ExcludeApps: toApps(p.ExcludeDevices),
 		Leak: shared.Leak{
 			BlockDoT: shared.Ptr(l.BlockDoT), BlockDoH: shared.Ptr(l.BlockDoH), BlockQUIC: shared.Ptr(l.BlockQUIC),
@@ -166,7 +166,7 @@ func toPolicy(p config.Policy) (shared.Policy, error) {
 		}
 	}
 	platform, err := rest(p, "id", "name", "enabled", "tunnels", "selection", "kill_switch", "drop_mode", "expected_country",
-		"domains", "asns", "cidrs", "lists", "mitm", "devices", "exclude_devices", "leak")
+		"domains", "asns", "cidrs", "lists", "mitm", "mitm_lists", "devices", "exclude_devices", "leak")
 	if err != nil {
 		return out, err
 	}
@@ -219,7 +219,7 @@ func From(s *shared.Config) (*config.Config, error) {
 		c.RuleLists = append(c.RuleLists, config.RuleList{Name: l.Name, Description: l.Description, Source: l.Source,
 			Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
 	}
-	c.Extensions = s.Extensions
+	c.Extensions, c.MITMLists = s.Extensions, s.MITMLists
 	for _, p := range s.Policies {
 		rp, err := fromPolicy(p)
 		if err != nil {
@@ -245,7 +245,7 @@ func fromPolicy(s shared.Policy) (p config.Policy, err error) {
 		p.Selection = config.SelectPriority
 	}
 	p.KillSwitch, p.DropMode, p.ExpectedCountry = shared.On(s.KillSwitch), s.DropMode, s.Country
-	p.Domains, p.ASNs, p.CIDRs, p.Lists, p.MITM = s.Domains, s.ASNs, s.CIDRs, s.Lists, s.MITM
+	p.Domains, p.ASNs, p.CIDRs, p.Lists, p.MITM, p.MITMLists = s.Domains, s.ASNs, s.CIDRs, s.Lists, s.MITM, s.MITMLists
 	if p.Devices, err = fromApps(s.Apps); err != nil {
 		return p, err
 	}

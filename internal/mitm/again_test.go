@@ -50,7 +50,7 @@ func TestSendAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if policy, content, ok := m.Took(d.From); policy != 3 || content != 5 || !ok {
+	if policy, content, ok := m.Took(d.From, nil); policy != 3 || content != 5 || !ok {
 		t.Errorf("the rules of policies %d and %d, %v", policy, content, ok)
 	}
 	done := make(chan struct{}, 1)

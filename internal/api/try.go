@@ -96,14 +96,19 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 			badRequest(w, err)
 			return
 		}
-		// What saving the list would refuse.
+		// limit: why the list cannot be saved, though each line can be read.
+		out := struct {
+			tryrule.Result
+			Limit string `json:"limit,omitempty"`
+		}{Result: res}
 		var n sitelist.Limits
 		for i, l := range q.Lines {
-			if _, err := config.ReadSite(&n, l); err != nil && !errors.Is(err, config.ErrSiteApp) {
-				res.Lines[i] = tryrule.Line{State: tryrule.Wrong, Error: err.Error()}
+			if _, err := n.Read(l); err != nil && res.Lines[i].State != tryrule.Wrong {
+				out.Limit = err.Error()
+				break
 			}
 		}
-		writeJSON(w, res)
+		writeJSON(w, out)
 	})
 	mux.HandleFunc("GET /api/mitm/live/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
 		h := s.E.Hub()

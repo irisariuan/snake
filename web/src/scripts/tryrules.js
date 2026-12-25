@@ -85,7 +85,7 @@ export function trialView(t, texts, content, only) {
     (t.lines || []).concat(t.content || []).some((l) => l.state === 'untried') ? tx`Extensions and rules for WebSocket messages are not tested.` : '',
     tx`This is worked out here from what was kept. Nothing is sent.`,
   ].filter(Boolean);
-  return [el('b', { class: t.blocked ? 'tw:text-bad' : null }, outcome(t)), rows, changesView(t.changes), notes.map((n) => el('div', { class: 'small muted' }, n))];
+  return [t.limit ? el('div', { class: 'tw:text-bad' }, tx`This list cannot be saved: ${said(t.limit)}`) : null, el('b', { class: t.blocked ? 'tw:text-bad' : null }, outcome(t)), rows, changesView(t.changes), notes.map((n) => el('div', { class: 'small muted' }, n))].filter(Boolean);
 }
 
 // The content rules that acted on the request: the router picks them by device
@@ -104,8 +104,8 @@ const WIDE = 'tw:w-full tw:font-mono';
 
 /**
  * Asks for a rule made from the request e of the live viewer. lists are the
- * lists of sites it can go in, [{ id, name, lines, content }]; id 0 is that of
- * no policy. Resolves to { id, line }, or null.
+ * lists of sites it can go in, [{ id, name, lines, more, content }]; more:
+ * lines that count after them (shared lists); id 0 is that of no policy. Resolves to { id, line }, or null.
  */
 export function askRule(api, e, lists) {
   const method = shown(e.method);
@@ -144,6 +144,16 @@ export function askRule(api, e, lists) {
     return { do: kind.value, whole: whole.value !== '', method: only.checked ? e.method : '', what: what.value, in: direction.value,
       find: header ? '' : find.value, name: header ? find.value : '', to: remove.checked ? '' : to.value, remove: remove.checked };
   }
+  function noteInto() { show(intoNote, id !== null && !!took && took.policy !== undefined && id !== took.policy); }
+  // What the router says of the request, once: its policy is the one to begin with.
+  async function learn() {
+    if (took) return;
+    const known = await tookOf(api, e.id);
+    if (took) return;
+    took = known;
+    if (id === null && lists.some((l) => l.id === took.policy)) { id = took.policy; pickInto(); }
+    noteInto();
+  }
   // The rule that the form says now: { line, warning }. Throws what is wrong.
   async function make(now) {
     const f = form();
@@ -177,7 +187,7 @@ export function askRule(api, e, lists) {
     find.placeholder = w === 'header' ? 'User-Agent' : w === 'field' ? 'user.name' : '';
     toName.textContent = w === 'header' ? tx`New value` : tx`Replace with`;
     show(toRow, !remove.checked); show(dotted, w === 'field'); show(wide, whole.value === '');
-    show(intoNote, id !== null && !!took && took.policy !== undefined && id !== took.policy);
+    noteInto();
     wrong.textContent = '';
     clearTimeout(timer);
     const mine = ++round, now = () => mine === round && open;
@@ -185,25 +195,18 @@ export function askRule(api, e, lists) {
   }
   async function preview(now) {
     try {
-      if (!took) {
-        const said = await tookOf(api, e.id);
-        if (!took) {
-          took = said;
-          if (id === null && lists.some((l) => l.id === took.policy)) { id = took.policy; pickInto(); }
-          show(intoNote, id !== null && took.policy !== undefined && id !== took.policy);
-        }
-        if (!now()) return;
-      }
+      await learn();
+      if (!now()) return;
       const r = await make(now);
       if (!now()) return;
       if (!r.line) { result.replaceChildren(); return; }
-      const into = lists.find((l) => l.id === id), all = adding(r.line, into ? into.lines : []);
+      const into = lists.find((l) => l.id === id), own = adding(r.line, into ? into.lines : []), all = own.concat(into ? into.more : []);
       const c = contentOf(took, lists, id, into ? into.content : []);
       const t = await api('POST', '/api/mitm/try', { id: e.id, lines: all, content: c.rules });
       if (!now()) return;
       result.replaceChildren(el('div', { class: 'small' }, tx`The rule`), el('div', { class: 'mono tw:break-all', 'data-rule': '' }, shown(r.line.slice(0, 500))),
         ...(r.warning ? [el('div', { class: 'small tw:text-warn' }, shown(said(r.warning)))] : []),
-        el('div', { class: 'small tw:mt-2' }, tx`Test##result`), el('div', null, trialView(t, all, c.rules, all[0] === r.line ? 0 : all.length - 1)), ...c.note);
+        el('div', { class: 'small tw:mt-2' }, tx`Test##result`), el('div', null, trialView(t, all, c.rules, own[0] === r.line ? 0 : own.length - 1)), ...c.note);
     } catch (x) {
       if (now()) result.replaceChildren(el('div', { class: 'small tw:text-warn' }, shown(x.message)));
     }
@@ -217,6 +220,7 @@ export function askRule(api, e, lists) {
     // Made again: what is shown may still be the one before the last letter.
     clearTimeout(timer); round++;
     try {
+      await learn();
       const r = await make();
       if (r.line && id !== null) { open = false; return { id, line: r.line }; }
       wrong.textContent = r.line ? tx`Choose a policy` : tx`Fill in what the rule is to change.`;

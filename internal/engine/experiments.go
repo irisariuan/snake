@@ -116,7 +116,7 @@ func mitmIfaces(cfg *config.Config, live []fwnet.Iface) []string {
 // sites. A policy that an app's pick of a tunnel makes has no list.
 func takenScope(cfg *config.Config, p config.Policy) bool {
 	sc, on := mitmScope(cfg)
-	return on && p.Intercepts() && (sc.ForPolicy(p.ID) || len(sc.Networks) > 0)
+	return on && cfg.InterceptsFor(p) && (sc.ForPolicy(p.ID) || len(sc.Networks) > 0)
 }
 
 // takenPolicies returns these policies for the proxy, and notes the port and the
@@ -156,8 +156,8 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 		c.Sites = cfg.MITM.SiteLines()
 		c.Lists = map[int][]string{}
 		for _, p := range cfg.Policies {
-			if p.Enabled && len(p.MITM) > 0 {
-				c.Lists[p.ID] = p.MITM
+			if lines := cfg.SiteLines(p); p.Enabled && len(lines) > 0 {
+				c.Lists[p.ID] = lines
 			}
 		}
 		c.MaxConns = cfg.MITM.Max()
@@ -422,7 +422,9 @@ func (e *Engine) strictSync() {
 func (e *Engine) Hub() *inspect.Hub { return e.mitm.Hub() }
 
 // TookRequest is mitm.Proxy.Took.
-func (e *Engine) TookRequest(id uint64) (policy, content int, ok bool) { return e.mitm.Took(id) }
+func (e *Engine) TookRequest(id uint64) (policy, content int, ok bool) {
+	return e.mitm.Took(id, e.sni.ContentPolicy)
+}
 
 // contentPolicies returns the policies with content rules, in policy
 // order, with the clients they apply to: what the SNI proxy resolves a
