@@ -156,6 +156,10 @@ func TestLeftToTheFirewall(t *testing.T) {
 	try("rules that remember", func(p *Policy) { p.Remembers = true }, 0)
 	try("in the first policy's set", func(p *Policy) { p.Holds = func(netip.Addr, string, netip.Addr, bool) bool { return true } }, 0)
 	try("another device's policy that remembers", func(p *Policy) { p.Remembers, p.Devices = true, devices("192.168.1.9/32") }, 2)
+	// What snake-core says of the device counts, not Devices.
+	is := func(yes bool) func(netip.Addr, string) bool { return func(netip.Addr, string) bool { return yes } }
+	try("not for the device", func(p *Policy) { p.Whole, p.Covers = true, is(false) }, 2)
+	try("for the device", func(p *Policy) { p.Whole, p.Devices, p.Covers = true, devices("192.168.1.9/32"), is(true) }, 1)
 	try("only for apps", func(p *Policy) { p.Rules, p.Remembers = nil, true }, 2)
 	try("all of the device", func(p *Policy) { p.Whole, p.Devices = true, devices("192.168.1.2/32") }, 1)
 	try("leads elsewhere", func(p *Policy) { p.Rules = pol(1, []string{"redirect:203.0.113.1;to:203.0.113.2"}, nil).Rules }, 0)

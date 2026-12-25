@@ -822,6 +822,7 @@ type decision struct {
 	// that pol has claimed (0: none does): often pol, but two policies may lead
 	// to one address. The list of the leader counts.
 	leader int
+	to     string // where it leads
 }
 
 // taker is the policy that takes the connection (0: none, it goes via WAN).
@@ -833,10 +834,11 @@ func (d decision) taker() int {
 }
 
 // lists are the policies whose lists of sites to intercept count for the
-// connection (0: the list for no policy), the first that has the site.
+// connection (0: the list for no policy; see mitm.ListOf for one that a rule leads
+// elsewhere), the first that has the site.
 func (d decision) lists() []int {
 	if d.leader != 0 {
-		return []int{d.leader}
+		return []int{mitm.ListOf(d.leader, d.to)}
 	}
 	return append([]int{d.taker()}, d.byName...)
 }
@@ -1173,6 +1175,7 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 	to, toDNS, led := "", mitm.DNS{}, false
 	if claimed && p.Leads != nil && hello.ServerName != "" {
 		d.leader, to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
+		d.to = to
 		if led && p.echKnown(hello.ServerName, dst) != echHides {
 			// Whatever the extension says is made up: the router itself told
 			// the device that this name has no ECH configuration. The server
@@ -1242,10 +1245,12 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		mac := p.neigh.mac(client)
 		dns := p.mitmDNS(pol, ok)
 		again := func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }
+		var ours func() bool
 		if led {
 			l := &ledConn{lead: lead{client, mac, hello.ServerName, to}, sites: []net.Conn{up}}
 			p.track(c, l)
 			defer func() { p.track(c, nil); l.end() }()
+			ours = l.ended
 			open := redial
 			redial = func(ctx context.Context) (net.Conn, error) { return l.site(open(ctx)) }
 			again = func() (mitm.Route, error) { return p.ledAgain(l, dst, claimed) }
@@ -1277,7 +1282,7 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		// not, it hands back a connection to the site with nothing sent
 		// on it, and the relay below goes on as without it.
 		nup, done, ierr := p.MITM.Intercept(mitm.Request{Client: c, ClientAddr: client, MAC: mac, Prefix: buf, Name: hello.ServerName, Policy: list,
-			ALPN: hello.ALPN, Ended: ended, Up: up, Redial: redial, Taker: id,
+			ALPN: hello.ALPN, Ended: ended, Ours: ours, Up: up, Redial: redial, Taker: id,
 			Later: again, DNS: dns, Content: p.contentFor(client, hello.ServerName), Dst: dst.Addr(), Elsewhere: d.leader != 0,
 			To: to, ToDNS: toDNS, Other: p.otherWay(client, mac, dst, hello.ServerName, d)})
 		if done {

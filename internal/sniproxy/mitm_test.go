@@ -60,7 +60,8 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, taker int, name stri
 	return f.want[name]
 }
 func (f *fakeMITM) Fakes(_ netip.Addr, _ []int, taker int, _ string) (bool, bool) {
-	return f.fakes && taker == 2, f.fakes && taker == 2
+	yes := f.fakes && max(taker, -taker) == 2
+	return yes, yes
 }
 func (f *fakeMITM) Ended() uint64 { return 0 }
 func (f *fakeMITM) EndFakes()     {}

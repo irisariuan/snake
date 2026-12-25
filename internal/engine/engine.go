@@ -992,6 +992,7 @@ func (e *Engine) Apply(reason string) error {
 	sniPort, quicQueue, sniIfaces := e.configureSNI(cfg, states, caps, quicOK, &errs)
 	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
+	sniIfaces = wholeIfaces(cfg, sniIfaces)
 	helperAddr, helperPort, helperIfaces := e.configureHelper(cfg, sniPort, sniIfaces, states)
 	sinkPort := e.configureSink(cfg, states, caps, &errs)
 	if dnsOn && !e.DryRun && e.isDaemon() {
