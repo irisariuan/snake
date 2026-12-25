@@ -211,7 +211,10 @@ function save() {
   return pairBeforeSave().then(function () {
     return api('PUT', '/api/settings', state.cfg).catch(function (e) { throw failure(e); });
   }).then(function (c) {
-    state.cfg = fix(c); state.dirty = false; state.edit = null; state.exp = null;
+    state.cfg = fix(c); state.dirty = false; state.exp = null;
+    // A policy opened while this ran stays open. One that was new has its number now.
+    var ed = state.edit, was = ed && state.cfg.policies[ed.idx];
+    if (was && !ed.p.id) { var same = !policyChanged(); ed.p.id = was.id; if (same) ed.was = policyDraft(ed); }
     // The redraw in load() empties the page, a toast shown before it included.
     return load().then(function () { toast(tx`Saved and applied`); });
   }).catch(function (e) {
@@ -356,7 +359,7 @@ function renderBanner() {
   // A running update: what the router is doing, pinned the same way.
   if (state.updRun) at.appendChild(updBar());
   if (state.dirty) at.appendChild(el('div', { class: 'banner save' }, tx`You have unsaved changes.`,
-    el('span', { class: 'row' }, btn(tx`Discard`, function () { state.dirty = false; state.edit = null; load(); }), btn(tx`Save & apply`, save, 'pri'))));
+    el('span', { class: 'row' }, btn(tx`Discard`, function () { leavePolicy(function () { state.dirty = false; state.edit = null; load(); }); }), btn(tx`Save & apply`, save, 'pri'))));
 }
 
 // ---------- tunnels ----------
@@ -1943,6 +1946,8 @@ function policyDraft(ed) {
   var p = ed.p;
   return JSON.stringify([p, ed.rules != null ? ed.rules : policyRulesText(p), ed.sites != null ? ed.sites : p.mitm.join('\n'), ed.dns || dnsOf(p)]);
 }
+// Something would be lost if the page went away.
+function unsaved() { return state.dirty || policyChanged() || !!(state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed); }
 function policyChanged() { return !!state.edit && state.edit.was != null && policyDraft(state.edit) !== state.edit.was; }
 // Leaves the open policy editor, if there is one; asks when that loses changes.
 function leavePolicy(go) {
@@ -2699,7 +2704,7 @@ function drawUpd() {
   add(updEl, el('div', { class: 'upd-row' },
     el('span', { class: 'upd-text' }, updText(run)),
     run.step === 'failed' ? btn(tx`Dismiss`, function () { updEnd(); }, 'btn-sm') : null,
-    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; location.reload(); }, 'btn-sm pri') : null));
+    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; state.edit = null; if (state.ext) state.ext.at = null; location.reload(); }, 'btn-sm pri') : null));
   add(updEl, el('div', { class: 'upd-track' + (run.step === 'restarting' || (run.step === 'downloading' && !run.total) || run.step === 'checking' ? ' busy' : ''),
     role: 'progressbar', 'aria-label': tx`Update progress`, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
     el('div', { class: 'upd-fill', style: 'width:' + pct + '%' })));
@@ -2778,7 +2783,7 @@ function updFinish(version) {
   run.step = 'reloading'; run.version = version;
   try { sessionStorage.setItem('snake_updated', version); } catch (e) {}
   // A reload would drop unsaved changes (and the browser would ask).
-  if (state.dirty) { run.manual = true; state.upd = null; render(); return; }
+  if (unsaved()) { run.manual = true; state.upd = null; render(); return; }
   drawUpd();
   if (CTX.mode !== 'asp') { setTimeout(function () { location.reload(); }, 800); return; }
   // The router's Addons page carries the interface inside it, and it is
@@ -4268,6 +4273,6 @@ function boot() {
     if (updated && state.status) toast(state.status.version === updated ? tx`Snake ${updated} is running` : tx`Snake ${state.status.version} is running (expected ${updated})`);
   });
   setInterval(function () { refreshStatus(true); }, 10000);
-  window.addEventListener('beforeunload', function (e) { if (state.dirty || policyChanged() || state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (e) { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
