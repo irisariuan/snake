@@ -77,9 +77,7 @@ func To(c *config.Config) (*shared.Config, error) {
 	for _, d := range c.Devices {
 		n.Devices = append(n.Devices, shared.NetworkDevice{Name: d.Name, ID: d.MAC})
 	}
-	for _, g := range c.Groups {
-		n.Groups = append(n.Groups, shared.DeviceGroup{Name: g.Name, Devices: g.MACs})
-	}
+	n.Groups = groupsOf(c)
 	for _, t := range c.WireGuard {
 		out.Tunnels = append(out.Tunnels, shared.Tunnel{ID: t.ID, Name: t.Name, Type: shared.TypeWireGuard, Enabled: t.Enabled, Conf: t.Conf})
 	}

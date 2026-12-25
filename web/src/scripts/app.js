@@ -3358,6 +3358,8 @@ function viewCompare(c) {
     el('div', null, el('b', null, !all ? tx`No connections compared yet` : tx`Both agree: ${c.same} of ${all}`), ' ',
       el('span', { class: 'muted' }, tx`since ${new Date(c.since).toLocaleString()}`)),
     el('div', { class: 'muted' }, tx`New connections are looked at every 20 seconds. Those the router blocks are mostly not seen.`),
+    c.devices ? el('div', { class: (c.devices_differ || []).length ? 'tw:text-warn' : 'muted', id: 'compare-devices' }, (c.devices_differ || []).length
+      ? tx`Both sides disagree about which devices these policies are for: ${c.devices_differ.join(', ')}` : tx`Which policies are for which devices: both agree (device addresses compared: ${c.devices})`) : null,
     skipped.length ? el('details', null, el('summary', null, tx`Not compared`), el('div', { class: 'kv' }, skipped.map(function (s) { return row(s[0], s[1]); }))) : null,
     diffs.length ? el('div', { class: 'scroll' }, el('table', null,
       el('tr', null, el('th', null, tx`Site`), el('th', null, tx`Router`), el('th', null, tx`Apps' engine`), el('th', null, tx`Connections`), el('th', null, tx`Last seen`)),

@@ -204,6 +204,12 @@ rules, the connection is counted apart: rules that remember (`session:`,
 connections an app chose a policy for. Connections the router blocks are not
 in the kernel's table, so they are only seen when the SNI proxy refuses them.
 
+For each device that opens a connection, the router also asks the apps' engine
+(`shared/decide`) which policies are for it, by hardware address, address,
+range or group, and names the policies where the two disagree. A policy whose
+device groups are all empty is left out: for the router it is still for every
+device, and the Status page warns of it.
+
 ### Experiment `decide`: let the apps' engine choose the tunnel
 
 With this experiment the apps' engine (`shared/ruleset` in snake-core) picks

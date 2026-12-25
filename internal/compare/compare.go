@@ -31,6 +31,8 @@ type Policy struct {
 	ID      int
 	Name    string
 	Devices dnsinspect.Devices
+	// Covers is what snake-core says of Devices.Covers; nil: not compared.
+	Covers func(client netip.Addr, mac string) bool
 	// Rules decide for snake-core; nil: the policy only takes connections
 	// that apps send to it.
 	Rules *ruleset.Rules
@@ -83,6 +85,7 @@ const (
 	maxPending = 4096  // answers between two scans
 	maxProxied = 1024  // the SNI proxy's connections between two scans
 	maxDiffs   = 200
+	maxDevices = 4096 // addresses whose policies were compared
 	// maxTime is how long one scan may compare: rules with patterns take
 	// long on a router. The rest is counted as skipped.
 	maxTime   = 250 * time.Millisecond
@@ -169,7 +172,12 @@ type Stats struct {
 	ECH      uint64 `json:"ech"`
 	// Skipped: too many at once.
 	Skipped uint64 `json:"skipped"`
-	Diffs   []Diff `json:"diffs"`
+	// Devices is how many devices were compared: whether each policy is for
+	// them. DevicesDiffer are the names of the policies where the two
+	// disagreed.
+	Devices       int      `json:"devices"`
+	DevicesDiffer []string `json:"devices_differ,omitempty"`
+	Diffs         []Diff   `json:"diffs"`
 }
 
 // Comparer compares. The zero Comparer is off.
@@ -199,6 +207,15 @@ type Comparer struct {
 	names map[devAddr][]named
 	stats Stats
 	diffs map[diffKey]*tally
+	// asked are the devices compared, covers the policies (by id) that are
+	// for a device by one of the two only.
+	asked  map[device]struct{}
+	covers map[int]bool
+}
+
+type device struct {
+	addr netip.Addr
+	mac  string
 }
 
 // Configure takes the settings now in force and ends a Pause; nil turns the
@@ -209,7 +226,7 @@ func (c *Comparer) Configure(cfg *Config) {
 	c.gen++
 	c.take(cfg != nil, cfg != nil)
 	if cfg == nil {
-		c.cfg, c.seen, c.names, c.diffs, c.stats = nil, nil, nil, nil, Stats{}
+		c.cfg, c.seen, c.names, c.diffs, c.asked, c.covers, c.stats = nil, nil, nil, nil, nil, nil, Stats{}
 		return
 	}
 	if c.cfg == nil {
@@ -219,6 +236,7 @@ func (c *Comparer) Configure(cfg *Config) {
 	if c.cfg == nil || !sameRules(c.cfg.Policies, cfg.Policies) {
 		// What was counted by other rules says nothing about these.
 		c.diffs, c.stats = map[diffKey]*tally{}, Stats{Since: time.Now()}
+		c.asked, c.covers = map[device]struct{}{}, map[int]bool{}
 	}
 	c.cfg, c.paused, c.fresh = cfg, false, true
 }
@@ -448,6 +466,7 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 		names = known[len(known)-1].names
 	}
 	mac := c.mac(client, macs)
+	c.compareDevice(client, mac)
 	core, rule, blind := c.decide(client, mac, dst, names, sni)
 	// before: a policy of the device up to the one that decided is so. With
 	// none (or none of the list) that is all of them.
@@ -511,6 +530,20 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 	}
 	d.count++
 	d.last = now
+}
+
+// compareDevice compares once for which policies a device counts. c.mu is held.
+func (c *Comparer) compareDevice(client netip.Addr, mac string) {
+	d := device{client, mac}
+	if _, done := c.asked[d]; done || len(c.asked) >= maxDevices {
+		return
+	}
+	c.asked[d] = struct{}{}
+	for i := range c.cfg.Policies {
+		if p := &c.cfg.Policies[i]; p.Covers != nil && p.Covers(client, mac) != p.Devices.Covers(client, mac) {
+			c.covers[p.ID] = true
+		}
+	}
 }
 
 // shared: by one of the other names that led a device to dst, the rules say
@@ -590,6 +623,12 @@ func (c *Comparer) Stats() *Stats {
 	}
 	s := c.stats
 	s.Diffs = make([]Diff, 0, len(c.diffs))
+	s.Devices = len(c.asked)
+	for i := range c.cfg.Policies {
+		if p := &c.cfg.Policies[i]; c.covers[p.ID] {
+			s.DevicesDiffer = append(s.DevicesDiffer, p.Name)
+		}
+	}
 	name := func(id int) string {
 		if i := c.index(id); i >= 0 {
 			return c.cfg.Policies[i].Name

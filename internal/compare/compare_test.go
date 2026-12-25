@@ -396,3 +396,27 @@ func BenchmarkScan(b *testing.B) {
 		c.Scan(strings.NewReader(s))
 	}
 }
+
+// Both sides are asked once per device which policies are for it.
+func TestCompareDevices(t *testing.T) {
+	is := func(mac string) func(netip.Addr, string) bool {
+		return func(_ netip.Addr, m string) bool { return m == mac }
+	}
+	of := func(mac string) dnsinspect.Devices { return dnsinspect.Devices{MACs: map[string]bool{mac: true}} }
+	a, b := "aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"
+	var c Comparer
+	c.Configure(with(
+		Policy{ID: 1, Name: "same", Whole: true, Rules: rules(), Devices: of(a), Covers: is(a)},
+		Policy{ID: 2, Name: "other", Rules: rules("x.example"), Devices: of(a), Covers: is(b)},
+		Policy{ID: 3, Name: "not asked", Rules: rules("x.example"), Devices: of(a)}))
+	c.Scan(strings.NewReader(""))
+	var tab table
+	c.Scan(strings.NewReader(tab.add("192.168.50.30", "198.51.100.1", 0).b.String()))
+	if s := c.Stats(); s.Devices != 1 || len(s.DevicesDiffer) != 0 {
+		t.Fatalf("%+v", s)
+	}
+	c.Scan(strings.NewReader(tab.add(phone, "198.51.100.1", 1).add(phone, "198.51.100.2", 1).b.String()))
+	if s := c.Stats(); s.Devices != 2 || len(s.DevicesDiffer) != 1 || s.DevicesDiffer[0] != "other" {
+		t.Fatalf("%+v", s)
+	}
+}
