@@ -362,7 +362,7 @@ function outcome(t) {
 }
 function result(t, told) {
   if (t.error) return [el('p', { class: 'tw:text-bad' }, failure(t.error)), ...logOf(t)];
-  const note = { cut: tx`Only the start of the body was kept, so it was tried with that.`, missing: tx`The body was not kept, so it was tried without one.`, other: tx`The body is not text. An extension does not get it.`, long: tx`The body is too long. An extension does not get it.` }[t.body_state];
+  const note = { cut: tx`Only the start of the body was kept, so it was tried with that.`, missing: tx`The body is not text, or was not kept, so it was tried without one.`, other: tx`The body is not text. An extension does not get it.`, long: tx`The body is too long. An extension does not get it.` }[t.body_state];
   const title = told || (t.change && t.change.reply ? tx`Its answer` : tx`The message`);
   return [el('p', null, el('b', null, outcome(t))), note ? el('p', { class: 'small muted' }, note) : '',
     t.edited ? el('p', { class: 'small muted' }, tx`Snake had already changed this message before it was kept, maybe with this extension.`) : '',
