@@ -29,7 +29,15 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 		return true
 	}
 	// policy: the one whose list of sites counted for the request (0: the
-	// list for no policy; not there: not known).
+	// list for no policy), content: the one whose content rules did (0: no
+	// policy's). Neither is there when it is not known.
+	mux.HandleFunc("GET /api/mitm/live/{id}/took", func(w http.ResponseWriter, r *http.Request) {
+		if policy, content, ok := s.E.TookRequest(pathID(r)); ok {
+			writeJSON(w, map[string]int{"policy": policy, "content": content})
+			return
+		}
+		writeJSON(w, struct{}{})
+	})
 	mux.HandleFunc("POST /api/mitm/rule", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			ID   uint64        `json:"id"`
@@ -43,14 +51,7 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 			badRequest(w, err)
 			return
 		}
-		out := struct {
-			tryrule.Made
-			Policy *int `json:"policy,omitempty"`
-		}{Made: m}
-		if id, ok := s.E.TookRequest(q.ID); ok {
-			out.Policy = &id
-		}
-		writeJSON(w, out)
+		writeJSON(w, m)
 	})
 	// The line of a fake answer that a person wrote.
 	mux.HandleFunc("POST /api/mitm/fake", func(w http.ResponseWriter, r *http.Request) {
@@ -86,11 +87,21 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 		one.Lock()
 		res, err := func() (tryrule.Result, error) {
 			defer one.Unlock()
+			if err := r.Context().Err(); err != nil {
+				return tryrule.Result{}, err // the page asked for another meanwhile
+			}
 			return tryrule.Try(s.E.Hub(), q.ID, o)
 		}()
 		if err != nil {
 			badRequest(w, err)
 			return
+		}
+		// What saving the list would refuse.
+		var n sitelist.Limits
+		for i, l := range q.Lines {
+			if _, err := config.ReadSite(&n, l); err != nil && !errors.Is(err, config.ErrSiteApp) {
+				res.Lines[i] = tryrule.Line{State: tryrule.Wrong, Error: err.Error()}
+			}
 		}
 		writeJSON(w, res)
 	})

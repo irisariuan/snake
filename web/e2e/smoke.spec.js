@@ -1069,9 +1069,12 @@ test('a rule is made from a request, tried on it, and what rules changed is show
   await box.getByRole('button', { name: 'Show content' }).click();
   await live.locator('#live-toggle').click();
   const calls = [];
-  await page.route(/\/api\/mitm\/(rule|fake|try|live\/7\/changes)$/, async (route) => {
+  let asked = 0;
+  await page.route(/\/api\/mitm\/(rule|fake|try|live\/7\/(changes|took))$/, async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/took')) return route.fulfill({ json: { policy: 0, content: 1 } });
     if (path.endsWith('/changes')) {
+      asked++;
       return route.fulfill({ json: { changes: [{ of: 'answer', part: 'body', lines: [{ kind: 'skip', n: 3 },
         { kind: 'old', pieces: [{ text: '"ads": ' }, { text: 'true', changed: true }] }, { kind: 'new', pieces: [{ text: '"ads": ' }, { text: 'false', changed: true }] }] }] } });
     }
@@ -1079,17 +1082,22 @@ test('a rule is made from a request, tried on it, and what rules changed is show
     calls.push([path, sent]);
     if (path.endsWith('/fake')) return route.fulfill({ json: { line: 'fake[status=' + sent.status + ']:example.com/feed' } });
     if (path.endsWith('/try')) return route.fulfill({ json: { opened: true, blocked: 'upload', lines: sent.lines.map((l) => ({ state: /^drop/.test(l) ? 'matched' : 'other', count: 1 })), content: [] } });
-    if (sent.make.do === 'fake') return route.fulfill({ json: { policy: 0, fake: { site: 'example.com/feed', status: 200, type: 'text/plain', headers: [], body: 'a\r\nb' } } });
-    if (sent.make.do === 'change') return route.fulfill({ json: { policy: 0, line: 'replace:example.com/feed;text:' + sent.make.find + ';to:' + sent.make.to } });
-    return route.fulfill({ json: { policy: 0, line: 'drop:example.com/feed' } });
+    if (sent.make.do === 'fake') return route.fulfill({ json: { fake: { site: 'example.com/feed', status: 200, type: 'text/plain', headers: [], body: 'a\r\nb' } } });
+    if (sent.make.do === 'change') return route.fulfill({ json: { line: 'replace:example.com/feed;text:' + sent.make.find + ';to:' + sent.make.to } });
+    return route.fulfill({ json: { line: 'drop:example.com/feed' } });
   });
-  await page.evaluate((e) => window.dispatchEvent(new CustomEvent('snake-live-test', { detail: e })), {
+  const event = (more) => page.evaluate((e) => window.dispatchEvent(new CustomEvent('snake-live-test', { detail: e })), {
     id: 7, time: new Date().toISOString(), client: '192.168.1.20', host: 'example.com', method: 'GET', path: '/feed', proto: 'h2',
-    req_headers: ['accept: */*'], status: 200, done: true, ms: 3, compares: true });
+    req_headers: ['accept: */*'], status: 200, done: true, ms: 3, compares: true, ...more });
+  await event({});
   await live.locator('tr[data-live="7"]').click();
   await expect(live.locator('.xt-gone')).toContainText('"ads": true');
   await expect(live.locator('.xt-new .tr-mark')).toHaveText('false');
   await expect(live).toContainText('3 lines are the same');
+  // A message of a WebSocket changes nothing about them.
+  await event({ ms: 4 });
+  await expect(live.locator('pre')).toContainText('h2, 4 ms');
+  expect(asked).toBe(1);
   if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/changes.png' });
 
   await live.getByRole('button', { name: 'New rule' }).click();
@@ -1097,6 +1105,13 @@ test('a rule is made from a request, tried on it, and what rules changed is show
   await expect(box).toContainText('The request would be blocked.');
   await expect(box.getByLabel('Text to look for')).toBeHidden();
   await expect(box.getByLabel('Status', { exact: true })).toBeHidden();
+  // The router said which policy took it, and whose content rules act on it.
+  await expect(box).toContainText('apply to this request, so they are tested with it.');
+  await expect(box.getByText('Another policy, or none, took the connection')).toBeHidden();
+  await choose(box.getByLabel('Save in'), '1');
+  await expect(box.getByLabel('Save in')).toBeFocused();
+  await expect(box.getByText('Another policy, or none, took the connection')).toBeVisible();
+  await choose(box.getByLabel('Save in'), '0');
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/rule-block.png' });
   await choose(box.getByLabel('What it does'), 'change');
   await box.getByRole('button', { name: 'Save' }).click();

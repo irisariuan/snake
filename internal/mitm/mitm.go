@@ -308,7 +308,11 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		Ended:  r.Ended, Up: r.Up, Redial: r.Redial,
 		Exchange: func(o *inspect.Options) {
 			r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst)
-			o.Way = went{r.Policy, r.Elsewhere}
+			w := went{policy: r.Policy, elsewhere: r.Elsewhere}
+			if r.Content != nil {
+				w.content = r.Content.PolicyID
+			}
+			o.Way = w
 		}}
 	if r.Later != nil {
 		q.Later = r.later

@@ -88,6 +88,15 @@ export function trialView(t, texts, content, only) {
   return [el('b', { class: t.blocked ? 'tw:text-bad' : null }, outcome(t)), rows, changesView(t.changes), notes.map((n) => el('div', { class: 'small muted' }, n))];
 }
 
+// The content rules that acted on the request: the router picks them by device
+// and site, so they can be another policy's than the list of sites. took: what
+// the router says of the request; own: those of the list.
+function contentOf(took, lists, id, own) {
+  const l = took && took.content && took.content !== id && lists.find((x) => x.id === took.content);
+  return l ? { rules: l.content, note: [el('div', { class: 'small muted' }, tx`The content rules of ${l.name} apply to this request, so they are tested with it.`)] } : { rules: own, note: [] };
+}
+function tookOf(api, id) { return api('GET', '/api/mitm/live/' + id + '/took'); }
+
 function options(pairs, cur) { return pairs.map(([v, text]) => el('option', { value: v, selected: v === cur }, text)); }
 function block(...kids) { return el('div', { class: 'tw:block' }, kids); }
 function labelled(text, control) { return el('label', { class: 'small tw:block tw:mt-1.5' }, text, control); }
@@ -100,7 +109,7 @@ const WIDE = 'tw:w-full tw:font-mono';
  */
 export function askRule(api, e, lists) {
   const method = shown(e.method);
-  let id = null, took, fake = null, round = 0, timer = 0, open = true;
+  let id = null, took = null, fake = null, round = 0, timer = 0, open = true;
   const wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
   const kind = select({ 'aria-label': tx`What it does`, onchange: changed }, options([['block', tx`Block`], ['change', tx`Change##rule`], ['fake', tx`Fake##rule`]], 'block'));
   const about = el('div', { class: 'small muted' });
@@ -123,12 +132,12 @@ export function askRule(api, e, lists) {
 
   // The classes of the page are !important, so this is too.
   function show(node, on) { if (on) node.style.removeProperty('display'); else node.style.setProperty('display', 'none', 'important'); }
+  const intoNote = el('div', { class: 'small muted' }, tx`Another policy, or none, took the connection of this request. A rule counts only for the connections that its policy takes.`);
   function pickInto() {
-    // Until the router says which policy took the connection.
     intoBox.replaceChildren(el('div', { class: 'small' }, tx`Save in`),
       select({ 'aria-label': tx`Save in`, onchange: (ev) => { id = ev.target.value === '' ? null : Number(ev.target.value); changed(); } },
-        (id === null ? [el('option', { value: '', selected: true }, tx`Choose a policy`)] : []).concat(options(lists.map((l) => [String(l.id), l.name]), String(id)))),
-      ...(id !== null && id !== took ? [el('div', { class: 'small muted' }, tx`Another policy, or none, took the connection of this request. A rule counts only for the connections that its policy takes.`)] : []));
+        // Until the router says which policy took the connection.
+        (id === null ? [el('option', { value: '', selected: true }, tx`Choose a policy`)] : []).concat(options(lists.map((l) => [String(l.id), l.name]), String(id)))), intoNote);
   }
   function form() {
     const header = what.value === 'header';
@@ -141,11 +150,6 @@ export function askRule(api, e, lists) {
     if (f.do === 'change' && !(f.find || f.name)) return {};
     const r = await api('POST', '/api/mitm/rule', { id: e.id, make: f });
     if (now && !now()) return {};
-    if (took === undefined) {
-      took = r.policy === undefined ? null : r.policy;
-      if (id === null && lists.some((l) => l.id === took)) id = took;
-      pickInto();
-    }
     wide.textContent = f.whole ? '' : r.wider ? tx`A rule cannot name this address exactly, so it is also for others that begin the same.`
       : tx`Also for the addresses below it, and whatever stands after the ? in it.`;
     if (r.error) throw new Error(said(r.error));
@@ -173,29 +177,40 @@ export function askRule(api, e, lists) {
     find.placeholder = w === 'header' ? 'User-Agent' : w === 'field' ? 'user.name' : '';
     toName.textContent = w === 'header' ? tx`New value` : tx`Replace with`;
     show(toRow, !remove.checked); show(dotted, w === 'field'); show(wide, whole.value === '');
+    show(intoNote, id !== null && !!took && took.policy !== undefined && id !== took.policy);
     wrong.textContent = '';
-    pickInto();
     clearTimeout(timer);
     const mine = ++round, now = () => mine === round && open;
     timer = setTimeout(() => preview(now), 250); // while the person types nothing is asked
   }
   async function preview(now) {
     try {
+      if (!took) {
+        const said = await tookOf(api, e.id);
+        if (!took) {
+          took = said;
+          if (id === null && lists.some((l) => l.id === took.policy)) { id = took.policy; pickInto(); }
+          show(intoNote, id !== null && took.policy !== undefined && id !== took.policy);
+        }
+        if (!now()) return;
+      }
       const r = await make(now);
       if (!now()) return;
       if (!r.line) { result.replaceChildren(); return; }
       const into = lists.find((l) => l.id === id), all = adding(r.line, into ? into.lines : []);
-      const t = await api('POST', '/api/mitm/try', { id: e.id, lines: all, content: into ? into.content : [] });
+      const c = contentOf(took, lists, id, into ? into.content : []);
+      const t = await api('POST', '/api/mitm/try', { id: e.id, lines: all, content: c.rules });
       if (!now()) return;
       result.replaceChildren(el('div', { class: 'small' }, tx`The rule`), el('div', { class: 'mono tw:break-all', 'data-rule': '' }, shown(r.line.slice(0, 500))),
         ...(r.warning ? [el('div', { class: 'small tw:text-warn' }, shown(said(r.warning)))] : []),
-        el('div', { class: 'small tw:mt-2' }, tx`Test##result`), el('div', null, trialView(t, all, [], all[0] === r.line ? 0 : all.length - 1)));
+        el('div', { class: 'small tw:mt-2' }, tx`Test##result`), el('div', null, trialView(t, all, c.rules, all[0] === r.line ? 0 : all.length - 1)), ...c.note);
     } catch (x) {
       if (now()) result.replaceChildren(el('div', { class: 'small tw:text-warn' }, shown(x.message)));
     }
   }
   const kids = [wrong, block(kind, about), el('div', { class: 'mono tw:block tw:break-all tw:mt-2' }, shown((e.method + ' https://' + e.host + e.path).slice(0, 500))),
     block(whole, wide), el('label', { class: 'chk tw:mt-1.5' }, only, ' ' + tx`Only ${method} requests`), change, answer, intoBox, result];
+  pickInto();
   changed();
   const ask = async () => {
     if (!await formBox(tx`New rule`, kids, { ok: tx`Save` })) { open = false; return null; }
@@ -211,16 +226,18 @@ export function askRule(api, e, lists) {
   return ask();
 }
 
-/** Tries a list of sites and content rules, as they stand in the form, on one of the requests that the live viewer kept (events). */
-export function askTry(api, events, lines, content) {
+/** Tries a list of sites and content rules, as they stand in the form, on one of the requests that the live viewer kept (events). own: its { id, lines, content }, lists: as in askRule. */
+export function askTry(api, events, own, lists) {
   const kept = events.filter((e) => (e.req_headers || []).length && !e.again).reverse();
   const result = el('div', { class: 'tw:block tw:mt-2', 'aria-live': 'polite' });
   let round = 0;
   async function run(id) {
     const mine = ++round;
     try {
-      const t = await api('POST', '/api/mitm/try', { id, lines, content });
-      if (mine === round) result.replaceChildren(el('div', null, trialView(t, lines, content)));
+      const c = contentOf(await tookOf(api, id), lists, own.id, own.content);
+      if (mine !== round) return;
+      const t = await api('POST', '/api/mitm/try', { id, lines: own.lines, content: c.rules });
+      if (mine === round) result.replaceChildren(el('div', null, trialView(t, own.lines, c.rules)), ...c.note);
     } catch (x) { if (mine === round) result.replaceChildren(el('div', { class: 'small tw:text-warn' }, shown(x.message))); }
   }
   if (kept.length) run(kept[0].id);

@@ -123,7 +123,9 @@ func TestAgainRoutes(t *testing.T) {
 	want("GET", "/api/mitm/live/"+id+"/request", "", 200, `"url":"https://example.com/a"`)
 	want("GET", "/api/mitm/live/"+id+"/curl", "", 200, "curl ")
 	want("POST", "/api/mitm/rule", `{"id":5000,"make":{"do":"block"}}`, 404, "no longer kept")
-	want("POST", "/api/mitm/rule", `{"id":`+id+`,"make":{"do":"block","method":"GET"}}`, 200, `{"line":"drop[method=GET]:example.com/a","policy":0}`) // a helper's
+	want("POST", "/api/mitm/rule", `{"id":`+id+`,"make":{"do":"block","method":"GET"}}`, 200, `{"line":"drop[method=GET]:example.com/a"}`)
+	want("GET", "/api/mitm/live/"+id+"/took", "", 200, `{"content":0,"policy":0}`) // a helper's: it has no other list
+	want("GET", "/api/mitm/live/5000/took", "", 200, `{}`)
 	want("POST", "/api/mitm/rule", `{"id":`+id+`,"make":{"do":"change","what":"text","in":"download","remove":true}}`, 200, `"error":"write the text to look for"`)
 	want("POST", "/api/mitm/rule", `{"id":`+id+`,"make":{"do":"fake"}}`, 200, `"fake":{"site":"example.com/a"`)
 	want("POST", "/api/mitm/fake", `{"site":"example.com/a","status":404,"body":"no \"x\""}`, 200, `{"line":"fake[status=404]:example.com/a;body:`)

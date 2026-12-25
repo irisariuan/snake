@@ -1107,6 +1107,7 @@
   "The code runs. It has: {0}.": "코드가 실행됩니다. 포함된 함수: {0}.",
   "The connection opens and then stays silent: the router accepts it itself, reads what the device sends and never answers. Apps wait until their own timeout instead of seeing a refusal. Other traffic (UDP, QUIC) is discarded without an error. The router holds up to 512 such connections for 10 minutes each; beyond that the oldest are closed. IPv6 needs IPv6 NAT on the router, otherwise its blocked connections get no answer at all.": "연결이 열린 다음 아무 반응이 없습니다. 라우터가 직접 연결을 수락하고 기기가 보내는 내용을 읽지만 응답하지 않습니다. 앱은 거부를 보는 대신 자체 시간 초과까지 기다립니다. 다른 트래픽(UDP, QUIC)은 오류 없이 버려집니다. 라우터는 이런 연결을 최대 512개, 각각 10분 동안 유지하며 이를 넘으면 가장 오래된 연결부터 닫습니다. IPv6에는 라우터의 IPv6 NAT가 필요하며, 없으면 차단된 IPv6 연결은 응답을 전혀 받지 못합니다.",
   "The connection to the router broke while the file was sent.": "파일을 보내는 중 라우터와의 연결이 끊어졌습니다.",
+  "The content rules of {0} apply to this request, so they are tested with it.": "{0}의 콘텐츠 규칙이 이 요청에 적용되므로 함께 테스트합니다.",
   "The daemon keeps a connection to this ntfy topic and checks for an update as soon as a release is announced there, instead of at the next twice-daily check. A notice only starts the normal check. Empty = the project's topic; \"off\" = no connection.": "데몬이 이 ntfy 토픽에 연결을 유지하고, 하루 두 번의 다음 확인을 기다리는 대신 릴리스가 공지되면 바로 업데이트를 확인합니다. 알림은 일반 확인을 시작할 뿐입니다. 비움 = 프로젝트의 토픽, “off” = 연결 안 함.",
   "The device code has no valid Mamba key": "기기 코드에 유효한 Mamba 키가 없습니다",
   "The device code has no valid pin": "기기 코드에 유효한 핀이 없습니다",

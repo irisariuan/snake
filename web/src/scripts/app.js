@@ -144,7 +144,7 @@ function api(method, path, body) {
 // fields below, wherever they are. Never in a configuration, which goes
 // back to the daemon, nor in the log.
 var SAID = { error: 1, last_error: 1, speed_error: 1, ipv6_error: 1, geo_error: 1, ca_error: 1, asn_errors: 1, warnings: 1, reason: 1, message: 1, msg: 1, ok: 1, warn: 1, notes: 1, what: 1, detail: 1, title: 1, description: 1, risk: 1, scope: 1 };
-var NOT_SAID = /^\/api\/(settings|logs|learnings|snakey\/pair\/icons|mitm\/har|mitm\/live\/\d+\/(request|changes)|mitm\/(rule|fake|try)|extensions|update\/releases)\b/;
+var NOT_SAID = /^\/api\/(settings|logs|learnings|snakey\/pair\/icons|mitm\/har|mitm\/live\/\d+\/(request|changes|took)|mitm\/(rule|fake|try)|extensions|update\/releases)\b/;
 // The names the daemon itself gives (fwnet.go, vpnclients.go).
 var NAMED = /^(Main network|Network on [\w.]+|OpenVPN server \d clients)$/;
 function sayReply(path, j) {
@@ -1996,7 +1996,7 @@ function viewEditor(b) {
   var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return sitesSummary(p.mitm); }, [
     el('div', { class: 'small muted tw:mb-1.5' }, tx`The router opens the HTTPS traffic of these sites, of the connections that this policy takes. The policy's own rules open nothing. The experiment has to be on for the devices (Interception tab), and they have to trust the router's certificate.`),
     more(tx`With a site here, all HTTPS connections of this policy pass through the router's processor, which reads the site's name. Those to other sites are passed on unread. QUIC (HTTP/3) of this policy is refused, so that programs use the connections the router can open. Both can slow fast downloads down.`),
-    sitesEd.el, tryRow(function () { return p.mitm; }, function () { return p.platform.content; })]);
+    sitesEd.el, tryRow(function () { return { id: p.id, lines: p.mitm, content: p.platform.content }; })]);
   sitesCard.id = 'mitm-card';
   b.appendChild(sitesCard);
   b.appendChild(contentRulesCard(p));
@@ -3106,9 +3106,16 @@ function siteRules(opt) {
     more(tx`A value with a space, a colon, a semicolon or a quotation mark in it goes in quotation marks, as in replace:example.com;text:old;to:"new text". A backslash takes away the meaning of the character behind it: write \\" for a quotation mark and \\\\ for a backslash.`),
     more(tx`A line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites.`)) };
 }
+// The lists of sites as they are on the page, saved or not; 0: that of no policy.
+function siteLists() {
+  var ed = state.edit && state.edit.p;
+  return state.cfg.policies.map(function (p) { return ed && ed.id === p.id ? ed : p; })
+    .map(function (p) { return { id: p.id, name: p.name, lines: p.mitm, content: p.platform.content }; })
+    .concat({ id: 0, name: tx`No policy`, lines: mitmList(state.cfg.mitm), content: [] });
+}
 // Tries a list, saved or not, on a request of the live viewer.
-function tryRow(sites, content) {
-  return el('div', { class: 'row tw:mt-1.5' }, btn(tx`Test on a request`, function () { askTry(api, live.events, sites(), content()); }, 'btn-sm'),
+function tryRow(own) {
+  return el('div', { class: 'row tw:mt-1.5' }, btn(tx`Test on a request`, function () { askTry(api, live.events, own(), siteLists()); }, 'btn-sm'),
     el('span', { class: 'small muted' }, tx`See what these rules would have done with a request that the live viewer kept. Nothing is sent.`));
 }
 var restTyped = { text: '', list: '' }; // the editor's text, and the list it gave: a redraw keeps blank lines and spaces
@@ -3122,7 +3129,7 @@ function restSites() {
       own().mitm.quoted_sites = true; // else the daemon takes them for lines of an older page
       restTyped = { text: text, list: lines.join('\n') };
       markDirty();
-    } }).el, tryRow(function () { return mitmList(m); }, function () { return []; })]);
+    } }).el, tryRow(function () { return { id: 0, lines: mitmList(m), content: [] }; })]);
   box.id = 'mitm-rest';
   return box;
 }
@@ -3661,11 +3668,12 @@ function liveMore(w, e) {
     w.key = '';
     w.pre = el('pre', { class: 'small tw:whitespace-pre-wrap tw:break-all tw:max-h-[320px] tw:overflow-auto', 'data-of': String(e.id) });
     w.diff = el('div');
+    w.diffKey = '';
     w.more = el('tr', null, el('td', { colspan: '7' }, w.acts, w.diff, w.pre));
   }
   liveActs(w, e);
   if (was && w.shown === e) return;
-  if (was && liveSelected(w.pre)) { liveSoon(); return; } // what is being copied stays
+  if (was && (liveSelected(w.pre) || liveSelected(w.diff))) { liveSoon(); return; } // what is being copied stays
   w.shown = e;
   liveChanges(w, e);
   var parts = [e.method + ' https://' + e.host + e.path];
@@ -3687,12 +3695,17 @@ function liveMore(w, e) {
   var text = parts.join('\n\n'), at = w.pre.scrollTop;
   if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; }
 }
-// What rules changed of it, above what it held.
+// What rules changed of it, above what it held. Asked again only when that can
+// be something else: not for each message of a WebSocket.
 function liveChanges(w, e) {
-  if (!e.compares) { w.diff.replaceChildren(); return; }
+  var size = function (s) { return (s || '').length; };
+  var key = !e.compares ? '' : JSON.stringify([e.method, e.path, e.status, e.held, e.held_answer, e.req_headers, e.resp_headers, size(e.req_body), size(e.resp_body), !!e.websocket || e.done]);
+  if (key === w.diffKey) return;
+  w.diffKey = key;
+  if (!key) { w.diff.replaceChildren(); return; }
   var fail = function (err) { return [el('div', { class: 'small tw:text-warn' }, shown(err.message))]; };
   api('GET', '/api/mitm/live/' + e.id + '/changes').then(function (r) { return changesView(r.changes); }, fail)
-    .then(function (list) { if (w.shown === e && !liveSelected(w.diff)) w.diff.replaceChildren.apply(w.diff, list); });
+    .then(function (list) { if (w.diffKey === key) w.diff.replaceChildren.apply(w.diff, list); });
 }
 function liveSelected(node) {
   var s = window.getSelection();
@@ -3809,9 +3822,7 @@ function liveEditAnswer(id) {
 function liveRule(id) {
   liveSay(id, '');
   if (!live.byID[id]) return;
-  var lists = state.cfg.policies.map(function (p) { return { id: p.id, name: p.name, lines: p.mitm, content: p.platform.content }; });
-  lists.push({ id: 0, name: tx`No policy`, lines: mitmList(state.cfg.mitm), content: [] });
-  askRule(api, live.byID[id], lists).then(function (r) {
+  askRule(api, live.byID[id], siteLists()).then(function (r) {
     if (!r) return;
     var m = state.cfg.mitm, p = policyByID(r.id);
     if (r.id && !p) { liveSay(id, tx`This policy is no longer there.`, true); return; }

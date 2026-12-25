@@ -1107,6 +1107,7 @@
   "The code runs. It has: {0}.": "代码可以运行。包含：{0}。",
   "The connection opens and then stays silent: the router accepts it itself, reads what the device sends and never answers. Apps wait until their own timeout instead of seeing a refusal. Other traffic (UDP, QUIC) is discarded without an error. The router holds up to 512 such connections for 10 minutes each; beyond that the oldest are closed. IPv6 needs IPv6 NAT on the router, otherwise its blocked connections get no answer at all.": "连接会建立，然后保持静默：路由器自行接受连接，读取设备发送的内容，但从不应答。App 会等到自己的超时时间，而不会看到拒绝。其他流量（UDP、QUIC）会被丢弃且不报错。路由器最多同时保持 512 个此类连接，每个 10 分钟；超出后关闭最早的连接。IPv6 需要路由器支持 IPv6 NAT，否则被拦截的 IPv6 连接完全没有应答。",
   "The connection to the router broke while the file was sent.": "发送文件时与路由器的连接中断。",
+  "The content rules of {0} apply to this request, so they are tested with it.": "{0} 的内容规则适用于此请求，因此会一并测试。",
   "The daemon keeps a connection to this ntfy topic and checks for an update as soon as a release is announced there, instead of at the next twice-daily check. A notice only starts the normal check. Empty = the project's topic; \"off\" = no connection.": "守护程序与此 ntfy 主题保持连接，一旦那里公布新版本就检查更新，而不必等到每天两次的下一次检查。通知只会触发普通的检查。留空 = 项目的主题；“off” = 不连接。",
   "The device code has no valid Mamba key": "设备代码中没有有效的 Mamba 密钥",
   "The device code has no valid pin": "设备代码中没有有效的指纹",
