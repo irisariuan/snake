@@ -285,7 +285,8 @@ function keepFocus() {
   };
 }
 function render() {
-  var scrollY = window.scrollY, refocus = keepFocus();
+  var scrollY = window.scrollY, refocus = keepFocus(), oldBar = root.querySelector('.tabs');
+  var barAt = oldBar && oldBar.dataset.tab === state.tab ? oldBar.scrollLeft : -1;
   unmountAll();
   // Everything is redrawn but what floats over the page (an open dialog).
   [].slice.call(root.childNodes).forEach(function (n) { if (!(n.hasAttribute && n.hasAttribute('data-keep'))) n.remove(); });
@@ -298,7 +299,7 @@ function render() {
   // The interception experiment has its own tab in builds that carry it.
   if (state.expAvail) tabs.splice(tabs.length - 2, 0, ['mitm', tx`Interception`]);
   else if (state.tab === 'mitm' && state.exp) state.tab = 'settings';
-  var tabBar = el('div', { class: 'tabs', role: 'navigation', 'aria-label': tx`Sections` }, tabs.map(function (t) {
+  var tabBar = el('div', { class: 'tabs', 'data-tab': state.tab, role: 'navigation', 'aria-label': tx`Sections` }, tabs.map(function (t) {
     return el('button', { type: 'button', class: 'tab' + (state.tab === t[0] ? ' on' : ''), 'aria-current': state.tab === t[0] ? 'page' : null, onclick: function () {
       function go() {
         if (state.tab === 'mitm' && t[0] !== 'mitm') liveStop();
@@ -326,7 +327,8 @@ function render() {
   renderBanner();
   // On a narrow page the tabs are one line that scrolls: show the chosen one.
   var on = tabBar.querySelector('.on');
-  if (on) tabBar.scrollLeft = on.offsetLeft - (tabBar.clientWidth - on.offsetWidth) / 2;
+  if (barAt >= 0) tabBar.scrollLeft = barAt;
+  else if (on) tabBar.scrollLeft = on.offsetLeft - (tabBar.clientWidth - on.offsetWidth) / 2;
   refocus();
   window.scrollTo(0, scrollY);
 }
