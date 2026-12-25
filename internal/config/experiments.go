@@ -198,9 +198,9 @@ type MITM struct {
 	// quotation marks where they need them. A file without it is from
 	// before: Load writes its lines the new way.
 	QuotedSites bool `json:"quoted_sites,omitempty"`
-	// PerPolicy tells a version of before that Domains and SiteRules are not
-	// for every connection: without it that one copies them into the policies
-	// that have no list. This version does not read it.
+	// PerPolicy is true once the policies have lists of their own
+	// (Policy.MITM). A file without it is from when Domains and SiteRules
+	// were for every connection: see shareSites.
 	PerPolicy bool `json:"per_policy,omitempty"`
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
@@ -307,10 +307,10 @@ func (c *Config) normalizeExperiments() {
 		}
 	}
 	c.MITM.QuotedSites = len(c.MITM.SiteRules) > 0
+	c.shareSites()
 	for i := range c.Policies {
 		c.Policies[i].MITM = trimLines(c.Policies[i].MITM)
 	}
-	c.MITM.PerPolicy = len(c.MITM.Domains)+len(c.MITM.SiteRules) > 0 || slices.ContainsFunc(c.Policies, func(p Policy) bool { return len(p.MITM)+len(p.MITMLists) > 0 })
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
 	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
 	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)
