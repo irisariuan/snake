@@ -1845,7 +1845,7 @@ function viewPolicies(b) {
 }
 function policyTable(b, pols) {
   b.appendChild(el('p', { class: 'muted small' }, tx`Policies are evaluated top to bottom; the first match wins.`));
-  b.appendChild(el('div', { class: 'scroll' }, el('table', { class: 'stack' },
+  var table = el('table', { class: 'stack' },
     el('tr', null, [unseen(tx`On`), tx`Name`, tx`Tunnels (failover order)`, tx`Matches`, tx`Protection`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
     pols.map(function (p, i) {
       var m = [];
@@ -1882,7 +1882,11 @@ function policyTable(b, pols) {
           btn(tx`Edit`, function () { state.edit = { idx: i, p: clone(p) }; render(); }),
           btn(tx`Flush learned`, function () { api('POST', '/api/policies/' + p.id + '/flush').then(function () { toast(tx`Flushed ${p.name}`); }).catch(function (e) { toast(e.message); }); }),
           btn(tx`Delete`, function () { ask(tx`Delete policy ${p.name}?`, function () { pols.splice(pols.indexOf(p), 1); markDirty(); render(); }, { ok: tx`Delete`, danger: true }); }, 'danger')));
-    }))));
+    }));
+  // As cards on a phone it would not be a table any more for a screen reader.
+  table.setAttribute('role', 'table');
+  [['tr', 'row'], ['th', 'columnheader'], ['td', 'cell']].forEach(function (r) { table.querySelectorAll(r[0]).forEach(function (e) { e.setAttribute('role', r[1]); }); });
+  b.appendChild(el('div', { class: 'scroll' }, table));
 }
 
 function chk(obj, key, label, help) {
