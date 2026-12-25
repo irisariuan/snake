@@ -419,16 +419,24 @@ func TestCompareDevices(t *testing.T) {
 	if s := c.Stats(); s.Devices != 2 || len(s.DevicesDiffer) != 1 || s.DevicesDiffer[0] != "other" {
 		t.Fatalf("%+v", s)
 	}
-	// With nothing to ask, nothing agrees. A policy that can be asked now
-	// starts the counts again.
-	r := rules()
-	for _, p := range []Policy{{ID: 1, Name: "empty group", Whole: true, Rules: r}, {ID: 1, Name: "asked", Whole: true, Rules: r, Covers: is(b)}} {
-		c.Configure(with(p))
+	// With nothing to ask, nothing agrees.
+	empty := Policy{ID: 1, Name: "empty group", Whole: true, Rules: rules()}
+	look := func(p ...Policy) *Stats {
+		c.Configure(with(p...))
 		c.Scan(strings.NewReader(tab.b.String()))
 		c.Scan(strings.NewReader(tab.add(phone, "198.51.100.3", 1).b.String()))
-		s, asked := c.Stats(), p.Covers != nil
-		if (s.Devices == 1) != asked || (len(s.DevicesDiffer) == 1) != asked {
-			t.Errorf("%s: %+v", p.Name, s)
-		}
+		return c.Stats()
+	}
+	if s := look(empty); s.Devices != 0 {
+		t.Errorf("%+v", s)
+	}
+	// A policy that can be asked now is asked about the devices known.
+	same := Policy{ID: 2, Name: "same", Rules: rules("x.example"), Devices: of(a), Covers: is(a)}
+	if s := look(empty, same); s.Devices != 1 || s.DevicesDiffer != nil {
+		t.Errorf("%+v", s)
+	}
+	empty.Covers = is(b)
+	if s := look(empty, same); s.Devices != 1 || len(s.DevicesDiffer) != 1 {
+		t.Errorf("%+v", s)
 	}
 }
