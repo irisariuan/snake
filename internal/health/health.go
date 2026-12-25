@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/speedtest"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/system"
 )
@@ -309,78 +310,13 @@ func probeNet(network string, mark uint32, targets []string, timeout time.Durati
 	return 0, last
 }
 
-// Speed test limits.
-var (
-	speedTimeout  = 30 * time.Second
-	speedMaxBytes = int64(50 << 20)
-	speedMinBytes = int64(256 << 10)
-)
-
 // SpeedTest downloads url through the tunnel and returns the throughput
-// in Mbit/s, timed from the first byte of the body (so connection setup
-// does not count). At most speedMaxBytes are read.
+// in Mbit/s, measured as the apps do.
 func SpeedTest(mark uint32, url string) (float64, error) {
 	d := markedDialer(mark, 10*time.Second)
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return d.DialContext(ctx, "tcp4", addr)
-		},
-		TLSHandshakeTimeout: 10 * time.Second,
-		DisableKeepAlives:   true,
-		DisableCompression:  true,
-	}
-	cl := &http.Client{Transport: tr, Timeout: speedTimeout}
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("User-Agent", "snake-router/1")
-	resp, err := cl.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return 0, fmt.Errorf("speed test HTTP %d", resp.StatusCode)
-	}
-	return measure(resp.Body)
-}
-
-// measure reads r (up to speedMaxBytes) and returns its rate in Mbit/s,
-// timed from the first byte.
-func measure(r io.Reader) (float64, error) {
-	buf := make([]byte, 64<<10)
-	var n int64
-	var start time.Time
-	var rerr error
-	for n < speedMaxBytes {
-		k, err := r.Read(buf)
-		if k > 0 {
-			if start.IsZero() {
-				start = time.Now()
-			} else {
-				n += int64(k)
-			}
-		}
-		if err != nil {
-			if err != io.EOF {
-				rerr = err
-			}
-			break
-		}
-	}
-	el := time.Since(start)
-	if n < speedMinBytes {
-		if rerr != nil {
-			return 0, rerr
-		}
-		return 0, fmt.Errorf("speed test: only %d bytes", n)
-	}
-	if el <= 0 {
-		el = time.Microsecond
-	}
-	// A timeout after enough data still gives a usable figure.
-	return float64(n) * 8 / el.Seconds() / 1e6, nil
+	return speedtest.Measure(context.Background(), func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp4", addr)
+	}, url, "snake-router/1")
 }
 
 // speedDue starts a background speed test of tunnel when one is due, and
