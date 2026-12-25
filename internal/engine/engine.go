@@ -2018,10 +2018,11 @@ func (e *Engine) Warnings() []string {
 	if caps.AdaptiveQoS && cfg.Settings.ConnMarkMask&config.AdaptiveQoSMask != 0 {
 		w = append(w, "connection policy marks overlap Adaptive QoS; use the default connection mark mask")
 	}
+	_, mitmOn := mitmScope(cfg)
 	for _, p := range cfg.Policies {
 		// What the settings block for every device is not the policy's doing.
 		s, l := cfg.Settings, p.Leak
-		acts := p.HasDestinations() || p.HasDrops() || p.ClientTag != 0 || l.HijackDNS || l.BlockQUIC ||
+		acts := p.HasDestinations() || p.HasDrops() || p.HasContent() && mitmOn || p.ClientTag != 0 || l.HijackDNS || l.BlockQUIC ||
 			l.BlockDoT && s.BlockDoT != config.BlockAlways && s.BlockDoT != config.BlockNever ||
 			l.BlockDoH && s.BlockDoH != config.BlockAlways && s.BlockDoH != config.BlockNever
 		if p.Enabled && p.ChoiceOf == 0 && acts && cfg.EmptyGroups(p) && !e.Disabled() {

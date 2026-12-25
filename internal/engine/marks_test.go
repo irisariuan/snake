@@ -65,6 +65,9 @@ func TestWarnsOfEmptyGroups(t *testing.T) {
 		p.Leak = leak
 		cfg.Policies = append(cfg.Policies, p)
 	}
+	content := pol(11, "content", true, nil, "group:Kids")
+	content.Content = []config.ContentRule{{Action: "block"}}
+	cfg.Policies = append(cfg.Policies, content)
 	check := func(want string) {
 		t.Helper()
 		e.cfg, e.rt = cfg, cfg.Runtime()
@@ -84,6 +87,9 @@ func TestWarnsOfEmptyGroups(t *testing.T) {
 	// Then it is not the policies that decide about encrypted DNS.
 	cfg.Settings.BlockDoT, cfg.Settings.BlockDoH = config.BlockAlways, config.BlockNever
 	check("empty tag leak0 leak1")
+	cfg.MITM.Domains = []string{"example.com"}
+	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Router: true}}
+	check("empty tag leak0 leak1 content")
 	e.disabled.Store(true) // no rules are in force
 	check("")
 }
