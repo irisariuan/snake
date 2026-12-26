@@ -2582,8 +2582,8 @@ NFQUEUE).
 
 ```
 make web           # build the web UI (npm ci when web/package-lock.json changed)
-make test          # web UI build, JS + Go unit tests, then make ui-test (fails if the UI is missing)
-make ui-test       # Playwright smoke test of every UI screen against the ui-dev fake engine
+make test          # web UI build and Go unit tests (fails if the UI is missing)
+make ui-test       # by hand, not in CI: JS tests, and a Playwright smoke test of every UI screen
 make integration   # real iptables/ipset/ip and OpenVPN in a throwaway netns (root)
 make ui-dev        # UI against a fake engine at http://127.0.0.1:18444 (token "testtoken")
 ```

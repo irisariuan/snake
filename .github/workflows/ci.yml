@@ -1,5 +1,8 @@
 name: CI
 
+# Only the daemon is checked, not the web UI's screens and scripts (the
+# person's rule, 2026-12-26): run `make ui-test` by hand for those.
+#
 # Every push and pull request: unit tests and the arm64/armv7 build, and
 # the integration tests (real iptables/ipset/ip, dnsmasq and OpenVPN in a
 # throwaway network namespace). Releases are built by release.yml.
@@ -33,22 +36,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build web UI (Astro + Tailwind → static page)
         run: make web
-      # Playwright's own Chromium, kept between runs. The key holds the
-      # lockfile, so a new Playwright version downloads its own browser.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
-      - name: Install Chromium for the UI smoke test
-        run: cd web && npx playwright install --with-deps chromium
-      - name: Test (gofmt, JS tests, go vet, Go unit tests, UI smoke test)
+      - name: Test (gofmt, go vet, Go unit tests)
         run: make test
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: ui-test-results-${{ github.sha }}
-          path: web/test-results/
-          retention-days: 7
 
   build:
     runs-on: ubuntu-latest
