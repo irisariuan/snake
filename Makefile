@@ -53,16 +53,15 @@ dist/snake-helper-%.tar.gz: web Dockerfile.helper
 
 test: web
 	@test -z "$$(gofmt -l .)" || { echo "gofmt needed:"; gofmt -l .; exit 1; }
-	cd web && npm test
 	go vet ./...
 	SNAKE_REQUIRE_UI=1 go test ./...
-	$(MAKE) ui-test
 
-# Playwright smoke test of every UI screen against the ui-dev fake engine
+# The web UI's own tests, not run by CI: its scripts and texts (npm test) and
+# a Playwright smoke test of every screen against the ui-dev fake engine
 # (web/e2e). Needs Chromium: `cd web && npx playwright install chromium`, or
 # PW_CHROMIUM=/path/to/chromium. Reuses a running `make ui-dev` if there is one.
 ui-test: web
-	cd web && npx playwright test
+	cd web && npm test && npx playwright test
 
 # Applies real rules and runs a real OpenVPN client in a throwaway network
 # namespace (root, needs iptables + ipset + iproute2, conntrack, python3 and
