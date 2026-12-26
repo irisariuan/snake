@@ -7,9 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	shared "github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwnet"
+	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -64,6 +67,7 @@ func TestConfigureCompare(t *testing.T) {
 	}
 	// The decide experiment goes by snake-core's word for the devices.
 	cfg.Experiments, e.decides = nil, true
+	states[0].IPv6Mode, states[1].IPv6Mode = netfilter.V6Off, netfilter.V6Route
 	apply()
 	in := e.decider.InForce()
 	if in == nil || len(in.Policies) != 2 {
@@ -73,9 +77,21 @@ func TestConfigureCompare(t *testing.T) {
 		var got []int
 		for _, x := range in.Candidates(netip.MustParseAddr(addr), "") {
 			got = append(got, x.ID)
+			dst := netip.MustParseAddr("198.51.100.1") // the range of policy 2; 1 takes all
+			if a := x.Takes(shared.Flow{Dst: dst, NoSteps: true}); a.What != ruleset.Route {
+				t.Errorf("policy %d does not take what its rules say: %+v", x.ID, a)
+			}
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("policies for %s: %v, want %v", addr, got, want)
+		}
+	}
+	if !in.Policies[0].Whole || in.Policies[1].Whole {
+		t.Error("the policy for all of a device is not told apart")
+	}
+	for i, st := range states {
+		if in.Policies[i].NoIPv6 != (st.IPv6Mode == netfilter.V6Off) {
+			t.Errorf("policy %d: IPv6 is not as its policy says", i)
 		}
 	}
 	e.decides = false

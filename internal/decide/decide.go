@@ -413,7 +413,14 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 		}
 		routed, stop := x.takes(f.dst, known, since)
 		if stop {
-			return way{}
+			// The firewall may only refuse it from the next lookup on.
+			g := Open
+			if b := held(); b != nil {
+				g = b.Guard
+			} else if routed {
+				g = p.Guard
+			}
+			return perhaps.or(nil, g)
 		}
 		if p.Remembers && !p.Whole {
 			// Its rules may name what it does not remember for this device:

@@ -104,6 +104,30 @@ func TestExtensionFails(t *testing.T) {
 	}
 }
 
+// A later policy blocks the site, which the firewall may not know yet: until
+// then it is the more protected way too.
+func TestExtensionFailsBeforeDrop(t *testing.T) {
+	for _, c := range []struct {
+		what        string
+		first, then Guard
+		whole       bool
+		want        int
+	}{
+		{"all of a device, not protected", KeptBack, Open, true, 1},
+		{"all of a device, better protected", Tunnel, KeptBack, true, 0},
+		{"some sites", Tunnel, KeptBack, false, 1},
+		{"nothing is protected", Open, Open, true, 0},
+	} {
+		first, then := pol(1, []string{"extension:gone"}, nil), pol(2, []string{"drop:example.com"}, nil)
+		first.Guard, then.Guard, then.Whole = c.first, c.then, c.whole
+		d, _ := asked(nil, first, then)
+		d.lookedUp("203.0.113.1", "example.com")
+		if got := d.goes(t, "203.0.113.1"); got != c.want {
+			t.Errorf("%s: policy %d, want %d", c.what, got, c.want)
+		}
+	}
+}
+
 // Waiting for a script holds up nothing else, and new settings count.
 func TestExtensionWaits(t *testing.T) {
 	d := &Decider{}
