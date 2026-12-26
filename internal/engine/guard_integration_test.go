@@ -165,6 +165,14 @@ while True:
 	if again := sh(t, "iptables -S FORWARD"); !strings.Contains(again, "SNAKE") {
 		t.Errorf("not put back:\n%s", again)
 	}
+	sh(t, "for n in $(ip rule show | sed -n 's/^\\(5[0-9]*\\):.*/\\1/p'); do ip rule del pref $n; done")
+	run(0, "start")
+	check("after the rules were lost", killed)
+	before := sh(t, "ls -i "+filepath.Join(dir, "run", "guarded")+"; date -r "+filepath.Join(dir, "run", "guarded")+" +%s.%N")
+	run(0, "start")
+	if again := sh(t, "ls -i "+filepath.Join(dir, "run", "guarded")+"; date -r "+filepath.Join(dir, "run", "guarded")+" +%s.%N"); again != before {
+		t.Error("applied again without need")
+	}
 	// A saved entry that is refused costs nothing but itself.
 	saved, _ := os.ReadFile(filepath.Join(p.Guard, "sets"))
 	broken := strings.Replace(string(saved), "\nadd ", "\nadd "+netfilter.DoHSet4+" 0.0.0.0/0\nadd ", 1)

@@ -186,12 +186,17 @@ hooked() {
   shift 3
   $t -t "$a" -C "$c" "$@" 2>/dev/null || gone=1
 }
+ruled() {
+  ip "-$1" rule show 2>/dev/null | grep -q "^$2:" || gone=1
+  ip "-$1" route show table "$5" 2>/dev/null | grep -q '^unreachable default' || gone=1
+}
 guarded() {
   [ -f "$H/disabled" ] && return 0
   [ -f "$G/hooks" ] || return 0
   [ -f "$R/guarded" ] && [ -z "$(cat "$R/guarded")" ] || return 1
   gone=
   each hooked "$G/hooks"
+  each ruled "$G/rules"
   [ -z "$gone" ]
 }
 
@@ -209,7 +214,9 @@ one_at_a_time() {
 # The drive can come up while the kill switch is being applied: the daemon's
 # own rules go on top then.
 overtaken() {
-  alive && "$R/snake" apply >/dev/null 2>&1 9>&- && rm -f "$R/guarded"
+  alive || return 0
+  rm -f "$R/guarded"
+  "$R/snake" apply >/dev/null 2>&1 9>&-
 }
 
 missing() {
