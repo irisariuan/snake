@@ -136,6 +136,9 @@ type Engine struct {
 	// Loaded, when set, is called by Run and ApplyOnce once the settings are read, before
 	// the first apply.
 	Loaded func()
+	// AppKey, when set, is the public key the apps save this router by ("":
+	// none now). Set before Run.
+	AppKey func() string
 
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates

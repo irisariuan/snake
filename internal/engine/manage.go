@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -277,7 +278,12 @@ func (e *Engine) ManageRemove(name string) error {
 type managedStatus struct {
 	Version string `json:"version"`
 	// Router tells the apps that it is no computer.
-	Router    bool            `json:"router"`
+	Router bool `json:"router"`
+	// RouterKey is the key the apps save it by, ServerPin that of its snakey
+	// server: a device shows the router, the tunnel to it and this as one.
+	System    string          `json:"system"`
+	RouterKey string          `json:"router_key,omitempty"`
+	ServerPin string          `json:"server_pin,omitempty"`
 	Running   bool            `json:"running"`
 	Stopped   bool            `json:"stopped,omitempty"`
 	Mode      string          `json:"mode"`
@@ -314,8 +320,14 @@ type managedStats struct{ Direct, Tunnel, Blocked, Failed, DNS uint64 }
 func (e *Engine) managedStatus() managedStatus {
 	cfg := e.runtime()
 	off := e.Disabled()
-	st := managedStatus{Version: Version, Router: true, Running: !off, Stopped: off, Mode: "router", Features: []string{},
+	st := managedStatus{Version: Version, Router: true, System: runtime.GOOS, Running: !off, Stopped: off, Mode: "router", Features: []string{},
 		Tunnels: []managedTunnel{}, Policies: e.managedPolicies(cfg)}
+	if e.AppKey != nil {
+		st.RouterKey = e.AppKey()
+	}
+	if sv := cfg.SnakeyServer; sv.Cert != "" {
+		st.ServerPin, _ = snakey.PinOf(sv.Cert, sv.Key)
+	}
 	snap := e.mon.Snapshot()
 	for _, id := range usedTunnels(cfg) {
 		h := snap[id]
