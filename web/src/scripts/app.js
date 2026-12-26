@@ -1273,7 +1273,7 @@ function viewStatus(b) {
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
     el('tr', null, [tx`Policy`, tx`Scope`, tx`Route`, 'IPv6', 'WebRTC', tx`Learned`, tx`Traffic`].map(function (h) { return el('th', null, h); })),
     (s.policies || []).map(function (p) {
-      var route = !p.enabled ? badge(tx`disabled`) : s.disabled ? badge(tx`WAN (Snake disabled)`, 'bad') : p.active ? badge(tunLabel(p.active) + (p.country ? ' ' + p.country : ''), 'ok') :
+      var route = p.for_nobody ? badge(tx`no devices`, 'warn') : !p.enabled ? badge(tx`disabled`) : s.disabled ? badge(tx`WAN (Snake disabled)`, 'bad') : p.active ? badge(tunLabel(p.active) + (p.country ? ' ' + p.country : ''), 'ok') :
         p.kill_engaged ? badge(tx`kill switch: blocked`, 'warn') : badge(tx`WAN (no tunnel)`, 'bad');
       var sets = Object.keys(p.sets || {}).map(function (k) { return k.replace(/^SNK_\d+_/, '') + ':' + p.sets[k]; }).join(' ');
       var cands = (p.candidates || []).map(function (c) { return el('div', { class: 'small ' + (c.ok ? '' : 'muted') }, (c.ok ? '✓ ' : '✗ ') + c.tunnel + (c.score ? tx` · score ${c.score.toFixed(2)}` : '') + (c.reason ? ' (' + c.reason + ')' : '')); });
@@ -2421,13 +2421,16 @@ function viewDevices(b) {
         cfg.policies.forEach(function (p) { p.apps = p.apps.map(swap); p.exclude_apps = p.exclude_apps.map(swap); });
         markDirty();
       } }), btn(tx`Delete group`, function () {
+        var ref = 'group:' + g.name;
+        var alone = cfg.policies.filter(function (p) { return p.enabled && p.apps.length && p.apps.every(function (d) { return d === ref; }); });
         function remove() {
-          var ref = 'group:' + g.name;
           var drop = function (d) { return d !== ref; };
+          // Without any device left a policy would be for every device.
+          alone.forEach(function (p) { p.enabled = false; });
           cfg.policies.forEach(function (p) { p.apps = p.apps.filter(drop); p.exclude_apps = p.exclude_apps.filter(drop); });
           net.groups.splice(net.groups.indexOf(g), 1); markDirty(); render();
         }
-        if (users.length) ask(tx`Delete group ${g.name}?\n\nIt is used by: ${users.join(', ')}. It is removed from those policies too.`, remove, { ok: tx`Delete`, danger: true });
+        if (users.length) ask(tx`Delete group ${g.name}?\n\nIt is used by: ${users.join(', ')}. It is removed from those policies too.` + (alone.length ? '\n\n' + tx`These policies are turned off, because no device is left in them: ${alone.map(function (p) { return p.name; }).join(', ')}.` : ''), remove, { ok: tx`Delete`, danger: true });
         else remove();
       }, 'danger'), users.length ? el('span', { class: 'small muted' }, tx`used by ${users.join(', ')}`) : null),
       members));

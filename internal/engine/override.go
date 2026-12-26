@@ -58,6 +58,8 @@ func (e *Engine) SetOverride(policy int, tunnel string, d time.Duration, permane
 	switch {
 	case i < 0 || cfg.Policies[i].ChoiceOf != 0:
 		err = fmt.Errorf("policy %d does not exist", policy)
+	case cfg.Policies[i].ForNobody:
+		err = errors.New("this policy does nothing now: its device groups are empty")
 	case !cfg.Policies[i].Enabled:
 		err = errors.New("this policy is off")
 	case !slices.Contains(cfg.Policies[i].Tunnels, tunnel):

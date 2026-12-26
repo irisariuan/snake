@@ -287,6 +287,7 @@ type PolicyStatus struct {
 	ID          int            `json:"id"`
 	Name        string         `json:"name"`
 	Enabled     bool           `json:"enabled"`
+	ForNobody   bool           `json:"for_nobody,omitempty"` // on, but its device groups are empty: Enabled is false
 	Scope       string         `json:"scope"`
 	Active      string         `json:"active"`
 	Synced      bool           `json:"synced,omitempty"` // on a snakey tunnel because devices are connected (sync.go)
@@ -420,7 +421,7 @@ func (e *Engine) Status() Status {
 		if p.ChoiceOf != 0 {
 			continue // shown by the policy it belongs to
 		}
-		ps := PolicyStatus{ID: p.ID, Name: p.Name, Enabled: p.Enabled, Scope: p.Scope(), Sets: map[string]int{}}
+		ps := PolicyStatus{ID: p.ID, Name: p.Name, Enabled: p.Enabled, ForNobody: p.ForNobody, Scope: p.Scope(), Sets: map[string]int{}}
 		if p.Enabled {
 			ps.Active = active[p.ID]
 			ps.KillEngaged = ps.Active == "" && p.KillSwitch

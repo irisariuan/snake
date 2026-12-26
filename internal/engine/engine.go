@@ -2060,15 +2060,9 @@ func (e *Engine) Warnings() []string {
 	if site.Lost(e.P.Base) {
 		w = append(w, "the USB drive that Snake is on is not connected: Snake goes on from memory, but changes cannot be saved. When the router restarts without the drive, policies with a kill switch are blocked and the others use the normal connection")
 	}
-	_, mitmOn := mitmScope(cfg)
 	for _, p := range cfg.Policies {
-		// What the settings block for every device is not the policy's doing.
-		s, l := cfg.Settings, p.Leak
-		acts := p.HasDestinations() || p.HasDrops() || p.HasContent() && mitmOn || p.ClientTag != 0 || l.HijackDNS || l.BlockQUIC ||
-			l.BlockDoT && s.BlockDoT != config.BlockAlways && s.BlockDoT != config.BlockNever ||
-			l.BlockDoH && s.BlockDoH != config.BlockAlways && s.BlockDoH != config.BlockNever
-		if p.Enabled && p.ChoiceOf == 0 && acts && cfg.EmptyGroups(p) && !e.Disabled() {
-			w = append(w, fmt.Sprintf("policy %q is not limited to any devices, because its device groups are empty: its rules and settings apply to every device. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device", p.Name))
+		if p.ForNobody && !e.Disabled() {
+			w = append(w, fmt.Sprintf("policy %q does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device", p.Name))
 		}
 	}
 	if ts := usedTunnels(cfg); len(ts) > 0 && !e.DryRun {

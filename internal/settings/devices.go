@@ -12,9 +12,7 @@ import (
 )
 
 // Covers returns, for each policy, what the apps' engine says of the devices it
-// is for: nil for one whose device groups are all empty, as it is for nobody
-// there and still for everyone on the router (config.Config.EmptyGroups). mac
-// is "" when it is unknown. The functions may be called at the same time.
+// is for. mac is "" when it is unknown. The functions may be called at the same time.
 func Covers(c *config.Config, policies []config.Policy) []func(client netip.Addr, mac string) bool {
 	groups := groupsOf(c)
 	devices := shared.NewDevices(&shared.Network{Groups: groups})
@@ -35,9 +33,6 @@ func Covers(c *config.Config, policies []config.Policy) []func(client netip.Addr
 	}
 	out := make([]func(netip.Addr, string) bool, len(policies))
 	for i, p := range policies {
-		if c.EmptyGroups(p) {
-			continue
-		}
 		// Only its devices: each decides for itself, whatever is before it.
 		e := decide.New(&shared.Config{Network: &shared.Network{Groups: groups}, Policies: []shared.Policy{{
 			ID: p.ID, Enabled: true, AllTraffic: true, Apps: toApps(p.Devices), ExcludeApps: toApps(p.ExcludeDevices)}}}, nil)
@@ -66,9 +61,6 @@ func Candidates(c *config.Config, policies []config.Policy, rules func(id int) *
 			continue
 		}
 		sp := shared.Policy{ID: p.ID, Enabled: true, Apps: toApps(p.Devices), ExcludeApps: toApps(p.ExcludeDevices)}
-		if c.EmptyGroups(p) {
-			sp.Apps = nil // for everyone on the router, see Covers
-		}
 		s.Policies = append(s.Policies, sp)
 	}
 	e, devices := decide.NewCompiled(s, nil, rules), shared.NewDevices(s.Network)

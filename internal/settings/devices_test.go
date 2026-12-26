@@ -26,7 +26,7 @@ func TestCovers(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
 		devices, but []string
-		want         string // of devs; "": not asked
+		want         string // of devs
 	}{
 		{"everyone", nil, nil, "11111111"},
 		{"hardware address", []string{"aa:aa:aa:aa:aa:03"}, nil, "00010000"},
@@ -37,7 +37,7 @@ func TestCovers(t *testing.T) {
 		{"group and device", []string{"group:TV", "192.168.50.3"}, nil, "00111000"},
 		{"left out", nil, []string{"group:Kids"}, "00111011"},
 		{"left out of a group", []string{"group:Kids"}, []string{"10.8.0.6", "2001:db8::1"}, "10000000"},
-		{"empty group", []string{"group:None"}, nil, ""},
+		{"empty group", []string{"group:None"}, nil, "00000000"},
 		{"empty group and device", []string{"group:None", "aa:aa:aa:aa:aa:02"}, nil, "00100000"},
 		{"empty group left out", nil, []string{"group:None"}, "11111111"},
 	} {
@@ -100,7 +100,7 @@ func TestCandidates(t *testing.T) {
 			got := list(client, mac)
 			for _, p := range pols {
 				to, but := c.ResolveDevices(p), c.ResolveExcluded(p)
-				if rules[p.ID] == nil || within(but, client, mac) || len(to) > 0 && !within(to, client, mac) {
+				if rules[p.ID] == nil || c.EmptyGroups(p) || within(but, client, mac) || len(to) > 0 && !within(to, client, mac) {
 					continue
 				}
 				if len(got) == 0 || got[0].ID != p.ID {

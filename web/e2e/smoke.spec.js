@@ -1044,6 +1044,37 @@ test('Devices & groups shows groups and LAN clients', async ({ page }) => {
   for (const d of ['Living-room TV', 'Pixel 8', 'iPad (kids)', 'Phone abroad']) await expect(body).toContainText(d);
 });
 
+test('A policy without any device left is turned off with its last group', async ({ page }) => {
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() === 'PUT') return route.fulfill({ json: {} });
+    const answer = await route.fetch();
+    const c = await answer.json();
+    c.policies[0].apps = ['group:kids'];
+    c.policies[1].apps = ['group:kids', 'device:aa:bb:cc:00:00:02'];
+    c.policies[0].enabled = c.policies[1].enabled = true;
+    return route.fulfill({ response: answer, json: c });
+  });
+  await page.route('**/api/status', async (route) => {
+    const answer = await route.fetch();
+    const s = await answer.json();
+    Object.assign(s.policies[0], { enabled: false, for_nobody: true });
+    return route.fulfill({ response: answer, json: s });
+  });
+  await open(page);
+  await expect(page.locator('#snake tr', { has: page.locator('b', { hasText: 'Netflix US' }) }).locator('.badge').first()).toHaveText('no devices');
+  await go(page, 'Devices & groups');
+  await page.getByRole('button', { name: 'Delete group' }).last().click();
+  const dlg = page.getByRole('alertdialog');
+  await expect(dlg).toContainText('no device is left in them: Netflix US.');
+  await dlg.getByRole('button', { name: 'Delete' }).click();
+  const put = page.waitForRequest((q) => q.method() === 'PUT' && q.url().endsWith('/api/settings'));
+  await page.getByRole('button', { name: 'Save & apply' }).click();
+  const sent = (await put).postDataJSON();
+  const [first, second] = (sent.settings || sent).policies;
+  expect([first.enabled, first.apps]).toEqual([false, []]);
+  expect([second.enabled, second.apps]).toEqual([true, ['device:aa:bb:cc:00:00:02']]);
+});
+
 test('Learnings loads the learned server groups', async ({ page }) => {
   await open(page);
   await go(page, 'Learnings');
