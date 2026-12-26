@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,10 @@ func TestManage(t *testing.T) {
 		return []fwnet.Iface{{Name: "lo", Prefixes: []netip.Prefix{main}}, {Name: "br52", Prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.52.0/24")}}}
 	}
 	defer e.stopManage()
+	e.AppKey = func() string { return "its key" }
+	cert, key, pin, _ := snakey.NewIdentity("server")
 	cfg := config.Default()
+	cfg.SnakeyServer.Cert, cfg.SnakeyServer.Key = cert, key
 	cfg.Policies = []config.Policy{
 		{ID: 1, Name: "TV", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"example.com"}, KillSwitch: true},
 		{ID: 2, Name: "Work", Tunnels: []string{"wgc1"}, Domains: []string{"example.org"}},
@@ -129,6 +133,9 @@ func TestManage(t *testing.T) {
 	if json.Unmarshal([]byte(b), &st); code != 200 || !st.Router || !st.Running || len(st.Tunnels) != 1 || len(st.Policies) != 2 ||
 		st.Policies[0].Text != "Blocked: no tunnel is up" || st.Policies[1].Text != "Off" || !strings.Contains(b, `"DNS":0`) || strings.Contains(b, "config_revision") {
 		t.Fatalf("status: %d %s", code, b)
+	}
+	if st.RouterKey != "its key" || st.ServerPin != pin || st.System != runtime.GOOS {
+		t.Errorf("who it is: %s", b)
 	}
 	if code, b := call("POST", "/v1/policies/1", `{"on":false}`); code != 200 || !strings.Contains(b, `"on":false`) || e.Config().Policies[0].Enabled {
 		t.Errorf("switch: %d %s", code, b)

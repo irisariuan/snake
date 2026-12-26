@@ -347,6 +347,7 @@ func runDaemon() error {
 	if srv.ClientKey, err = api.LoadClientKey(clientKeyPath()); err != nil {
 		logx.Warnf("client key: %v (tried again when an app asks)", err)
 	}
+	e.AppKey = srv.AppKey
 	go autoUpdate(ctx, e, u)
 	if at.OnDrive {
 		go settleOnDrive(ctx)

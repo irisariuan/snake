@@ -118,6 +118,16 @@ func (s *Server) clientKey() ed25519.PrivateKey {
 	return key
 }
 
+// AppKey is the public key that the apps save this router by, "" while
+// there is none.
+func (s *Server) AppKey() string {
+	key := s.clientKey()
+	if key == nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey))
+}
+
 // Hello is the answer to /api/client/hello. Info is JSON text (an
 // engine.ClientInfo) kept as text so the signature covers its exact
 // bytes: Sig signs helloPrefix + nonce + "\n" + SeenDSCP + "\n" + Info.
