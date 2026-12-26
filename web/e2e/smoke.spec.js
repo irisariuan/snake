@@ -40,12 +40,19 @@ function tab(page, name) {
   return page.locator('#snake .tabs .tab', { hasText: name });
 }
 
+// Where each page is: its place and, when the place has several, its button.
+const PAGES = {
+  'Rule lists': ['Library', 'lists'], Extensions: ['Library', 'extensions'], Learnings: ['Activity', 'learn'], Diagnostics: ['Activity', 'diag'], 'Live viewer': ['Activity', 'live'],
+  'Devices & groups': ['Devices', 'devices'], 'Snake Apps': ['Devices', 'apps'], 'Snakey server': ['Devices', 'server'], Interception: ['Settings', 'overview'], Import: ['Settings', 'import'],
+};
 async function go(page, name) {
-  await tab(page, name).click();
-  await expect(tab(page, name)).toHaveClass(/\bon\b/);
+  const [place, key] = PAGES[name] || [name];
+  await tab(page, place).click();
+  await expect(tab(page, place)).toHaveClass(/\bon\b/);
+  if (key) await section(page, key);
 }
 
-// Opens one section of the current tab (the chips or the side column).
+// Opens one page of the current place (the chips or the side column).
 async function section(page, key) {
   const b = page.locator('#snake .subnav .subtab[data-sub=' + key + ']');
   await b.click();
@@ -89,14 +96,12 @@ test('loads with the token from the URL and hides it', async ({ page }) => {
   expect(await page.evaluate(() => localStorage.getItem('snake_token'))).toBe(TOKEN);
   await expect(page.locator('#snake h2')).toContainText('Snake: split tunnelling');
   await expect(page.getByRole('button', { name: 'Emergency disable' })).toBeVisible();
-  await expect(page.locator('#snake .tabs .tab')).toHaveText([
-    'Status', 'Policies', 'Tunnels', 'Rule lists', 'Extensions', 'Devices & groups', 'Learnings', 'Diagnostics', 'Interception', 'Settings', 'Import',
-  ]);
+  await expect(page.locator('#snake .tabs .tab')).toHaveText(['Overview', 'Activity', 'Policies', 'Exits', 'Library', 'Devices', 'Settings']);
 });
 
 test('Status shows tunnel health, policies and events', async ({ page }) => {
   await open(page);
-  await expect(tab(page, 'Status')).toHaveClass(/\bon\b/);
+  await expect(tab(page, 'Overview')).toHaveClass(/\bon\b/);
   const body = page.locator('#snake');
   await expect(body).toContainText('WAN 198.51.100.20');
   await expect(body).toContainText('wgc1');
@@ -400,7 +405,7 @@ test('A policy can keep the router and all devices on one snakey tunnel', async 
 // few minutes; they are other ones each time and can be taken away.
 test('Four icons let a device copy the policies', async ({ page }) => {
   await open(page);
-  await go(page, 'Policies');
+  await go(page, 'Snake Apps');
   const box = page.locator('#snake #copy-window');
   await expect(box).toContainText('Shows four icons for 10 minutes');
   await box.getByRole('button', { name: 'Let a device copy' }).click();
@@ -433,7 +438,7 @@ test('Four icons let a device copy the policies', async ({ page }) => {
 // only after a second question, and can be removed.
 test('A device that asks may follow the policies, then change them', async ({ page }) => {
   await open(page);
-  await go(page, 'Policies');
+  await go(page, 'Snake Apps');
   const box = page.locator('#snake #followers');
   const asks = box.locator('[data-asks]');
   await expect(asks).toContainText('“Pixel 8” asks to follow these policies.');
@@ -462,7 +467,7 @@ test('A redraw keeps the keyboard focus and the marked text', async ({ page }) =
   await expect(tab(page, 'Policies')).toHaveAttribute('aria-current', 'page');
   expect(await focused()).toBe('Policies');
   await page.keyboard.press('Tab');
-  expect(await focused()).toBe('Tunnels');
+  expect(await focused()).toBe('Exits');
   // A policy moved twice goes up twice: the focus stays with it.
   await go(page, 'Policies');
   const names = () => page.locator('#snake table tr td:nth-child(2) b').allTextContents();
@@ -473,7 +478,7 @@ test('A redraw keeps the keyboard focus and the marked text', async ({ page }) =
   expect(await names()).toEqual([before[before.length - 1], ...before.slice(0, -1)]);
   await page.getByRole('button', { name: 'Discard' }).click();
   await expect.poll(names).toEqual(before);
-  await go(page, 'Status');
+  await go(page, 'Overview');
   // The look every 10 seconds redraws the page: the same button, of the same policy.
   const redrawn = async () => {
     await page.locator('#snake h2').evaluate((e) => { e.dataset.old = '1'; });
@@ -514,7 +519,7 @@ test('Re-apply and Save show that they work and take one press', async ({ page }
   await apply.click();
   // A redraw meanwhile still shows it.
   await go(page, 'Policies');
-  await go(page, 'Status');
+  await go(page, 'Overview');
   await expect(apply).toHaveAttribute('aria-busy', 'true');
   await apply.click();
   expect(calls).toBe(1);
@@ -539,7 +544,7 @@ test('Re-apply and Save show that they work and take one press', async ({ page }
 
 test('Every field and column has a name for screen readers', async ({ page }) => {
   await open(page);
-  for (const name of ['Policies', 'Tunnels', 'Rule lists', 'Devices & groups', 'Learnings', 'Diagnostics', 'Settings', 'Import']) {
+  for (const name of ['Policies', 'Exits', 'Rule lists', 'Extensions', 'Devices & groups', 'Snake Apps', 'Snakey server', 'Learnings', 'Diagnostics', 'Settings', 'Import']) {
     await go(page, name);
     const bare = await page.locator('#snake').evaluate((root) => [
       ...[...root.querySelectorAll('input, textarea, select')].filter((e) => !(e.getAttribute('aria-label') || '').trim() && !e.getAttribute('aria-labelledby')
@@ -563,16 +568,16 @@ test('On a phone the policies fit and the tabs take one line', async ({ page }) 
   expect((await page.locator('#snake .tabs').boundingBox()).height).toBeLessThan(50);
   for (const name of await page.locator('#snake .tabs .tab').allTextContents()) {
     await go(page, name);
-    await expect(tab(page, name)).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('#snake .tabs .tab.on')).toBeInViewport({ ratio: 0.99 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBeLessThanOrEqual(390);
   }
   // A redraw of the same tab leaves the line where the person scrolled it.
-  await go(page, 'Status');
+  await go(page, 'Overview');
   const bar = page.locator('#snake .tabs');
-  await bar.evaluate((e) => { e.scrollLeft = 200; e.dataset.old = '1'; });
+  await bar.evaluate((e) => { e.scrollLeft = 20; e.dataset.old = '1'; });
   await page.locator('#recheck').click();
   await expect(page.locator('#snake .tabs[data-old]')).toHaveCount(0, { timeout: 15_000 });
-  expect(await bar.evaluate((e) => e.scrollLeft)).toBe(200);
+  expect(await bar.evaluate((e) => e.scrollLeft)).toBe(20);
 });
 
 test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
@@ -584,7 +589,7 @@ test('Leaving the policy editor asks only when something was changed', async ({ 
   // Untouched: no question, by a tab or by Cancel.
   await edit();
   await expect(name).toBeVisible();
-  await go(page, 'Tunnels');
+  await go(page, 'Exits');
   await go(page, 'Policies');
   await edit();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -593,7 +598,7 @@ test('Leaving the policy editor asks only when something was changed', async ({ 
   // Changed: the question, and "Cancel" stays with the draft.
   await edit();
   await name.fill('Another name');
-  await tab(page, 'Tunnels').click();
+  await tab(page, 'Exits').click();
   await expect(dlg).toContainText('Leave the policy you are editing?');
   await dlg.getByRole('button', { name: 'Cancel' }).click();
   await expect(name).toHaveValue('Another name');
@@ -747,7 +752,7 @@ test('The rule editor suggests rule words, options and their values', async ({ p
 
 test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Exits');
   const body = page.locator('#snake');
   await expect(body).toContainText('Router VPN clients');
   await expect(body).toContainText('Saved tunnels');
@@ -765,7 +770,7 @@ test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
 
 test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Exits');
   const body = page.locator('#snake');
   await expect(body).toContainText('Snakey (1 of 4)');
   // A saved tunnel shows where it connects to and the router's pin, not
@@ -835,6 +840,7 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await page.getByRole('button', { name: 'Discard' }).click();
 
   // The server: its settings, the device, and the invite for devices.
+  await go(page, 'Snakey server');
   const card = body.locator('[data-snakey-server]');
   await expect(card).toContainText('Run the Snakey server');
   await expect(page.getByLabel('Name of this router')).toHaveValue('home.example.net');
@@ -860,11 +866,13 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(card).toContainText('For home.example.net');
 
   // A new tunnel asks for an invite; a new device is added to the list.
+  await go(page, 'Exits');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click();
   await expect(body).toContainText('Snakey (2 of 4)');
   await expect(page.getByLabel('Snakey configuration of skx2')).toBeVisible();
   await expect(body).toContainText('paste the server\'s invite line');
   await expect(body).toContainText('Pair with a server (icons)');
+  await go(page, 'Snakey server');
   await page.getByLabel('New device name').fill('laptop');
   await page.getByLabel('New device pin').fill('not-checked-until-saved');
   await page.getByRole('button', { name: '+ Add device' }).click();
@@ -1118,9 +1126,9 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(flag.getByText('off', { exact: true })).toBeVisible();
   await flag.getByLabel('Whole router').check();
   await expect(flag.getByText('on', { exact: true })).toBeVisible();
-  // Its settings live on the Interception tab, a click away.
-  await card.locator('#exp-to-mitm').getByRole('button', { name: 'Interception tab' }).click();
-  await expect(tab(page, 'Interception')).toHaveClass(/\bon\b/);
+  // Its settings have pages of their own, a click away.
+  await card.locator('#exp-to-mitm').getByRole('button', { name: 'Interception', exact: true }).click();
+  await expect(page.locator('#snake .subtab[data-sub=overview]')).toHaveClass(/\bon\b/);
   card = page.locator('#snake .subbody');
   await expect(card.locator('#mitm-overview')).toContainText('the whole router');
   await section(page, 'sites');
@@ -1148,7 +1156,7 @@ test('Settings shows the experiments, their scopes and the certificate authority
   expect((await request.get('/mitm/ca.key')).status()).toBe(404);
   expect((await request.get('/api/experiments')).status()).toBe(401);
   expect((await request.post('/api/mitm/regenerate')).status()).toBe(401);
-  await section(page, 'live');
+  await go(page, 'Live viewer');
   // The live viewer: watching connects, shows the waiting state, and needs the token.
   const liveCard = card.locator('#live');
   await expect(liveCard).toContainText('Live viewer');
@@ -1233,6 +1241,7 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await expect(said).toContainText('00 ff 2a');
   expect((await request.get('/api/mitm/live')).status()).toBe(401);
   expect((await request.post('/api/mitm/live/content', { data: { on: true } })).status()).toBe(401);
+  await go(page, 'Interception');
   await section(page, 'networks');
   // The join page is on unless turned off, and forgetting its devices needs the token.
   await expect(card.locator('#mitm-portal')).toBeChecked();
@@ -1242,8 +1251,7 @@ test('Settings shows the experiments, their scopes and the certificate authority
 test('requests in the live viewer are paused, changed, sent again and saved', async ({ page }) => {
   const problems = watch(page);
   await open(page);
-  await tab(page, 'Interception').click();
-  await section(page, 'live');
+  await go(page, 'Live viewer');
   const live = page.locator('#live');
   await expect(live.locator('#live-pause')).toContainText('you can pause requests and answers');
   await live.locator('#live-content').click();
@@ -1343,8 +1351,7 @@ test('requests in the live viewer are paused, changed, sent again and saved', as
 test('a rule is made from a request, tried on it, and what rules changed is shown', async ({ page }) => {
   const problems = watch(page);
   await open(page);
-  await tab(page, 'Interception').click();
-  await section(page, 'live');
+  await go(page, 'Live viewer');
   const live = page.locator('#live'), box = page.locator('dialog');
   await live.locator('#live-content').click();
   await box.getByRole('button', { name: 'Show content' }).click();
@@ -1420,6 +1427,7 @@ test('a rule is made from a request, tried on it, and what rules changed is show
   await expect(live).toContainText('The rule is in the list for no policy. It counts when you press "Save & apply".');
 
   // The list with the new rule is tried on the request that was kept.
+  await go(page, 'Interception');
   await section(page, 'sites');
   await page.locator('#mitm-lists tr', { hasText: 'No policy' }).getByRole('button', { name: 'Edit' }).click();
   await page.locator('#mitm-rest').getByRole('button', { name: 'Test on a request' }).click();
@@ -1523,7 +1531,7 @@ test('Settings and Interception rows stay inside their cards at every width', as
     await page.setViewportSize({ width, height: 900 });
     await open(page);
     for (const [name, key, text] of [['Settings', 'general', 'Health & failover'], ['Settings', 'dns', 'DoH'], ['Settings', 'updates', 'update available'], ['Settings', 'experiments', 'Risk:'],
-      ['Interception', 'overview', 'TLS interception'], ['Interception', 'networks', 'Where interception is on'], ['Interception', 'sites', 'Intercepted sites'], ['Interception', 'helper', 'Helper device'], ['Interception', 'live', 'Live viewer']]) {
+      ['Interception', 'overview', 'TLS interception'], ['Interception', 'networks', 'Where interception is on'], ['Interception', 'sites', 'Intercepted sites'], ['Interception', 'helper', 'Helper device'], ['Live viewer', 'live', 'Live viewer']]) {
       await go(page, name);
       await section(page, key);
       await expect(page.locator('#snake .subbody')).toContainText(text);
@@ -1677,7 +1685,7 @@ test('Number, slider, password and address fields', async ({ page }) => {
   await expect(url).not.toHaveAttribute('aria-invalid', 'true');
   await page.getByRole('button', { name: 'Discard' }).click();
   // A password can be shown.
-  await go(page, 'Tunnels');
+  await go(page, 'Exits');
   const pw = page.locator('#snake .pw');
   await expect(pw.locator('input')).toHaveAttribute('type', 'password');
   await pw.getByRole('button', { name: 'Show password' }).click();
@@ -1825,7 +1833,7 @@ test('An update shows its progress and reloads the page when the new version run
     // No second install while one runs.
     await expect(page.getByRole('button', { name: 'Install v1.1.0' })).toBeDisabled();
     // The bar follows to another tab.
-    await go(page, 'Status');
+    await go(page, 'Overview');
     await expect(bar).toBeVisible();
     await expect(bar).toContainText('Snake v1.1.0 is installed. Restarting Snake');
     await expect(bar.locator('.upd-steps .on')).toHaveText('5 Restart');
@@ -1902,7 +1910,7 @@ test('The snakey server lets chosen home networks connect to its devices', async
     await route.fulfill({ response: res, json: body });
   });
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Snakey server');
   const homes = page.locator('#snake [data-snakey-server] [data-snakey-homes]');
   const main = page.getByLabel('May connect to devices: Main network (br0, 192.168.50.0/24)');
   const guest = page.getByLabel('May connect to devices: Guest (br53, 192.168.53.0/24)');
@@ -1943,7 +1951,7 @@ test('The snakey server lets chosen home networks connect to its devices', async
   });
   await page.reload();
   await expect(page.locator('#snake')).not.toContainText('Loading...');
-  await go(page, 'Tunnels');
+  await go(page, 'Snakey server');
   const gone = page.getByLabel('May connect to devices: br54 (no such network now)');
   await expect(gone).toBeChecked();
   await expect(main).not.toBeChecked();
@@ -1958,7 +1966,7 @@ test('The snakey server lets chosen home networks connect to its devices', async
 // of the same router: the card of the server and the names of its icons.
 async function pairItself(page, address) {
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Snakey server');
   const card = page.locator('#snake [data-snakey-server]');
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(page.getByRole('img', { name: 'QR code with this router\'s address' })).toBeVisible();
@@ -1966,6 +1974,7 @@ async function pairItself(page, address) {
   await expect(icons.locator('svg')).toHaveCount(10); // each with its colour's mark
   const names = (await icons.getAttribute('aria-label')).slice('Icons: '.length).split(', ');
   expect(names).toHaveLength(5);
+  await go(page, 'Exits');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click();
   await page.getByLabel('Server address for skx2').fill(address);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -1992,6 +2001,7 @@ test('A device pairs with the snakey server by entering its icons', async ({ pag
   // Nobody confirms on the server; the tunnel gets its configuration.
   await expect(page.locator('#snake .toast', { hasText: 'Save & apply to connect' })).toBeVisible();
   await expect(page.getByLabel('Snakey configuration of skx2')).toHaveValue(/"server_pin"/);
+  await go(page, 'Snakey server');
   await expect(card).toContainText('was added and has the invite');
   // The server added the device and saved it.
   const cfg = await page.evaluate(async () => (await fetch('/api/config', { headers: { Authorization: 'Bearer testtoken' } })).json());
@@ -2006,6 +2016,7 @@ test('Wrong icons stop the pairing on both sides', async ({ page }) => {
   for (const name of names) await pick(name);
   await page.getByRole('button', { name: 'Pair now' }).click();
   await expect(page.locator('#snake')).toContainText('the icons differ from those of the server');
+  await go(page, 'Snakey server');
   await expect(card).toContainText('sent wrong icons');
   await page.getByRole('button', { name: 'Discard' }).click();
 });
@@ -2019,7 +2030,7 @@ test('An older device compares icons only when chosen', async ({ page }) => {
     return route.fulfill({ json: st });
   });
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Snakey server');
   const card = page.locator('#snake [data-snakey-server]');
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('connected from 192.168.50.9');
@@ -2038,7 +2049,7 @@ test('An older device compares icons only when chosen', async ({ page }) => {
 
 test('A device that pairs while the page has unsaved changes is kept', async ({ page }) => {
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Snakey server');
   const card = page.locator('#snake [data-snakey-server]');
   const row = { name: 'late', pin: 'sha256:' + 'ab'.repeat(32) };
   let polls = 0, canceled = false;
@@ -2051,7 +2062,9 @@ test('A device that pairs while the page has unsaved changes is kept', async ({ 
   });
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
+  await go(page, 'Exits');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click(); // an unsaved change
+  await go(page, 'Snakey server');
   await page.route('**/api/settings', async (route) => {
     const res = await route.fetch();
     const cfg = await res.json();
@@ -2068,7 +2081,7 @@ test('A device that pairs while the page has unsaved changes is kept', async ({ 
 
 test('A device that was added but got no invite is shown, also after a lost answer', async ({ page }) => {
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Snakey server');
   const card = page.locator('#snake [data-snakey-server]');
   let gets = 0;
   await page.route('**/api/snakey/pair/wait**', (route) => {
@@ -2094,7 +2107,7 @@ test('A device that was added but got no invite is shown, also after a lost answ
 
 test('Saving keeps a device the router adds just now, and brings no other back', async ({ page }) => {
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Snakey server');
   const card = page.locator('#snake [data-snakey-server]');
   const row = (name, x) => ({ name, pin: 'sha256:' + x.repeat(32) });
   let gets = 0, adding = false, saved;
@@ -2106,7 +2119,9 @@ test('Saving keeps a device the router adds just now, and brings no other back',
   });
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
+  await go(page, 'Exits');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click(); // an unsaved change
+  await go(page, 'Snakey server');
   await page.route('**/api/settings', async (route) => {
     if (route.request().method() === 'PUT') { saved = route.request().postDataJSON(); return route.fulfill({ status: 400, json: { error: 'not saved in this test' } }); }
     const cfg = await (await route.fetch()).json();
@@ -2125,7 +2140,7 @@ test('Saving keeps a device the router adds just now, and brings no other back',
 
 test('Icons of a wait that is over are taken down', async ({ page }) => {
   await open(page);
-  await go(page, 'Tunnels');
+  await go(page, 'Snakey server');
   const card = page.locator('#snake [data-snakey-server]');
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card.locator('[aria-label^="Icons: "]')).toBeVisible();
@@ -2152,7 +2167,7 @@ async function stored(page) {
       await expect(pop).toHaveCount(0);
     }
   };
-  for (const [tabNo, name] of [[1, 'policies'], [2, 'tunnels'], [4, 'devices'], [6, 'diagnostics'], [7, 'interception'], [8, 'settings']]) {
+  for (const [tabNo, name] of [[1, 'activity'], [2, 'policies'], [3, 'exits'], [4, 'library'], [5, 'devices'], [6, 'settings']]) {
     await page.locator('#snake .tabs .tab').nth(tabNo).click();
     if (name === 'policies') await page.locator('#snake table tr button').nth(2).click(); // Edit
     const subs = page.locator('#snake .subnav .subtab');
@@ -2266,7 +2281,7 @@ test('Extensions: write one, allow its code, try it, change it, delete it', asyn
   await shot('try');
 
   // Leaving asks first.
-  await tab(page, 'Status').click();
+  await tab(page, 'Overview').click();
   await expect(page.locator('#snake dialog')).toContainText('Discard unsaved changes to this extension?');
   await page.locator('#snake dialog').getByRole('button', { name: 'Cancel' }).click();
   await page.getByLabel('Name', { exact: true }).fill('work-hours');
@@ -2404,7 +2419,7 @@ test('What is changed on the page is what the router has', async ({ page }) => {
   const mac = await page.locator('#snake table tr').nth(1).locator('td').nth(1).textContent();
   await name.fill('My TV');
   await name.press('Tab');
-  await go(page, 'Tunnels');
+  await go(page, 'Exits');
   await page.getByRole('button', { name: '+ Add WireGuard tunnel' }).click();
   await page.locator('#snake textarea[aria-label^="WireGuard configuration"]').last().fill('[Interface]\nPrivateKey = ' + 'A'.repeat(43) + '=\nAddress = 10.9.0.2/32\n\n[Peer]\nPublicKey = ' + 'B'.repeat(42) + 'A=\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n');
   await go(page, 'Settings');

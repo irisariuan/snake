@@ -247,6 +247,6 @@ export function askTry(api, events, own, lists) {
   if (kept.length) run(kept[0].id);
   const pick = kept.length ? select({ 'aria-label': tx`Request`, onchange: (ev) => run(Number(ev.target.value)) },
     options(kept.map((e) => [String(e.id), shown((e.method + ' ' + e.host + e.path).slice(0, 80))]), String(kept[0].id)))
-    : el('div', null, tx`There is no request to test with. In the live viewer (Interception tab), press Watch, tick "Show content" and open a page of the site.`);
+    : el('div', null, tx`There is no request to test with. In the live viewer (Activity → Live viewer), press Watch, tick "Show content" and open a page of the site.`);
   return formBox(tx`Test rules`, [pick, result], { ok: tx`Done`, cancel: tx`Close` });
 }

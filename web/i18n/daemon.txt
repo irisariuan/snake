@@ -540,7 +540,7 @@ policy {0}
 policy {0} does not exist
 policy {0} is not in this router's configuration
 policy {0} is not offered to client apps
-policy {0} routes it for {1} device(s) through a session (Learnings → Policy addresses)
+policy {0} routes it for {1} device(s) through a session (Activity → Learnings → Policy addresses)
 policy {0} uses interface {1}: snake only routes through VPN clients, skipped
 policy {0}: invalid rule "{1}": {2}
 policy {0}: {1}
@@ -662,7 +662,7 @@ the pattern is empty
 the pattern is longer than {0} characters
 the pattern is not a regular expression: {0}
 the pattern matches the empty text
-the policy has {0} active session(s) (Learnings → Policy addresses, kind session)
+the policy has {0} active session(s) (Activity → Learnings → Policy addresses, kind session)
 the policy moved to tunnel {0} meanwhile; ask again
 the replacement is longer than 64 KB
 the resolver sees this address
@@ -719,7 +719,7 @@ ttl "{0}": seconds or a duration such as 90s, 10m, 1h; negative: never expires
 ttl must be 0 (default) or 60-{0} seconds
 tunnel
 tunnel "{0}" is not one of this policy's tunnels: add it to the policy first
-tunnel "{0}" is not set up (add it under Tunnels)
+tunnel "{0}" is not set up (add it under Exits)
 tunnel interface {0} ({1}) uses the same address range as {2} ({3}): replies to that network's devices go into the tunnel, so they have no Internet. {4}.
 tunnel restart
 tunnel state change

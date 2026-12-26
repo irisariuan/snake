@@ -1518,7 +1518,7 @@ func (c *Config) Validate() error {
 			case TunnelIndex(t) == 0:
 				add(pre+"unknown tunnel %q", t)
 			case SnakeTunnel(t) && !snakeIDs[t]:
-				add(pre+"tunnel %q is not set up (add it under Tunnels)", t)
+				add(pre+"tunnel %q is not set up (add it under Exits)", t)
 			}
 		}
 		switch p.Selection {

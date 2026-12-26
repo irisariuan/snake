@@ -40,7 +40,7 @@ function rulesOf(l) { const n = rules(l.lines); return n === 1 ? tx`1 rule` : tx
 /** The lists to choose from, for the policy editor. */
 export function choices(cfg) {
   return cfg.mitm_lists.map((l) => ({ id: l.name, label: nameShown(l.name),
-    detail: rulesOf(l) + (l.description ? ' · ' + shown(l.description) : '') + (l.waiting ? ' · ' + tx`a new version waits for your yes in the Rule lists tab` : '') }));
+    detail: rulesOf(l) + (l.description ? ' · ' + shown(l.description) : '') + (l.waiting ? ' · ' + tx`a new version waits for your yes under Library → Rule lists` : '') }));
 }
 
 /** The section below the rule lists. */

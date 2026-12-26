@@ -671,7 +671,7 @@ func (e *Engine) TestDomain(name string) DomainTest {
 				res.Notes = append(res.Notes, fmt.Sprintf("session: rule: these addresses are routed only for the device that looked the name up, until %s after its last connection to them; they are not added to the policy's sets", ttl))
 			}
 			if n := len(e.Sessions(p.ID)); n > 0 {
-				res.Notes = append(res.Notes, fmt.Sprintf("the policy has %d active session(s) (Learnings → Policy addresses, kind session)", n))
+				res.Notes = append(res.Notes, fmt.Sprintf("the policy has %d active session(s) (Activity → Learnings → Policy addresses, kind session)", n))
 			}
 		} else {
 			for _, a := range res.Addrs {
