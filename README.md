@@ -1164,7 +1164,7 @@ instant and their health is known). Saved tunnels no enabled policy lists
 stay stopped. snake never starts the firmware's own clients, and stops
 them only when it [takes them over](#taking-over-the-firmwares-vpn-clients).
 
-Turn on **Always start saved tunnels** (**Exits**, setting
+Turn on **Always start saved tunnels** (**Exits → Tunnels**, setting
 `always_start_tunnels`) to keep every enabled saved tunnel connected, also
 those no enabled policy uses. Those carry no traffic and are not
 health-checked until a policy uses them.
@@ -1183,13 +1183,13 @@ are not covered: they hold a session for as long as they run. With a
 [`matchReverseDNS`](#reverse-dns-names) rule, a connection to an address
 nobody looked up counts too, because its name is asked for through the tunnel.
 
-**Restart saved tunnels** (**Exits**; **Restart** on one tunnel;
+**Restart saved tunnels** (**Exits → Tunnels**; **Restart** on one tunnel;
 **Restart tunnels** on **Overview**; `POST /api/tunnels/restart?ids=wgx1,ovx2`)
 reconnects the running saved tunnels: WireGuard interfaces are created
 again and OpenVPN clients are started again. Connections through them drop
 for a few seconds. The firmware's own clients are not restarted.
 
-1. Web UI → **Exits** → **+ Add WireGuard tunnel** or **+ Add OpenVPN
+1. Web UI → **Exits → Tunnels** → **+ Add WireGuard tunnel** or **+ Add OpenVPN
    tunnel**.
 2. Paste the file (or **Load .conf/.ovpn file…**), give it a name, and
    **Save & apply**.
@@ -1271,7 +1271,7 @@ PersistentKeepalive = 25
 ### Taking over the firmware's VPN clients
 
 Instead of setting each firmware client to "VPN Director" by hand, snake can
-run them itself: **Exits → Take over the firmware's VPN clients** (or
+run them itself: **Exits → Tunnels → Take over the firmware's VPN clients** (or
 `snake takeover`, which previews; `snake takeover --yes [wgc1 ovpnc2 ...]`
 does it). For each client you pick:
 
@@ -1299,7 +1299,7 @@ first. A client taken over twice is not copied twice.
 
 [Snakey](https://github.com/irisariuan/snakey-protocol) is a family of
 five tunnel protocols, named after snakes. snake carries it inside the
-daemon, in both directions: tunnels under **Exits**, the server under **Devices → Snakey server**.
+daemon, in both directions: tunnels under **Exits → Tunnels**, the server under **Devices → Snakey server**.
 
 | Protocol | Underneath | Good for |
 | --- | --- | --- |
@@ -2451,10 +2451,21 @@ The page has the same places as the Snake Apps:
 | Overview | tunnel health, what each policy does now, events |
 | Activity | live viewer, learnings, diagnostics |
 | Policies | what is caught, and where it goes |
-| Exits | the tunnels |
+| Exits | the exits that policies share; the tunnels |
 | Library | rule lists, extensions |
 | Devices | devices and groups, Snake Apps, Snakey server |
 | Settings | general, DNS, updates, experiments, import, interception |
+
+An **exit** is a named way out that policies share: tunnels in their order,
+kill switch, idle disconnect, expected country and leak protection. **Make
+exits** (**Exits**) makes them of what the policies say, one for all that say
+the same; nothing goes another way after it. A policy's **Goes to** picks an
+exit or its own tunnels. In `config.json` exits are in `exits`, and a policy
+names one with `exit`. The policy keeps a copy of the exit's settings, so an
+older version of snake, which knows no exits, routes the same. When
+something that knows no exits (a script, a page from before the update)
+changes the copy of a running router, the policy leaves the exit and goes by
+what it says; at a start the exit counts.
 
 Its address names the page (`#settings/dns`), also with the names from before
 2.3 (`#tunnels`, `#mitm/live`).

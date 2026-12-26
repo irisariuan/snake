@@ -58,6 +58,7 @@ func TestEverySetting(t *testing.T) {
 	full.Policies[1].Leak.IPv6, full.Policies[1].Leak.WebRTC = config.IPv6Off, config.WebRTCOff
 	full.Policies[1].Leak.DNSViaTunnel = false // the server stays
 	full.Policies[1].Selection = config.SelectPriority
+	full.Exits[0].Leak, full.Exits[1].Leak, full.Exits[1].Selection = full.Policies[0].Leak, full.Policies[1].Leak, config.SelectPriority
 
 	for name, c := range map[string]*config.Config{"full": &full, "off": off(t, &full)} {
 		s, err := To(c)
@@ -206,6 +207,7 @@ func TestShowTake(t *testing.T) {
 	full.Policies[0].Leak.IPv6, full.Policies[0].Leak.WebRTC = config.IPv6Tunnel, config.WebRTCTrack
 	full.Policies[1].Leak.IPv6, full.Policies[1].Leak.WebRTC = config.IPv6Off, config.WebRTCOff
 	full.Policies[1].Leak.DNSViaTunnel = false
+	full.Exits[0].Leak, full.Exits[1].Leak = full.Policies[0].Leak, full.Policies[1].Leak
 	for name, c := range map[string]*config.Config{"full": &full, "sample": sample(), "default": config.Default()} {
 		s, err := Show(c)
 		if err != nil {

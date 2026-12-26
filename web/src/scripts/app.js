@@ -11,6 +11,7 @@ import { el, add, unseen } from './dom.js';
 import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { pageAt, placeOf, places } from './places.js';
+import { choose, exitOf, freeID, giveWay, makeExits, taken, usersOf } from './exits.js';
 import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
 import { adding, askRule, askTry, changesView } from './tryrules.js';
@@ -97,12 +98,13 @@ function takeNavFromURL() {
 // not saved is asked about first.
 function openPage(tab, sub) {
   function go() {
-    state.edit = null; state.listEdit = null; state.mitmEdit = null; if (state.ext) state.ext.at = null;
+    state.edit = null; state.exitEdit = null; state.listEdit = null; state.mitmEdit = null; if (state.ext) state.ext.at = null;
     showPage(tab, sub);
     if (tab === 'learn') loadLearnings();
   }
   if ((state.listEdit && state.listEdit.changed) || (state.mitmEdit && state.mitmEdit.changed)) ask(tx`Discard unsaved changes to the rule list?`, go, { ok: tx`Discard`, danger: true });
   else if (policyChanged()) leavePolicy(go);
+  else if (exitChanged()) leaveExit(go);
   else if (state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) ask(tx`Discard unsaved changes to this extension?`, go, { ok: tx`Discard`, danger: true });
   else go();
 }
@@ -261,6 +263,7 @@ function save() {
   // An open policy editor holds changes that are not in the configuration
   // yet; saving used to close it and lose them without a word.
   if (state.edit) { toast(state.edit.idx < 0 ? tx`Finish the policy you are editing first ("Add policy" or "Cancel")` : tx`Finish the policy you are editing first ("Update policy" or "Cancel")`); return Promise.resolve(); }
+  if (state.exitEdit) { toast(state.exitEdit.id ? tx`Finish the exit you are editing first ("Update exit" or "Cancel")` : tx`Finish the exit you are editing first ("Add exit" or "Cancel")`); return Promise.resolve(); }
   if (state.saving) return Promise.resolve();
   state.saving = true;
   var sent = [];
@@ -345,7 +348,7 @@ function render() {
   if (!state.cfg) { root.appendChild(el('p', { class: 'muted' }, tx`Loading...`)); return; }
   var body = el('div');
   root.appendChild(withPages(place, body));
-  ({ status: viewStatus, policies: viewPolicies, tunnels: viewTunnels, lists: viewLists, extensions: viewExt, devices: viewDevices, learn: viewLearnings, diag: viewDiag, settings: viewSettings, import: viewImport, mitm: viewInterception, live: viewLivePage, apps: viewApps, server: snakeyServerSection })[state.tab](body);
+  ({ status: viewStatus, policies: viewPolicies, exits: viewExits, tunnels: viewTunnels, lists: viewLists, extensions: viewExt, devices: viewDevices, learn: viewLearnings, diag: viewDiag, settings: viewSettings, import: viewImport, mitm: viewInterception, live: viewLivePage, apps: viewApps, server: snakeyServerSection })[state.tab](body);
   saveBox = el('div', { class: 'savebar' });
   root.appendChild(saveBox);
   renderBanner();
@@ -420,7 +423,7 @@ function renderBanner() {
   // A running update: what the router is doing, pinned the same way.
   if (state.updRun) at.appendChild(updBar());
   if (state.dirty) at.appendChild(el('div', { class: 'banner save' }, tx`You have unsaved changes.`,
-    el('span', { class: 'row' }, btn(tx`Discard`, function () { leavePolicy(function () { state.dirty = false; state.edit = null; load(); }); }), busyBtn('save-all', tx`Save & apply`, tx`Applying…`, save, 'pri'))));
+    el('span', { class: 'row' }, btn(tx`Discard`, function () { leavePolicy(function () { leaveExit(function () { state.dirty = false; state.edit = null; state.exitEdit = null; load(); }); }); }), busyBtn('save-all', tx`Save & apply`, tx`Applying…`, save, 'pri'))));
 }
 
 // ---------- tunnels ----------
@@ -489,6 +492,9 @@ function nextId(kind) {
   for (var n = 1; n <= k.max; n++) if (!used[k.prefix + n]) return k.prefix + n;
   return '';
 }
+// The exits that are not in use by a policy and have the tunnel: saving would
+// be refused without it.
+function exitsWith(id) { return own().exits.filter(function (x) { return x.tunnels.indexOf(id) >= 0 && !usersOf(state.cfg.policies, x).length; }).map(function (x) { return x.name; }); }
 function tunUsers(id, enabledOnly) {
   return state.cfg.policies.filter(function (p) { return p.tunnels.indexOf(id) >= 0 && (!enabledOnly || p.enabled); }).map(function (p) { return p.name; });
 }
@@ -621,6 +627,8 @@ function tunnelSection(b, kind) {
         }) : null,
         btn(tx`Delete`, function () {
           if (users.length) { toast(tx`Remove ${w.id} from these policies first: ${users.join(', ')}`); return; }
+          var exits = exitsWith(w.id);
+          if (exits.length) { toast(tx`Remove ${w.id} from these exits first: ${exits.join(', ')}`); return; }
           ask(tx`Delete ${k.label} tunnel ${tunLabel(w.id)}?`, function () { state.cfg.tunnels.splice(state.cfg.tunnels.indexOf(w), 1); markDirty(); render(); }, { ok: tx`Delete`, danger: true });
         }, 'danger'))));
   });
@@ -1872,7 +1880,7 @@ function viewPolicies(b) {
   if (state.edit) return viewEditor(b);
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
-    btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: newPolicy() }; render(); }, 'pri')));
+    btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: newPolicy() }; choose(state.edit.p, own().exits[0]); render(); }, 'pri')));
   // The apps and the daemon send people here for both.
   b.appendChild(copyWindowCtl());
   b.appendChild(followersBox(true));
@@ -1884,7 +1892,7 @@ function viewPolicies(b) {
 function policyTable(b, pols) {
   b.appendChild(el('p', { class: 'muted small' }, tx`Policies are evaluated top to bottom; the first match wins.`));
   var table = el('table', { class: 'stack' },
-    el('tr', null, [unseen(tx`On`), tx`Name`, tx`Tunnels (failover order)`, tx`Matches`, tx`Protection`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
+    el('tr', null, [unseen(tx`On`), tx`Name`, tx`Goes to`, tx`Matches`, tx`Protection`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
     pols.map(function (p, i) {
       var m = [];
       var nRules = p.domains.filter(function (d) { return d.trim() && d.trim()[0] !== '#'; }).length;
@@ -1910,7 +1918,7 @@ function policyTable(b, pols) {
       return el('tr', { 'data-key': p.id + ' ' + p.name },
         el('td', null, toggle({ checked: p.enabled, 'aria-label': tx`Policy ${p.name} enabled`, title: tx`Enabled`, onchange: function (e) { p.enabled = e.target.checked; markDirty(); } })),
         el('td', null, el('b', null, p.name), p.expected_country ? el('div', { class: 'small muted' }, tx`expects ${p.expected_country}`) : null),
-        el('td', { 'data-of': tx`Tunnels` }, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),
+        el('td', { 'data-of': tx`Goes to` }, exitOf(own().exits, p) ? el('div', null, el('b', null, exitOf(own().exits, p).name)) : null, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),
           p.selection && p.selection !== 'priority' ? el('div', { class: 'small muted' }, { latency: tx`auto: latency`, speed: tx`auto: speed`, balanced: tx`auto: balanced` }[p.selection] || p.selection) : null),
         el('td', { class: 'small', 'data-of': tx`Matches` }, m.join(', ')),
         el('td', { class: 'small muted', 'data-of': tx`Protection` }, prot.join(' · ')),
@@ -2026,23 +2034,159 @@ function policyDraft(ed) {
   return JSON.stringify([p, ed.rules != null ? ed.rules : policyRulesText(p), ed.sites != null ? ed.sites : p.mitm.join('\n'), ed.dns || dnsOf(p)]);
 }
 // Something would be lost if the page went away.
-function unsaved() { return state.dirty || policyChanged() || !!(state.listEdit && state.listEdit.changed) || !!(state.mitmEdit && state.mitmEdit.changed) || !!(state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed); }
+function unsaved() { return state.dirty || policyChanged() || exitChanged() || !!(state.listEdit && state.listEdit.changed) || !!(state.mitmEdit && state.mitmEdit.changed) || !!(state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed); }
 function policyChanged() { return !!state.edit && state.edit.was != null && policyDraft(state.edit) !== state.edit.was; }
 // Leaves the open policy editor, if there is one; asks when that loses changes.
 function leavePolicy(go) {
   if (policyChanged()) ask(tx`Leave the policy you are editing? Its changes are lost.`, go, { ok: tx`Discard`, danger: true }); else go();
+}
+// What a policy or an exit (o) says about where its traffic goes, as controls:
+// its tunnels, and the card of its leak protection. D is its DNS server
+// (dnsOf), which goes back with setDNS.
+function wayParts(o, D, id, changed) {
+  var tunBox = el('div');
+  mountState(tunBox, TunnelPicker, {
+    initial: o.tunnels.slice(),
+    onChange: function (v) { o.tunnels = v; if (changed) changed(); },
+    props: { options: tunnelOptions(), status: (state.status && state.status.tunnels) || {} },
+  });
+  var L = o.leak, K = o.platform.leak;
+  return {
+    tunnels: [
+      el('label', { class: 'f' }, tx`Tunnels (failover order)`), tunBox,
+      selectionMode(o),
+      el('div', { class: 'small muted' }, tx`Need more than the router's ten VPN clients? Save WireGuard or OpenVPN configurations under Exits → Tunnels; they run only while a policy uses them, unless "Always start saved tunnels" is on there.`),
+      chk(o, 'kill_switch', tx`Kill switch`, tx`When no tunnel is healthy, block this traffic instead of sending it via WAN.`),
+      chk(o.platform, 'stop_idle', tx`Disconnect when idle`, tx`After ${own().settings.idle_stop_after || 300} seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware's clients stay connected.`),
+      el('label', { class: 'f' }, tx`Expected exit country (ISO code, optional)`),
+      textInput({ value: o.expected_country || '', 'aria-label': tx`Expected exit country (ISO code, optional)`, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { o.expected_country = e.target.value.toUpperCase(); } }),
+      el('div', { class: 'small muted' }, tx`A tunnel whose exit country differs is treated as failed for this policy.`)],
+    leak: group(id + '-leak', tx`Leak protection`, function () { return leakText(L, K, D); }, [
+      chk(D, 'dns_via_tunnel', tx`Resolve policy domains through the tunnel`, tx`CDNs choose servers by resolver location; this makes them pick ones near the VPN exit.`),
+      dnsUpstream(D),
+      chk(K, 'hijack_dns', tx`Redirect hardcoded DNS (port 53) to the router`, tx`Catches smart TVs / apps that ignore DHCP DNS (e.g. 8.8.8.8).`),
+      overridden('block_doh', chk(L, 'block_doh', tx`Block DNS-over-HTTPS resolvers`, tx`Forces browsers/apps back to router DNS so domains are detected.`)),
+      overridden('block_dot', chk(L, 'block_dot', tx`Block DNS-over-TLS / QUIC (port 853)`, tx`Android "Private DNS" falls back to normal DNS.`)),
+      chk(L, 'block_quic', tx`Block QUIC (UDP 443)`, tx`Optional; forces HTTP/2 over TCP.`),
+      chk(K, 'sniff_sni', tx`Route HTTPS by TLS server name (SNI proxy)`, tx`For devices using DoH/DoT, whose lookups the router cannot see. HTTPS connections no set matched pass through a proxy on the router that reads the server name (nothing is decrypted) and sends matches through the tunnel. Costs router CPU. QUIC (HTTP/3) is routed by the server name in its first packets, without a proxy (on kernels that cannot, unclaimed QUIC is rejected so browsers fall back to TCP). Encrypted Client Hello hides the real name: those connections are routed by their public name (add e.g. cloudflare-ech.com to route them).`),
+      echMode(K),
+      el('label', { class: 'f' }, 'IPv6'),
+      select({ 'aria-label': 'IPv6', onchange: function (e) { L.ipv6 = e.target.value === 'off' ? '' : e.target.value; } },
+        [['tunnel', tx`Route via tunnel if it has IPv6, otherwise block`], ['block', tx`Always block IPv6 for policy traffic`], ['off', tx`Off (IPv6 may leak)`]].map(function (o) { return el('option', { value: o[0], selected: (L.ipv6 || 'off') === o[0] }, o[1]); })),
+      el('label', { class: 'f' }, 'WebRTC'),
+      select({ 'aria-label': 'WebRTC', onchange: function (e) { L.webrtc = e.target.value === 'track'; } },
+        [['track', tx`Track: route this service's WebRTC peers via the tunnel`], ['off', tx`Off`]].map(function (o) { return el('option', { value: o[0], selected: (L.webrtc ? 'track' : 'off') === o[0] }, o[1]); })),
+      el('div', { class: 'small muted' }, tx`While a device talks to this policy's destinations, STUN it sends reveals the peers/relays of its calls; those are routed through the tunnel too. Other apps' WebRTC stays on WAN.`)])
+  };
+}
+function leakText(L, K, D) {
+  var on = [D.dns_via_tunnel ? tx`DNS via tunnel` : '', K.hijack_dns ? tx`DNS redirect` : '', L.block_doh ? tx`DoH blocked` : '', L.block_dot ? tx`DoT blocked` : '', L.block_quic ? tx`QUIC blocked` : '', K.sniff_sni ? tx`SNI proxy` : '', 'IPv6: ' + (L.ipv6 === 'block' ? tx`block` : L.ipv6 ? tx`tunnel` : tx`off`), 'WebRTC: ' + (L.webrtc ? tx`track` : tx`off`)].filter(Boolean);
+  return on.join(', ');
+}
+// Whether it can be kept; says what is missing.
+function wayReady(o, D) {
+  if (!o.tunnels.length) { toast(tx`Add at least one tunnel`); return false; }
+  if (D.dns_via_tunnel && !D.dns_server) { toast(tx`Enter the resolver's address, or turn "Resolve policy domains through the tunnel" off`); return false; }
+  return true;
+}
+// An exit or a policy in one line: its tunnels, then how they are protected.
+function wayText(o) {
+  var protection = leakText(o.leak, o.platform.leak, dnsOf(o));
+  return el('div', { class: 'small muted' },
+    el('div', null, o.tunnels.map(tunLabel).join(o.selection && o.selection !== 'priority' ? ', ' : ' → ') + (o.kill_switch ? tx`, kill switch` : '') + (o.expected_country ? ' · ' + tx`expects ${o.expected_country}` : '')),
+    protection ? el('div', null, protection) : null);
+}
+// Which exit the policy in the editor has.
+function goesTo(ed) {
+  var p = ed.p, x = exitOf(own().exits, p);
+  return [el('label', { class: 'f' }, tx`Goes to`),
+    select({ id: 'pol-exit', 'aria-label': tx`Goes to`, onchange: function (e) {
+      if (!x) setDNS(p, ed.dns);
+      choose(p, own().exits.filter(function (y) { return y.id === e.target.value; })[0]);
+      ed.dns = null; // it is the exit's now
+      render();
+    } }, el('option', { value: '', selected: !x }, tx`Its own tunnels`), own().exits.map(function (y) { return el('option', { value: y.id, selected: x === y }, y.name); })),
+    x ? wayText(x) : own().exits.length ? null : el('div', { class: 'small muted' }, txn`Several policies can share tunnels and protection: make an exit of them under ${pageLink(tx`Exits`, 'exits')}.`)];
+}
+
+// ---------- exits ----------
+function exitDraft(ed) { return JSON.stringify([ed.x, ed.dns]); }
+function exitChanged() { return !!state.exitEdit && state.exitEdit.was != null && exitDraft(state.exitEdit) !== state.exitEdit.was; }
+function leaveExit(go) {
+  if (exitChanged()) ask(tx`Leave the exit you are editing? Its changes are lost.`, go, { ok: tx`Discard`, danger: true }); else go();
+}
+function viewExits(b) {
+  if (state.exitEdit) return viewExitEditor(b);
+  var exits = own().exits, pols = state.cfg.policies;
+  var alone = pols.filter(function (p) { return !exitOf(exits, p); });
+  b.appendChild(el('p', { class: 'muted small' }, tx`An exit is a way out that policies share: tunnels with a kill switch and protection against leaks. Change it once, and every policy that goes to it follows.`));
+  b.appendChild(el('div', { class: 'row tw:mb-2.5' }, btn(tx`+ New exit`, function () {
+    var x = newPolicy();
+    editExit({ id: '', name: '', tunnels: [], kill_switch: x.kill_switch, leak: x.leak, platform: { stop_idle: false, leak: x.platform.leak } });
+  }, 'pri')));
+  if (alone.length) b.appendChild(el('div', { class: 'card tw:mb-2.5', id: 'make-exits' },
+    el('div', { class: 'small muted' }, alone.length === pols.length ? tx`The policies still say themselves where they go. Snake can make exits of that, which policies share. Nothing changes its way.`
+      : tx`These policies still say themselves where they go: ${alone.map(function (p) { return p.name; }).join(', ')}. Snake can make exits of that, which policies share. Nothing changes its way.`),
+    el('div', { class: 'row tw:mt-1.5' }, btn(tx`Make exits`, function () {
+      makeExits(exits, pols, function (t) { var w = snakeTunnel(t); return (w && w.name) || t; });
+      markDirty(); render();
+    }))));
+  exits.forEach(function (x) {
+    var users = usersOf(pols, x), names = users.map(function (p) { return p.name; }).join(', ');
+    b.appendChild(el('div', { class: 'card tw:mb-2', 'data-exit': x.id },
+      el('div', { class: 'row tw:justify-between' }, el('b', null, x.name), el('span', { class: 'row' },
+        btn(tx`Edit`, function () { editExit(x); }),
+        btn(tx`Delete`, function () {
+          ask(users.length ? tx`Delete the exit “${x.name}”?\n\nIt is used by: ${names}. They keep going the same way, each with settings of its own.` : tx`Delete the exit “${x.name}”?`, function () {
+            users.forEach(function (p) { choose(p, null); });
+            exits.splice(exits.indexOf(x), 1); markDirty(); render();
+          }, { ok: tx`Delete`, danger: true });
+        }, 'danger'))),
+      wayText(x),
+      el('div', { class: 'small muted' }, users.length ? tx`used by ${names}` : tx`No policy goes to it.`)));
+  });
+}
+function editExit(x) {
+  state.exitEdit = { id: x.id, x: clone(x), dns: dnsOf(x) };
+  render(); window.scrollTo(0, 0);
+}
+function viewExitEditor(b) {
+  var ed = state.exitEdit, x = ed.x, exits = own().exits;
+  if (ed.was == null) ed.was = exitDraft(ed);
+  var way = wayParts(x, ed.dns, 'exit');
+  b.appendChild(el('h3', null, ed.id ? tx`Edit exit` : tx`New exit`));
+  b.appendChild(el('div', { class: 'cols' },
+    group('exit-general', tx`Name and tunnels`, function () { return x.tunnels.map(tunLabel).join(' → '); }, [
+      el('label', { class: 'f', for: 'exit-name' }, tx`Name`), textInput({ id: 'exit-name', value: x.name, maxlength: 40, oninput: function (e) { x.name = e.target.value; } }),
+      way.tunnels], true),
+    way.leak));
+  b.appendChild(el('div', { class: 'row tw:mt-2.5' },
+    btn(tx`Cancel`, function () { leaveExit(function () { state.exitEdit = null; render(); }); }),
+    btn(ed.id ? tx`Update exit` : tx`Add exit`, function () {
+      var old = exits.filter(function (y) { return y.id === ed.id; })[0];
+      x.name = x.name.trim();
+      if (!x.name) { toast(tx`Give the exit a name.`); return; }
+      if (!/^[A-Za-z0-9 _.\-+]{1,40}$/.test(x.name)) { toast(tx`A name has 1 to 40 letters (A to Z), digits, spaces and _ . - +`); return; }
+      if (taken(exits, x.name, old)) { toast(tx`Another exit is already called that. Choose another name.`); return; }
+      if (!wayReady(x, ed.dns)) return;
+      setDNS(x, ed.dns);
+      if (!old) { x.id = freeID(exits); exits.push(x); }
+      else {
+        exits[exits.indexOf(old)] = x;
+        usersOf(state.cfg.policies, x).forEach(function (p) { giveWay(p, x); });
+      }
+      state.exitEdit = null; markDirty(); render();
+    }, 'pri'),
+    el('span', { class: 'muted small' }, tx`Changes are applied when you press "Save & apply".`)));
 }
 function viewEditor(b) {
   var ed = state.edit, p = ed.p;
   if (ed.was == null) ed.was = policyDraft(ed);
   b.appendChild(el('h3', null, ed.idx < 0 ? tx`New policy` : tx`Edit policy ${p.name}`));
   var picks = clientTunnels(p), needs = neededSites(ed);
-  var tunBox = el('div');
-  mountState(tunBox, TunnelPicker, {
-    initial: p.tunnels.slice(),
-    onChange: function (v) { p.tunnels = v; picks.redraw(); },
-    props: { options: tunnelOptions(), status: (state.status && state.status.tunnels) || {} },
-  });
+  ed.dns = ed.dns || dnsOf(p); // goes into the policy at "Update policy"
+  // With an exit, that one says where the traffic goes.
+  var way = exitOf(own().exits, p) ? {} : wayParts(p, ed.dns, 'pol', picks.redraw);
   var devBox = el('div');
   mountState(devBox, DeviceSelector, {
     initial: { include: devicesOf(p.apps), exclude: devicesOf(p.exclude_apps) },
@@ -2080,43 +2224,17 @@ function viewEditor(b) {
       el('span', null, tx`Match CNAME chains`, el('div', { class: 'small muted' }, tx`Also match when the queried name is an alias (CNAME) of a matching name.`))),
     dropMode(p),
     el('label', { class: 'f' }, tx`Include rule lists`), listBox], true);
-  var L = p.leak, K = p.platform.leak;
-  var D = ed.dns = ed.dns || dnsOf(p); // goes into the policy at "Update policy"
 
   b.appendChild(el('div', { class: 'cols' },
-    group('pol-general', tx`Name and tunnels`, function () {
-      return (p.enabled ? '' : tx`disabled, `) + (p.tunnels.length ? p.tunnels.map(tunLabel).join(' → ') : tx`no tunnel`) + (p.kill_switch ? tx`, kill switch` : '');
+    group('pol-general', tx`Name and exit`, function () {
+      var x = exitOf(own().exits, p);
+      return (p.enabled ? '' : tx`disabled, `) + (x ? x.name : (p.tunnels.length ? p.tunnels.map(tunLabel).join(' → ') : tx`no tunnel`) + (p.kill_switch ? tx`, kill switch` : ''));
     }, [
       el('label', { class: 'f', for: 'pol-name' }, tx`Name`), textInput({ id: 'pol-name', value: p.name, oninput: function (e) { p.name = e.target.value; } }),
       chk(p, 'enabled', tx`Enabled`),
-      el('label', { class: 'f' }, tx`Tunnels (failover order)`), tunBox,
-      selectionMode(p),
-      el('div', { class: 'small muted' }, tx`Need more than the router's ten VPN clients? Save WireGuard or OpenVPN configurations under Exits; they run only while a policy uses them, unless "Always start saved tunnels" is on there.`),
-      chk(p, 'kill_switch', tx`Kill switch`, tx`When no tunnel is healthy, block this traffic instead of sending it via WAN.`),
-      chk(p.platform, 'stop_idle', tx`Disconnect when idle`, tx`After ${own().settings.idle_stop_after || 300} seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware's clients stay connected.`),
-      clientTagRow(p, picks.redraw), picks.el,
-      el('label', { class: 'f' }, tx`Expected exit country (ISO code, optional)`),
-      textInput({ value: p.expected_country || '', 'aria-label': tx`Expected exit country (ISO code, optional)`, maxlength: 2, size: 4, placeholder: 'US', oninput: function (e) { p.expected_country = e.target.value.toUpperCase(); } }),
-      el('div', { class: 'small muted' }, tx`A tunnel whose exit country differs is treated as failed for this policy.`)], true),
-    group('pol-leak', tx`Leak protection`, function () {
-      var on = [D.dns_via_tunnel ? tx`DNS via tunnel` : '', K.hijack_dns ? tx`DNS redirect` : '', L.block_doh ? tx`DoH blocked` : '', L.block_dot ? tx`DoT blocked` : '', L.block_quic ? tx`QUIC blocked` : '', K.sniff_sni ? tx`SNI proxy` : '', 'IPv6: ' + (L.ipv6 === 'block' ? tx`block` : L.ipv6 ? tx`tunnel` : tx`off`), 'WebRTC: ' + (L.webrtc ? tx`track` : tx`off`)].filter(Boolean);
-      return on.join(', ');
-    }, [
-      chk(D, 'dns_via_tunnel', tx`Resolve policy domains through the tunnel`, tx`CDNs choose servers by resolver location; this makes them pick ones near the VPN exit.`),
-      dnsUpstream(D),
-      chk(K, 'hijack_dns', tx`Redirect hardcoded DNS (port 53) to the router`, tx`Catches smart TVs / apps that ignore DHCP DNS (e.g. 8.8.8.8).`),
-      overridden('block_doh', chk(L, 'block_doh', tx`Block DNS-over-HTTPS resolvers`, tx`Forces browsers/apps back to router DNS so domains are detected.`)),
-      overridden('block_dot', chk(L, 'block_dot', tx`Block DNS-over-TLS / QUIC (port 853)`, tx`Android "Private DNS" falls back to normal DNS.`)),
-      chk(L, 'block_quic', tx`Block QUIC (UDP 443)`, tx`Optional; forces HTTP/2 over TCP.`),
-      chk(K, 'sniff_sni', tx`Route HTTPS by TLS server name (SNI proxy)`, tx`For devices using DoH/DoT, whose lookups the router cannot see. HTTPS connections no set matched pass through a proxy on the router that reads the server name (nothing is decrypted) and sends matches through the tunnel. Costs router CPU. QUIC (HTTP/3) is routed by the server name in its first packets, without a proxy (on kernels that cannot, unclaimed QUIC is rejected so browsers fall back to TCP). Encrypted Client Hello hides the real name: those connections are routed by their public name (add e.g. cloudflare-ech.com to route them).`),
-      echMode(K),
-      el('label', { class: 'f' }, 'IPv6'),
-      select({ 'aria-label': 'IPv6', onchange: function (e) { L.ipv6 = e.target.value === 'off' ? '' : e.target.value; } },
-        [['tunnel', tx`Route via tunnel if it has IPv6, otherwise block`], ['block', tx`Always block IPv6 for policy traffic`], ['off', tx`Off (IPv6 may leak)`]].map(function (o) { return el('option', { value: o[0], selected: (L.ipv6 || 'off') === o[0] }, o[1]); })),
-      el('label', { class: 'f' }, 'WebRTC'),
-      select({ 'aria-label': 'WebRTC', onchange: function (e) { L.webrtc = e.target.value === 'track'; } },
-        [['track', tx`Track: route this service's WebRTC peers via the tunnel`], ['off', tx`Off`]].map(function (o) { return el('option', { value: o[0], selected: (L.webrtc ? 'track' : 'off') === o[0] }, o[1]); })),
-      el('div', { class: 'small muted' }, tx`While a device talks to this policy's destinations, STUN it sends reveals the peers/relays of its calls; those are routed through the tunnel too. Other apps' WebRTC stays on WAN.`)])));
+      goesTo(ed), way.tunnels,
+      clientTagRow(p, picks.redraw), picks.el], true),
+    way.leak));
   // Full-width cards sit below the grid: inside it, a card spanning every
   // column keeps all columns, and the row above showed an empty slot.
   b.appendChild(group('pol-devices', tx`Devices`, function () {
@@ -2149,13 +2267,12 @@ function viewEditor(b) {
     btn(tx`Cancel`, function () { leavePolicy(function () { state.edit = null; render(); }); }),
     btn(ed.idx < 0 ? tx`Add policy` : tx`Update policy`, function () {
       if (!p.name) { toast(tx`Name required`); return; }
-      if (!p.tunnels.length) { toast(tx`Add at least one tunnel`); return; }
-      if (D.dns_via_tunnel && !D.dns_server) { toast(tx`Enter the resolver's address, or turn "Resolve policy domains through the tunnel" off`); return; }
+      if (!wayReady(p, ed.dns)) return;
       Promise.all([rulesEd.check(), sitesEd.check()]).then(function (rs) {
         var r = rs[0];
         if (rs.some(function (x) { return !x || (x.errors || []).length; })) { toast(tx`Fix the rule errors first`); return; }
         p.domains = r.file.domains; p.asns = r.file.asns; p.cidrs = r.file.cidrs;
-        setDNS(p, D);
+        setDNS(p, ed.dns);
         if (ed.idx < 0) state.cfg.policies.push(p); else state.cfg.policies[ed.idx] = p;
         state.edit = null; markDirty(); render();
       });
@@ -2782,7 +2899,7 @@ function drawUpd() {
   add(updEl, el('div', { class: 'upd-row' },
     el('span', { class: 'upd-text' }, updText(run)),
     run.step === 'failed' ? btn(tx`Dismiss`, function () { updEnd(); }, 'btn-sm') : null,
-    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; state.edit = state.listEdit = state.mitmEdit = null; if (state.ext) state.ext.at = null; location.reload(); }, 'btn-sm pri') : null));
+    run.step === 'reloading' && run.manual ? btn(tx`Reload page`, function () { state.dirty = false; state.edit = state.exitEdit = state.listEdit = state.mitmEdit = null; if (state.ext) state.ext.at = null; location.reload(); }, 'btn-sm pri') : null));
   add(updEl, el('div', { class: 'upd-track' + (run.step === 'restarting' || (run.step === 'downloading' && !run.total) || run.step === 'checking' ? ' busy' : ''),
     role: 'progressbar', 'aria-label': tx`Update progress`, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
     el('div', { class: 'upd-fill', style: 'width:' + pct + '%' })));

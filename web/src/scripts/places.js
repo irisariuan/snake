@@ -13,7 +13,7 @@ export function places(live) {
       ...(live ? [['live', '', tx`Live viewer`]] : []),
       ['learn', '', tx`Learnings`], ['diag', '', tx`Diagnostics`]] },
     { id: 'policies', label: tx`Policies`, pages: [['policies']] },
-    { id: 'exits', label: tx`Exits`, pages: [['tunnels']] },
+    { id: 'exits', label: tx`Exits`, pages: [['exits', '', tx`Exits`], ['tunnels', '', tx`Tunnels`]] },
     { id: 'library', label: tx`Library`, pages: [['lists', '', tx`Rule lists`], ['extensions', '', tx`Extensions`]] },
     { id: 'devices', label: tx`Devices`, pages: [['devices', '', tx`Devices & groups`], ['apps', '', tx`Snake Apps`], ['server', '', tx`Snakey server`]] },
     { id: 'settings', label: tx`Settings`, pages: [

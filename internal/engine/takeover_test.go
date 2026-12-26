@@ -20,6 +20,8 @@ func TestTakeOver(t *testing.T) {
 		{Name: "tv", Enabled: true, Tunnels: []string{"wgc1", "ovpnc1"}, Domains: []string{"example.tv"}, Leak: leak},
 		{Name: "work", Enabled: true, Tunnels: []string{"wgc2"}, Domains: []string{"example.org"}, Leak: leak},
 	}
+	c.Policies[0].Exit = "e1"
+	c.Exits = []config.Exit{{ID: "e1", Name: "Home", Tunnels: []string{"wgc1", "ovpnc1"}, Leak: leak}}
 	c.WireGuard = []config.WireGuard{{ID: "wgx1", Name: "mine", Enabled: true,
 		Conf: "[Interface]\nPrivateKey = " + key + "\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = " + key + "\nEndpoint = 192.0.2.9:51820\nAllowedIPs = 0.0.0.0/0\n"}}
 	c.Settings.PreResolve = false
@@ -73,6 +75,9 @@ func TestTakeOver(t *testing.T) {
 		t.Fatalf("result: %+v", res)
 	}
 	got := e.Config()
+	if x := got.Exits[0].Tunnels; strings.Join(x, ",") != "wgx2,ovx1" || strings.Join(got.Policies[0].Tunnels, ",") != "wgx2,ovx1" || got.Policies[0].Exit != "e1" {
+		t.Errorf("exit %v, its policy %v", x, got.Policies[0])
+	}
 	if strings.Join(got.Policies[0].Tunnels, ",") != "wgx2,ovx1" || strings.Join(got.Policies[1].Tunnels, ",") != "wgc2" {
 		t.Fatalf("policies: %v %v", got.Policies[0].Tunnels, got.Policies[1].Tunnels)
 	}

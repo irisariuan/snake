@@ -173,9 +173,12 @@ type Leak struct {
 
 // Policy routes matched traffic through an ordered list of tunnels.
 type Policy struct {
-	ID      int      `json:"id"`
-	Name    string   `json:"name"`
-	Enabled bool     `json:"enabled"`
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	// Exit is the id of the exit whose settings this policy has (Config.Exits),
+	// "" when it has its own.
+	Exit    string   `json:"exit,omitempty"`
 	Tunnels []string `json:"tunnels"` // ordered by priority, failover candidates
 	// Selection is how the active tunnel is chosen among the usable ones:
 	// SelectPriority (list order, the default), or automatically by
@@ -678,6 +681,8 @@ type Config struct {
 	// use, or that follow an address (mitmlists.go).
 	MITMLists []MITMList `json:"mitm_lists,omitempty"`
 	Policies  []Policy   `json:"policies"`
+	// Exits are named ways out that policies share (exits.go).
+	Exits []Exit `json:"exits,omitempty"`
 	// WireGuard are tunnels snake creates and runs itself (wgx1...),
 	// for more VPNs than the firmware's ten clients.
 	WireGuard []WireGuard `json:"wireguard"`
@@ -1247,39 +1252,13 @@ func (c *Config) NormalizeAfter(running *Config) {
 		p.CIDRs = dedup(mapStr(p.CIDRs, strings.TrimSpace))
 		p.Devices = dedup(mapStr(p.Devices, normalizeDevice))
 		p.ExcludeDevices = dedup(mapStr(p.ExcludeDevices, normalizeDevice))
-		p.Tunnels = dedup(mapStr(p.Tunnels, func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }))
-		p.ExpectedCountry = strings.ToUpper(strings.TrimSpace(p.ExpectedCountry))
-		p.Selection = strings.ToLower(strings.TrimSpace(p.Selection))
-		if p.Selection == "" {
-			p.Selection = SelectPriority
-		}
+		normalizeWay(p)
 		p.DropMode = strings.ToLower(strings.TrimSpace(p.DropMode))
 		if p.DropMode == DropReject {
 			p.DropMode = "" // the default is not written
 		}
 		sort.Ints(p.ASNs)
 		p.ASNs = dedupInt(p.ASNs)
-		p.Leak.DNSServer = strings.TrimSpace(p.Leak.DNSServer)
-		p.Leak.DNSProtocol = strings.ToLower(strings.TrimSpace(p.Leak.DNSProtocol))
-		if p.Leak.DNSProtocol == "" {
-			p.Leak.DNSProtocol = DNSUDP
-		}
-		p.Leak.DNSTLSName = strings.ToLower(strings.TrimSpace(p.Leak.DNSTLSName))
-		if p.Leak.DNSTLSName == "" && p.Leak.DNSProtocol != DNSUDP {
-			p.Leak.DNSTLSName = config.ResolverNames[p.Leak.DNSServer]
-		}
-		p.Leak.DNSDoHPath = strings.TrimSpace(p.Leak.DNSDoHPath)
-		p.Leak.ECH = strings.ToLower(strings.TrimSpace(p.Leak.ECH))
-		if p.Leak.ECH == "" {
-			p.Leak.ECH = ECHRelay
-			if p.Leak.RefuseECH {
-				p.Leak.ECH = ECHDrop
-			}
-		}
-		p.Leak.RefuseECH = p.Leak.ECH == ECHDrop
-		if p.Leak.DNSProtocol == DNSDoH && p.Leak.DNSDoHPath == "" {
-			p.Leak.DNSDoHPath = config.DNSPath
-		}
 		if p.ASNs == nil {
 			p.ASNs = []int{}
 		}
@@ -1288,6 +1267,7 @@ func (c *Config) NormalizeAfter(running *Config) {
 			p.MITMLists = dedup(mapStr(p.MITMLists, strings.TrimSpace))
 		}
 	}
+	c.normalizeExits(running)
 	c.normalizeClientTunnels(used, picks)
 	for i := range c.RuleLists {
 		l := &c.RuleLists[i]
@@ -1330,6 +1310,37 @@ func (c *Config) NormalizeAfter(running *Config) {
 		if m, err := NormalizeClient(c.Devices[i].MAC); err == nil {
 			c.Devices[i].MAC = m
 		}
+	}
+}
+
+// normalizeWay cleans what a policy says about its way out: what an exit says.
+func normalizeWay(p *Policy) {
+	p.Tunnels = dedup(mapStr(p.Tunnels, func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }))
+	p.ExpectedCountry = strings.ToUpper(strings.TrimSpace(p.ExpectedCountry))
+	p.Selection = strings.ToLower(strings.TrimSpace(p.Selection))
+	if p.Selection == "" {
+		p.Selection = SelectPriority
+	}
+	p.Leak.DNSServer = strings.TrimSpace(p.Leak.DNSServer)
+	p.Leak.DNSProtocol = strings.ToLower(strings.TrimSpace(p.Leak.DNSProtocol))
+	if p.Leak.DNSProtocol == "" {
+		p.Leak.DNSProtocol = DNSUDP
+	}
+	p.Leak.DNSTLSName = strings.ToLower(strings.TrimSpace(p.Leak.DNSTLSName))
+	if p.Leak.DNSTLSName == "" && p.Leak.DNSProtocol != DNSUDP {
+		p.Leak.DNSTLSName = config.ResolverNames[p.Leak.DNSServer]
+	}
+	p.Leak.DNSDoHPath = strings.TrimSpace(p.Leak.DNSDoHPath)
+	p.Leak.ECH = strings.ToLower(strings.TrimSpace(p.Leak.ECH))
+	if p.Leak.ECH == "" {
+		p.Leak.ECH = ECHRelay
+		if p.Leak.RefuseECH {
+			p.Leak.ECH = ECHDrop
+		}
+	}
+	p.Leak.RefuseECH = p.Leak.ECH == ECHDrop
+	if p.Leak.DNSProtocol == DNSDoH && p.Leak.DNSDoHPath == "" {
+		p.Leak.DNSDoHPath = config.DNSPath
 	}
 }
 
@@ -1485,6 +1496,60 @@ func (c *Config) Validate() error {
 	names := map[string]bool{}
 	ids := map[int]bool{}
 	tags := map[int]string{}
+	way := func(pre string, p Policy) {
+		if len(p.Tunnels) == 0 {
+			add("%sat least one tunnel is required", pre)
+		}
+		for _, t := range p.Tunnels {
+			switch {
+			case TunnelIndex(t) == 0:
+				add(pre+"unknown tunnel %q", t)
+			case SnakeTunnel(t) && !snakeIDs[t]:
+				add(pre+"tunnel %q is not set up (add it under Exits → Tunnels)", t)
+			}
+		}
+		switch p.Selection {
+		case "", SelectPriority, SelectLatency, SelectSpeed, SelectBalanced:
+		default:
+			add(pre+"selection %q invalid (priority, latency, speed or balanced)", p.Selection)
+		}
+		if p.ExpectedCountry != "" && !ccRe.MatchString(p.ExpectedCountry) {
+			add(pre+"expected_country %q must be a 2-letter code", p.ExpectedCountry)
+		}
+		switch p.Leak.IPv6 {
+		case IPv6Tunnel, IPv6Block, IPv6Off:
+		default:
+			add(pre+"ipv6 mode %q invalid", p.Leak.IPv6)
+		}
+		switch p.Leak.WebRTC {
+		case WebRTCTrack, WebRTCOff:
+		default:
+			add(pre+"webrtc mode %q invalid", p.Leak.WebRTC)
+		}
+		switch p.Leak.ECH {
+		case "", ECHDrop, ECHRelay, ECHRoute, ECHPassthrough:
+		default:
+			add(pre+"ech mode %q invalid (drop, relay, route or passthrough)", p.Leak.ECH)
+		}
+		if p.Leak.DNSViaTunnel {
+			if ip := net.ParseIP(p.Leak.DNSServer); ip == nil || ip.To4() == nil {
+				add("%sdns_server must be an IPv4 address when dns_via_tunnel is on", pre)
+			}
+		}
+		switch p.Leak.DNSProtocol {
+		case "", DNSUDP:
+		case DNSDoT, DNSDoH:
+			if p.Leak.DNSViaTunnel && p.Leak.DNSTLSName == "" {
+				add("%sdns_tls_name is required for %s (the name on %s's certificate, e.g. dns.quad9.net)", pre, p.Leak.DNSProtocol, p.Leak.DNSServer)
+			}
+			if p.Leak.DNSProtocol == DNSDoH && !strings.HasPrefix(p.Leak.DNSDoHPath, "/") {
+				add("%sdns_doh_path must start with /", pre)
+			}
+		default:
+			add("%sdns_protocol %q invalid (udp, dot or doh)", pre, p.Leak.DNSProtocol)
+		}
+	}
+	c.validateExits(add, way)
 	for _, p := range c.Policies {
 		pre := "policy " + p.Name + ": "
 		if p.ClientTag != 0 {
@@ -1510,29 +1575,11 @@ func (c *Config) Validate() error {
 			add(pre+"duplicate id %d", p.ID)
 		}
 		ids[p.ID] = true
-		if len(p.Tunnels) == 0 {
-			add("%sat least one tunnel is required", pre)
-		}
-		for _, t := range p.Tunnels {
-			switch {
-			case TunnelIndex(t) == 0:
-				add(pre+"unknown tunnel %q", t)
-			case SnakeTunnel(t) && !snakeIDs[t]:
-				add(pre+"tunnel %q is not set up (add it under Exits)", t)
-			}
-		}
-		switch p.Selection {
-		case "", SelectPriority, SelectLatency, SelectSpeed, SelectBalanced:
-		default:
-			add(pre+"selection %q invalid (priority, latency, speed or balanced)", p.Selection)
-		}
+		way(pre, p)
 		switch p.DropMode {
 		case "", DropReject, DropPretend:
 		default:
 			add(pre+"drop_mode %q invalid (reject or pretend)", p.DropMode)
-		}
-		if p.ExpectedCountry != "" && !ccRe.MatchString(p.ExpectedCountry) {
-			add(pre+"expected_country %q must be a 2-letter code", p.ExpectedCountry)
 		}
 		for _, le := range compileErrs(p.Domains) {
 			add(pre+"rule %q: %s", le.Rule, le.Error)
@@ -1601,38 +1648,6 @@ func (c *Config) Validate() error {
 		}
 		if ep := c.Expand(p); !ep.HasDomains() && !ep.HasDrops() && len(ep.ASNs)+len(ep.CIDRs)+len(p.Devices) == 0 && p.ClientTag == 0 {
 			add("%sneeds at least one domain, ASN, CIDR, device or drop: rule, or a client tag", pre)
-		}
-		switch p.Leak.IPv6 {
-		case IPv6Tunnel, IPv6Block, IPv6Off:
-		default:
-			add(pre+"ipv6 mode %q invalid", p.Leak.IPv6)
-		}
-		switch p.Leak.WebRTC {
-		case WebRTCTrack, WebRTCOff:
-		default:
-			add(pre+"webrtc mode %q invalid", p.Leak.WebRTC)
-		}
-		switch p.Leak.ECH {
-		case "", ECHDrop, ECHRelay, ECHRoute, ECHPassthrough:
-		default:
-			add(pre+"ech mode %q invalid (drop, relay, route or passthrough)", p.Leak.ECH)
-		}
-		if p.Leak.DNSViaTunnel {
-			if ip := net.ParseIP(p.Leak.DNSServer); ip == nil || ip.To4() == nil {
-				add("%sdns_server must be an IPv4 address when dns_via_tunnel is on", pre)
-			}
-		}
-		switch p.Leak.DNSProtocol {
-		case "", DNSUDP:
-		case DNSDoT, DNSDoH:
-			if p.Leak.DNSViaTunnel && p.Leak.DNSTLSName == "" {
-				add("%sdns_tls_name is required for %s (the name on %s's certificate, e.g. dns.quad9.net)", pre, p.Leak.DNSProtocol, p.Leak.DNSServer)
-			}
-			if p.Leak.DNSProtocol == DNSDoH && !strings.HasPrefix(p.Leak.DNSDoHPath, "/") {
-				add("%sdns_doh_path must start with /", pre)
-			}
-		default:
-			add("%sdns_protocol %q invalid (udp, dot or doh)", pre, p.Leak.DNSProtocol)
 		}
 		if p.Leak.Encrypted() && s.DNSForwardPort+p.ID > 65535 {
 			add("%sdns_forward_port + policy id exceeds 65535", pre)
