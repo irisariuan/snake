@@ -116,6 +116,47 @@ SSH: `snake update [--check]`, `snake update --list`,
   install the latest release by hand.
 * To use releases from a fork, change **Release repository**.
 
+### Snake on a USB drive
+
+Snake can live on a USB drive in the router's USB port instead of the router's
+own storage: **Settings → General → Where Snake is stored → Move here**, or
+over SSH `snake drive` (lists the drives), `snake drive move SSD` and
+`snake drive move internal` (back). The program, settings, keys, learned
+addresses and the version kept for **Roll back** all move.
+
+```
+router's flash (well under 1 MB)      USB drive, folder .__snake.txt
+  snake     small start script          snake, snake.prev   programs
+  guard/    kill switch rules           config.json, keys, learned data, …
+  drive     which drive it is
+```
+
+* The router mounts USB drives only after its other services have started. Until
+  then, and for as long as the drive is missing, the start script applies the
+  kill switch by itself: **policies with a kill switch are blocked; the other
+  policies use the normal connection**. Snake takes over once the drive is
+  there.
+* What is blocked without the drive: whole-device policies, address ranges, AS
+  numbers and sites, by name and by the addresses known at the last save.
+  Not covered: sites that match only by a wildcard inside the name, a regular
+  expression or an extension, at addresses that Snake has not seen before.
+* The drive must be formatted as ext4, ext3 or ext2. On FAT, exFAT and NTFS
+  the router gives everybody access to all files, so the keys would be open.
+* Snake runs from a copy in memory (about 25 MB). If the drive is pulled out,
+  Snake goes on, but changes cannot be saved until it is back. It is found
+  again under any name.
+* **The settings are only on the drive.** If it breaks, they are lost. Whoever
+  has the drive can read them. The folder has a name that the router hides
+  from guests in network shares, but people with a login of their own for the
+  whole drive can read and change it: give such logins only to people who may
+  control the router.
+* If the drive is lost, copy a downloaded Snake to the router as for a new
+  installation and run `/tmp/snake install --internal`. It starts with new
+  settings.
+* Versions from before this feature do not find their settings on a drive. The
+  buttons for updating and rolling back refuse them; do not run the `install`
+  command of such a version either, but move Snake back first.
+
 Uninstall with `snake uninstall`. This removes rules, routes, sets, hooks and
 the page; add `--purge` to delete the config too.
 
@@ -2362,6 +2403,7 @@ mangle OUTPUT SNAKE_DNSO: dnsmasq's UDP and TCP answers → NFQUEUE → DNS insp
 | `services-stop` | stop daemon (saves sets) |
 | `firewall-start`, `nat-start` | re-apply rules (directly if the daemon is not up yet) |
 | `dnsmasq.postconf` | include `/jffs/addons/snake/dnsmasq.conf` |
+| `post-mount` | only with Snake on a USB drive: start the daemon when the drive is there |
 | `wgclient-start/stop`, `openvpn-event` | trigger an immediate health check |
 
 The daemon also notices missing hooks (firewall restarted without running the
@@ -2383,6 +2425,7 @@ snake start | stop [--flush] | restart
 snake disable | enable       emergency switch (see below)
 snake update [--check]       install the latest release (see Updates and rollback)
 snake rollback               go back to the version before the last update
+snake drive [move <name>|internal]   where Snake is stored (see Snake on a USB drive)
 ```
 
 ### Emergency disable

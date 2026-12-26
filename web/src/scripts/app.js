@@ -2571,6 +2571,7 @@ function viewSettings(b) {
       num('save_interval', tx`Persist learned sets every (s)`),
       num('asn_refresh', tx`ASN refresh (hours)`),
       list('stun_test_servers', tx`STUN servers for the browser leak test`)]),
+    group('set-storage', tx`Where Snake is stored`, storagePlace, viewStorage()),
     group('set-adv', tx`Advanced`, function () { return tx`API port ${s.api_port}, client interfaces ${s.lan_interfaces}`; }, [
       bool('doh_canary', tx`Answer DoH canary domains with NXDOMAIN`, tx`Firefox and iCloud Private Relay turn themselves off network-wide. The list is under DNS → Canary domains.`, state.cfg),
       bool('pre_resolve', tx`Pre-resolve policy domains at start`),
@@ -3041,6 +3042,62 @@ function viewUpload(u, busy) {
     el('span', { class: 'muted small' }, txn`For when this router cannot download from GitHub: get ${el('b', null, u.asset || 'snake-arm64')} and ${el('b', null, 'SHA256SUMS')} from the ${el('a', { href: 'https://github.com/' + encodeURI(repo) + '/releases', target: '_blank', rel: 'noopener', class: 'tw:text-info' }, tx`releases page`)} on this device, then choose both files here.`)));
   if (f.error) box.appendChild(el('div', { class: 'small tw:text-warn tw:my-1.5', role: 'alert' }, f.error));
   return box;
+}
+// Where Snake is: the router's own storage or a USB drive (internal/site).
+function loadStorage() {
+  state.storageLoading = true;
+  return api('GET', '/api/drives').then(function (r) { state.storage = r; state.storageError = ''; })
+    .catch(function (e) { state.storageError = e.message; })
+    .then(function () {
+      state.storageLoading = false;
+      if (state.storage && state.storage.move.running) setTimeout(loadStorage, 2000); // no answer while Snake restarts
+      if (state.tab === 'settings') render();
+    });
+}
+function storagePlace() {
+  var st = state.storage;
+  if (!st) return '';
+  if (st.move.running) return tx`moving…`;
+  return st.on_drive ? tx`on the USB drive ${st.name}` : tx`in the router's own storage`;
+}
+function moveStorage(path, question, label) {
+  ask(question, function () {
+    api('POST', '/api/drives', { path: path }).then(function () {
+      state.storage.move = { to: path, running: true };
+      render();
+      setTimeout(loadStorage, 2000);
+    }, function (e) { state.storage.move = { to: path, error: e.message }; render(); });
+  }, { ok: label });
+}
+function viewStorage() {
+  var st = state.storage;
+  if (!st) {
+    if (!state.storageLoading && !state.storageError) loadStorage();
+    return [el('p', { class: 'muted' }, state.storageError || tx`Checking…`)];
+  }
+  var running = st.move.running;
+  var out = [el('p', { class: 'small', id: 'storage-place' }, running ? tx`Snake is being moved. This takes about a minute, and this page may not answer meanwhile. Your policies and kill switches stay in force.`
+    : st.missing ? tx`Snake is on the USB drive ${st.name}, which is not connected. Snake goes on from memory, but changes cannot be saved.`
+    : st.on_drive ? tx`Snake is on the USB drive ${st.name}. The router itself keeps only a small kill switch.`
+    : tx`Snake is in the router's own storage. You can move it to a USB drive, with its settings, keys and the version kept for rolling back.`)];
+  if (st.move.error && !running) out.push(el('p', { class: 'small tw:text-warn', id: 'storage-error' }, tx`Not moved: ${st.move.error}`));
+  st.drives.forEach(function (d) {
+    if (d.current) return;
+    var why = st.on_drive ? tx`Move Snake back to the router first.` : d.problem ? said(d.problem) : '';
+    out.push(el('div', { class: 'row tw:my-1.5', 'data-drive': d.name },
+      el('span', null, el('b', null, d.name), ' ', el('span', { class: 'muted small' }, d.fs + ', ' + tx`${fmtBytes(d.free)} free`)),
+      el('button', { type: 'button', class: 'btn', disabled: running || !!why, onclick: function () {
+        moveStorage(d.path, tx`Move Snake to the USB drive ${d.name} and restart it?\n\nIts settings and keys will be only on this drive: if it breaks, they are lost. Anyone who has the drive, or may open all of it over the network, can read and change them.\n\nAfter each start of the router, policies with a kill switch are blocked until the drive is ready. The other policies use the normal connection until then.`, tx`Move`);
+      } }, tx`Move here`),
+      why ? el('span', { class: 'muted small' }, why) : null));
+  });
+  if (!st.drives.length) out.push(el('p', { class: 'muted small' }, tx`No USB drive is connected to the router.`));
+  out.push(el('div', { class: 'row tw:my-1.5' },
+    st.on_drive ? el('button', { type: 'button', class: 'btn', disabled: running || st.missing, onclick: function () {
+      moveStorage('', tx`Move Snake back to the router's own storage and restart it?\n\nIts copy on the USB drive is deleted.`, tx`Move`);
+    } }, tx`Move back to the router`) : null,
+    running ? null : btn(tx`Look again`, function () { state.storageError = ''; loadStorage(); })));
+  return out;
 }
 function viewUpdates(bool, txt) {
   var u = state.upd;

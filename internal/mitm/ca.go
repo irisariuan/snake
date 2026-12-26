@@ -9,6 +9,7 @@ import (
 
 	shared "github.com/irisariuan/snake-core/shared/mitm"
 
+	place "github.com/irisariuan/snake/internal/site"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -84,7 +85,7 @@ func CreateCA(dir string, now time.Time) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := place.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	_ = os.Remove(filepath.Join(dir, caCertFile))

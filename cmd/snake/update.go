@@ -15,12 +15,13 @@ import (
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/logx"
+	"github.com/irisariuan/snake/internal/site"
 	"github.com/irisariuan/snake/internal/update"
 )
 
 // newUpdater manages the installed binary. repo is read on every check.
 func newUpdater(repo func() string) *update.Updater {
-	return &update.Updater{Bin: binPath, Current: engine.Version, Repo: repo}
+	return &update.Updater{Bin: at.Program, OnDrive: at.OnDrive, Current: engine.Version, Repo: repo}
 }
 
 func repoFromConfig() string {
@@ -38,7 +39,7 @@ func installedSelf() bool {
 		return false
 	}
 	self, _ = filepath.EvalSymlinks(self)
-	return self == binPath
+	return self == at.Program || at.OnDrive && self == site.RunPath()
 }
 
 // restartVerified restarts the daemon from a detached helper process (which
@@ -46,9 +47,9 @@ func installedSelf() bool {
 // come up. The helper is the previous binary when there is one: it is the
 // one known to work.
 func restartVerified() error {
-	helper := binPath + ".prev"
+	helper := at.Program + ".prev"
 	if _, err := os.Stat(helper); err != nil {
-		helper = binPath
+		helper = binPath()
 	}
 	devnull, _ := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	cmd := exec.Command(helper, "hook", "restart-verify")
@@ -97,12 +98,12 @@ func hookRestartVerify() error {
 		remountWebUI()
 	}
 	if err == nil && daemonHealthy(60*time.Second) {
-		v, _ := update.BinaryVersion(binPath)
+		v, _ := update.BinaryVersion(at.Program)
 		logx.Infof("update: daemon %s is running", v)
 		return nil
 	}
 	u := newUpdater(repoFromConfig)
-	bad, _ := update.BinaryVersion(binPath)
+	bad, _ := update.BinaryVersion(at.Program)
 	if !u.CanRollback() {
 		logx.Errorf("update: daemon %s did not start and there is no previous version", bad)
 		return fmt.Errorf("daemon did not start")
@@ -125,7 +126,7 @@ func hookRestartVerify() error {
 // the previous version's UI until the next reboot. This helper may be the
 // previous binary, so it runs the installed one.
 func remountWebUI() {
-	if out, err := exec.Command(binPath, "webui-mount").CombinedOutput(); err != nil {
+	if out, err := exec.Command(binPath(), "webui-mount").CombinedOutput(); err != nil {
 		logx.Warnf("update: re-mount web UI page: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 }

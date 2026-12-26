@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake/internal/site"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -147,7 +148,9 @@ type Progress struct {
 // Updater manages the installed binary at Bin; Bin+".prev" is the rollback
 // copy.
 type Updater struct {
-	Bin     string        // installed binary, e.g. /jffs/addons/snake/snake
+	Bin string // installed binary, e.g. /jffs/addons/snake/snake
+	// OnDrive: Bin is on a USB drive (package site).
+	OnDrive bool
 	Current string        // running version
 	Repo    func() string // owner/name, read at check time (config can change)
 	APIBase string        // default https://api.github.com
@@ -868,6 +871,10 @@ func (u *Updater) place(bin []byte, want string) (string, error) {
 		os.Remove(tmp)
 		return "", fmt.Errorf("the file says it is %s, but runs as %s", want, v)
 	}
+	if !u.fits(tmp) {
+		os.Remove(tmp)
+		return "", fmt.Errorf("Snake %s cannot run from a USB drive: move Snake back to the router's own storage first", v)
+	}
 	u.step(StepInstalling, v)
 	if err := u.swapIn(tmp); err != nil {
 		os.Remove(tmp)
@@ -875,6 +882,9 @@ func (u *Updater) place(bin []byte, want string) (string, error) {
 	}
 	return v, nil
 }
+
+// fits: on a drive, only a version that finds its settings there may run.
+func (u *Updater) fits(path string) bool { return !u.OnDrive || site.CanRun(path) }
 
 // RemoveLeftovers removes what an update or install that was cut short left
 // beside the binary: the flash may not hold another copy.
@@ -892,6 +902,7 @@ func (u *Updater) swapIn(path string) error {
 			return fmt.Errorf("keep previous binary: %w", err)
 		}
 	}
+	site.Stamp(path)
 	if err := os.Rename(path, u.Bin); err != nil {
 		// Put the old binary back.
 		_ = os.Rename(u.prev(), u.Bin)
@@ -932,6 +943,9 @@ func (u *Updater) Rollback() (v string, err error) {
 		return "", errors.New("no previous version to roll back to")
 	}
 	v, _ = BinaryVersion(u.prev())
+	if !u.fits(u.prev()) {
+		return "", fmt.Errorf("Snake %s cannot run from a USB drive: move Snake back to the router's own storage first", v)
+	}
 	u.step(StepInstalling, v)
 	tmp := u.Bin + ".rollback"
 	if err := os.Rename(u.prev(), tmp); err != nil {

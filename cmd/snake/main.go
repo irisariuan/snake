@@ -32,18 +32,30 @@ import (
 	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/routing"
+	"github.com/irisariuan/snake/internal/site"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 	"github.com/irisariuan/snake/internal/webui"
 )
 
+// Where snake lives: in flash or on a USB drive (package site). atErr: on a
+// drive that is not there. A move changes them (drive.go).
+var at, atErr = site.Find()
+
+func binPath() string       { return at.Launch } // starts snake: for hooks, cron and commands
+func tokenPath() string     { return filepath.Join(at.Base, "token") }
+func clientKeyPath() string { return filepath.Join(at.Base, "client.key") }
+func followersPath() string { return filepath.Join(at.Base, "followers.json") }
+
+// aspPath is the page's source; the router's copy of it is what is shown.
+func aspPath() string {
+	if at.OnDrive {
+		return filepath.Join(site.RunDir, "snake.asp")
+	}
+	return filepath.Join(at.Base, "snake.asp")
+}
+
 const (
-	baseDir        = "/jffs/addons/snake"
-	binPath        = baseDir + "/snake"
-	tokenPath      = baseDir + "/token"
-	clientKeyPath  = baseDir + "/client.key"
-	followersPath  = baseDir + "/followers.json"
-	aspPath        = baseDir + "/snake.asp"
 	customSettings = "/jffs/addons/custom_settings.txt"
 	lockPath       = "/var/lock/snake.lock"
 	hookTag        = "# snake"
@@ -60,6 +72,8 @@ Usage: snake <command> [args]
                           the router's mitm experiment; "helper bench" only
                           measures this machine. Also reads SNAKE_ROUTER,
                           SNAKE_TOKEN and SNAKE_PORT.
+  install --internal      the same in the router's own storage, with new settings,
+                          when the USB drive that snake was on is lost
   uninstall [--purge]     remove everything (--purge also deletes config)
   start | stop | restart  control the daemon (stop --flush also removes rules)
   disable | enable        emergency switch: remove all rules (traffic uses WAN,
@@ -71,6 +85,10 @@ Usage: snake <command> [args]
   update --version V [--yes]
                           install release V, older or newer (restarts the daemon)
   rollback [--yes]        go back to the version before the last update
+  drive [list]            show where snake is and the USB drives it can move to
+  drive move <name>|internal [--yes]
+                          move snake to a USB drive or back to the router's own
+                          storage; only a small kill switch stays on the router
   apply [--dry-run]       re-apply rules (dry run prints the generated commands)
   reload                  reload config.json from disk and apply
   policy list             list policies
@@ -99,6 +117,7 @@ func main() {
 		os.Exit(worker.Main(os.Args[2:]))
 	}
 	fixCACerts()
+	handOver()
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -129,6 +148,8 @@ func main() {
 		err = updateCmd(args)
 	case "rollback":
 		err = rollbackCmd(args)
+	case "drive":
+		err = driveCmd(args)
 	case "apply":
 		if hasFlag(args, "--dry-run") {
 			err = dryRun()
@@ -158,7 +179,7 @@ func main() {
 	case "token":
 		err = tokenCmd(hasFlag(args, "--rotate"))
 	case "install":
-		err = install()
+		err = install(hasFlag(args, "--internal"))
 	case "uninstall":
 		err = uninstall(hasFlag(args, "--purge"))
 	case "webui-mount":
@@ -222,7 +243,7 @@ func fixCACerts() {
 // watchdogCron starts the daemon if it is not running, every minute (the
 // check is a pid lookup). It was every five minutes: after a crash the
 // policies' routing stayed half applied for that long.
-var watchdogCron = "* * * * * " + binPath + " start >/dev/null 2>&1"
+func watchdogCron() string { return "* * * * * " + binPath() + " start >/dev/null 2>&1" }
 
 // crashLog receives the daemon's standard error: what the Go runtime
 // prints when the daemon dies of a panic or a fatal error, which syslog
@@ -261,7 +282,13 @@ func reportCrash(path string) {
 	}
 }
 
-func paths() engine.Paths { return engine.DefaultPaths(baseDir) }
+func paths() engine.Paths {
+	p := engine.DefaultPaths(at.Base)
+	if at.OnDrive {
+		p.DNSMasq, p.Disabled, p.Guard = site.DNSMasq, site.DisabledPath(), site.GuardDir()
+	}
+	return p
+}
 
 // ---------- daemon ----------
 
@@ -281,7 +308,15 @@ func runDaemon() error {
 	if pidAlive() {
 		return fmt.Errorf("daemon already running")
 	}
-	_ = os.MkdirAll(p.Base, 0o755)
+	if atErr != nil {
+		return atErr // never with other settings: that would be without the kill switches
+	}
+	_ = site.MkdirAll(p.Base, 0o755)
+	if at.OnDrive {
+		if err := site.NoteBase(at.Base); err != nil {
+			return err
+		}
+	}
 	_ = os.WriteFile(p.PID, []byte(strconv.Itoa(os.Getpid())), 0o644)
 	defer os.Remove(p.PID)
 
@@ -289,7 +324,7 @@ func runDaemon() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	tok, err := api.LoadToken(tokenPath, false)
+	tok, err := api.LoadToken(tokenPath(), false)
 	if err != nil {
 		return err
 	}
@@ -302,11 +337,14 @@ func runDaemon() error {
 	}
 	lanIP := system.NVRAM{R: system.Exec{}}.Get("lan_ipaddr")
 	u := newUpdater(func() string { return e.Settings().UpdateRepo })
-	srv := &api.Server{E: e, Token: tok, U: u, Restart: restartVerified, ClientKeyPath: clientKeyPath, FollowersPath: followersPath}
-	if srv.ClientKey, err = api.LoadClientKey(clientKeyPath); err != nil {
+	srv := &api.Server{E: e, Token: tok, U: u, Restart: restartVerified, Move: moveInBackground, ClientKeyPath: clientKeyPath(), FollowersPath: followersPath()}
+	if srv.ClientKey, err = api.LoadClientKey(clientKeyPath()); err != nil {
 		logx.Warnf("client key: %v (tried again when an app asks)", err)
 	}
 	go autoUpdate(ctx, e, u)
+	if at.OnDrive {
+		go settleOnDrive(ctx)
+	}
 	go func() {
 		if err := srv.Serve(ctx, p.Socket, lanIP, cfg.Settings.APIPort); err != nil {
 			logx.Errorf("api: %v", err)
@@ -334,7 +372,7 @@ func runDaemon() error {
 	// Installs from before the watchdog ran every minute keep their old
 	// cron line until the next boot otherwise.
 	if _, err := exec.LookPath("cru"); err == nil {
-		_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron)
+		_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron())
 	}
 	return e.Run(ctx)
 }
@@ -368,9 +406,20 @@ func start() error {
 		fmt.Println("snake daemon already running")
 		return nil
 	}
+	if site.Moving() {
+		fmt.Println("snake is being moved; it starts by itself")
+		return nil
+	}
+	return launch()
+}
+
+func launch() error {
+	if atErr != nil {
+		return atErr
+	}
 	// The installed binary, so a start from another copy (the rollback
 	// helper, an installer in /tmp) runs the current version.
-	self := binPath
+	self := binPath()
 	if _, err := os.Stat(self); err != nil {
 		if self, err = os.Executable(); err != nil {
 			return err
@@ -797,7 +846,7 @@ func importCmd(args []string) error {
 }
 
 func tokenCmd(rotate bool) error {
-	tok, err := api.LoadToken(tokenPath, rotate)
+	tok, err := api.LoadToken(tokenPath(), rotate)
 	if err != nil {
 		return err
 	}
@@ -818,8 +867,21 @@ func hook(args []string) error {
 	switch args[0] {
 	case "services-start":
 		_ = webuiMount()
-		_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron)
+		_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron())
 		return start()
+	case "mount": // a USB drive was mounted
+		if atErr != nil || !at.OnDrive || site.Moving() {
+			return nil
+		}
+		if pidAlive() && site.LastBase() != at.Base {
+			// The drive was taken out and is back under another name.
+			if err := stop(false); err != nil {
+				return err
+			}
+		}
+		err := start()
+		_ = webuiMount() // could not be done while the drive was missing
+		return err
 	case "services-stop":
 		return stop(false)
 	case "restart-verify":
@@ -852,15 +914,32 @@ type hookFile struct {
 
 func hookFiles() []hookFile {
 	return []hookFile{
-		{"services-start", binPath + " hook services-start & " + hookTag},
-		{"services-stop", binPath + " hook services-stop " + hookTag},
-		{"firewall-start", binPath + " hook firewall " + hookTag},
-		{"nat-start", binPath + " hook firewall " + hookTag},
-		{"dnsmasq.postconf", binPath + " hook dnsmasq \"$1\" " + hookTag},
-		{"wgclient-start", binPath + " hook tunnel & " + hookTag},
-		{"wgclient-stop", binPath + " hook tunnel & " + hookTag},
-		{"openvpn-event", binPath + " hook tunnel & " + hookTag},
+		{"services-start", binPath() + " hook services-start & " + hookTag},
+		{"services-stop", binPath() + " hook services-stop " + hookTag},
+		{"firewall-start", binPath() + " hook firewall " + hookTag},
+		{"nat-start", binPath() + " hook firewall " + hookTag},
+		{"dnsmasq.postconf", binPath() + " hook dnsmasq \"$1\" " + hookTag},
+		{"wgclient-start", binPath() + " hook tunnel & " + hookTag},
+		{"wgclient-stop", binPath() + " hook tunnel & " + hookTag},
+		{"openvpn-event", binPath() + " hook tunnel & " + hookTag},
+		{mountHook, binPath() + " hook mount & " + hookTag},
 	}
+}
+
+// mountHook is only needed while snake lives on a drive.
+const mountHook = "post-mount"
+
+func writeHooks() error {
+	for _, h := range hookFiles() {
+		if h.name == mountHook && !at.OnDrive {
+			removeHook(h)
+			continue
+		}
+		if err := writeHook(h); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func writeHook(h hookFile) error {
@@ -924,10 +1003,13 @@ func webuiMount() error {
 	if err != nil {
 		cfg = config.Default()
 	}
-	if err := os.WriteFile(aspPath, webui.ASP(cfg.Settings.APIPort, engine.Version), 0o644); err != nil {
+	if at.OnDrive {
+		_ = os.MkdirAll(site.RunDir, 0o700)
+	}
+	if err := os.WriteFile(aspPath(), webui.ASP(cfg.Settings.APIPort, engine.Version), 0o644); err != nil {
 		return err
 	}
-	out, err := system.Exec{}.RunInput(webui.MountScript(), "sh", "-s", aspPath)
+	out, err := system.Exec{}.RunInput(webui.MountScript(), "sh", "-s", aspPath())
 	if err != nil {
 		return err
 	}
@@ -935,12 +1017,23 @@ func webuiMount() error {
 	return nil
 }
 
-func install() error {
+func install(internal bool) error {
 	nv := system.NVRAM{R: system.Exec{}}
 	if nv.Get("buildno") == "" {
 		return fmt.Errorf("this does not look like an Asuswrt-Merlin router")
 	}
-	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+	if atErr != nil && !internal {
+		return fmt.Errorf("%w. Connect it, or install in the router's own storage with new settings: install --internal", atErr)
+	}
+	if internal && at.OnDrive {
+		if atErr == nil {
+			return fmt.Errorf("the USB drive that Snake is on is connected: use \"snake drive move internal\", which keeps the settings")
+		}
+		if err := abandonDrive(); err != nil {
+			return err
+		}
+	}
+	if err := site.MkdirAll(at.Base, 0o755); err != nil {
 		return err
 	}
 	if err := os.MkdirAll("/jffs/scripts", 0o755); err != nil {
@@ -950,44 +1043,46 @@ func install() error {
 	if err != nil {
 		return err
 	}
-	if self, _ = filepath.EvalSymlinks(self); self != binPath {
+	if self, _ = filepath.EvalSymlinks(self); self != at.Program && !(at.OnDrive && self == site.RunPath()) {
 		b, err := os.ReadFile(self)
 		if err != nil {
 			return err
 		}
-		update.RemoveLeftovers(binPath)
-		if err := system.WriteFile(binPath, b, 0o755); err != nil {
+		update.RemoveLeftovers(at.Program)
+		if err := system.WriteFile(at.Program, b, 0o755); err != nil {
 			return err
 		}
-		fmt.Println("installed binary to", binPath)
+		site.Stamp(at.Program)
+		fmt.Println("installed binary to", at.Program)
+	}
+	if err := site.Heal(at); err != nil {
+		return err
 	}
 	if nv.Get("jffs2_scripts") != "1" {
 		_, _ = system.Exec{}.Run("nvram", "set", "jffs2_scripts=1")
 		_, _ = system.Exec{}.Run("nvram", "commit")
 		fmt.Println("enabled custom JFFS scripts")
 	}
-	for _, h := range hookFiles() {
-		if err := writeHook(h); err != nil {
-			return err
-		}
+	if err := writeHooks(); err != nil {
+		return err
 	}
 	if _, err := os.Stat(paths().Config); err != nil {
 		if err := config.Save(paths().Config, config.Default()); err != nil {
 			return err
 		}
 	}
-	if _, err := api.LoadToken(tokenPath, false); err != nil {
+	if _, err := api.LoadToken(tokenPath(), false); err != nil {
 		return err
 	}
-	_ = os.Symlink(binPath, "/opt/bin/snake") // convenience when Entware exists
+	_ = os.Symlink(binPath(), "/opt/bin/snake") // convenience when Entware exists
 	if err := webuiMount(); err != nil {
 		fmt.Println("warning: web UI page:", err)
 	}
-	_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron)
+	_, _ = system.Exec{}.Run("cru", "a", "snake_watchdog", watchdogCron())
 	if pidAlive() {
 		_ = stop(false)
 	}
-	cmd := exec.Command(binPath, "start")
+	cmd := exec.Command(binPath(), "start")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return err
@@ -1016,12 +1111,19 @@ func uninstall(purge bool) error {
 		_ = system.WriteFile(customSettings, []byte(strings.Join(keep, "\n")+"\n"), 0o644)
 	}
 	_ = os.Remove("/opt/bin/snake")
+	if at.OnDrive {
+		_ = os.Remove(site.DNSMasq)
+		_ = os.RemoveAll(site.RunDir)
+	}
 	_ = os.Remove(paths().Disabled) // a reinstall starts enabled
 	if purge {
-		_ = os.RemoveAll(baseDir)
-		fmt.Println("removed", baseDir)
+		if err := site.Forget(at); err != nil {
+			fmt.Println("warning:", err)
+		}
+		_ = os.RemoveAll(site.Flash)
+		fmt.Println("removed", at.Base)
 	} else {
-		fmt.Println("config kept in", baseDir, "(use --purge to delete)")
+		fmt.Println("config kept in", at.Base, "(use --purge to delete)")
 	}
 	fmt.Println("snake uninstalled")
 	return nil

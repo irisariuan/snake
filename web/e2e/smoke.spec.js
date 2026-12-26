@@ -1761,6 +1761,30 @@ test('The tab icon is the snake, carried inside the page', async ({ page }) => {
 
 // Last: it installs the harness's fake release, which changes the version
 // the harness answers with (put back at the end).
+test('Snake moves to a USB drive and back', async ({ page }) => {
+  const problems = watch(page);
+  await open(page);
+  await go(page, 'Settings');
+  const box = page.locator('details[data-group=set-storage]');
+  await expect(box.locator('summary')).toContainText("in the router's own storage");
+  await box.locator('summary').click();
+  const stick = box.locator('[data-drive=STICK]');
+  await expect(stick.getByRole('button', { name: 'Move here' })).toBeDisabled();
+  await expect(stick).toContainText('formatted as vfat');
+  await box.locator('[data-drive=SSD]').getByRole('button', { name: 'Move here' }).click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('if it breaks, they are lost');
+  await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(box.locator('#storage-place')).toContainText('Snake is being moved');
+  await expect(box.locator('#storage-place')).toContainText('Snake is on the USB drive SSD.');
+  await expect(box.locator('[data-drive=SSD]')).toHaveCount(0);
+  await expect(stick.getByRole('button', { name: 'Move here' })).toBeDisabled();
+  await box.getByRole('button', { name: 'Move back to the router' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(box.locator('#storage-place')).toContainText("Snake is in the router's own storage.");
+  await expect(box.locator('#storage-error')).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
 test('An update shows its progress and reloads the page when the new version runs', async ({ page, request }) => {
   await request.post('/harness/reset');
   try {

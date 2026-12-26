@@ -1215,3 +1215,22 @@ write the text to look for
 write the name of the header
 the address of this request cannot be read
 these are too many rules
+the USB drive that Snake is on is not connected
+the USB drive that Snake is on is not connected: Snake goes on from memory, but changes cannot be saved. When the router restarts without the drive, policies with a kill switch are blocked and the others use the normal connection
+Snake is in the router's own storage already
+Snake is on this drive already
+the router's own storage has {0} MB free, and Snake needs {1} MB
+move Snake back to the router's own storage first, then to the other drive
+this drive has {0} MB free, and Snake needs {1} MB
+there is no such USB drive
+this drive is formatted as {0}, which cannot protect Snake's keys: it needs ext4, ext3 or ext2
+this drive is read-only
+this drive's name has characters that Snake cannot use
+Snake is being moved already
+the move was cut short
+the move did not start: {0}
+Snake did not start from the USB drive, so it stays where it was
+Snake did not start from the router's own storage, so it stays on the USB drive
+copy {0}: {1}
+what was written reads back differently: the drive may be damaged
+Snake {0} cannot run from a USB drive: move Snake back to the router's own storage first

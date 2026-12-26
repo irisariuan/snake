@@ -43,6 +43,7 @@ import (
 	"github.com/irisariuan/snake/internal/reversedns"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/sink"
+	"github.com/irisariuan/snake/internal/site"
 	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
@@ -74,6 +75,9 @@ type Paths struct {
 	PID       string
 	// Disabled is the emergency-disable flag file; present = disabled.
 	Disabled string
+	// Guard is the folder of the kill switch that works without snake
+	// (guard.go); "" when snake is in flash and does not need it.
+	Guard string
 }
 
 // DefaultPaths returns the standard /jffs layout.
@@ -212,6 +216,7 @@ type Engine struct {
 	helperHealth func(context.Context, helper.Key, string) (helper.Health, error) // tests replace it
 	routerBench  float64                                                          // this router's interception throughput, MB/s (guarded by mu)
 	asnCache     *asn.Cache
+	asnSeen      map[int][]string // prefixes last read, see netEntriesOf
 	compare      compare.Comparer // the compare experiment
 	decider      decide.Decider   // the decide experiment
 	decides      bool             // it is on (held under applyMu)
@@ -1157,6 +1162,9 @@ func (e *Engine) Apply(reason string) error {
 	e.lastError = strings.Join(errs, " | ")
 	e.retry.note(e.lastError, e.lastApply)
 	e.mu.Unlock()
+	if err := e.writeGuard(cfg, caps); err != nil {
+		logx.Errorf("kill switch for a missing USB drive: %v", err)
+	}
 	e.kickLeads() // the policies' DNS is ready
 	// Last, as compiling its rules takes a while.
 	e.configureCompare(cfg, states, wan, applied, setsOK)
@@ -1860,7 +1868,20 @@ func (e *Engine) netEntriesOf(asns []int, cidrs []string) []string {
 		// Cache only: network fetches happen in refreshASNs. (An ASN not
 		// fetched yet must not be fetched here: Apply holds its lock, and
 		// with the WAN down at boot each one waited a minute.)
-		out = append(out, cache.Cached(n)...)
+		got := cache.Cached(n)
+		e.mu.Lock()
+		if len(got) == 0 {
+			// The USB drive with the lists was pulled out: the policy
+			// keeps its networks, or their traffic would leave by WAN.
+			got = e.asnSeen[n]
+		} else {
+			if e.asnSeen == nil {
+				e.asnSeen = map[int][]string{}
+			}
+			e.asnSeen[n] = got
+		}
+		e.mu.Unlock()
+		out = append(out, got...)
 	}
 	return out
 }
@@ -1870,7 +1891,7 @@ func (e *Engine) refreshASNs(force bool) {
 	e.mu.Lock()
 	cfg, cache := e.rt, e.asnCache
 	e.mu.Unlock()
-	if cfg == nil || cache == nil || e.DryRun {
+	if cfg == nil || cache == nil || e.DryRun || site.Lost(e.P.Base) {
 		return
 	}
 	fetched := false
@@ -2019,6 +2040,9 @@ func (e *Engine) Warnings() []string {
 	var w []string
 	if caps.AdaptiveQoS && cfg.Settings.ConnMarkMask&config.AdaptiveQoSMask != 0 {
 		w = append(w, "connection policy marks overlap Adaptive QoS; use the default connection mark mask")
+	}
+	if site.Lost(e.P.Base) {
+		w = append(w, "the USB drive that Snake is on is not connected: Snake goes on from memory, but changes cannot be saved. When the router restarts without the drive, policies with a kill switch are blocked and the others use the normal connection")
 	}
 	_, mitmOn := mitmScope(cfg)
 	for _, p := range cfg.Policies {
