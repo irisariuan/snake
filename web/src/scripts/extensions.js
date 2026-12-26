@@ -389,7 +389,7 @@ function trial(h, e, functions) {
   if (ofRequest || ofAnswer) {
     const kept = h.requests().filter((r) => r.has_content && !r.websocket).slice(-50).reverse();
     box.appendChild(el('div', { class: 'tw:mt-2' }, el('b', null, tx`Requests`)));
-    if (!kept.length) box.appendChild(el('p', { class: 'small muted' }, tx`No requests are kept. Watch with "Show content" on the Interception page's live viewer and open an intercepted site, then come back.`));
+    if (!kept.length) box.appendChild(el('p', { class: 'small muted' }, tx`No requests are kept. Watch with "Show content" under Activity → Live viewer and open an intercepted site, then come back.`));
     else {
       const rows = el('div', { class: 'tw:max-h-[240px] tw:overflow-auto' });
       const fill = (q) => rows.replaceChildren(...kept.filter((r) => (r.host + r.path).toLowerCase().includes(q.toLowerCase())).map((r) => el('div', { class: 'row tw:my-1' },

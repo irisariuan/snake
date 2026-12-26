@@ -324,7 +324,7 @@ function render() {
     el('span', { class: 'row' }, fullPageLink(tx`Open full page ↗`, 'btn'),
       state.status && !off ? btn(tx`Emergency disable`, emergencyDisable, 'danger kill') : null)));
   // Interception and its live viewer are only in builds that carry them.
-  if (!state.expAvail && state.exp && (state.tab === 'mitm' || state.tab === 'live')) state.tab = state.tab === 'mitm' ? 'settings' : 'diag';
+  if (!state.expAvail && state.exp && !state.exp.error && (state.tab === 'mitm' || state.tab === 'live')) state.tab = state.tab === 'mitm' ? 'settings' : 'diag';
   if (state.tab !== 'live') liveStop();
   var all = places(state.expAvail), place = placeOf(all, state.tab);
   // A place opens where the person left it.
@@ -1873,7 +1873,10 @@ function viewPolicies(b) {
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
     btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: newPolicy() }; render(); }, 'pri')));
+  // The apps and the daemon send people here for both.
+  b.appendChild(copyWindowCtl());
   b.appendChild(followersBox(true));
+  b.appendChild(el('p', { class: 'small muted' }, txn`Which devices follow these policies, and which may change them: ${pageLink(tx`Devices → Snake Apps`, 'apps')}`));
   if (!pols.length) b.appendChild(el('p', { class: 'muted' }, tx`No policies yet.`));
   else policyTable(b, pols);
   if (state.expAvail || mitmList(state.cfg.mitm).length) b.appendChild(restSites());
@@ -2824,7 +2827,7 @@ function updTick() {
       // the running version, or the new one did not start and the router
       // put the previous one back.
       if (s.version !== run.from || (run.away && run.version === run.from)) { updFinish(s.version); return; }
-      if (run.away || late) { updFail(run.version ? tx`Snake ${s.version} is still running: Snake ${run.version} did not start. See the log under Overview.` : tx`Snake ${s.version} is still running: the new version did not start. See the log under Overview.`); return; }
+      if (run.away || late) { updFail(run.version ? tx`Snake ${s.version} is still running: Snake ${run.version} did not start. See the log under Activity → Diagnostics.` : tx`Snake ${s.version} is still running: the new version did not start. See the log under Activity → Diagnostics.`); return; }
       drawUpd(); next(1000);
     }, function () {
       if (state.updRun !== run) return;

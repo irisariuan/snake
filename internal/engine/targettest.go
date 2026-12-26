@@ -140,7 +140,7 @@ func sessionNote(e *Engine, cfg *config.Config, addr string) []string {
 			}
 		}
 		if n > 0 {
-			out = append(out, fmt.Sprintf("policy %s routes it for %d device(s) through a session (Learnings → Policy addresses)", pol.Name, n))
+			out = append(out, fmt.Sprintf("policy %s routes it for %d device(s) through a session (Activity → Learnings → Policy addresses)", pol.Name, n))
 		}
 	}
 	return out

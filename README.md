@@ -1271,7 +1271,7 @@ PersistentKeepalive = 25
 ### Taking over the firmware's VPN clients
 
 Instead of setting each firmware client to "VPN Director" by hand, snake can
-run them itself: **Tunnels → Take over the firmware's VPN clients** (or
+run them itself: **Exits → Take over the firmware's VPN clients** (or
 `snake takeover`, which previews; `snake takeover --yes [wgc1 ovpnc2 ...]`
 does it). For each client you pick:
 
@@ -1498,7 +1498,7 @@ One rule per line:
       connection the SNI proxy blocks by server name is held the same way.
       Everything else (UDP, QUIC, ICMP) is discarded without an ICMP error.
     * The sink holds at most 512 connections, each for at most 10 minutes;
-      beyond 512 the oldest is closed. Status shows how many are held.
+      beyond 512 the oldest is closed. The Overview page shows how many are held.
     * The block never depends on the sink: without the daemon the port is
       closed and the router refuses the connection itself; on IPv6 without
       NAT, and during one-shot applies (firewall restarts, until the daemon
@@ -1679,12 +1679,12 @@ snake rules export --policy "Netflix US" --expand
     holds up other lookups.
   * Set entries are added over netlink (tens of microseconds) instead of by
     running the `ipset` tool (milliseconds). If the kernel rejects that,
-    snake falls back to the tool; Status shows *ipset netlink yes/no*.
+    snake falls back to the tool; Overview shows *ipset netlink yes/no*.
 * **Fail-open queue**: if the daemon stops, answers pass straight through.
 * **Exclusions disable the dnsmasq fast path** for a policy, because dnsmasq
   cannot honour them.
 * **Without NFQUEUE** in the kernel, only plain domain rules work (exclusions
-  are ignored). Status and the leak audit say so.
+  are ignored). Overview and the leak audit say so.
 * **TCP DNS answers** (used when a UDP answer is truncated, or by clients set
   to always use TCP) are reassembled from the connection's segments: the
   segment that completes an answer is held until its addresses are in the
@@ -1701,7 +1701,7 @@ snake rules export --policy "Netflix US" --expand
 | Block DoT | Rejects port 853 (DoT/DoQ), so Android "Private DNS" falls back to normal DNS. |
 | Block QUIC | Rejects UDP 443 (optional). |
 | Route HTTPS by server name | HTTPS connections no set matched go through snake's transparent SNI proxy, which routes them by the name in the TLS ClientHello. Lets devices keep DoH/DoT. See below. |
-| IPv6 | *tunnel*: route IPv6 through the tunnel if it has IPv6, else reject IPv6 policy traffic so clients fall back to IPv4. A tunnel "has IPv6" when its interface has an IPv6 address **and** IPv6 works through it: the health check also completes a TLS handshake over IPv6 (a browser-sized hello out, certificates back, so paths that only pass small packets fail too), so an IPv6 address or `::/0` in the config of a provider that carries IPv4 only is detected (Status shows *IPv6 not working*) and treated as no IPv6. *block*: always reject. *off*: untouched. |
+| IPv6 | *tunnel*: route IPv6 through the tunnel if it has IPv6, else reject IPv6 policy traffic so clients fall back to IPv4. A tunnel "has IPv6" when its interface has an IPv6 address **and** IPv6 works through it: the health check also completes a TLS handshake over IPv6 (a browser-sized hello out, certificates back, so paths that only pass small packets fail too), so an IPv6 address or `::/0` in the config of a provider that carries IPv4 only is detected (Overview shows *IPv6 not working*) and treated as no IPv6. *block*: always reject. *off*: untouched. |
 | WebRTC | See below. |
 
 **Settings → DNS** can override *Block DoT* and *Block DoH* router-wide, each
@@ -1790,7 +1790,7 @@ to the selected tunnel interface. Snake does not start a plain-DNS listener.
 
 For DoT and DoH the daemon runs a small forwarder per policy on loopback.
 `dns_forward_port + policy id` is a preferred port; mDNS port 5353 and occupied
-UDP/TCP ports are skipped automatically. Status shows the actual listener.
+UDP/TCP ports are skipped automatically. Overview shows the actual listener.
 Only successfully bound endpoints are published to dnsmasq. If a listener
 cannot start, its policy domains are handled locally without forwarding;
 other policies continue to work.
@@ -1863,7 +1863,7 @@ How it works:
   * QUIC v1, v2 and draft-29 are read. It works on IPv6 even without
     `ip6tables` NAT, since nothing is redirected.
   * Needs NFQUEUE, the `raw` table and the `hash:ip,port,ip` ipset type
-    (Status → capabilities). Without them, unclaimed QUIC is **rejected**
+    (see the Overview page). Without them, unclaimed QUIC is **rejected**
     for those devices instead, so browsers fall back to TCP, which is
     sniffed.
 
@@ -2340,7 +2340,7 @@ Priority*). It can instead pick the best usable tunnel by measurement
   the current one has been active for `auto_switch_hold` seconds (default
   900). Switching moves the policy's traffic to another exit IP, which
   breaks its open connections, so this keeps it from flapping.
-* Status shows each tunnel's average latency, loss and speed, and each
+* Overview shows each tunnel's average latency, loss and speed, and each
   candidate's score (1 = best). The event log says why a policy switched.
 
 Route changes use `ip route replace` and add-before-delete rule
