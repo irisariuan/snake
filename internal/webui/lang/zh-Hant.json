@@ -1318,6 +1318,8 @@
   "Where Snake keeps the policy of each connection in conntrack. Default 0x3fc00000 is clear of Adaptive QoS (0xc03fffff), which stores its categories in conntrack marks.": "Snake 在 conntrack 中儲存每個連線所屬策略的位置。預設值 0x3fc00000 不與 Adaptive QoS（0xc03fffff）衝突，後者將其分類儲存在 conntrack 標記中。",
   "Where interception is on": "在哪裡開啟擷取",
   "Which policies are for which devices: both agree (device addresses compared: {0})": "哪些策略適用於哪些裝置：雙方一致（已比較的裝置位址數：{0}）",
+  "Which policy comes first: both agree (connections compared: {0})": "哪個策略優先：雙方一致（已比較的連線數：{0}）",
+  "Which policy comes first: both sides disagree for {0} of {1} connections": "哪個策略優先：雙方對 {1} 個連線中的 {0} 個判斷不一致",
   "Which requests": "哪些請求",
   "While a device talks to this policy's destinations, STUN it sends reveals the peers/relays of its calls; those are routed through the tunnel too. Other apps' WebRTC stays on WAN.": "裝置與此策略的目標位址通訊時，它傳送的 STUN 會透露通話的對端/中繼；這些也會經通道路由。其他 App 的 WebRTC 仍走 WAN。",
   "While an experimental build runs, automatic updates install newer experimental builds, not releases.": "執行實驗版本時，自動更新會安裝更新的實驗版本，而不是正式版本。",

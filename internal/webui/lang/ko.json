@@ -1318,6 +1318,8 @@
   "Where Snake keeps the policy of each connection in conntrack. Default 0x3fc00000 is clear of Adaptive QoS (0xc03fffff), which stores its categories in conntrack marks.": "Snake가 각 연결의 정책을 conntrack에 저장하는 위치입니다. 기본값 0x3fc00000은 conntrack 마크에 분류를 저장하는 Adaptive QoS(0xc03fffff)와 겹치지 않습니다.",
   "Where interception is on": "가로채기를 켤 위치",
   "Which policies are for which devices: both agree (device addresses compared: {0})": "어떤 정책이 어떤 기기에 적용되는지: 양쪽이 일치합니다(비교한 기기 주소 수: {0})",
+  "Which policy comes first: both agree (connections compared: {0})": "어떤 정책이 우선하는지: 양쪽이 일치합니다(비교한 연결 수: {0})",
+  "Which policy comes first: both sides disagree for {0} of {1} connections": "어떤 정책이 우선하는지: 연결 {1}개 중 {0}개에서 양쪽의 판단이 다릅니다",
   "Which requests": "대상 요청",
   "While a device talks to this policy's destinations, STUN it sends reveals the peers/relays of its calls; those are routed through the tunnel too. Other apps' WebRTC stays on WAN.": "기기가 이 정책의 대상과 통신하는 동안 보내는 STUN으로 통화의 피어/중계 서버를 알 수 있으며, 이들도 터널로 라우팅됩니다. 다른 앱의 WebRTC는 WAN에 남습니다.",
   "While an experimental build runs, automatic updates install newer experimental builds, not releases.": "실험 빌드를 실행하는 동안 자동 업데이트는 릴리스가 아니라 더 새로운 실험 빌드를 설치합니다.",

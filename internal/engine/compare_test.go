@@ -49,7 +49,7 @@ func TestConfigureCompare(t *testing.T) {
 	mark := func(id int) string { return strconv.Itoa(int(uint32(id) << s.ConnMarkShift())) }
 	e.compare.Scan(strings.NewReader(line("192.168.50.20", "192.0.2.1", "1", mark(1)) + line("192.168.50.10", "198.51.100.1", "2", mark(2)) +
 		line("192.168.50.10", "192.0.2.1", "3", "0") + line("203.0.113.7", "198.51.100.1", "4", "0")))
-	if st := e.Experiments().Compare; st == nil || st.Same != 3 || st.Differ+st.NoName != 0 || st.Devices != 2 || st.DevicesDiffer != nil {
+	if st := e.Experiments().Compare; st == nil || st.Same != 3 || st.Differ+st.NoName != 0 || st.Devices != 2 || st.DevicesDiffer != nil || st.Order != 3 || st.OrderDiffer != 0 {
 		t.Fatalf("compared: %+v", st)
 	}
 

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 )
@@ -438,5 +440,35 @@ func TestCompareDevices(t *testing.T) {
 	empty.Covers = is(b)
 	if s := look(empty, same); s.Devices != 1 || len(s.DevicesDiffer) != 1 {
 		t.Errorf("%+v", s)
+	}
+}
+
+// Which policy comes first is also asked of snake-core.
+func TestCompareOrder(t *testing.T) {
+	ps := []Policy{{ID: 1, Name: "a", Rules: rules("x.example")}, {ID: 2, Name: "b", Rules: rules("x.example", "y.example")}}
+	candidates := func(ids ...int) func(netip.Addr, string) []decide.Candidate {
+		s := shared.Default()
+		for _, id := range ids {
+			s.Policies = append(s.Policies, shared.Policy{ID: id, Enabled: true})
+		}
+		e := decide.NewCompiled(s, nil, func(id int) *ruleset.Rules { return ps[id-1].Rules })
+		return func(netip.Addr, string) []decide.Candidate { return e.Candidates(shared.App{}, "") }
+	}
+	for _, tt := range []struct {
+		ids    []int
+		differ uint64
+	}{{[]int{1, 2}, 0}, {[]int{2, 1}, 1}, {[]int{1}, 1}, {nil, 2}} {
+		var c Comparer
+		cfg := with(ps...)
+		cfg.Candidates = candidates(tt.ids...)
+		c.Configure(cfg)
+		c.Scan(strings.NewReader(""))
+		answer1(&c, phone, "198.51.100.1", "x.example")
+		answer1(&c, phone, "198.51.100.2", "y.example")
+		var tab table
+		c.Scan(strings.NewReader(tab.add(phone, "198.51.100.1", 1).add(phone, "198.51.100.2", 2).b.String()))
+		if s := c.Stats(); s.Same != 2 || s.Order != 2 || s.OrderDiffer != tt.differ {
+			t.Errorf("%v: %+v", tt.ids, s)
+		}
 	}
 }
