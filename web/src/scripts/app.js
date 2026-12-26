@@ -590,7 +590,7 @@ function tunnelSection(b, kind) {
           textInput({ value: w.name, 'aria-label': tx`Name of ${w.id}`, placeholder: tx`Name, e.g. Tokyo`, size: 24, maxlength: 40, onchange: function (e) { w.name = e.target.value.trim(); markDirty(); } }),
           el('label', { class: 'chk' }, toggle({ checked: w.enabled, onchange: function (e) { w.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, tx`Enabled`))),
         stateBadge),
-      el('div', { class: 'small muted tw:my-1' }, users.length ? tx`Used by: ${users.join(', ')}${active.length < users.length ? tx` (disabled policies do not start it)` : ''}` : always ? tx`Saved, not used: kept running by "Always start saved tunnels".` : tx`Saved, not used: add it to a policy's tunnels to start it.`),
+      el('div', { class: 'small muted tw:my-1' }, users.length ? tx`Used by: ${users.join(', ')}${active.length < users.length ? tx` (policies that are off or have no devices do not start it)` : ''}` : always ? tx`Saved, not used: kept running by "Always start saved tunnels".` : tx`Saved, not used: add it to a policy's tunnels to start it.`),
       sk ? el('div', { class: 'small tw:my-1' + (sk.up ? ' muted' : ' tw:text-warn') }, sk.up ? [protoIcon(sk.transport), tx`Connected over ${protoName(sk.transport)} since ${ago(sk.since)}, address ${(sk.addresses || []).join(', ')}`] : tx`Not connected: ${sk.error || tx`connecting`}`) : null,
       h && w.enabled && active.length ? el('div', { class: 'small muted tw:my-1' }, tx`${kind === 'wireguard' ? tx`Handshake ${ago(h.handshake)} · ` : ''}exit ${h.exit_ip || '?'} ${h.country || ''}${h.has_ipv6 ? (h.ipv6_broken ? tx` · IPv6 not working` : tx` · IPv6`) : ''}`) : null,
       kind === 'openvpn' ? el('div', { class: 'row tw:my-1.5' },
@@ -2419,6 +2419,7 @@ function viewDevices(b) {
       onChange: function (v) { g.devices = v.include; markDirty(); },
       props: { devices: deviceOptions(), groups: [], allowExclude: false, emptyMeaning: tx`no devices yet`, noun: tx`This group` },
     });
+    var why = el('div', { class: 'small tw:text-warn', role: 'alert' });
     var users = cfg.policies.filter(function (p) { return p.apps.concat(p.exclude_apps).indexOf('group:' + g.name) >= 0; }).map(function (p) { return p.name; });
     b.appendChild(el('div', { class: 'card' },
       el('div', { class: 'row' }, textInput({ value: g.name, 'aria-label': tx`Group name`, onchange: function (e) {
@@ -2431,8 +2432,12 @@ function viewDevices(b) {
         var alone = cfg.policies.filter(function (p) { return p.apps.length && p.apps.every(function (d) { return d === ref; }); });
         var names = function (list) { return list.map(function (p) { return p.name; }).join(', '); };
         // The router refuses a policy without devices and rules, also one that is off.
-        var bare = alone.filter(function (p) { return !p.lists.length && !p.asns.length && !p.cidrs.length && !p.platform.client_tag && p.domains.every(function (d) { return d.startsWith('#'); }); });
-        if (bare.length) { toast(tx`These policies have no rules and are only for this group: ${names(bare)}. Choose other devices for them, or delete them, before you delete the group.`); return; }
+        var bare = alone.filter(function (p) { 
+          return !p.platform.client_tag && ![p].concat(cfg.rule_lists.filter(function (l) { return p.lists.indexOf(l.name) >= 0; }))
+            .some(function (x) { return ruleCount(x) || x.asns.length || x.cidrs.length; });
+        });
+        why.textContent = '';
+        if (bare.length) { why.textContent = tx`These policies have no rules and are only for this group: ${names(bare)}. Choose other devices for them, or delete them, before you delete the group.`; return; }
         function remove() {
           var drop = function (d) { return d !== ref; };
           // Without any device left a policy would be for every device.
@@ -2443,7 +2448,7 @@ function viewDevices(b) {
         if (users.length) ask(tx`Delete group ${g.name}?\n\nIt is used by: ${users.join(', ')}. It is removed from those policies too.` + (alone.length ? '\n\n' + tx`These policies are off then, because no device is left in them: ${names(alone)}. Choose devices before you turn them on again: without any, they are for every device.` : ''), remove, { ok: tx`Delete`, danger: true });
         else remove();
       }, 'danger'), users.length ? el('span', { class: 'small muted' }, tx`used by ${users.join(', ')}`) : null),
-      members));
+      why, members));
   });
   b.appendChild(btn(tx`+ New group`, function () { net.groups.push({ name: 'group' + (net.groups.length + 1), devices: [] }); markDirty(); render(); }));
 
