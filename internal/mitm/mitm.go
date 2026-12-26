@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/intercept"
 	rules "github.com/irisariuan/snake-core/shared/intercept/inspect"
 
@@ -108,6 +109,9 @@ func New(dir string, roots *x509.CertPool) *Proxy {
 	// The page also shows the requests to sites with rules from before it
 	// was opened.
 	e.Hub.KeepAll = true
+	// No more of a stream than of other texts: the page gets all that is kept
+	// again each time more comes.
+	e.Hub.Streams = content.CaptureLimit
 	return m
 }
 

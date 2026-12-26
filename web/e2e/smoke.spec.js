@@ -1195,11 +1195,29 @@ test('Settings shows the experiments, their scopes and the certificate authority
   await page.evaluate(() => getSelection().removeAllRanges());
   await expect(said).toContainText('later');
   expect(await said.evaluate((p) => p.closest('tbody').querySelector('tr').kept)).toBe(true);
+  // An answer that comes bit by bit shows as far as it came.
+  const stream = (more) => page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent('snake-live-test', { detail }));
+  }, { id: 3, time: began, client: '192.168.1.20', host: 'ask.example', method: 'POST', path: '/ask', status: 200, sent: 9, received: 9, proto: 'h2', done: false, ms: 0, stream: true, req_headers: ['accept: */*'], ...more });
+  await stream({ resp_body: 'data: one' });
+  const asks = liveCard.locator('tr[data-live="3"]');
+  await expect(asks).toContainText('200, streaming');
+  await asks.click();
+  const came = liveCard.locator('pre[data-of="3"]');
+  await expect(came).toContainText(/h2, streaming[^]*data: one$/);
+  await stream({ resp_body: 'data: one\n\ndata: two' });
+  await expect(came).toContainText('data: two');
+  await stream({ resp_body: 'data: one\n\ndata: two', done: true, ms: 40 });
+  await expect(asks).not.toContainText('streaming');
+  await expect(came).toContainText('h2, 40 ms');
+  await asks.click();
+  await stream({ id: 4, time: began });
   // An open one stays when many other requests come, with its messages.
   await page.evaluate(() => {
     for (let id = 1000; id < 1250; id++) window.dispatchEvent(new CustomEvent('snake-live-test', { detail: { id, time: new Date().toISOString(), client: '192.168.1.20', host: 'busy.example', method: 'GET', path: '/', status: 200, proto: 'h2', done: true, ms: 1 } }));
   });
   await expect(liveCard.locator('tr[data-live]')).toHaveCount(200);
+  await expect(liveCard.locator('tr[data-live="4"]')).toHaveCount(1);
   await expect(said).toContainText('later');
   // The page holds 8 MB of messages: an open one keeps its own, however many
   // newer ones that have ended take the room.

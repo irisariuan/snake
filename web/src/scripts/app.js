@@ -3824,8 +3824,8 @@ function liveAdd(ev) {
   else {
     live.events.push(ev);
     if (live.events.length > 200) {
-      // Not a WebSocket that is open: its messages do not come again. The
-      // router does the same, while those are at most half of the list. Nor
+      // Not a WebSocket that is open: its messages do not come again. Nor a
+      // stream that goes on. The router does the same, while those are at most half of the list. Nor
       // one that waits: the person has to find it.
       var open = live.events.filter(liveTalks).length;
       var gone = open > 100 ? live.events.findIndex(liveTalks) : live.events.findIndex(function (e) { return !liveTalks(e) && !liveWaits(e); });
@@ -3838,7 +3838,8 @@ function liveAdd(ev) {
   if (ev.websocket) liveRoom(ev);
 }
 function liveForget(id) { ['byID', 'open', 'said', 'busy'].forEach(function (k) { delete live[k][id]; }); }
-function liveTalks(e) { return e.websocket && !e.done; }
+function liveTalks(e) { return !!(e.websocket || e.stream) && !e.done; }
+function liveStreams(e) { return !!e.stream && !e.done && !liveWaits(e); }
 // Tests feed the viewer an event without a stream.
 window.addEventListener('snake-live-test', function (e) { liveAdd(e.detail); liveDraw(); });
 function liveShown() {
@@ -3885,7 +3886,7 @@ function liveRow(id) {
 function liveCells(tr, e) {
   var m = liveMatches(e);
   [[new Date(e.time).toLocaleTimeString()], [e.client], [e.host, e.host], [(e.again ? '↻ ' : '') + e.method + ' ' + e.path, e.method + ' https://' + e.host + e.path],
-    [liveWaits(e) ? tx`waits for you` : e.held === 'stopped' || e.held_answer === 'stopped' ? tx`stopped by you` : e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : e.status ? String(e.status) : '…'],
+    [liveWaits(e) ? tx`waits for you` : e.held === 'stopped' || e.held_answer === 'stopped' ? tx`stopped by you` : e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : liveStreams(e) ? tx`${e.status}, streaming` : e.status ? String(e.status) : '…'],
     ['↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0), tx`sent ${e.sent || 0} bytes, received ${e.received || 0} bytes`], [m, m],
   ].forEach(function (c, i) {
     var td = tr.children[i];
@@ -3919,7 +3920,7 @@ function liveMore(w, e) {
   if (m) parts.push(tx`Matches: ${m}`);
   if (e.error) parts.push(tx`Error: ${said(e.error)}`);
   if (e.websocket) parts.push(tx`Messages: ${e.msgs_sent || 0} sent, ${e.msgs_received || 0} received, ${e.msgs_blocked || 0} blocked`);
-  parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : tx`in progress`) + (e.edited ? tx`, rewritten` : ''));
+  parts.push(e.proto + ', ' + (e.done ? e.ms + ' ms' : liveStreams(e) ? tx`streaming` : tx`in progress`) + (e.edited ? tx`, rewritten` : ''));
   if ((e.messages || []).length) parts.push(tx`— Messages, the newest first —\n${liveTalk(e)}`);
   if ((e.messages || []).length > TALK) parts.push(tx`Only the newest ${TALK} messages are shown.`);
   if ((e.req_headers || []).length) parts.push(tx`— Request headers —\n${e.req_headers.join('\n')}`);
@@ -3931,10 +3932,10 @@ function liveMore(w, e) {
   if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; }
 }
 // What rules changed of it, above what it held. Asked again only when that can
-// be something else: not for each message of a WebSocket.
+// be something else: not for each message of a WebSocket, nor while a body comes.
 function liveChanges(w, e) {
   var size = function (s) { return (s || '').length; };
-  var key = !e.compares ? '' : JSON.stringify([e.method, e.path, e.status, e.held, e.held_answer, e.req_headers, e.resp_headers, size(e.req_body), size(e.resp_body), !!e.websocket || e.done]);
+  var key = !e.compares ? '' : JSON.stringify([e.method, e.path, e.status, e.held, e.held_answer, e.req_headers, e.resp_headers, size(e.req_body), e.done || liveWaits(e) ? size(e.resp_body) : 0, !!e.websocket || e.done]);
   if (key === w.diffKey) return;
   w.diffKey = key;
   if (!key) { w.diff.replaceChildren(); return; }
