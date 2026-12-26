@@ -1,4 +1,4 @@
-// Package decide lets snake-core's decision code (shared/ruleset) choose the
+// Package decide lets snake-core's decision code (shared/decide) choose the
 // policy of new connections (the decide experiment). The kernel still carries
 // them.
 //
@@ -33,10 +33,10 @@ import (
 
 	nfqueue "github.com/florianl/go-nfqueue/v2"
 
+	shared "github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
 	"github.com/irisariuan/snake-core/shared/ruleset"
-	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/packet"
 )
@@ -44,16 +44,13 @@ import (
 // Policy is a policy that is on.
 type Policy struct {
 	ID int
-	// Covers says, by snake-core, whether the policy is for a device (mac ""
-	// if unknown); nil: by Devices.
-	Covers  func(client netip.Addr, mac string) bool
-	Devices dnsinspect.Devices
 	// Rules are nil for a policy that only takes connections apps send to it.
 	Rules *ruleset.Rules
 	// Scripts are the extension: rules among them with the names left out
 	// (nil: Rules has no rules that remember).
 	Scripts *ruleset.Rules
-	// Whole: the policy has devices and no rules, so it takes all they do.
+	// Whole: the policy has devices and no rules but drop: ones, so it takes
+	// all they do. (With only ! rules it takes nothing here, unlike in the apps.)
 	Whole bool
 	// QuestionOnly: rules go by the queried name, not by its CNAMEs.
 	QuestionOnly bool
@@ -83,7 +80,11 @@ const (
 
 // Config is what is decided by.
 type Config struct {
-	Policies []Policy // in order
+	Policies []Policy
+	// Candidates are the policies for a device (mac "" if unknown) by
+	// snake-core, in the order in which they decide. One that is not in
+	// Policies does not count.
+	Candidates func(client netip.Addr, mac string) []shared.Candidate
 	// Mask are the packet mark's bits that belong to policies; they are
 	// cleared before a policy's mark is set.
 	Mask uint32
@@ -258,24 +259,41 @@ func (d *Decider) Forget(addrs []string) {
 	}
 }
 
-// takes: the policy's rules route a connection to dst, by the address alone or
+// candidate is a policy that counts for the device of a connection.
+type candidate struct {
+	*Policy
+	by shared.Candidate
+}
+
+// candidates are the policies that count for f, in order.
+func (c *Config) candidates(f flow) []candidate {
+	list := c.Candidates(f.client, f.mac)
+	out := make([]candidate, 0, len(list))
+	for _, x := range list {
+		i := slices.IndexFunc(c.Policies, func(p Policy) bool { return p.ID == x.ID })
+		if i < 0 || c.Policies[i].Rules == nil || f.dst.Is6() && c.Policies[i].NoIPv6 {
+			continue
+		}
+		out = append(out, candidate{&c.Policies[i], x})
+	}
+	return out
+}
+
+// takes: the policy routes a connection to dst, by the address alone or
 // by one of the names it was looked up by after since. A drop: rule for any of
 // them leaves it to the firewall, which refuses it.
-func (p *Policy) takes(dst netip.Addr, known []lookup, since time.Time) (routed, stop bool) {
-	if p.Whole {
-		return true, false
-	}
+func (p candidate) takes(dst netip.Addr, known []lookup, since time.Time) (routed, stop bool) {
 	ask := func(names []string) {
-		a := ruleset.Match(p.ID, []*ruleset.Rules{p.Rules}, ruleset.Flow{Names: names, Dst: dst, NoSteps: true})
+		a := p.by.Takes(shared.Flow{Names: names, Dst: dst, NoSteps: true})
+		if a.What == ruleset.Route && !p.Whole && !p.Rules.Routes() {
+			return // all of the device, as it has only ! rules: see Whole
+		}
 		// Where a redirect: rule leads is the firewall's to do as well.
 		stop = stop || a.What == ruleset.Drop || a.To != ""
 		routed = routed || a.What == ruleset.Route
 	}
 	ask(nil)
 	for _, l := range known {
-		if stop {
-			break
-		}
 		if l.at.Before(since) {
 			continue
 		}
@@ -345,23 +363,12 @@ func (c *Config) asker(f flow) says {
 	}
 }
 
-// covers reports whether the policy is for the device of f.
-func (p *Policy) covers(f flow) bool {
-	if p.Covers != nil {
-		return p.Covers(f.client, f.mac)
-	}
-	return p.Devices.Covers(f.client, f.mac)
-}
-
-// asks reports whether the policy asks extensions about connections like f.
-func (p *Policy) asks(f flow) bool {
-	return p.Rules != nil && !p.Whole && len(p.Rules.Extensions()) > 0 && !(f.dst.Is6() && p.NoIPv6) && p.covers(f)
-}
+// asks reports whether the policy, one that counts for a connection, asks
+// extensions about it.
+func (p candidate) asks() bool { return !p.Whole && len(p.Rules.Extensions()) > 0 }
 
 // asks reports whether extensions could be asked about f.
-func (c *Config) asks(f flow) bool {
-	return slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.asks(f) })
-}
+func (c *Config) asks(f flow) bool { return slices.ContainsFunc(c.candidates(f), candidate.asks) }
 
 // policy says which policy takes a device's new connection, if one does.
 //
@@ -391,22 +398,24 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 		return nil
 	}
 	remembers := false  // a policy up to this one does
+	stopped := false    // one of them leaves it to the firewall
 	var perhaps *Policy // the best that would take it if an extension had not failed
-	for i := range c.Policies {
-		p := &c.Policies[i]
-		if p.Rules == nil || f.dst.Is6() && p.NoIPv6 || !p.covers(f) {
-			continue
-		}
+	list := c.candidates(f)
+	for i, x := range list {
+		p := x.Policy
 		if p.Remembers && !remembers {
 			remembers = true
-			if perhaps == nil && !slices.ContainsFunc(c.Policies[i:], func(p Policy) bool { return p.asks(f) }) {
+			if perhaps == nil && !slices.ContainsFunc(list[i:], candidate.asks) {
 				return way{}
 			}
 		}
-		routed, stop := p.takes(f.dst, known, since)
-		if stop {
+		routed, stop := x.takes(f.dst, known, since)
+		if stop && perhaps == nil {
 			return way{}
 		}
+		// The firewall may only refuse it from the next lookup on: what would
+		// it do until then?
+		stopped = stopped || stop
 		if p.Remembers && !p.Whole {
 			// Its rules may name what it does not remember for this device:
 			// only the firewall's own sets and sessions say what it takes.
@@ -419,7 +428,7 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 			switch b := held(); {
 			case b != nil:
 				return perhaps.or(nil, b.Guard)
-			case remembers:
+			case remembers || stopped:
 				return perhaps.or(nil, p.Guard)
 			}
 			return perhaps.or(p, p.Guard)
@@ -427,7 +436,7 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 		if !p.Remembers {
 			before = append(before, p)
 		}
-		if p.Whole || len(p.Rules.Extensions()) == 0 {
+		if stopped || !x.asks() {
 			continue
 		}
 		if ask == nil {

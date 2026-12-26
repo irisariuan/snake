@@ -2,13 +2,17 @@ package engine
 
 import (
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	shared "github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwnet"
+	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -63,14 +67,33 @@ func TestConfigureCompare(t *testing.T) {
 	}
 	// The decide experiment goes by snake-core's word for the devices.
 	cfg.Experiments, e.decides = nil, true
+	cfg.Policies = append(cfg.Policies, config.Policy{ID: 3, Name: "some of tv", Enabled: true, Devices: []string{"192.168.50.20"}, CIDRs: []string{"198.51.100.0/24"}})
+	states = e.states(cfg, Caps{})
+	states[0].IPv6Mode, states[1].IPv6Mode = netfilter.V6Off, netfilter.V6Route
 	apply()
 	in := e.decider.InForce()
-	if in == nil || len(in.Policies) != 2 {
+	if in == nil || len(in.Policies) != 3 {
 		t.Fatalf("decides by %+v", in)
 	}
-	for i, tv := range []bool{true, false} {
-		if c := in.Policies[i].Covers; c == nil || !c(netip.MustParseAddr("192.168.50.20"), "") || c(netip.MustParseAddr("192.168.50.10"), "") == tv {
-			t.Errorf("policy %d is not asked about its devices", i)
+	for addr, want := range map[string][]int{"192.168.50.20": {1, 2, 3}, "192.168.50.10": {2}} {
+		var got []int
+		for _, x := range in.Candidates(netip.MustParseAddr(addr), "") {
+			got = append(got, x.ID)
+			dst := netip.MustParseAddr("198.51.100.1") // the range of policies 2 and 3; 1 takes all
+			if a := x.Takes(shared.Flow{Dst: dst, NoSteps: true}); a.What != ruleset.Route {
+				t.Errorf("policy %d does not take what its rules say: %+v", x.ID, a)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("policies for %s: %v, want %v", addr, got, want)
+		}
+	}
+	if !in.Policies[0].Whole || in.Policies[1].Whole || in.Policies[2].Whole {
+		t.Error("the policy for all of a device is not told apart")
+	}
+	for i, st := range states {
+		if in.Policies[i].NoIPv6 != (st.IPv6Mode == netfilter.V6Off) {
+			t.Errorf("policy %d: IPv6 is not as its policy says", i)
 		}
 	}
 	e.decides = false

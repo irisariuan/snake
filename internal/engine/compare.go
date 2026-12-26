@@ -128,14 +128,16 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 			}
 			scripts = r.scripts
 		}
-		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Covers: cp.Covers, Devices: d, Rules: cp.Rules, Scripts: scripts, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
+		dc.Policies = append(dc.Policies, decide.Policy{ID: p.ID, Rules: cp.Rules, Scripts: scripts, Whole: len(st.Clients) > 0 && !p.HasDestinations(),
 			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: ordered || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st), Guard: guardOf(st)})
 	}
+	candidates := settings.Candidates(cfg, pols, func(id int) *ruleset.Rules { return rulesOf[id] })
 	if compares && ok {
-		c.Candidates = settings.Candidates(cfg, pols, func(id int) *ruleset.Rules { return rulesOf[id] })
+		c.Candidates = candidates
 		e.compare.Configure(c)
 	}
 	if decides && (setsOK || asks) {
+		dc.Candidates = candidates
 		dc.Not, dc.Only = e.notDecided(states, c.WAN), !ok || !setsOK
 		e.decider.Configure(dc)
 	}

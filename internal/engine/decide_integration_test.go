@@ -17,6 +17,7 @@ import (
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/settings"
 )
 
 // TestIntegrationDecide: with real packets, snake-core's choice is the way a new
@@ -209,7 +210,9 @@ print("stayed")`)
 		t.Fatalf("no answer over UDP: %q", l)
 	}
 	was := e.decider.Stats().Routed
-	e.decider.Configure(&decide.Config{Mask: c.Settings.RouteMask(), Policies: []decide.Policy{{ID: pols[0].ID, Whole: true, Rules: ruleset.Compile("", nil, nil, nil, nil), Mark: c.Settings.PolicyMark(pols[0].ID)}}})
+	all := ruleset.Compile("", nil, nil, nil, nil)
+	e.decider.Configure(&decide.Config{Mask: c.Settings.RouteMask(), Policies: []decide.Policy{{ID: pols[0].ID, Whole: true, Rules: all, Mark: c.Settings.PolicyMark(pols[0].ID)}},
+		Candidates: settings.Candidates(c, []config.Policy{{ID: pols[0].ID, Enabled: true, Devices: []string{"0.0.0.0/0"}}}, func(int) *ruleset.Rules { return all })})
 	fmt.Fprintln(in, "go")
 	if l, _ := rd.ReadString('\n'); l != "stayed\n" {
 		t.Error("a running UDP flow moved into the tunnel")
