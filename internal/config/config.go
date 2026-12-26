@@ -200,6 +200,9 @@ type Policy struct {
 	ASNs            []int    `json:"asns"`
 	CIDRs           []string `json:"cidrs"`
 	Devices         []string `json:"devices"` // MAC addresses or "group:<name>"
+	// ForNobody: the policy is on, but its Devices are groups without any
+	// device, so it does nothing. Only Runtime sets it, and turns Enabled off.
+	ForNobody bool `json:"-"`
 	// ExcludeDevices are never handled by this policy: not routed, not
 	// blocked by its drop: rules, not under its leak protection. With no
 	// Devices the policy covers every device but these.
@@ -654,7 +657,7 @@ func (c *Config) DoHBlockedLANWide() bool {
 		return false
 	}
 	for _, p := range c.Policies {
-		if p.Enabled && p.Leak.BlockDoH && len(c.ResolveDevices(p)) == 0 && len(p.ExcludeDevices) == 0 {
+		if p.Enabled && p.Leak.BlockDoH && len(p.Devices)+len(p.ExcludeDevices) == 0 {
 			return true
 		}
 	}
@@ -785,7 +788,8 @@ func (c *Config) Expand(p Policy) Policy {
 
 // Runtime returns a copy with every policy expanded, and after them one
 // policy (ChoiceOf set) for each tunnel devices may pick; the engine works
-// on it.
+// on it. A policy for device groups that are all empty is off there: without
+// that it would be for every device, as one that names none.
 func (c *Config) Runtime() *Config {
 	cp := *c
 	cp.Policies = make([]Policy, len(c.Policies))
@@ -797,10 +801,13 @@ func (c *Config) Runtime() *Config {
 			q.CIDRs = append(q.CIDRs, r.Value)
 		}
 		q.CIDRs = dedup(q.CIDRs)
+		if p.Enabled && c.EmptyGroups(p) {
+			q.Enabled, q.ForNobody = false, true
+		}
 		cp.Policies[i] = q
 	}
 	for _, p := range c.Policies {
-		if !p.Enabled || p.ClientTag == 0 || p.ClientSync {
+		if !p.Enabled || c.EmptyGroups(p) || p.ClientTag == 0 || p.ClientSync {
 			continue
 		}
 		for _, ct := range p.ClientTunnels {
@@ -1694,7 +1701,8 @@ func (p Policy) AsksExtensions() bool {
 func (c *Config) ResolveDevices(p Policy) []string { return c.resolve(p.Devices) }
 
 // EmptyGroups reports whether the policy is for device groups that have no
-// devices. ResolveDevices then returns none, which means every device.
+// devices, so for nobody (see Runtime). ResolveDevices returns none then, as
+// for a policy that is for every device.
 func (c *Config) EmptyGroups(p Policy) bool {
 	return len(p.Devices) > 0 && len(c.ResolveDevices(p)) == 0
 }

@@ -527,7 +527,7 @@ peer {0} needs AllowedIPs (0.0.0.0/0, ::/0 to send any traffic)
 peer {0} needs a PublicKey
 peer {0} needs an Endpoint (snake connects out to the VPN server)
 plain DNS
-policy "{0}" is not limited to any devices, because its device groups are empty: its rules and settings apply to every device. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device
+policy "{0}" does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device
 policy "{0}" has a rule for this name too: {1}. What it does for its other devices was not tested
 policy "{0}", content rule {1}: {2}
 policy "{0}": at most {1} content rules
@@ -703,6 +703,7 @@ this pairing is over: start again
 this policy has no healthy tunnel right now
 this policy is limited to selected devices; go through the router
 this policy is not offered to client apps
+this policy does nothing now: its device groups are empty
 this policy is off
 this policy uses tunnel {0} now, which is not a connected snakey tunnel; go through the router
 this router cannot register connections (no hash:ip,port,ip set type)

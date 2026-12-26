@@ -710,6 +710,8 @@ func status() error {
 	for _, p := range st.Policies {
 		route := p.Active
 		switch {
+		case p.ForNobody:
+			route = "nothing (its device groups are empty)"
 		case !p.Enabled:
 			route = "disabled"
 		case p.KillEngaged:

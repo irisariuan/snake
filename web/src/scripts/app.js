@@ -494,8 +494,14 @@ function nextId(kind) {
 }
 // The exits that have the tunnel: saving would be refused without it.
 function exitsWith(id) { return own().exits.filter(function (x) { return x.tunnels.indexOf(id) >= 0; }).map(function (x) { return x.name; }); }
+// Its device groups have no device: the router does nothing with it.
+function forNobody(p) {
+  return p.apps.length > 0 && p.apps.every(function (d) {
+    return d.startsWith('group:') && !state.cfg.network.groups.some(function (g) { return 'group:' + g.name === d && g.devices.length; });
+  });
+}
 function tunUsers(id, enabledOnly) {
-  return state.cfg.policies.filter(function (p) { return p.tunnels.indexOf(id) >= 0 && (!enabledOnly || p.enabled); }).map(function (p) { return p.name; });
+  return state.cfg.policies.filter(function (p) { return p.tunnels.indexOf(id) >= 0 && (!enabledOnly || p.enabled && !forNobody(p)); }).map(function (p) { return p.name; });
 }
 function viewTunnels(b) {
   var cfg = state.cfg;
@@ -584,7 +590,7 @@ function tunnelSection(b, kind) {
           textInput({ value: w.name, 'aria-label': tx`Name of ${w.id}`, placeholder: tx`Name, e.g. Tokyo`, size: 24, maxlength: 40, onchange: function (e) { w.name = e.target.value.trim(); markDirty(); } }),
           el('label', { class: 'chk' }, toggle({ checked: w.enabled, onchange: function (e) { w.enabled = e.target.checked; markDirty(); render(); } }), el('span', null, tx`Enabled`))),
         stateBadge),
-      el('div', { class: 'small muted tw:my-1' }, users.length ? tx`Used by: ${users.join(', ')}${active.length < users.length ? tx` (disabled policies do not start it)` : ''}` : always ? tx`Saved, not used: kept running by "Always start saved tunnels".` : tx`Saved, not used: add it to a policy's tunnels to start it.`),
+      el('div', { class: 'small muted tw:my-1' }, users.length ? tx`Used by: ${users.join(', ')}${active.length < users.length ? tx` (policies that are off or have no devices do not start it)` : ''}` : always ? tx`Saved, not used: kept running by "Always start saved tunnels".` : tx`Saved, not used: add it to a policy's tunnels to start it.`),
       sk ? el('div', { class: 'small tw:my-1' + (sk.up ? ' muted' : ' tw:text-warn') }, sk.up ? [protoIcon(sk.transport), tx`Connected over ${protoName(sk.transport)} since ${ago(sk.since)}, address ${(sk.addresses || []).join(', ')}`] : tx`Not connected: ${sk.error || tx`connecting`}`) : null,
       h && w.enabled && active.length ? el('div', { class: 'small muted tw:my-1' }, tx`${kind === 'wireguard' ? tx`Handshake ${ago(h.handshake)} · ` : ''}exit ${h.exit_ip || '?'} ${h.country || ''}${h.has_ipv6 ? (h.ipv6_broken ? tx` · IPv6 not working` : tx` · IPv6`) : ''}`) : null,
       kind === 'openvpn' ? el('div', { class: 'row tw:my-1.5' },
@@ -1273,7 +1279,7 @@ function viewStatus(b) {
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
     el('tr', null, [tx`Policy`, tx`Scope`, tx`Route`, 'IPv6', 'WebRTC', tx`Learned`, tx`Traffic`].map(function (h) { return el('th', null, h); })),
     (s.policies || []).map(function (p) {
-      var route = !p.enabled ? badge(tx`disabled`) : s.disabled ? badge(tx`WAN (Snake disabled)`, 'bad') : p.active ? badge(tunLabel(p.active) + (p.country ? ' ' + p.country : ''), 'ok') :
+      var route = p.for_nobody ? badge(tx`no devices`, 'warn') : !p.enabled ? badge(tx`disabled`) : s.disabled ? badge(tx`WAN (Snake disabled)`, 'bad') : p.active ? badge(tunLabel(p.active) + (p.country ? ' ' + p.country : ''), 'ok') :
         p.kill_engaged ? badge(tx`kill switch: blocked`, 'warn') : badge(tx`WAN (no tunnel)`, 'bad');
       var sets = Object.keys(p.sets || {}).map(function (k) { return k.replace(/^SNK_\d+_/, '') + ':' + p.sets[k]; }).join(' ');
       var cands = (p.candidates || []).map(function (c) { return el('div', { class: 'small ' + (c.ok ? '' : 'muted') }, (c.ok ? '✓ ' : '✗ ') + c.tunnel + (c.score ? tx` · score ${c.score.toFixed(2)}` : '') + (c.reason ? ' (' + c.reason + ')' : '')); });
@@ -1920,7 +1926,7 @@ function policyTable(b, pols) {
         el('td', null, el('b', null, p.name), p.expected_country ? el('div', { class: 'small muted' }, tx`expects ${p.expected_country}`) : null),
         el('td', { 'data-of': tx`Goes to` }, exitOf(own().exits, p) ? el('div', null, el('b', null, exitOf(own().exits, p).name)) : null, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),
           p.selection && p.selection !== 'priority' ? el('div', { class: 'small muted' }, { latency: tx`auto: latency`, speed: tx`auto: speed`, balanced: tx`auto: balanced` }[p.selection] || p.selection) : null),
-        el('td', { class: 'small', 'data-of': tx`Matches` }, m.join(', ')),
+        el('td', { class: 'small', 'data-of': tx`Matches` }, m.join(', '), p.enabled && forNobody(p) ? el('div', null, badge(tx`no devices`, 'warn')) : null),
         el('td', { class: 'small muted', 'data-of': tx`Protection` }, prot.join(' · ')),
         el('td', { class: 'row' },
           btn('↑', function () { if (i > 0) { pols.splice(i - 1, 0, pols.splice(i, 1)[0]); markDirty(); render(); } }),
@@ -2413,6 +2419,7 @@ function viewDevices(b) {
       onChange: function (v) { g.devices = v.include; markDirty(); },
       props: { devices: deviceOptions(), groups: [], allowExclude: false, emptyMeaning: tx`no devices yet`, noun: tx`This group` },
     });
+    var why = el('div', { class: 'small tw:text-warn', role: 'alert' });
     var users = cfg.policies.filter(function (p) { return p.apps.concat(p.exclude_apps).indexOf('group:' + g.name) >= 0; }).map(function (p) { return p.name; });
     b.appendChild(el('div', { class: 'card' },
       el('div', { class: 'row' }, textInput({ value: g.name, 'aria-label': tx`Group name`, onchange: function (e) {
@@ -2421,16 +2428,27 @@ function viewDevices(b) {
         cfg.policies.forEach(function (p) { p.apps = p.apps.map(swap); p.exclude_apps = p.exclude_apps.map(swap); });
         markDirty();
       } }), btn(tx`Delete group`, function () {
+        var ref = 'group:' + g.name;
+        var alone = cfg.policies.filter(function (p) { return p.apps.length && p.apps.every(function (d) { return d === ref; }); });
+        var names = function (list) { return list.map(function (p) { return p.name; }).join(', '); };
+        // The router refuses a policy without devices and rules, also one that is off.
+        var bare = alone.filter(function (p) { 
+          return !p.platform.client_tag && ![p].concat(cfg.rule_lists.filter(function (l) { return p.lists.indexOf(l.name) >= 0; }))
+            .some(function (x) { return ruleCount(x) || x.asns.length || x.cidrs.length; });
+        });
+        why.textContent = '';
+        if (bare.length) { why.textContent = tx`These policies have no rules and are only for this group: ${names(bare)}. Choose other devices for them, or delete them, before you delete the group.`; return; }
         function remove() {
-          var ref = 'group:' + g.name;
           var drop = function (d) { return d !== ref; };
+          // Without any device left a policy would be for every device.
+          alone.forEach(function (p) { p.enabled = false; });
           cfg.policies.forEach(function (p) { p.apps = p.apps.filter(drop); p.exclude_apps = p.exclude_apps.filter(drop); });
           net.groups.splice(net.groups.indexOf(g), 1); markDirty(); render();
         }
-        if (users.length) ask(tx`Delete group ${g.name}?\n\nIt is used by: ${users.join(', ')}. It is removed from those policies too.`, remove, { ok: tx`Delete`, danger: true });
+        if (users.length) ask(tx`Delete group ${g.name}?\n\nIt is used by: ${users.join(', ')}. It is removed from those policies too.` + (alone.length ? '\n\n' + tx`These policies are off then, because no device is left in them: ${names(alone)}. Choose devices before you turn them on again: without any, they are for every device.` : ''), remove, { ok: tx`Delete`, danger: true });
         else remove();
       }, 'danger'), users.length ? el('span', { class: 'small muted' }, tx`used by ${users.join(', ')}`) : null),
-      members));
+      why, members));
   });
   b.appendChild(btn(tx`+ New group`, function () { net.groups.push({ name: 'group' + (net.groups.length + 1), devices: [] }); markDirty(); render(); }));
 
@@ -4349,7 +4367,7 @@ function learnCall(method, path, body, msg) {
 }
 function policyByID(id) { return (state.cfg.policies || []).filter(function (p) { return p.id === id; })[0]; }
 function tracks(p) {
-  return p && p.enabled && p.leak.webrtc && (p.domains.length || p.lists.length || p.asns.length || p.cidrs.length);
+  return p && p.enabled && !forNobody(p) && p.leak.webrtc && (p.domains.length || p.lists.length || p.asns.length || p.cidrs.length);
 }
 function lastActivity(g) {
   var t = 0;

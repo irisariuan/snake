@@ -380,6 +380,8 @@ func (e *Engine) managedPolicies(cfg *config.Config) []managedPolicy {
 		w := managedPolicy{ID: p.ID}
 		active := e.activeTunnel(p)
 		switch {
+		case p.ForNobody && !off:
+			w.State, w.Text = "off", "Does nothing: its device groups are empty"
 		case off || !p.Enabled:
 			w.State, w.Text = "off", "Off"
 		case active != "":
@@ -407,7 +409,7 @@ func (e *Engine) policySwitches() []control.PolicySwitch {
 	out := []control.PolicySwitch{}
 	for _, p := range cfg.Policies {
 		if p.ChoiceOf == 0 {
-			out = append(out, control.PolicySwitch{ID: p.ID, Name: p.Name, On: p.Enabled, Text: text[p.ID]})
+			out = append(out, control.PolicySwitch{ID: p.ID, Name: p.Name, On: p.Enabled || p.ForNobody, Text: text[p.ID]})
 		}
 	}
 	return out

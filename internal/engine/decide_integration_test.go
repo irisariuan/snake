@@ -221,6 +221,31 @@ print("stayed")`)
 	routed(was + 1) // it was asked, so the firewall held the flow back
 	check("a new connection", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
 
+	// Its only group has no device: it does nothing, with the experiment and
+	// without. With a device it is back.
+	on := c.Experiments
+	c.Policies[0].Devices = []string{"group:kids"}
+	for _, x := range []struct {
+		what    string
+		members []string
+		decide  bool
+	}{{"an empty group", nil, true}, {"an empty group, by the firewall", nil, false}, {"a group with devices", []string{"192.168.77.0/24"}, true}} {
+		c.Groups = []config.Group{{Name: "left", MACs: []string{"192.168.77.2"}}, {Name: "kids", MACs: x.members}}
+		c.Experiments = on
+		if !x.decide {
+			c.Experiments = nil
+		}
+		if err := e.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		if x.members == nil {
+			check(x.what, "snakeb", "203.0.113.80", 0, true, 0)
+		} else {
+			check(x.what, "snakeb", "203.0.113.80", 0, false, pols[0].ID)
+		}
+	}
+	c.Policies[0].Devices = nil
+
 	// An extension: the first policy, with its kill switch, asks it.
 	defer func() { e.ext.Load().Close() }()
 	c.Policies[0].Domains = append(c.Policies[0].Domains, "extension:pick")

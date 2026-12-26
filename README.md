@@ -251,9 +251,7 @@ in the kernel's table, so they are only seen when the SNI proxy refuses them.
 
 For the devices that open connections (up to 4096 addresses), the router also asks the apps' engine
 (`shared/decide`) which policies are for it, by hardware address, address,
-range or group, and names the policies where the two disagree. A policy whose
-device groups are all empty is left out: the router still takes it as one for
-every device, and the Overview page warns of it.
+range or group, and names the policies where the two disagree.
 
 For each connection that can be judged, it also lets the apps' engine choose
 among the policies (which count for the device, in their order), and counts
@@ -263,8 +261,7 @@ where that ends otherwise.
 
 With this experiment the apps' engine (`shared/decide` in snake-core) picks
 the policy of each new connection: which policies are for the device, in which
-order, and what each does with it. (A policy whose device groups are all empty
-is still for every device.) The kernel still carries the traffic. It
+order, and what each does with it. The kernel still carries the traffic. It
 is on for the whole router or off, and needs a kernel with NFQUEUE, the raw
 table and ipset over netlink.
 
@@ -1370,6 +1367,9 @@ A policy is:
   * destinations only → those destinations, for every device
   * devices only → the **whole device** (most reliable for TV apps)
   * both → those destinations, only for those devices
+  * device groups that are all empty → the policy does nothing until one has a
+    device; the Overview page says so. Deleting the last group of a policy turns
+    the policy off
 * **Excluded devices** (optional): devices or groups the policy never
   handles, also when they belong to an included group or subnet. With
   destinations only, this means "every device except these". An excluded
