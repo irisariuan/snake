@@ -18,17 +18,18 @@ func asked(says map[string]ruleset.Says, ps ...Policy) (*Decider, *[]extension.C
 	var mu sync.Mutex
 	got := &[]extension.Connection{}
 	d := &Decider{}
-	d.Configure(&Config{Policies: ps, Mask: 0xc0ff0000,
-		Ask: func(name string, c extension.Connection) ruleset.Says {
-			mu.Lock()
-			defer mu.Unlock()
-			*got = append(*got, c)
-			if s, ok := says[strings.ToLower(name)]; ok {
-				return s
-			}
-			return ruleset.Says{Failed: true}
-		},
-		Device: func(c netip.Addr, _ string) string { return "device " + c.String() }})
+	cfg := config(nil, ps...)
+	cfg.Ask = func(name string, c extension.Connection) ruleset.Says {
+		mu.Lock()
+		defer mu.Unlock()
+		*got = append(*got, c)
+		if s, ok := says[strings.ToLower(name)]; ok {
+			return s
+		}
+		return ruleset.Says{Failed: true}
+	}
+	cfg.Device = func(c netip.Addr, _ string) string { return "device " + c.String() }
+	d.Configure(cfg)
 	return d, got
 }
 
@@ -109,10 +110,11 @@ func TestExtensionWaits(t *testing.T) {
 	hold := make(chan struct{})
 	p := pol(1, []string{"extension:slow"}, nil)
 	p.Guard = Tunnel
-	c := &Config{Policies: []Policy{p}, Mask: 0xc0ff0000, Ask: func(string, extension.Connection) ruleset.Says {
+	c := config(nil, p)
+	c.Ask = func(string, extension.Connection) ruleset.Says {
 		<-hold
 		return ruleset.Says{Yes: true}
-	}}
+	}
 	d.Configure(c)
 	v := d.decide(syn("203.0.113.9"), "", 0)
 	if v.ask == nil {
@@ -213,7 +215,7 @@ func TestAfter(t *testing.T) {
 	if a.Accept(8, nil) {
 		t.Error("a dropped packet is still known")
 	}
-	d.Configure(&Config{Policies: []Policy{pol(1, nil, []string{"0.0.0.0/0"})}})
+	d.Configure(config(nil, pol(1, nil, []string{"0.0.0.0/0"})))
 	if next(syn("203.0.113.9")) != nil || (&After{}).Accept(1, nil) {
 		t.Error("without extensions the other queue decides")
 	}

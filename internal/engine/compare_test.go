@@ -2,6 +2,7 @@ package engine
 
 import (
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -68,9 +69,13 @@ func TestConfigureCompare(t *testing.T) {
 	if in == nil || len(in.Policies) != 2 {
 		t.Fatalf("decides by %+v", in)
 	}
-	for i, tv := range []bool{true, false} {
-		if c := in.Policies[i].Covers; c == nil || !c(netip.MustParseAddr("192.168.50.20"), "") || c(netip.MustParseAddr("192.168.50.10"), "") == tv {
-			t.Errorf("policy %d is not asked about its devices", i)
+	for addr, want := range map[string][]int{"192.168.50.20": {1, 2}, "192.168.50.10": {2}} {
+		var got []int
+		for _, x := range in.Candidates(netip.MustParseAddr(addr), "") {
+			got = append(got, x.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("policies for %s: %v, want %v", addr, got, want)
 		}
 	}
 	e.decides = false

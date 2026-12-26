@@ -9,11 +9,29 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/ruleset"
-	"github.com/irisariuan/snake/internal/dnsinspect"
+	router "github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/settings"
 )
 
-func devices(net string) dnsinspect.Devices {
-	return dnsinspect.Devices{Nets: []netip.Prefix{netip.MustParsePrefix(net)}}
+// config is that of policies for every device; one that is Whole, or named in
+// devices, is for those (all that the tests use, if none is said).
+func config(devices map[int]string, ps ...Policy) *Config {
+	var pols []router.Policy
+	rules := map[int]*ruleset.Rules{}
+	for _, p := range ps {
+		x := router.Policy{ID: p.ID, Enabled: true}
+		if d := devices[p.ID]; d != "" {
+			x.Devices = []string{d}
+		} else if p.Whole {
+			x.Devices = []string{"192.168.1.0/24", "fd00::/8"}
+		}
+		pols = append(pols, x)
+		if p.Rules != nil {
+			rules[p.ID] = p.Rules
+		}
+	}
+	return &Config{Policies: ps, Mask: 0xc0ff0000,
+		Candidates: settings.Candidates(router.Default(), pols, func(id int) *ruleset.Rules { return rules[id] })}
 }
 
 func pol(id int, domains, cidrs []string) Policy {
@@ -22,7 +40,7 @@ func pol(id int, domains, cidrs []string) Policy {
 
 func on(ps ...Policy) *Decider {
 	d := &Decider{}
-	d.Configure(&Config{Policies: ps, Mask: 0xc0ff0000})
+	d.Configure(config(nil, ps...))
 	return d
 }
 
@@ -142,11 +160,13 @@ func TestLikeTheFirewall(t *testing.T) {
 func TestLeftToTheFirewall(t *testing.T) {
 	second := pol(2, []string{"example.com"}, nil)
 	none := pol(1, []string{"example.org"}, nil)
+	device := ""
 	try := func(what string, change func(p *Policy), want int) {
 		t.Helper()
 		p := none
 		change(&p)
-		d := on(p, second)
+		d := &Decider{}
+		d.Configure(config(map[int]string{1: device}, p, second))
 		d.lookedUp("203.0.113.1", "example.com")
 		if got := d.goes(t, "203.0.113.1"); got != want {
 			t.Errorf("%s: policy %d, want %d", what, got, want)
@@ -155,14 +175,16 @@ func TestLeftToTheFirewall(t *testing.T) {
 	try("nothing special", func(p *Policy) {}, 2)
 	try("rules that remember", func(p *Policy) { p.Remembers = true }, 0)
 	try("in the first policy's set", func(p *Policy) { p.Holds = func(netip.Addr, string, netip.Addr, bool) bool { return true } }, 0)
-	try("another device's policy that remembers", func(p *Policy) { p.Remembers, p.Devices = true, devices("192.168.1.9/32") }, 2)
-	// What snake-core says of the device counts, not Devices.
-	is := func(yes bool) func(netip.Addr, string) bool { return func(netip.Addr, string) bool { return yes } }
-	try("not for the device", func(p *Policy) { p.Whole, p.Covers = true, is(false) }, 2)
-	try("for the device", func(p *Policy) { p.Whole, p.Devices, p.Covers = true, devices("192.168.1.9/32"), is(true) }, 1)
 	try("only for apps", func(p *Policy) { p.Rules, p.Remembers = nil, true }, 2)
-	try("all of the device", func(p *Policy) { p.Whole, p.Devices = true, devices("192.168.1.2/32") }, 1)
 	try("leads elsewhere", func(p *Policy) { p.Rules = pol(1, []string{"redirect:203.0.113.1;to:203.0.113.2"}, nil).Rules }, 0)
+	empty, but, drops := pol(1, nil, nil).Rules, pol(1, []string{"!other.example"}, nil).Rules, pol(1, []string{"drop:example.com"}, nil).Rules
+	device = "192.168.1.2"
+	try("all of the device", func(p *Policy) { p.Whole, p.Rules = true, empty }, 1)
+	try("all but what the firewall blocks", func(p *Policy) { p.Whole, p.Rules = true, drops }, 0)
+	try("a device, and only sites that are left out", func(p *Policy) { p.Rules = but }, 2)
+	device = "192.168.1.9"
+	try("another device's policy that remembers", func(p *Policy) { p.Remembers = true }, 2)
+	try("all of another device", func(p *Policy) { p.Whole, p.Rules = true, empty }, 2)
 
 	six := second
 	six.NoIPv6 = true
