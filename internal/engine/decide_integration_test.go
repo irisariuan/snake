@@ -386,23 +386,39 @@ print("fine" if got[7] > 95 and got[443] >= 7 else got)`).CombinedOutput()
 		t.Errorf("two flows of one socket: %s", ports)
 	}
 
+	// jam makes the address set of the last policy fail: another set, in use
+	// by a rule, has the name that its new contents are first written under.
+	temp := netfilter.TempName(netfilter.SetName(pols[3].ID, netfilter.KindNet, false))
+	jam := func() {
+		t.Helper()
+		sh(t, "ipset create "+temp+" hash:ip; iptables -N JAM; iptables -A JAM -m set --match-set "+temp+" dst")
+	}
+	free := func() {
+		t.Helper()
+		sh(t, "iptables -F JAM; iptables -X JAM; ipset destroy "+temp)
+	}
+
 	// The script's rule goes while a set fails: nothing waits for it.
 	with, scripts := c.Policies[0].Domains, c.Extensions
 	c.Policies[0].Domains, c.Extensions = with[:2], nil
 	c.Policies[3].CIDRs = append(slices.Clone(cidrs), "0.0.0.0/0")
+	jam()
 	if err := e.SetConfig(c); err == nil {
-		t.Error("ipset took 0.0.0.0/0")
+		t.Error("the set did not fail")
 	}
 	check("the script's rule is gone and a set failed", "snakeb", "203.0.113.81", 0, true, 0)
+	free()
 	c.Policies[0].Domains, c.Extensions, c.Policies[3].CIDRs = with, scripts, cidrs
 
 	// Also when a set of another policy cannot be written.
 	pick("yes, once more", "true", true, false, pols[0].ID)
 	c.Policies[3].CIDRs = append(c.Policies[3].CIDRs, "0.0.0.0/0")
+	jam()
 	if err := e.SetConfig(c); err == nil {
-		t.Error("ipset took 0.0.0.0/0")
+		t.Error("the set did not fail")
 	}
 	check("a set failed, and a script says yes", "snakeb", "203.0.113.81", 0, false, pols[0].ID)
+	free()
 	c.Policies[3].CIDRs = c.Policies[3].CIDRs[:1]
 	c.Policies[0].Domains, c.Extensions = c.Policies[0].Domains[:2], nil
 	if err := e.SetConfig(c); err != nil {
@@ -415,11 +431,13 @@ print("fine" if got[7] > 95 and got[443] >= 7 else got)`).CombinedOutput()
 	check("without snake-core, no rule", "snakeb", "203.0.113.81", 0, true, 0)
 
 	// A set that could not be written: the rules say more than the firewall does.
-	c.Policies[3].CIDRs = append(c.Policies[3].CIDRs, "0.0.0.0/0") // no ipset takes it
+	c.Policies[3].CIDRs = append(c.Policies[3].CIDRs, "0.0.0.0/0")
+	jam()
 	if err := e.SetConfig(c); err == nil {
-		t.Error("ipset took 0.0.0.0/0: this test needs another way to fail")
+		t.Error("the set did not fail")
 	}
 	check("a set failed", "snakeb", "203.0.113.81", 0, true, 0)
+	free()
 	c.Policies[3].CIDRs = c.Policies[3].CIDRs[:1]
 
 	if !e.rem.on {
