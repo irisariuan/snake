@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 
@@ -51,7 +52,32 @@ type PolicyState struct {
 	// HoldSessions: some of those drop sessions can pretend, so the nat
 	// table has the policy's drop session chain too.
 	HoldSessions bool
+	// BlockDNS: the policy has rules that refuse lookups (blockdns=1).
+	BlockDNS bool
+	// Redirects: the policy has redirect: rules, whose lookups Snake answers.
+	Redirects bool
+	// Led: sites that those rules lead elsewhere may be intercepted. The
+	// policy has its KindLed sets, and what is in them goes to the SNI proxy
+	// (Options.SNIPort), which connects through the policy's tunnel itself.
+	Led bool
+	// TakenPort > 0: the HTTPS connections that the policy claims, whatever by,
+	// go to this port of the SNI proxy, which may intercept them and connects
+	// through the policy's tunnel itself. Those from TakenIfaces only, unless
+	// that is nil. QUIC would go past the proxy and is refused.
+	TakenPort   int
+	TakenIfaces []string
+	// Leads are the redirect: rules that start from an address, in order.
+	Leads []Lead
+	// ReverseDNS: the policy has rules for reverse DNS names
+	// (matchreversedns=1).
+	ReverseDNS bool
+	// KeptFlows: the policy is no longer offered to client apps, and
+	// connections they registered for it are still open: they stay.
+	KeptFlows bool
 }
+
+// clientFlows: registered connections go to the policy.
+func (st PolicyState) clientFlows() bool { return st.Policy.Offered() || st.KeptFlows }
 
 // Options describe router capabilities and existing state.
 type Options struct {
@@ -117,6 +143,24 @@ type Options struct {
 	// it). Otherwise QUIC that no policy claimed is rejected for those
 	// clients, so browsers fall back to TCP, which the proxy reads.
 	QUICQueue int
+	// QUICRefuse: the mitm experiment is on, and the proxy adds the QUIC
+	// flows it would rather have over TCP to the refused QUIC sets.
+	QUICRefuse bool
+	// DNSBlockQueue > 0 is the queue that refuses the lookups of drop:
+	// rules with blockdns=1 (PolicyState.BlockDNS). Needs the raw table.
+	DNSBlockQueue int
+	// ReverseDNSQueue > 0 is the queue that holds the first packets of
+	// connections of the policies with matchreversedns=1 rules
+	// (PolicyState.ReverseDNS) while the address's name is looked up. Needs
+	// the raw table. ReverseDNSUDP: UDP too, which needs the flow sets.
+	ReverseDNSQueue int
+	ReverseDNSUDP   bool
+	// DecideQueue > 0 is the queue that holds the first packets of the
+	// devices' connections for the decide experiment, which gives them a
+	// policy's mark or leaves them to the rules here. Needs the raw table.
+	// DecideUDP: UDP too, which needs the flow sets.
+	DecideQueue int
+	DecideUDP   bool
 	// SessionPairs returns the policy's current session rules in a family:
 	// [source match ("-s IP", "-m mac --mac-source MAC", "" = any device
 	// of the policy), address].
@@ -136,6 +180,52 @@ type Options struct {
 	// client interfaces (VPN servers) DNATs to it: dnsmasq may not listen
 	// on those interfaces' own addresses.
 	LANAddr string
+}
+
+// Lead is a redirect: rule that starts from an address.
+type Lead struct {
+	From netip.Prefix
+	To   netip.Addr // of the same family; invalid: not known (yet)
+}
+
+// LeadRules are the rules of a policy's LeadChain: which of its connections
+// go elsewhere. Those that a lead takes and that find no rule here are refused
+// in the filter table.
+func LeadRules(leads []Lead, v6 bool) []string {
+	var out []string
+	for _, l := range leads {
+		if l.From.Addr().Is6() != v6 {
+			continue
+		}
+		at := "-d " + l.From.String()
+		if l.To.IsValid() {
+			out = append(out, at+" -j DNAT --to-destination "+l.To.String())
+		}
+		out = append(out, at+" -j RETURN") // the first rule for an address counts
+	}
+	return out
+}
+
+// LeadRejects are the rules of a policy's LeadChain in the filter table: what
+// a lead takes and no rule of LeadRules sent elsewhere is refused. The kernel
+// does not count a connection to where its lead goes anyway as translated.
+func LeadRejects(leads []Lead, v6 bool) []string {
+	reject := "icmp-port-unreachable"
+	if v6 {
+		reject = "icmp6-port-unreachable"
+	}
+	var out []string
+	for _, l := range leads {
+		if l.From.Addr().Is6() != v6 {
+			continue
+		}
+		if l.To.IsValid() && l.From.Contains(l.To) {
+			out = append(out, "-d "+l.To.String()+" -j RETURN")
+		}
+		no := "-d " + l.From.String() + " -m conntrack ! --ctstate DNAT"
+		out = append(out, no+" -p tcp -j REJECT --reject-with tcp-reset", no+" -j REJECT --reject-with "+reject)
+	}
+	return out
 }
 
 // Plan is a set of iptables-restore payloads keyed by "family/table".
@@ -281,6 +371,18 @@ func (o Options) raw(v6 bool) bool {
 // quic reports whether QUIC is read in the family.
 func (o Options) quic(v6 bool) bool { return o.QUICQueue > 0 && o.raw(v6) }
 
+// reverse reports whether connections are read for matchreversedns=1 in the
+// family.
+func (o Options) reverse(v6 bool) bool { return o.ReverseDNSQueue > 0 && o.raw(v6) }
+
+// decide reports whether the decide experiment reads the family's connections.
+func (o Options) decide(v6 bool) bool { return o.DecideQueue > 0 && o.raw(v6) }
+
+// quicRefuseJump is the rule of ChainFwd that leads to ChainQUIC.
+func quicRefuseJump(v6 bool) string {
+	return "-p udp --dport 443 -m set --match-set " + QUICRefuseSet(v6) + " src,src,dst -j " + ChainQUIC
+}
+
 func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) (raw, mangle, nat, filter *table) {
 	raw, mangle, nat, filter = &table{}, &table{}, &table{}, &table{}
 	raw.chain(ChainRaw)
@@ -316,6 +418,16 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		qf := QUICFlowSet(v6)
 		mangle.add(ChainMain, "-p udp --dport 443 -m conntrack --ctstate ESTABLISHED -m set ! --match-set", qf,
 			"src,src,dst -j SET --add-set", qf, "src,src,dst")
+	}
+	// The same for the flows that matchreversedns=1 has read. In a chain of
+	// its own: most of a network's UDP flows do not come here.
+	if opt.reverse(v6) && opt.ReverseDNSUDP {
+		rf := ReverseFlowSet(v6)
+		mangle.add(ChainMain, "-p udp -m conntrack --ctstate ESTABLISHED -m set ! --match-set", rf, "src,src,dst -j", ChainReverse)
+	}
+	if opt.decide(v6) && opt.DecideUDP {
+		cf := DecideFlowSet(v6)
+		mangle.add(ChainMain, "-p udp -m conntrack --ctstate ESTABLISHED -m set ! --match-set", cf, "src,src,dst -j", ChainCore)
 	}
 	nat.chain(ChainDNS)
 	nat.chain(ChainNAT)
@@ -424,6 +536,22 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		mangle.add(ChainMSS, "-m connmark --mark", conn+"/"+cmask, "-m connmark ! --mark 0/"+qdir,
 			"-j CONNMARK --restore-mark --nfmask", hex(config.AdaptiveQoSMask), "--ctmask", hex(config.AdaptiveQoSMask))
 	}
+	// The decide experiment's marks come from the raw table, before it is
+	// known whether the packet's connection is new. One that is not keeps its
+	// route (below). A new one leaves this chain at the next rule but one, so
+	// it opens its device's WebRTC sessions here.
+	if opt.decide(v6) {
+		marked := "-m mark ! --mark 0/" + mask + " -m mark --mark 0/" + qdir
+		mangle.chain(ChainCoreNew)
+		mangle.chain(ChainCoreOld)
+		mangle.add(ChainMain, "-m conntrack ! --ctstate NEW", marked, "-g", ChainCoreOld)
+		mangle.add(ChainMain, "-m conntrack --ctstate NEW", marked, "-j", ChainCoreNew)
+		for _, st := range states {
+			if st.Policy.Enabled && !(v6 && st.IPv6Mode == V6Off) {
+				mangle.add(ChainCoreOld, "-m mark --mark", hex(s.PolicyMark(st.Policy.ID))+"/"+rmask, "-j MARK --set-xmark", "0/"+mask)
+			}
+		}
+	}
 	// NFQUEUE repeats a new STUN packet with an explicit policy mark.
 	// QoS marks must never be saved as policy ownership.
 	mangle.add(ChainMain, "-m mark ! --mark 0/"+mask, "-m mark --mark 0/"+qdir, "-g", ChainSave)
@@ -496,7 +624,8 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
-	sinks := false // a policy redirects to the drop sink in this family
+	var leadJumps [][]string // to the lead chains, after all else in nat
+	sinks := false           // a policy redirects to the drop sink in this family
 	// Client tags: a connection whose first packet carries a policy's DSCP
 	// value, or that the device's app registered over the API, belongs to
 	// that policy. Checked before any policy's own matches: the app's
@@ -504,7 +633,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// it never leaves the router.
 	for _, st := range states {
 		p := st.Policy
-		if !p.Enabled || p.ClientTag == 0 || (v6 && st.IPv6Mode == V6Off) {
+		if !p.Enabled || !st.clientFlows() || (v6 && st.IPv6Mode == V6Off) {
 			continue
 		}
 		if !mangle.seen[ChainTag] {
@@ -523,11 +652,27 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 		}
 		for _, m := range from {
-			mangle.add(ChainTag, append(m, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-g", tc)...)
+			if p.ClientTag != 0 {
+				mangle.add(ChainTag, append(m, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-g", tc)...)
+			}
 			if opt.ClientFlows {
-				mangle.add(ChainTag, append(m, "-m set --match-set", SetName(p.ID, KindFlow, v6), "src,src,dst -g", tc)...)
+				// Its first packet is here: remembered from now on for the
+				// set's own timeout (ClientFlowKeep).
+				fs := SetName(p.ID, KindFlow, v6)
+				mangle.add(ChainTag, append(m, "-m set --match-set", fs, "src,src,dst -j SET --add-set", fs, "src,src,dst --exist")...)
+				mangle.add(ChainTag, append(m, "-m set --match-set", fs, "src,src,dst -g", tc)...)
 			}
 		}
+	}
+
+	asksExtensions := func(st PolicyState) bool {
+		return st.Policy.Enabled && st.Policy.AsksExtensions() && opt.decide(v6) && !(v6 && st.IPv6Mode == V6Off)
+	}
+	// Before a policy can take what the kernel forgot (filled in below).
+	if opt.DecideUDP && slices.ContainsFunc(states, asksExtensions) {
+		mangle.chain(ChainAgain)
+		mangle.add(ChainMain, "-p udp ! --dport 53 -m set --match-set", DecideFlowSet(v6), "src,src,dst -j", ChainAgain)
+		mangle.add(ChainMain, "-p tcp ! --syn -j", ChainAgain)
 	}
 
 	for _, st := range states {
@@ -626,8 +771,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// policy that blocks IPv6 does for its own devices). A policy
 		// that would let the connection out directly in IPv4 too (no
 		// usable tunnel, no kill switch) only has the tag cleared.
-		if v6 && st.IPv6Mode == V6Off && p.ClientTag != 0 {
-			tagArg := []string{"-m dscp --dscp", fmt.Sprint(p.ClientTag)}
+		if v6 && st.IPv6Mode == V6Off && st.clientFlows() {
+			var matches [][]string
+			if p.ClientTag != 0 {
+				matches = append(matches, []string{"-m dscp --dscp", fmt.Sprint(p.ClientTag)})
+			}
 			if st.ActiveTunnel != "" || p.KillSwitch {
 				into := ChainFwd
 				if len(st.Excluded) > 0 {
@@ -635,7 +783,6 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 					guard(filter, into, st.Excluded)
 					filter.add(ChainFwd, "-j", into)
 				}
-				matches := [][]string{tagArg}
 				if opt.ClientFlows {
 					matches = append(matches, []string{"-m set --match-set", SetName(p.ID, KindFlow, true), "src,src,dst"})
 				}
@@ -645,12 +792,20 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 						filter.add(into, append(append(append([]string(nil), w...), m...), "-j REJECT --reject-with icmp6-adm-prohibited")...)
 					}
 				}
-			} else {
-				mangle.add(ChainMain, append(tagArg, "-j DSCP --set-dscp 0")...)
+			} else if p.ClientTag != 0 {
+				mangle.add(ChainMain, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-j DSCP --set-dscp 0")
 			}
+		}
+		// Also when the policy leaves IPv6 alone: a lookup sent over IPv6
+		// asks for the same name.
+		if (st.BlockDNS || st.Redirects) && !st.Policy.TagOnly() {
+			addScope("dnsblock", st)
 		}
 		if v6 && st.IPv6Mode == V6Off {
 			continue
+		}
+		if st.ReverseDNS && !p.TagOnly() {
+			addScope("reverse", st)
 		}
 		for _, t := range p.Tunnels {
 			tunnels[config.TunnelInterface(t)] = true
@@ -693,12 +848,24 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				opens = append(opens, "-m conntrack --ctstate NEW -m set --match-set "+ds+" dst")
 			}
 			opens = append(opens, "-p udp -m conntrack --ctstate NEW -m set --match-set "+SetName(id, KindServer, v6)+" dst")
-			for _, base := range opens {
-				if len(st.Clients) == 0 {
-					mangle.add(refreshIn, base, "-j SET --add-set", sess, "src --exist")
+			refresh := []string{refreshIn}
+			if opt.decide(v6) {
+				in := ChainCoreNew
+				if len(st.Excluded) > 0 {
+					in = GuardChain(id, "rtc")
+					guard(mangle, in, st.Excluded)
+					mangle.add(ChainCoreNew, "-j", in)
 				}
-				for _, m := range sel {
-					mangle.add(refreshIn, m, base, "-j SET --add-set", sess, "src --exist")
+				refresh = append(refresh, in)
+			}
+			for _, in := range refresh {
+				for _, base := range opens {
+					if len(st.Clients) == 0 {
+						mangle.add(in, base, "-j SET --add-set", sess, "src --exist")
+					}
+					for _, m := range sel {
+						mangle.add(in, m, base, "-j SET --add-set", sess, "src --exist")
+					}
 				}
 			}
 		}
@@ -727,6 +894,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			}
 		}
 		switch {
+		case p.TagOnly(): // only what ChainTag sent here
 		case len(st.Clients) > 0 && len(dsets) == 0: // whole device
 			for _, m := range sel {
 				mangle.add(pc, m, "-g", mc)
@@ -776,6 +944,45 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			filter.add(ChainFwd, "-m connmark --mark", hex(s.ConnMark(id))+"/"+cmask, "-j REJECT --reject-with icmp6-adm-prohibited")
 		}
 
+		// Redirect: rules that start from an address: by the policy's mark, so
+		// only what it takes, in the order of the policies and without the
+		// excluded devices. What cannot be led elsewhere (the other site's
+		// address is not known, IPv6 without NAT) is refused, never let
+		// through to the old address. The policy's own drop: rules about its
+		// addresses come first.
+		if len(st.Leads) > 0 {
+			mine := "-m connmark --mark " + hex(s.ConnMark(id)) + "/" + cmask
+			ac := LeadChain(id)
+			if !v6 || opt.IPv6NAT {
+				nat.chain(ac)
+				for _, r := range LeadRules(st.Leads, v6) {
+					nat.add(ac, r)
+				}
+				var kinds []string
+				from := st
+				if p.ChoiceOf != 0 { // it has the leads of that policy
+					if i := slices.IndexFunc(states, func(o PolicyState) bool { return o.Policy.ID == p.ChoiceOf }); i >= 0 {
+						from = states[i]
+					}
+				}
+				if from.Drops {
+					kinds = append(kinds, KindDrop, KindDropNet)
+				}
+				if from.Holds {
+					kinds = append(kinds, KindHold, KindHoldNet)
+				}
+				for _, k := range kinds {
+					leadJumps = append(leadJumps, []string{mine, "-m set --match-set", SetName(from.Policy.ID, k, v6), "dst -j RETURN"})
+				}
+				leadJumps = append(leadJumps, []string{mine, "-j", ac})
+			}
+			filter.chain(ac)
+			for _, r := range LeadRejects(st.Leads, v6) {
+				filter.add(ac, r)
+			}
+			filter.add(ChainFwd, mine, "-j", ac)
+		}
+
 		// A policy that only takes connections chosen by client apps has
 		// no devices or destinations of its own to protect: its leak
 		// settings must not spread to the whole network.
@@ -797,6 +1004,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		if p.Sniffs() {
 			addScope("sni", st)
+		}
+		if asksExtensions(st) {
+			addScope("ext", st)
 		}
 	}
 	mangle.add(ChainMain, "-j", ChainRTC)
@@ -911,37 +1121,37 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	helper := !v6 && opt.HelperAddr != "" && opt.HelperPort > 0 && len(helperIfs) > 0
 	sniIfaces := append([]string(nil), opt.SNIIfaces...)
 	sort.Strings(sniIfaces)
-	if opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT) {
-		nat.chain(ChainSNI)
-		emit(nat, ChainDNS, "sni", "sni", rules(nat, []string{"-p tcp --dport 443 -j", ChainSNI}))
-		for _, ifc := range sniIfaces {
-			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443 -j", ChainSNI)
+	var led []PolicyState
+	for _, st := range states {
+		if st.Led && st.Policy.Enabled && opt.SNIPort > 0 && (!v6 || opt.IPv6NAT) {
+			led = append(led, st)
 		}
-		// A device that has not passed on a network that requires the
-		// certificate: not to the proxy, which would connect for it. Its
-		// connection goes on to the forward chain, which rejects it.
-		for _, ifc := range strictIfs {
-			nat.add(ChainSNI, "-i", ifc, "-m set ! --match-set", PortalSet(v6), "src -m set --match-set", SNIAliveSet(v6), "dst -j RETURN")
-		}
-		// The helper's own connections to the sites: never back to itself,
-		// and not through the router's proxy either.
-		if helper {
-			nat.add(ChainSNI, "-s", opt.HelperAddr, "-j RETURN")
-		}
-		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
-		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
-		nat.add(ChainSNI, "-d", strings.Join(private, ","), "-j RETURN")
-		// The router's own WAN address: a port forward reached from the
-		// LAN (NAT loopback). The proxy would dial it from the router,
-		// where the forward does not apply.
+	}
+	// exempt returns for local destinations and the router's own WAN address,
+	// on both protocols. The latter is a port forward reached from the LAN
+	// (NAT loopback): the proxy would dial it from the router, where the
+	// forward does not apply.
+	exempt := func(t *table, chain string) {
+		t.add(chain, "-d", strings.Join(private, ","), "-j RETURN")
 		for _, addr := range opt.WANAddrs {
 			if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
-				nat.add(ChainSNI, "-d", ip.String(), "-j RETURN")
+				t.add(chain, "-d", ip.String(), "-j RETURN")
 			}
 		}
-		// DoH resolvers and drop sets keep their filter verdicts, which a
-		// redirected connection (now addressed to the router) would skip.
-		nat.add(ChainSNI, "-m set --match-set", doh, "dst -j RETURN")
+	}
+	// notStrict returns for a device that has not passed on a network that
+	// requires the certificate: not to the proxy, which would connect for it.
+	// Its connection goes on to the forward chain, which rejects it.
+	notStrict := func(chain string) {
+		for _, ifc := range strictIfs {
+			nat.add(chain, "-i", ifc, "-m set ! --match-set", PortalSet(v6), "src -m set --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		}
+	}
+	// refused returns for DoH resolvers and drop sets: they keep their filter
+	// verdicts, which a redirected connection (now addressed to the router)
+	// would skip.
+	refused := func(chain string) {
+		nat.add(chain, "-m set --match-set", doh, "dst -j RETURN")
 		for _, st := range states {
 			if !st.Policy.Enabled {
 				continue
@@ -954,17 +1164,129 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				kinds = append(kinds, KindHold, KindHoldNet)
 			}
 			for _, k := range kinds {
-				nat.add(ChainSNI, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
+				nat.add(chain, "-m set --match-set", SetName(st.Policy.ID, k, v6), "dst -j RETURN")
 			}
 		}
-		// Only while the proxy is alive: the daemon keeps the heartbeat set
-		// filled, and it empties by itself when the daemon is gone. Without
-		// this, a daemon that died left every HTTPS connection of these
-		// clients refused (nothing listens on the port) until it was
-		// started again.
+	}
+	// toProxy sends the rest to the proxy, but only while it is alive: the
+	// daemon keeps the heartbeat set filled, and it empties by itself when the
+	// daemon is gone. Without this, a daemon that died left every HTTPS
+	// connection of these clients refused (nothing listens on the port) until
+	// it was started again.
+	toProxy := func(chain string, port int) {
+		nat.add(chain, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
+		nat.add(chain, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(port))
+	}
+	// notLed returns for what a redirect: rule of the policy leads elsewhere by
+	// its address (LeadChain): it stays with those rules.
+	notLed := func(chain string, st PolicyState) {
+		for _, l := range st.Leads {
+			if l.From.Addr().Is6() == v6 {
+				nat.add(chain, "-m connmark --mark", hex(s.ConnMark(st.Policy.ID))+"/"+cmask, "-d", l.From.String(), "-j RETURN")
+			}
+		}
+	}
+	// Sites that a redirect: rule leads elsewhere, on connections that are to be
+	// intercepted: the policy has claimed them, by the new site's address, and
+	// the proxy takes them through its tunnel. Not those that another policy
+	// claimed by the same address: the proxy would not know its way. Never the
+	// helper's, which has no part in this.
+	if len(led) > 0 {
+		nat.chain(ChainLed)
+		for _, st := range led {
+			set := SetName(st.Policy.ID, KindLed, v6)
+			for _, mark := range []string{hex(s.ConnMark(st.Policy.ID)), "0"} {
+				for _, w := range who(st.Clients) {
+					nat.add(ChainDNS, append(w, "-p tcp --dport 443 -m connmark --mark", mark+"/"+cmask, "-m set --match-set", set, "src,dst,dst -j", ChainLed)...)
+				}
+			}
+			// QUIC would go past the proxy; the device falls back to TCP.
+			for _, w := range who(st.Clients) {
+				filter.add(ChainFwd, append(w, "-p udp --dport 443 -m set --match-set", set, "src,dst,dst -m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)...)
+			}
+			notLed(ChainLed, st)
+		}
+		notStrict(ChainLed)
+		exempt(nat, ChainLed)
+		refused(ChainLed)
+		toProxy(ChainLed, opt.SNIPort)
+	}
+	// Connections of a policy with a list of sites to intercept, which the
+	// policy claimed by its devices, sets or an app's choice. The name is only in
+	// the connection, so all of them go to the proxy, which relays those to
+	// other sites as they are. The port tells it the policy. On IPv6 only what
+	// the tunnel carries: the rest is refused or not the policy's.
+	if Takes(states, v6, opt.IPv6NAT) {
+		for _, st := range states {
+			if !st.Policy.Enabled || !st.DropSessions {
+				continue
+			}
+			nat.chain(KeptChain(st.Policy.ID))
+			var pairs []DropPair
+			if opt.DropPairs != nil {
+				pairs = opt.DropPairs(st.Policy.ID, v6)
+			}
+			for _, r := range KeptRules(st.Excluded, pairs, v6) {
+				nat.add(KeptChain(st.Policy.ID), r)
+			}
+		}
+	}
+	for _, st := range states {
+		if !st.taken(v6, opt.IPv6NAT) {
+			continue
+		}
+		tc, mine := TakenChain(st.Policy.ID), "-m connmark --mark "+hex(s.ConnMark(st.Policy.ID))+"/"+cmask
+		ifs := st.TakenIfaces
+		if ifs == nil {
+			ifs = lans
+		}
+		nat.chain(tc)
+		for _, ifc := range ifs {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443", mine, "-j", tc)
+			filter.add(ChainIn, "-i", ifc, "-p tcp --dport", fmt.Sprint(st.TakenPort), "-m conntrack --ctstate DNAT -j ACCEPT")
+		}
+		notStrict(tc)
+		if opt.HelperAddr != "" && !v6 { // it opens sites itself
+			nat.add(tc, "-s", opt.HelperAddr, "-j RETURN")
+			mine += " ! -s " + opt.HelperAddr
+		}
+		for _, ifc := range ifs {
+			filter.add(ChainFwd, "-i", ifc, "-p udp --dport 443", mine, "-m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)
+		}
+		exempt(nat, tc)
+		refused(tc)
+		notLed(tc, st)
+		for _, o := range states {
+			if o.Policy.Enabled && o.DropSessions {
+				for _, w := range who(o.Clients) {
+					nat.add(tc, append(w, "-j", KeptChain(o.Policy.ID))...)
+				}
+			}
+		}
+		toProxy(tc, st.TakenPort)
+	}
+	sniffs := opt.SNIPort > 0 && (sniScope || len(sniIfaces) > 0) && (!v6 || opt.IPv6NAT)
+	if sniffs || len(led) > 0 {
 		for _, lan := range lans {
 			filter.add(ChainIn, "-i", lan, "-p tcp --dport", fmt.Sprint(opt.SNIPort), "-m conntrack --ctstate DNAT -j ACCEPT")
 		}
+	}
+	if sniffs {
+		nat.chain(ChainSNI)
+		emit(nat, ChainDNS, "sni", "sni", rules(nat, []string{"-p tcp --dport 443 -j", ChainSNI}))
+		for _, ifc := range sniIfaces {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 443 -j", ChainSNI)
+		}
+		notStrict(ChainSNI)
+		// The helper's own connections to the sites: never back to itself,
+		// and not through the router's proxy either.
+		if helper {
+			nat.add(ChainSNI, "-s", opt.HelperAddr, "-j RETURN")
+		}
+		// Claimed by a policy (sets, devices, WebRTC): the kernel routes it.
+		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
+		exempt(nat, ChainSNI)
+		refused(ChainSNI)
 		// To the helper while it answers; everything above (local
 		// destinations, policies' own traffic, devices that have not
 		// passed on a strict network) applies to it as well.
@@ -978,8 +1300,24 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 				filter.add(ChainFwd, "-o", ifc, "-s", opt.HelperAddr, "-p tcp --sport", fmt.Sprint(opt.HelperPort), "-m conntrack --ctstate DNAT -j ACCEPT")
 			}
 		}
-		nat.add(ChainSNI, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
-		nat.add(ChainSNI, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.SNIPort))
+		toProxy(ChainSNI, opt.SNIPort)
+		if opt.quic(v6) && opt.QUICRefuse {
+			// QUIC the proxy wants over TCP, to intercept it: refused unless
+			// a policy claimed it or its TCP twin is no business of the
+			// proxy. The proxy cannot check that: it reads QUIC before
+			// connection tracking. The DoH and drop rules are above, so
+			// their sets are no exception here: a connection they let pass
+			// may be one a policy routes by name, which the proxy left
+			// unrouted because it is refused.
+			filter.chain(ChainQUIC)
+			filter.add(ChainFwd, quicRefuseJump(v6))
+			if helper {
+				filter.add(ChainQUIC, "-s", opt.HelperAddr, "-j RETURN")
+			}
+			filter.add(ChainQUIC, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
+			exempt(filter, ChainQUIC)
+			filter.add(ChainQUIC, "-j REJECT --reject-with", reject)
+		}
 		if !opt.quic(v6) {
 			// QUIC cannot be read here: unclaimed QUIC is rejected so
 			// browsers fall back to TCP, which is sniffed. QUIC to policy
@@ -1019,6 +1357,117 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		for _, ifc := range sniIfaces {
 			raw.add(ChainRaw, "-i", ifc, "-p udp --dport 443 -m set ! --match-set", QUICFlowSet(v6),
 				"src,src,dst -j NFQUEUE --queue-num", fmt.Sprint(opt.QUICQueue), "--queue-bypass")
+		}
+	}
+
+	for _, r := range leadJumps {
+		nat.add(ChainDNS, r...)
+	}
+
+	// blockdns=1 and redirect: the devices' DNS queries, whichever server they ask.
+	// Fail-open too.
+	if opt.DNSBlockQueue > 0 && opt.raw(v6) {
+		q := fmt.Sprint(opt.DNSBlockQueue)
+		emit(raw, ChainRaw, "dnsblock", "dnsb", rules(raw,
+			[]string{"-p udp --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass"},
+			[]string{"-p tcp --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass"}))
+	}
+
+	// matchreversedns=1: a connection's first packets, unless it goes to
+	// a private address (the daemon leaves out the networks here with public
+	// ones) or is a lookup. Before connection tracking, so that the packet sent
+	// again meanwhile makes no second entry. TCP connections are read once,
+	// UDP flows until they had a reply. Fail-open too.
+	if opt.reverse(v6) {
+		q := fmt.Sprint(opt.ReverseDNSQueue)
+		local := func(t *table) {
+			t.chain(ChainReverse)
+			t.add(ChainReverse, "-d", strings.Join(private, ","), "-j RETURN")
+			for _, addr := range opt.WANAddrs {
+				if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+					t.add(ChainReverse, "-d", ip.String(), "-j RETURN")
+				}
+			}
+		}
+		local(raw)
+		raw.add(ChainReverse, "-p tcp -j NFQUEUE --queue-num", q, "--queue-bypass")
+		jumps := [][]string{{"-p tcp --syn ! --dport 53 -j", ChainReverse}}
+		if opt.ReverseDNSUDP {
+			rf := ReverseFlowSet(v6)
+			raw.add(ChainReverse, "-p udp -m set ! --match-set", rf, "src,src,dst -j NFQUEUE --queue-num", q, "--queue-bypass")
+			jumps = append(jumps, []string{"-p udp ! --dport 53 -j", ChainReverse})
+			local(mangle)
+			mangle.add(ChainReverse, "-p udp ! --dport 53 -j SET --add-set", rf, "src,src,dst")
+		}
+		emit(raw, ChainRaw, "reverse", "rdns", rules(raw, jumps...))
+	}
+
+	// The decide experiment: the first packets of the devices' connections,
+	// unless they go to a private address or are lookups. Not those an app
+	// chose a policy for, which ChainTag must see without a mark. After all
+	// other queues of this table: a packet that one let go on ends here, and
+	// takes the rules' way. Fail-open too.
+	if opt.decide(v6) {
+		q := fmt.Sprint(opt.DecideQueue)
+		local := func(t *table) {
+			t.chain(ChainCore)
+			t.add(ChainCore, "-d", strings.Join(private, ","), "-j RETURN")
+			for _, addr := range opt.WANAddrs {
+				if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+					t.add(ChainCore, "-d", ip.String(), "-j RETURN")
+				}
+			}
+		}
+		local(raw)
+		for _, st := range states {
+			p := st.Policy
+			if !p.Enabled || !st.clientFlows() {
+				continue
+			}
+			if p.ClientTag != 0 {
+				raw.add(ChainCore, "-m dscp --dscp", fmt.Sprint(p.ClientTag), "-j RETURN")
+			}
+			if opt.ClientFlows {
+				raw.add(ChainCore, "-m set --match-set", SetName(p.ID, KindFlow, v6), "src,src,dst -j RETURN")
+			}
+		}
+		raw.add(ChainCore, "-p tcp --syn ! --dport 53 -j NFQUEUE --queue-num", q, "--queue-bypass")
+		if opt.DecideUDP {
+			cf := DecideFlowSet(v6)
+			raw.add(ChainCore, "-p udp ! --dport 53 -m set ! --match-set", cf, "src,src,dst -j NFQUEUE --queue-num", q, "--queue-bypass")
+			local(mangle)
+			mangle.add(ChainCore, "-p udp ! --dport 53 -j SET --add-set", cf, "src,src,dst")
+		}
+		for _, lan := range lans {
+			raw.add(ChainRaw, "-i", lan, "-j", ChainCore)
+		}
+		// Only the first packet of a TCP connection is queued, and a UDP flow
+		// that had a reply skips the queue for longer than the kernel remembers
+		// it. When the kernel forgot a connection of the devices that extensions
+		// are asked for (a policy's are forgotten when its tunnel changes), its
+		// next packet would go out directly, or by a later policy. Over TCP the
+		// program has to connect again, of a UDP flow this packet is lost and
+		// the next one is queued. TCP between the networks here goes on.
+		if scopes["ext"] != nil || len(guarded["ext"]) > 0 {
+			filter.chain(ChainAgain)
+			filter.add(ChainAgain, "-d", strings.Join(private, ","), "-j RETURN")
+			for _, lan := range lans {
+				filter.add(ChainAgain, "-o", lan, "-j RETURN")
+			}
+			filter.add(ChainAgain, "-p tcp -j REJECT --reject-with tcp-reset")
+			forgotten := "-m connmark --mark 0/" + cmask // without the sets: unless a later policy takes it
+			if opt.DecideUDP {
+				ag := AgainSet(v6)
+				raw.add(ChainCore, "-p udp ! --dport 53 -m set --match-set", ag, "dst,dst,src -j NFQUEUE --queue-num", q, "--queue-bypass")
+				forgotten = "-m set --match-set " + ag + " dst,dst,src"
+				// An app's choice has its mark by now.
+				mangle.add(ChainAgain, "-m mark ! --mark 0/"+mask, "-m mark --mark 0/"+qdir, "-j RETURN")
+				mangle.add(ChainAgain, "-p udp -m set --match-set", ag, "dst,dst,src -j RETURN")
+				emit(mangle, ChainAgain, "ext", "ext", rules(mangle, []string{"-j SET --add-set", ag, "dst,dst,src --exist"},
+					// So that one that sends seldom does not lose the next packet too.
+					[]string{"-p udp -j SET --del-set", DecideFlowSet(v6), "src,src,dst"}, []string{"-p udp -j DROP"}))
+			}
+			emit(filter, ChainFwd, "ext", "ext", rules(filter, []string{"-p tcp ! --syn -m conntrack --ctstate NEW", forgotten, "-j", ChainAgain}))
 		}
 	}
 
@@ -1194,6 +1643,37 @@ func DropSessionRules(excluded []string, pairs []DropPair, v6 bool) []string {
 		out = append(out, src+"-d "+pr.Addr+" -p tcp -j REJECT --reject-with tcp-reset", src+"-d "+pr.Addr+" -j REJECT --reject-with "+reject)
 	}
 	return out
+}
+
+// KeptRules is the content of a KeptChain: nothing more is done in the nat table
+// with the connections of each pair. The chain is reached for the policy's
+// devices.
+func KeptRules(excluded []string, pairs []DropPair, v6 bool) []string {
+	var out []string
+	for _, c := range excluded {
+		if m, ok := clientMatch(c, v6, true); ok {
+			out = append(out, m+" -j RETURN")
+		}
+	}
+	for _, pr := range pairs {
+		src := ""
+		if pr.Src != "" {
+			src = pr.Src + " "
+		}
+		out = append(out, src+"-d "+pr.Addr+" -j ACCEPT")
+	}
+	return out
+}
+
+// taken reports whether the policy's connections of the family go to TakenPort:
+// on IPv6 only those that its tunnel carries.
+func (st PolicyState) taken(v6, nat6 bool) bool {
+	return st.TakenPort > 0 && st.Policy.Enabled && (!v6 || nat6 && st.IPv6Mode == V6Route)
+}
+
+// Takes reports whether there are such policies, and so KeptChains.
+func Takes(states []PolicyState, v6, nat6 bool) bool {
+	return slices.ContainsFunc(states, func(st PolicyState) bool { return st.taken(v6, nat6) })
 }
 
 // SinkSessionRules is the content of a drop session chain in the nat

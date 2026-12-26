@@ -53,6 +53,10 @@ func originalDst(c *net.TCPConn) (netip.AddrPort, error) {
 	return ap, err
 }
 
+// OriginalDst is where a connection was meant to go that the firewall handed
+// over to a port here.
+func OriginalDst(c *net.TCPConn) (netip.AddrPort, error) { return originalDst(c) }
+
 // markedDialer dials with SO_MARK set, so the router's policy ip rules
 // pick the policy's routing table (tunnel, kill switch or WAN fallback).
 func markedDialer(mark uint32, timeout time.Duration) *net.Dialer {

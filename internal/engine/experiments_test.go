@@ -11,6 +11,7 @@ import (
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/internal/testport"
 )
 
 // The mitm experiment runs in experimental builds only: with the same
@@ -85,7 +86,7 @@ func TestMITMNetworkRedirect(t *testing.T) {
 	}
 	m := e.MITM()
 	for addr, want := range map[string]bool{"192.168.52.9": true, "fd00:52::9": true, "192.168.50.9": false, "fd00:50::9": false} {
-		if got := m.Wants(netip.MustParseAddr(addr), nil, "www.example.com"); got != want {
+		if got := m.Wants(netip.MustParseAddr(addr), nil, 0, "www.example.com"); got != want {
 			t.Errorf("Wants(%s) = %v, want %v", addr, got, want)
 		}
 	}
@@ -101,7 +102,8 @@ func TestMITMNetworkRedirect(t *testing.T) {
 	for name, change := range map[string]func(c *config.Config){
 		"router scope": func(c *config.Config) { c.Experiments[config.FlagMITM] = config.FlagScope{Router: true} },
 		"no domains":   func(c *config.Config) { c.MITM.Domains = nil },
-		"flag off":     func(c *config.Config) { c.Experiments = nil },
+
+		"flag off": func(c *config.Config) { c.Experiments = nil },
 	} {
 		c2 := config.Default()
 		c2.MITM.Domains = []string{"example.com"}
@@ -110,6 +112,14 @@ func TestMITMNetworkRedirect(t *testing.T) {
 		if got := mitmIfaces(c2, live); len(got) != 0 {
 			t.Errorf("%s: redirected %v", name, got)
 		}
+	}
+	// Sites that a policy opens by itself: the join page is there, for the
+	// certificate, but not the network's whole HTTPS.
+	c3 := config.Default()
+	c3.Policies = []config.Policy{{ID: 1, Enabled: true, Domains: []string{"redirect:a.example;to:b.example"}, MITMAuto: true}}
+	c3.Experiments = cfg.Experiments
+	if got := mitmIfaces(c3, live); len(got) != 1 || wholeIfaces(c3, got) != nil || len(wholeIfaces(cfg, got)) != 1 {
+		t.Errorf("by itself: %v", got)
 	}
 	was := config.Flags[0].Stable
 	config.Flags[0].Stable = ""
@@ -184,20 +194,8 @@ func TestStrictSync(t *testing.T) {
 		}
 		return ""
 	}
-	var port int
-	for i := 0; i < 50 && port == 0; i++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := l.Addr().(*net.TCPAddr).Port
-		_ = l.Close()
-		if e.portal.Start(p) == nil {
-			port = p
-		}
-	}
-	if port == 0 {
-		t.Fatal("no ports for the join page")
+	if err := e.portal.Start(testport.Free(t, 2)); err != nil {
+		t.Fatal(err)
 	}
 	defer e.portal.Stop()
 	e.portal.Trusted(netip.MustParseAddr("192.168.53.10"))

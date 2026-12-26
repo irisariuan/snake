@@ -20,6 +20,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/snakey"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // Endpoints for the snake app on a device (connected mode). hello and
@@ -31,18 +32,20 @@ import (
 //
 //	GET  /api/client/hello?nonce=<hex>    who the router is, what it offers
 //	POST /api/client/flows                register connections of the caller
-//	GET  /api/client/policies?nonce=<hex> the policies' rules, to copy
+//	GET  /api/client/policies             whether they can be copied now, and how
+//	POST /api/client/policies             the policies' rules, to copy (copywindow.go)
 //	POST /api/client/pass                 a pass to a policy's snakey server
 //	POST /api/client/heartbeat            keep passes alive
 //	POST /api/client/pass/cancel          end a pass
+//	POST /api/client/follow               the policies, for a device the owner allowed (follow.go)
 //
 // policies gives more: every policy's rules (sites, ASNs, address ranges)
 // and options, never devices or tunnel keys (engine.CopyPolicy). So it
-// answers only while the router's owner has opened copying from the web
-// UI (POST /api/copy-window, which needs the token) for a few minutes, and
-// only to a request addressed to the router by IP address: a web page that
-// rebinds its own name to the router (DNS rebinding) sends its name as
-// Host and is refused.
+// answers only a device whose person entered the four icons the web UI
+// shows after "Let a device copy" (POST /api/copy-window, which needs the
+// token), once and within a few minutes, and only a request addressed to
+// the router by IP address: a web page that rebinds its own name to the
+// router (DNS rebinding) sends its name as Host and is refused.
 //
 // hello is signed with the router's client key, so an app that has seen
 // the router once can tell its home network from one that merely looks
@@ -69,7 +72,7 @@ func LoadClientKey(path string) (ed25519.PrivateKey, error) {
 	if _, err := rand.Read(seed); err != nil {
 		return nil, err
 	}
-	if err := writeKeyFile(path, []byte(hex.EncodeToString(seed)+"\n")); err != nil {
+	if err := system.WriteFile(path, []byte(hex.EncodeToString(seed)+"\n"), 0o600); err != nil {
 		return nil, err
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
@@ -77,30 +80,6 @@ func LoadClientKey(path string) (ed25519.PrivateKey, error) {
 
 // readKeyFile is os.ReadFile; tests replace it to fail.
 var readKeyFile = os.ReadFile
-
-// writeKeyFile puts data at path in one step, so a power cut leaves the
-// old file or the whole new one, never a part of a key.
-func writeKeyFile(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
-}
 
 // keyRetry is how long the key is left alone after it could not be loaded.
 var keyRetry = 30 * time.Second
@@ -156,7 +135,7 @@ type Hello struct {
 // policiesPrefix separates policies signatures from hello ones.
 const policiesPrefix = "snake-client-policies-v1\n"
 
-// Policies is the answer to /api/client/policies: Policies is JSON text
+// Policies is the answer to POST /api/client/policies: Policies is JSON text
 // (a list of engine.CopyPolicy) and Sig signs policiesPrefix + nonce +
 // "\n" + Policies with the same key as hello.
 type Policies struct {
@@ -184,6 +163,21 @@ type SignedPass struct {
 
 func passMessage(nonce, pass string) []byte {
 	return []byte(passPrefix + nonce + "\n" + pass)
+}
+
+// pathPrefix separates path signatures from the others.
+const pathPrefix = "snake-client-path-v1\n"
+
+// SignedPath is the answer to /api/client/path: Path is the JSON text of an
+// engine.ClientPath, and Sig signs pathPrefix + nonce + "\n" + Path.
+type SignedPath struct {
+	Path string `json:"path"`
+	Key  string `json:"key"`
+	Sig  string `json:"sig"`
+}
+
+func pathMessage(nonce, path string) []byte {
+	return []byte(pathPrefix + nonce + "\n" + path)
 }
 
 func helloMessage(nonce string, seen int, info string) []byte {
@@ -234,6 +228,7 @@ func VerifyHello(h Hello, nonce string) (ed25519.PublicKey, error) {
 }
 
 func (s *Server) clientRoutes(mux *http.ServeMux) {
+	s.followRoutes(mux)
 	mux.HandleFunc("GET /api/client/hello", func(w http.ResponseWriter, r *http.Request) {
 		nonce := r.URL.Query().Get("nonce")
 		if b, err := hex.DecodeString(nonce); err != nil || len(b) < 16 || len(b) > 64 {
@@ -257,58 +252,7 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(key, helloMessage(nonce, seen, string(info)))),
 		})
 	})
-	mux.HandleFunc("GET /api/client/policies", func(w http.ResponseWriter, r *http.Request) {
-		if !hostIsIP(r.Host) {
-			writeErr(w, 403, errors.New("ask the router by its IP address"))
-			return
-		}
-		if !s.copyOpen(time.Now()) {
-			writeErr(w, 403, errors.New(copyClosed))
-			return
-		}
-		nonce := r.URL.Query().Get("nonce")
-		if b, err := hex.DecodeString(nonce); err != nil || len(b) < 16 || len(b) > 64 {
-			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
-			return
-		}
-		key := s.clientKey()
-		if key == nil {
-			writeErr(w, 503, errors.New("no client key"))
-			return
-		}
-		body, _ := json.Marshal(s.E.CopyPolicies())
-		writeJSON(w, Policies{
-			Policies: string(body),
-			Key:      base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
-			Sig:      base64.StdEncoding.EncodeToString(ed25519.Sign(key, policiesMessage(nonce, string(body)))),
-		})
-	})
-	// The copy window (token needed, like every path outside
-	// /api/client/): GET tells whether copying is open and until when;
-	// POST {"minutes": 1-60} opens it, {"minutes": 0} closes it.
-	mux.HandleFunc("GET /api/copy-window", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, s.copyWindow(time.Now()))
-	})
-	mux.HandleFunc("POST /api/copy-window", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Minutes int `json:"minutes"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
-			writeErr(w, 400, err)
-			return
-		}
-		if req.Minutes < 0 || req.Minutes > 60 {
-			writeErr(w, 400, errors.New("minutes: 0 (close) to 60"))
-			return
-		}
-		now := time.Now()
-		if req.Minutes == 0 {
-			s.copyUntil.Store(0)
-		} else {
-			s.copyUntil.Store(now.Add(time.Duration(req.Minutes) * time.Minute).UnixNano())
-		}
-		writeJSON(w, s.copyWindow(now))
-	})
+	s.copyRoutes(mux)
 	// Passes (engine.ClientPass): an app whose policy goes out through a
 	// snakey tunnel may connect to that tunnel's server itself. It sends
 	// only its public keys; the token it gets works with its own private
@@ -326,6 +270,7 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			Name     string `json:"name"`
 			Pin      string `json:"pin"`
 			MambaKey string `json:"mamba_key"`
+			Hops     int    `json:"hops"`
 			Nonce    string `json:"nonce"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
@@ -346,7 +291,7 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		from, _ := netip.ParseAddrPort(r.RemoteAddr)
-		ans, err := s.E.ClientPass(ctx, req.Policy, snakey.PassRequest{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey, From: from.Addr().Unmap()})
+		ans, err := s.E.ClientPass(ctx, req.Policy, snakey.PassRequest{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey, Hops: req.Hops, From: from.Addr().Unmap()})
 		if err != nil {
 			writeErr(w, 409, err)
 			return
@@ -356,6 +301,42 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 			Pass: string(body),
 			Key:  base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
 			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(key, passMessage(req.Nonce, string(body)))),
+		})
+	})
+	// The way behind a policy (engine.ClientPath), for the app to show. The
+	// same rules as for passes: whoever may use the policy may ask.
+	mux.HandleFunc("POST /api/client/path", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Snake-Client") == "" {
+			writeErr(w, 403, errors.New("X-Snake-Client header missing"))
+			return
+		}
+		var req struct {
+			Policy int    `json:"policy"`
+			Nonce  string `json:"nonce"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if b, err := hex.DecodeString(req.Nonce); err != nil || len(b) < 16 || len(b) > 64 {
+			writeErr(w, 400, errors.New("nonce: 16 to 64 random bytes in hex"))
+			return
+		}
+		key := s.clientKey()
+		if key == nil {
+			writeErr(w, 503, errors.New("no client key"))
+			return
+		}
+		ans, err := s.E.ClientPath(r.Context(), req.Policy)
+		if err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+		body, _ := json.Marshal(ans)
+		writeJSON(w, SignedPath{
+			Path: string(body),
+			Key:  base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(key, pathMessage(req.Nonce, string(body)))),
 		})
 	})
 	mux.HandleFunc("POST /api/client/heartbeat", func(w http.ResponseWriter, r *http.Request) {
@@ -433,27 +414,6 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 	})
-}
-
-// copyClosed is what a device is told while copying is closed; the app
-// shows it to the person as it is.
-const copyClosed = "copying is closed on the router: on the router's snake page, open Policies, press \"Let a device copy\" and try again within 10 minutes"
-
-// CopyWindow is the answer to /api/copy-window.
-type CopyWindow struct {
-	Open  bool   `json:"open"`
-	Until string `json:"until,omitempty"` // RFC 3339, while open
-}
-
-func (s *Server) copyOpen(now time.Time) bool {
-	return now.UnixNano() < s.copyUntil.Load()
-}
-
-func (s *Server) copyWindow(now time.Time) CopyWindow {
-	if !s.copyOpen(now) {
-		return CopyWindow{}
-	}
-	return CopyWindow{Open: true, Until: time.Unix(0, s.copyUntil.Load()).UTC().Format(time.RFC3339)}
 }
 
 // hostIsIP tells whether a Host header names an IP address (with or

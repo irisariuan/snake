@@ -96,6 +96,17 @@ SSH: `snake update [--check]`, `snake update --list`,
   running version becomes the rollback copy, and if the chosen version does
   not start snake rolls back by itself. Over SSH: `snake update --list` and
   `snake update --version v1.2.3`.
+* **Upload a file…** installs a release that you downloaded on another
+  device, for when the router cannot get it from GitHub: take `snake-arm64`
+  (or `snake-armv7`) and `SHA256SUMS` from the releases page and choose both.
+  The router refuses a file that is not a Snake release for its CPU, and
+  compares the file's checksum with the one GitHub publishes for that version
+  before anything in the file runs. A file that differs, or a version that
+  was never published, is refused. If GitHub cannot be asked, the file must
+  match the `SHA256SUMS` you chose. That shows that it is not damaged, not
+  that it is genuine, so the page warns and asks again. From there it goes on
+  like any update, with the running version kept for **Roll back**. Releases
+  older than this feature cannot be uploaded.
 * An older version ignores settings it does not know, and refuses a
   configuration that uses features it lacks (it then fails to start and
   snake rolls back). Going back to an older version, with either button,
@@ -114,6 +125,10 @@ TLS interception (below) was developed as an experiment and is part of
 releases since 2.0.0. It is off until you turn it on in Settings →
 Experiments or on the Interception tab, and a release behaves as before
 without it.
+
+`compare`, `decide`, `manage` and `settings` (below) are part of releases
+since 2.2.0. They too are off until you turn them on in Settings →
+Experiments, and few routers have run them.
 
 Unfinished features are developed on the `experiment` branch. Every push
 there is published as an experimental build, `v<version>-exp.<n>` (for
@@ -164,6 +179,214 @@ release.
 "mitm": { "domains": ["example.com"] }
 ```
 
+### Experiment `compare`: compare decisions with the apps' engine
+
+The router and the Snake Apps each have code that decides what a policy's
+rules do with a connection. This experiment prepares one engine for both:
+for each new connection the router also asks the apps' engine
+(`shared/ruleset` in snake-core) and counts where the two disagree. It
+changes nothing about where traffic goes. It is on for the whole router
+or off.
+
+Settings → Experiments shows how many connections agree and a list of the
+sites where they do not, with what each side would do and the rule. The list
+names visited sites but no devices, is kept in memory only (up to 200
+entries) and is gone when the experiment is turned off or snake restarts.
+
+```
+new connections ──► kernel table (every 20 s) ──┐
+                ──► SNI proxy ──────────────────┴► what the router did ─┐
+answers of lookups ──► names per device ──► the apps' engine ───────────┴► same / different
+```
+
+The counts start again when the rules change. Connections of a device whose
+lookup was not seen (for example with DNS over HTTPS) are not compared, nor
+are some while very many start at once: each round may take about a quarter
+of a second. Where the two differ, but maybe for another reason than the
+rules, the connection is counted apart: rules that remember (`session:`,
+`if:`, `route:`, `drop[...]:`), calls (WebRTC), Encrypted Client Hello, and
+connections an app chose a policy for. Connections the router blocks are not
+in the kernel's table, so they are only seen when the SNI proxy refuses them.
+
+For the devices that open connections (up to 4096 addresses), the router also asks the apps' engine
+(`shared/decide`) which policies are for it, by hardware address, address,
+range or group, and names the policies where the two disagree. A policy whose
+device groups are all empty is left out: the router still takes it as one for
+every device, and the Status page warns of it.
+
+### Experiment `decide`: let the apps' engine choose the tunnel
+
+With this experiment the apps' engine (`shared/ruleset` in snake-core) picks
+the policy of each new connection, and says which policies are for the device
+(`shared/decide`; a policy whose device groups are all empty is still for every
+device). The kernel still carries the traffic. It
+is on for the whole router or off, and needs a kernel with NFQUEUE, the raw
+table and ipset over netlink.
+
+```
+first packet of a connection
+        │
+        ▼
+  apps' engine ── a policy takes it ─────────► that policy's tunnel
+        │
+        └── no policy, or it cannot tell ────► the router's own rules, as before
+            (also while Snake is stopped,         (tunnel, block or direct)
+             busy or applying settings)
+```
+
+Nothing goes out directly because the engine said so: that is always left to
+the router's rules. These stay with the router too:
+
+* blocking (`drop:`), also of what an earlier policy routes (an
+  [extension](#extensions-scripts-of-your-own) can block too);
+* policies with rules that remember (`session:`, `if:`, `route:`,
+  `drop[...]:`), and the policies after them for the same device;
+* connections an app chose a policy for, `redirect:` rules, servers and peers
+  of calls, and QUIC whose server name is read;
+* addresses you removed under *Learned addresses*, until the next lookup.
+
+What those rules remember, and which addresses are servers or peers of calls, is
+kept by the apps' engine too: what a new decision does to an earlier one, and how
+long each lasts. The router writes that into its firewall rules, as before.
+Nothing is forgotten when the experiment is turned on or off. Two differences: a
+changed *session length* counts from the next lookup of a site, and a policy with
+more than 4096 decisions forgets 256 at a time, those that end soonest first.
+
+Each new connection waits for the answer. A UDP flow asks with every packet
+until the other side answers. A changed rule counts at once for sites that were
+looked up before, where the router's own rules wait for the next lookup.
+
+The Snake Apps decide some cases by the site's name where the router goes by
+its address. With the experiment on, the router's rules keep meaning what
+they mean without it:
+
+| Case | Router, with and without the experiment | Snake Apps |
+|---|---|---|
+| Two sites share one address | the tunnel takes both if a rule names one | the site looked up last counts |
+| A policy has an address range and leaves out a site in it with `!` | the range still routes the site | the site is left out |
+| The same with an address, such as `!203.0.113.1` | the range still routes it | it is left out |
+| A policy routes what a later policy blocks | blocked | routed |
+| A policy for devices has only `!` rules | it routes nothing | it takes all but those sites |
+
+### Extensions: scripts of your own
+
+An extension is a small script in JavaScript that a rule asks. It never picks
+a tunnel itself. Write, allow and try them in the **Extensions** tab.
+
+```
+rule in a policy              extension:NAME        connection(c) ──► yes / no / a word / "block"
+                              extension:NAME;is:WORD
+rule in a list of             extension:SITE;run:NAME
+intercepted sites                                   request(r), answer(a) ──► changed, "block"
+                                                                              or reply({...})
+```
+
+```js
+// extension:work-hours in a policy: takes a site only from 9 to 17.
+function connection(c) {
+  return c.names.some(n => n.endsWith("example.com")) && c.hour >= 9 && c.hour < 17;
+}
+```
+
+* **Rules in policies need the experiment `decide`.** Without it they do
+  nothing, and *Leak check* says so. An extension is asked last, when no other
+  rule of the policy decides. Rule lists cannot ask one. The script learns
+  names, address, port, device and time; a router does not know the app.
+* **Permission.** Code runs only after you allowed it on this page, and is
+  asked about again when it changes. The permission stays on the router
+  (`extensions-allowed.json`) and is not a part of the configuration.
+* **Limits.** 10 ms for a connection, 250 ms for a request or answer, bodies up
+  to 256 KB, 4 MB of memory. No files. It runs in a process of its own without
+  rights. What it writes with `log("text")` is shown in the tab and never saved.
+* **Storage, network, messages.** A script that needs them asks in lines at the
+  top of its code, and each line gets a switch of its own, off at first:
+
+  ```js
+  // @storage                    keeps values of its own
+  // @shared ads                 a storage that extensions share
+  // @download list https://example.com/list.txt every 6h
+  // @network example.com        requests, to the sites of this rule only
+  // @network !my.example.com    but never to these
+  // @message to sorter          and "from sorter": messages to and from another
+  ```
+
+  The question also says what the script could send out by then: the sites you
+  visit, the contents of pages. When that grows later, as when another extension
+  shares more with it, its requests stop until you look at it again. The
+  functions are listed in *RULES.md* of snake-core. Values are kept in
+  `extensions-storage` on the router, are not a part of the configuration or a
+  backup, and can be read and emptied under **Storage**. With `icloud` in the
+  line they stay on the router all the same.
+* **Where its requests go.** Only `https://`, never to your own network, and only
+  by IPv4. A policy that names the site decides, whichever devices it is for: its
+  tunnel is taken, and with a kill switch the request waits for no other way out.
+  A site that any policy blocks for some device, or redirects, is not reached.
+  That a policy takes all of a device does not count, as no device asks here. No extension is asked about another's requests:
+  where the answer would depend on one, the more protected way is taken.
+* **No answer** (an error, too slow, not allowed): the connection takes the more
+  protected of the two ways it could go: a policy that takes it with a tunnel
+  up or a kill switch wins over the way without a tunnel. A change of a
+  request is left out. `extension[onfail=block]:NAME` blocks instead. After
+  three failures in a row a script rests for a minute.
+* **Nothing goes around a script.** While settings are applied, connections of
+  the devices it is asked for wait (3 seconds at most, then the program tries
+  again). QUIC and connections to addresses whose names are looked up are asked
+  about too. A TCP connection that the kernel forgot, as when a policy's tunnel
+  changes, is reset for these devices, so the program connects again; of such a
+  UDP flow, or one that paused, a packet is lost before the script is asked. Nobody
+  asks while snake is stopped or starting, or when thousands of packets wait.
+* **Snake Apps that follow the router** get the code of the scripts that its
+  policies' rules name. Each device asks its own person before it runs one, and
+  again when the code changes. Apps older than extensions get the policies
+  without these rules, and so does every app while `decide` is off here: the
+  router does not ask the scripts then either. There a script runs on the
+  device itself: `c.device` is empty, and `c.app` is known where the system
+  tells it. A script that goes by the device's name answers differently there.
+* **Blocked** by a policy's script means that the packets are dropped: the
+  program gets no answer, where a refusal would tell it at once.
+* A list of intercepted sites with an `extension:` line is not handed to a
+  helper device: the router intercepts these connections itself.
+
+### Experiment `manage`: manage the router from the Snake Apps
+
+The router appears on the *Computers* page of the Snake App, next to the
+computers it manages. It is the same code as on a computer (`shared/control`
+in snake-core).
+
+```
+Snake App ── paired once by 5 icons, then known by its key ──► router, TCP 7446
+             (TLS 1.3, both sides check each other's key)      main network only
+```
+
+| A paired device can | It cannot |
+|---|---|
+| see the policies and how their connections go now | read or change any other setting |
+| see the tunnels, whether they work and their traffic | see visited sites, devices or keys |
+| turn a policy on or off, for the whole home | say who else may manage the router |
+
+To add a device, turn the experiment on and save, press *Pair a device* there
+and enter the five icons in the Snake App (Computers, add a computer). Remove
+it in the same place: it is refused from then on, also on an open connection.
+The list is in `control.json` beside the configuration, with the router's key.
+
+The port is bound to the main network's bridge, so guest networks, VPN clients
+and the internet do not reach it. Pairing uses the port of the snakey server's
+pairing (TCP 7445), so only one of the two waits at a time. Turning the
+experiment off closes the port and keeps the list.
+
+### Experiment `settings`: use the settings file of the Snake Apps
+
+`config.json` and `settings.json` hold the same settings in two formats (see
+*Configuration*). With this on, the daemon takes them from `settings.json` when
+it starts and at `snake reload`, but only if both files hold the same.
+Otherwise `config.json` counts, for example after you edited it or used an older
+version, and the other file is written again. *Events* says which one was read.
+
+`settings.json` is written ten seconds after a change, so a restart right after
+one uses `config.json`. The experiment does nothing while there is no
+`settings.json`: when it would be larger than 256 KB, or when some setting
+cannot be written in the new format yet (*Events* names it).
+
 ### Experiment `mitm`: TLS interception with Encrypted Client Hello upstream
 
 A device that sends the site name in clear (plain SNI) cannot be given
@@ -181,11 +404,11 @@ is worth that.
 A connection is intercepted only when all of this holds; otherwise it is
 relayed untouched, exactly as without the experiment:
 
-- the experiment is on for the client and the server name is under one of
-  `mitm.domains`. Each entry covers the name and its subdomains. `*`
-  alone covers every site. An entry starting with `!` (`!mybank.example`)
-  is never intercepted, with its subdomains, and wins over every other
-  entry. With `*`, every app that pins certificates and every device
+- the experiment is on for the client and the list of intercepted sites
+  that counts for the connection has the server name (*Interception rules*
+  below). `*` alone covers every
+  site. A line starting with `!` (`!mybank.example`) is never intercepted,
+  and wins over every other line. With `*`, every app that pins certificates and every device
   without the authority fails one connection per site before it is passed
   through, and everything intercepted is readable on the router: exclude
   banking and other sensitive sites;
@@ -193,19 +416,17 @@ relayed untouched, exactly as without the experiment:
   For a **network** the experiment is on for, snake sends all of that
   bridge's HTTPS to the proxy itself (and reads its QUIC), with no policy
   involved; no other network gets any new rule. With "whole router" or a
-  policy scope, only devices of a policy with "Route HTTPS by TLS server
-  name" on pass the proxy;
-- the device is not using ECH itself already;
-- with `mitm.ech_only` on: the site publishes an ECH configuration in its
-  HTTPS DNS record (asked through the policy's resolver and tunnel for
-  routed connections, otherwise the router's resolver). By default every
-  listed site is intercepted: the router uses ECH upstream where the
-  site offers it and ordinary TLS where it does not, in which case the
-  network beyond the router sees the site's name exactly as it would
-  have from the device, and the interception only serves content rules
-  and the live viewer;
+  policy scope, connections that no policy takes pass the proxy only for
+  devices of a policy with "Route HTTPS by TLS server name" on. Connections
+  that a policy takes pass it if the policy has sites on its list: see *What
+  a list costs* below;
+- the device does not hide the name itself with ECH already. (The made-up
+  ECH extension that Chrome and Firefox send to every site without ECH does
+  not count: see *Encrypted Client Hello* under the SNI proxy);
+- with `mitm.ech_only` on: the site publishes an ECH configuration. This
+  is a choice from older versions; the page only offers to take it back;
 - the router's own handshake with the site succeeded (TLS 1.3 with ECH
-  accepted, or ordinary TLS 1.2 or later for a site without ECH) with a
+  accepted, or ordinary TLS 1.2 or later for a site without ECH, or with *Upgrade connections to ECH* off) with a
   certificate valid for the name under the firmware's CA bundle. This
   happens before the device gets any answer. If it fails (bad
   certificate), the device's connection is relayed untouched and the
@@ -213,24 +434,78 @@ relayed untouched, exactly as without the experiment:
   for a certificate it could not verify. If the site answers an ECH
   rejection with a fresh configuration, the handshake is repeated once
   with it; if it turns ECH down altogether, the connection is made again
-  with ordinary TLS (with `mitm.ech_only`: relayed untouched);
+  with ordinary TLS (with `mitm.ech_only`: relayed untouched). A site
+  that fails is not tried again for each connection: the device's
+  connections to it pass through for five minutes (30 seconds if it could
+  not be reached, a day if it asks for a client certificate). With
+  `mitm.block_refused` that holds only for connections to the same
+  address that offer the same protocols (ALPN) as the one that failed, so
+  that one program does not open the site to the others, and QUIC to it
+  stays refused. With `fake:` lines (below) a site that fails is not left
+  to the device: those lines answer under the router's certificate, and
+  other requests get an error page. Only a site that asks for a client
+  certificate, or any with `mitm.ech_only`, still is, unless the lines
+  answer every request to it;
 - the device has not refused the router's certificate for this name in
   the last 24 hours. A device without the authority, or an app that pins
   the site's certificate, fails once; after that its connections to that
-  name pass through. Apps that complete the handshake and hang up at once
-  three times in a row are treated the same way. Settings lists these
-  pairs and can clear them;
+  name pass through. A Firefox that does not know the authority is left
+  alone at every site after the first. Apps that hang up without a word
+  during the handshake or right after it, three times in a row, are treated
+  the same way. Settings lists these pairs and can clear them;
 - fewer than `mitm.max_conns` (default 256) connections are being
   intercepted, and the router's clock is set.
+
+**Upgrade connections to ECH** (on by default, off with
+`mitm.ech_as_sent`). The router asks for the site's ECH configuration in its
+HTTPS DNS record, through the policy's resolver and tunnel for routed
+connections, otherwise through its own resolver.
+
+| The site | Switch on | Switch off |
+|---|---|---|
+| publishes ECH | its name is hidden from the network beyond the router (exceptions below) | its name goes out as the device sent it |
+| does not | its name goes out as the device sent it | the same |
+
+With the switch on, the name is still readable in some cases:
+
+- the router's lookup of the ECH configuration failed (it tries again after 30
+  seconds) and none of the last day is known;
+- the site refuses ECH and sends no new configuration: the router then connects
+  without it;
+- the ECH connection fails, for example because a network blocks ECH: the site
+  is then left alone for a while, like any other that fails, and its name goes
+  out as the device sends it;
+- the router's resolver is not an encrypted one: the lookup shows the name.
+
+The switch says nothing about which sites are on the lists. With `mitm.ech_only` it
+counts as on. A helper of an older version always hides the names.
 
 **A dedicated network.** The simplest setup: create a network (guest /
 IoT / VLAN) in the firmware, switch the experiment on for that network
 only, and list the domains. Devices that join it get interception for the
 listed domains; everything else they do is relayed untouched, and devices
-on every other network behave exactly as before. A connection one of your
-policies already routes by address (its destination is in the policy's
-sets) does not pass the proxy and is not intercepted. If the experiment
+on every other network behave exactly as before. A connection that a policy with no sites on its list
+takes does not pass the proxy and is not intercepted. If the experiment
 cannot work (no authority, flag off), the network is not redirected.
+
+**What a list costs.** The site's name is only in the connection, and most
+connections of a policy are sorted by device or address. So once a policy has a
+site on its list, and the experiment is on for it (or for the device's network):
+
+| The policy's traffic | What happens |
+|---|---|
+| HTTPS (TCP port 443) | all of it passes the proxy, which opens the listed sites and relays the rest untouched, through the policy's tunnel. This takes the router's processor, and counts against the proxy's limit of 4096 connections |
+| QUIC (UDP port 443) | refused, so that programs use HTTPS over TCP. A VPN app that uses this port needs another one |
+| anything else | as before |
+
+Rules that block an address, the kill switch and the join page hold as before
+for new connections. A block that begins later does not end a connection that
+the proxy already relays.
+IPv6 is intercepted only where the tunnel carries it and the router can
+translate IPv6 addresses. The proxy uses one port for each such policy
+(by default 5550 + the number of the policy); if something else uses it, that
+policy's sites stay closed and the status says so. While the daemon is down, the
+connections go into the tunnel unopened.
 
 **The join page.** On such a network, a device that does not trust the
 authority yet gets its system's "sign in to network" window when it
@@ -278,6 +553,168 @@ untouched, as everywhere else; DNS is open, so a DNS tunnel works. If the
 daemon stops, the block stops within 15 seconds. It needs the join page
 (`portal_off` must be unset).
 
+**Interception rules.** The list of intercepted sites has one rule per
+line. A line names a site, as in a policy (`example.com` with its
+subdomains, `=example.com`, `*.example.com`, `~word`, `/regex/`). A
+command in front says what to do with its traffic, in the shape of the
+other rules: `COMMAND[options]:SITE;part:VALUE`.
+
+| Line | What happens |
+|---|---|
+| `example.com` | the site is opened |
+| `!~bank` | never opened, whatever other lines say |
+| `drop:example.com/ads` | every request below that path is blocked |
+| `drop:example.com;text:secret` | requests and answers that contain the text are blocked |
+| `record:example.com`, `record:example.com;text:token` | requests, or what contains the text, are marked in the live viewer |
+| `replace:example.com;text:old;to:new` | changes what the site sends |
+| `remove:example.com;text:old` | takes the text out |
+| `fake[status=404]:example.com/api;body:"not here"` | snake answers, the site gets nothing |
+| `append:example.com;body:text` | adds the text to the end of what the site sends |
+| `header:example.com;set:"User-Agent: Test"` | sets a header of what a device sends (also `add:`, and `delete:Name`) |
+| `replace:example.com;field:user.name;to:Bob` | changes one field of JSON (also with `remove:`, and `append:` with `;value:`) |
+| `extension:example.com;run:NAME` | an [extension](#extensions-scripts-of-your-own) reads the requests and answers, and may change or block them |
+| `rewrite:example.com/v1;to:/v2` | asks the site for `/v2/a` when a device asks for `/v1/a`; `/old*` and `/new*` are for every path that begins so |
+| `rewrite:example.com/v1;to:example.net/v2` | asks another site, see below |
+| `slow[delay=2s;speed=50KB]:example.com` | waits before a request, at most a minute, and slows both ways |
+| `replace:*;text:old;to:new` | `*` behind a command: every site that other lines open; opens none itself |
+
+Options go in brackets: `drop[in=upload;part=headers]:example.com;text:x`.
+`in=` is `upload` or `download`, `part=` is `url`, `headers`, `body` or
+`message`, `regex=true` takes the text as a regular expression, and
+`method=POST` or `status=404` (also `4xx`, `400-499`) limits a line to such
+requests or answers.
+
+More conditions, for every command: `param="id=1"` (a parameter behind the `?`
+of the address), `reqheader="X-Test: 1"` (a header of the request) and
+`respheader="Content-Type: text/html*"` (a header of the answer, not with
+`fake:`). The value is the whole value, `*` in it is any text, and with only
+the name any value will do. A line with several needs all of them:
+`drop[param="id=1";reqheader=Authorization]:example.com/api`.
+
+A `rewrite:` line with a site in front of the new path asks that site instead.
+Paths that no such line names stay with the first site.
+
+- Cookies and sign-in headers of the first site are left out, and cookies of
+  the other one are not taken over. Its certificate is checked as its own. To
+  the device the answer comes from the first site, so lead only to sites you
+  trust.
+- The request goes by the policy that has the connection to the first site,
+  through its tunnel and its DNS. Without a tunnel it goes as the device's own
+  connection to the other site would. That is also so when only the other
+  site's policy has a kill switch.
+- What a policy blocks for the device stays blocked.
+- It cannot lead to your own network, nor to a site that a `redirect:` rule
+  leads elsewhere. Requests that a helper device handles, and those of an app
+  that chose its policy itself, cannot go to another site: they fail.
+- The first site has to be reachable, as the device connects to it first.
+
+`part=message` is for the messages of a WebSocket (chats, live prices), if
+they are text: `replace[part=message]:example.com;text:old;to:new`. A blocked
+message is left out and the connection goes on. `drop:` and `record:` with a
+text also look in messages when `part=` is left out; `replace:`, `remove:`
+and `append:` change messages only with `part=message`, and `header:`,
+`slow:` and `fake:` do not work on them. A command sees the first 256 KB of
+a message, and it cannot read what a service compresses or encrypts itself.
+
+A value with a space, a colon, a semicolon or a quotation mark in it goes in
+`""` or `''`: `replace:example.com;text:old;to:"new text"`. Without them the
+line is refused. A backslash takes away the meaning of the character behind
+it (`\"`, `\\`), and `\n`, `\r` and `\t` are a new line, a return and a tab; a
+regular expression keeps its backslashes. Lines saved by an older version are
+written the new way when the settings are loaded; an older version, also on a
+helper device, reads the quotation marks as part of the text. If you save
+the settings with an older version, check these lines after the next update:
+they then have the quotation marks twice.
+
+`fake:` answers a request itself. Its options are `status=` (200 to 599, else
+200), `type=` (the Content-Type, else found out from the body), `header="Name:
+value"` and `method=` (both as often as you like), `delay=` (one minute at
+most), `vars=true` (`{url}`, `{host}`, `{path}`, `{query}` and `{method}` in the
+body become the request's own), `as=base64` for a body that is no text, and
+`part=` and `regex=` for a `;text:` in front of `;body:`. `drop:` lines and
+content rules that block come first, then the first `fake:` line that fits.
+A site of which every request is answered is not connected to, and one that is
+down is no reason not to answer; where only some requests are answered, the
+router tries to reach it first, for up to 10 seconds. But
+
+- the site needs an address: the device does not connect to a name that does
+  not exist;
+- with the ECH extension, which Chrome and Firefox always send, the router
+  first asks the site whether the name hides another one. When it cannot, and
+  has no answer from the last hour, nothing is faked;
+- with `mitm.ech_only`, a site without ECH, or one that is down, is left alone
+  unless every request of it is answered;
+- a helper device needs this version too: an older one lets the site answer.
+
+A command that names a site also opens it. The commands come after the
+content rules of the policy; at most 64 lines of a list can have one.
+
+**One list per policy.** Each policy has its own list (policy editor,
+*MITM*, or `mitm` in the policy), and it counts only for the connections
+that this policy takes. The policy's own rules open nothing, unless
+*MITM → Intercept sites that need it* is on (`mitm_auto`; on for a new policy,
+off for one from before): then the sites that its `redirect:` rules lead to
+another name are opened too, on the connections that a rule leads there. The
+card lists them and says of each whether it is intercepted now. A `!` line still
+leaves a site alone, and a rule from or to an address opens none. After a restart
+of Snake such a site opens again once the device has looked it up anew.
+
+| The connection | List that counts |
+|---|---|
+| a policy takes it | that policy's `mitm` |
+| no policy takes it (it goes out via WAN) | *Intercepted sites, no policy* under Policies: `mitm.domains` and `mitm.site_rules` |
+
+Before there were lists per policy, that last list was for every connection.
+When such settings are loaded, each policy whose connections could be
+intercepted until then (it sorts HTTPS by server name) gets the lines for
+the sites it can take, those with `!` and the commands. The list itself
+stays as it is.
+
+Connections that a policy takes by address were never intercepted until
+then. So a policy that has AS numbers, IP ranges, `session:` rules or rules
+with conditions, or that apps can choose, gets lines for its own domain
+rules only: `*` becomes one line for each of them, and `!` for each it
+leaves out. Domains you add to it later need a line of their own in its
+**MITM** tab. A site that the old list names stays when the policy has rules
+with words, patterns or conditions, as it may take that site by them (with a
+pattern such as `*.example.com` only sites below `example.com`), and is then
+opened there also when only its address belongs to the policy. The same goes
+for lines with words and for commands, which only test builds could save.
+
+A policy with only domain rules keeps the lines as they are. They then also
+count where it takes a connection by an address that was looked up before.
+If the lines are too many for a list (10,000, or 1,000 with patterns), it
+too gets lines for its own domain rules only. A policy gets no list if those
+are too many as well, or if what it leaves out cannot be written as a line.
+
+`mitm.per_policy` in the file says that this is done; a file edited by hand
+needs it next to a list, or the lines are shared again with the policies
+that have none. An older version ignores the lists of the policies, uses the
+last one for every connection, and drops the others at its next save.
+
+Several policies can share lines: *Rule lists → MITM rule lists* holds named
+lists (`mitm_lists` in the settings file), and a policy names those it uses
+(*MITM → Include MITM rule lists*, `mitm_lists` in the policy). Their lines
+count behind the policy's own, and a `!` line in one of them leaves the site
+alone in all. A list cannot have `extension:` lines.
+
+```
+ address ──once a day──► new version ──► waits ──your yes──► in use
+                                           └─────your no───► not offered again
+```
+
+A list can follow an address (https only, up to 512 KB). The router looks at
+it about once a day while the experiment is on for something, or when you press
+Refresh. What has changed there waits until you have read it and said yes: such
+a list decides whose traffic is opened. A line that cannot be used is left out,
+but one with `!` that cannot be read refuses the whole version.
+
+In the settings file, the list for no policy is in `mitm.domains` if it
+has only plain names, `*` and `!name`. Any other is in `mitm.site_rules`,
+whole, and `mitm.domains` is empty: a version from before these rules (also
+on a helper device) then intercepts nothing rather than other sites. A
+router that goes back to such a version loses the list at its next save.
+
 **Content rules.** A policy can carry content rules for the HTTPS the
 experiment intercepts from its devices (policy editor, or `content` in the
 policy). They resolve like domain rules: the policies that apply to the
@@ -290,8 +727,8 @@ takes the connection, and its rules apply top to bottom. Each rule has
   (each as a line `name: value`, name in lower case) or `body`;
 - a pattern: plain text, matched without regard to case, or a regular
   expression (RE2 syntax);
-- optional `sites`, written as in `mitm.domains`, each optionally with a
-  path: `example.com/shop` is that path and everything below it (not
+- optional `sites`: names (with their subdomains), `*` or `!name`, each
+  optionally with a path: `example.com/shop` is that path and everything below it (not
   `/shopping`), `example.com/shop*` every path that starts so, `*/api`
   the path on every site, and `!example.com/shop/private` leaves a part
   out. Paths are case-sensitive, compared without the query, and are the
@@ -306,7 +743,7 @@ takes the connection, and its rules apply top to bottom. Each rule has
 
 The path only exists inside the decrypted request, so it can limit
 content rules but not what is intercepted or how a connection is routed:
-`mitm.domains` and domain rules go by the server name, which is all the
+the list of intercepted sites and domain rules go by the server name, which is all the
 router sees before it decides. A connection to a site with a rule for
 any path is relayed as HTTP, and the rule is tried on each request.
 
@@ -315,13 +752,21 @@ connection as HTTP/1.1 or HTTP/2 instead of copying bytes. Bodies are
 matched as a stream, so a match across two chunks is found; they are
 matched only when they are text (pages, JSON, XML, scripts, forms), after
 decompression (gzip, deflate, brotli, zstd), up to the first 1 MB. A body
-a replace rule applies to is sent on decompressed, without
-`Content-Length`. Limits: a block in a download cannot take back bytes
-that already arrived; replace breaks whatever verifies its content
+a replace rule applies to, or a compressed one a block rule applies to,
+is sent on decompressed, without `Content-Length`. Limits: a block in a
+download never passes on the match, but bytes before it may have arrived
+already; a body in an encoding not listed above passes unread, and one
+that is not, or not only, in the encoding it names is refused by a block
+rule; a text that a device fetches in two separate parts is not seen
+across them, and a replace rule changes each part by itself, so that its
+length may no longer fit its `Content-Range`; a
+rule with a regular expression that blocks or replaces delays the newest
+4 KB of a live stream; replace breaks whatever verifies its content
 (scripts with integrity hashes, signed downloads, app updates, request
 signatures); a match of a regular expression longer than 4 KB that lies
-across two chunks can be missed; WebSocket frames and other protocols
-after an upgrade are not matched; the site sees Go's HTTP/2 behaviour,
+across two chunks can be missed; a policy's rules do not look in the messages
+of a WebSocket (command lines do), and other protocols after an upgrade are
+not matched; the site sees Go's HTTP/2 behaviour,
 not the browser's.
 
 **Apps that refuse the certificate.** A device that does not accept the
@@ -331,12 +776,16 @@ own) fails that one connection, and its connections to that site then
 pass through untouched for 24 hours: they work, but content rules and
 the live viewer do not see them. With `mitm.block_refused` ("Drop the
 connections of apps that refuse the certificate" under Sites) they are
-dropped for those 24 hours instead, QUIC included, so nothing on the
-listed sites leaves a device unread. That breaks every pinning app
+dropped for those 24 hours instead, QUIC included, so no such app
+reaches a listed site unread. What still passes unread: a site that
+could not be verified or reached, or asks for a client certificate (see
+the conditions above for how long), connections above `mitm.max_conns`,
+those of which the router could not find out whether they hide the site's
+name, and with `mitm.ech_only` sites without ECH. The option breaks every pinning app
 (banking, app stores, system updates, much of Apple's and Google's own
 services) and every device without the authority; exclude what you still
 need with `!name`. "Try them again" on the Overview lifts the block until
-the next refusal. Connections in which the device itself uses ECH, and
+the next refusal. Connections in which the device itself hides the name with ECH, and
 anything not on TCP port 443, are not covered.
 
 **iCloud Private Relay.** With the relay on, Safari sends its traffic
@@ -350,14 +799,61 @@ router. `mitm.keep_private_relay` leaves the relay alone.
 
 **Live viewer.** The Interception tab shows the intercepted requests as
 they happen (device, site, request, status, sizes, matching rules), with
-filters. "Show content" also keeps headers and the first 64 KB of text
-bodies. Everything is in the router's memory only (the last 200
-requests), and content is dropped when the option is turned off.
+filters. "Show content" also keeps headers, the first 64 KB of text and Protobuf
+bodies, and the messages of a WebSocket both ways: the newest 100 of a
+connection, of a binary one the first 64 bytes as numbers. Everything is in the router's memory only (the last 200
+requests, and at most 4 MB of content, the oldest going first). Content is
+dropped when the option is turned off, and 10 minutes after the last viewer
+closed; turning interception off drops the requests too.
+
+A changed list of sites, with its command lines, also counts for
+connections that are open and whose requests are read: they end when their
+site is no longer on the list. One that is only passed on as bytes ends when
+such a line now applies to it, and otherwise stays until it closes. A
+policy's content rules count for new connections.
+
+While content is kept, requests can be used:
+
+- **Pause requests** to the sites you name (`example.com`, `*` for all): each
+  waits until you send it, change it or stop it. It goes on by itself after 5
+  minutes, or soon after no viewer is open. A paused request stays at its site,
+  and ends when a `redirect:` rule that led it changes.
+  A body goes as it is when it is compressed, binary or above 256 KB.
+- **Pause answers** of these sites, alone or with the requests: you see the
+  status, the headers and the body before the app does, change them, pass the
+  answer on or stop it. An answer whose body goes as it is waits for 2 minutes
+  at most.
+- **Send again**, changed or not: only to the site it was made for, from the
+  router, the way the device's own request would go now. A policy that blocks
+  the site also blocks this. Content rules do not change it.
+  A site that a `redirect:` rule leads elsewhere is refused, and so is a request
+  that such a rule led, also when the rule is gone.
+- **Copy as cURL** and **Save as HAR**. A HAR file leaves out cookies and login
+  headers unless you ask for them; bodies stay as they are.
+
+- **New rule**: block the request, change something in it or in its answer, or
+  fake the answer. Snake writes the line, shows what it would have done with
+  this request, and puts it in the list of a policy (to begin with, the one that
+  took the connection). It counts after "Save & apply".
+
+What rules changed stands above the contents of a request: red is what came,
+green what was passed on. "Test on a request", below each list of intercepted
+sites, tries all its rules on a request that the viewer kept. Neither sends
+anything.
+
+Requests that a helper device handles can be exported, not paused or sent
+again, and their answers cannot be paused.
 
 The connection to the site leaves the same way it would have without the
 experiment (through the policy's tunnel, or WAN), and the device speaks
 the application protocol the site chose (HTTP/2 stays HTTP/2). QUIC to an
-intercepted name is dropped so the device falls back to TCP.
+intercepted name is refused so the device falls back to TCP, but only where
+that TCP connection would reach the proxy: what a policy with no sites on its list has claimed, private
+addresses, and port forwards on the router's own address keep their QUIC
+(chain `SNAKE_QUIC`, set `SNK_QR4/6`). QUIC never makes the router look a site
+up. If only sites that publish an ECH configuration are intercepted, QUIC to
+a listed site is refused until a TCP connection through the router's proxy has
+found that it publishes none.
 
 **The authority.** An ECDSA P-256 certificate authority is created on the
 router the first time the experiment is switched on:
@@ -374,11 +870,32 @@ Devices download the authority's certificate without a token from
 and Settings shows its SHA-256 fingerprint to compare, with the steps for
 each system. Known limits: Android apps built for Android 7 or later
 trust only the built-in authorities unless their developer opted in
-(Chrome does accept it); Firefox keeps its own list; most TVs and
+(Chrome does accept it); Firefox is a case of its own, see below; most TVs and
 streaming boxes cannot add an authority at all, so leave them out of the
 experiment's scope. "New authority" replaces it; remove the old
 certificate from your devices then, and remove it when you stop using the
 experiment.
+
+**Firefox** says "Did Not Connect: Potential Security Issue" while it does
+not know the authority, and on a site with HSTS it offers no way past that.
+HSTS is not the cause and Snake does not touch it; the certificate is what
+is missing:
+
+| Firefox on | Authority installed in the system | What Firefox needs |
+|---|---|---|
+| Mac, Windows | used (`security.enterprise_roots.enabled`, on by default) | to be quit and opened again: it reads the system's certificates when it starts |
+| Android | not used by default | Settings → About Firefox, tap the logo five times, back, Secret Settings, "Use third party CA certificates", restart |
+| Linux | not used | the file imported in its own list, under Authorities |
+
+(Read in Mozilla's source, version 140: `security/manager/ssl/EnterpriseRoots.cpp`,
+`nsNSSComponent.cpp`, and Firefox for Android's `Settings.kt`.) Firefox
+answers the certificate with the alert `unknown_ca`, which is true of every
+site. After the first one, Snake leaves this device's Firefox alone at all
+sites for 24 hours; it knows Firefox by the order of its TLS ciphers. "Try
+them again" under Overview ends that. Its QUIC to listed sites stays refused,
+so it uses TCP. With `mitm.block_refused` a program that does not know the
+authority is offered the certificate on each connection instead: nothing gets
+through, and sites open as soon as it knows the authority.
 
 ### A helper device for interception
 
@@ -451,6 +968,9 @@ Limits:
   translation): put the helper on the main network and the intercepted
   devices on another one. Such networks stay with the router's proxy.
 - IPv4 only; IPv6 connections of those networks stay with the router.
+- The helper opens the sites of *Intercepted sites, no policy* only, also
+  for connections that a policy would take. While that list has no site,
+  the helper is not used and the router's proxy goes by the policies' lists.
 - The original destination is lost on the way, so the helper finds the
   site by the connection's server name, through the router's DNS. A
   connection without a server name is refused on the helper.
@@ -462,13 +982,20 @@ Limits:
   that refused the certificate are kept on the helper, and start empty
   when it restarts.
 
-## The snake app on devices (connected mode)
+## The Snake App on devices
 
-The snake app on a computer or phone can see what the router cannot: which
+The Snake App has two modes. A **Snake Server** lets devices connect and
+routes their traffic; a **Snake Client** routes its own device's traffic and
+connects to a Snake Server. A router is both: a Snake Server for your devices,
+and a Snake Client that connects through its tunnels. Both modes support
+Snakey. All names are in snake-app's
+[GLOSSARY.md](https://github.com/irisariuan/snake-app/blob/main/GLOSSARY.md).
+
+As a Snake Client, the Snake App on a computer or phone can see what the router cannot: which
 application opens a connection. At home it leaves routing to the router and
 only tells it, per connection, which policy the connection belongs to.
 
-Turn on **Offer to the snake app on devices** in a policy. The policy gets a
+Turn on **Offer to the Snake App on devices** in a policy. The policy gets a
 tag (a DSCP value, one of 3, 5, 7, 25, 27, 29, 31, so at most seven policies).
 A policy can be offered and have no rules of its own: then only connections
 an app chose go through it.
@@ -478,7 +1005,11 @@ an app chose go through it.
   the tag, so it never leaves the router.
 * Where a network strips the tag, the app registers the connection instead
   (its own address and port, the destination) just before it connects:
-  `POST /api/client/flows`.
+  `POST /api/client/flows`. From its first packet on, the router remembers the
+  connection for as long as it lives, so it stays with the policy when the
+  policy changes tunnel, is no longer offered, or the kernel forgets an idle
+  one in between. (Silence ends that: 10 minutes once the kernel has
+  forgotten it, an hour after a tunnel change.)
 * The app finds the router with `GET /api/client/hello`. The answer is signed
   with a key of the router, so the app can tell its home network from another
   one. It lists the offered policies by name. It holds no tunnel settings or
@@ -486,10 +1017,94 @@ an app chose go through it.
   that sends the request tagged learns whether tags survive on this network
   (kernels from 4.2 on; older ones answer -1 and the app registers instead).
 
+**Tunnels devices may pick.** A policy with more than one tunnel shows this
+list under the switch (`client_tunnels` in the config). A device can send its
+own connections of the policy through a ticked tunnel while the policy uses
+another one. The policy and the other devices stay as they are, and the
+policy's device list, kill switch and expected country still count. The tunnel
+in use needs no tick: it is what a device that picks nothing gets. Any kind of
+tunnel can be picked; for a connected Snakey tunnel the app can go straight to
+its server, unless the policy lists devices. While a picked tunnel is not
+usable, the device follows the policy's own tunnel. These connections are always registered, never tagged, so they take no
+tag, and they need a router kernel that can register connections. Without one
+the list is not offered to the app.
+
+**Several servers in a row.** The server of a Snakey tunnel can pass traffic on
+to another server, and that one to a third (`snakey next` there):
+
+```
+app ──▶ this router ──▶ server B ──▶ server C ──▶ internet
+ └──────────── fast hop: straight to C ────┘
+```
+
+An app that knows this gets a pass for the furthest server that agrees, and
+skips the router and the servers between. Each step needs the pass right at the
+next one: B must let this router hand out passes, and C must let B. The app can
+show the way and what stops it (`POST /api/client/path`).
+
+This router can also be a step in the middle. A device of its own Snakey server
+that may hand out passes can go straight to the server behind an outbound Snakey
+tunnel, while **one policy sends everything of that device there**. It does not
+while a policy that covers the device picks only some sites, or blocks some, or
+while DNS over TLS or HTTPS is blocked for everybody, because the device's
+connections would go past those rules. The home network stays with this router.
+
+* What a policy's leak protection does (DNS to the router, DoT, DoH and QUIC
+  blocked) does not reach a device that goes straight on, so there it can use
+  DoH, for example. Its connections to the internet still all leave at the
+  tunnel's server or one after it, never at this router's WAN. To keep a device
+  on this router, do not let it hand out passes.
+* A new rule, or taking the pass right away, ends such a pass within about two
+  minutes, not at once.
+* Whoever may use a policy that lists no devices can also see the names of the
+  servers behind it.
+
+**One tunnel for the router and all devices.** With **Keep the router and all
+devices on one Snakey tunnel** (`client_sync`), the policy switches to one of
+its Snakey tunnels when a device's app connects straight to that tunnel's
+server, and stays there while any device is connected. Five minutes after the
+last one left it chooses anew by its normal order. The switch happens only
+once the server has let the device in, so a server that refuses moves
+nothing.
+
+* A tunnel [chosen by hand](#choosing-again-and-choosing-by-hand) comes first:
+  while it is usable, the policy and all devices stay on it, through the
+  router when it is not a Snakey tunnel.
+* If that Snakey tunnel fails, the policy moves to its next Snakey tunnel, and
+  to its other tunnels when none is left. From those it returns once a Snakey
+  tunnel has been healthy for `failback_hold`.
+* Devices cannot pick a tunnel of their own in this mode.
+* Any device on the network can cause the switch. A policy that lists devices
+  lets no app connect to the server itself, so the option does nothing there.
+
 These two endpoints need no token, and "pairing" is nothing more than the
 app's first request. What a device gains is limited to its own traffic: any
 device on the network can send its own connections through an offered
 policy. To limit that, list devices in the policy: then only they can.
+
+### Devices that follow the policies
+
+The Snake App can take over the policies as a profile of its own, use them
+away from home too, and keep up with later changes. The device asks, and shows
+up on the **Policies** tab with a code; allow it if the app shows the same one.
+
+- It gets the policies that apply to it: their sites, lists and options, the
+  names of their tunnels, and the code of the extensions that their rules
+  name, also when you allowed the device before there were extensions. Tunnel
+  settings and keys never leave the router, and policies for other devices are
+  only counted. Rules are sent as written,
+  so a `share=` option shows the devices or group it names.
+- **May change these policies** lets the device change their names,
+  rules, protection and how a tunnel is chosen. It is off until you tick it, for each device. Which tunnels and
+  devices a policy has, and whether it is on, is changed here only. When
+  such a device changes rules, *Intercept sites that need it* goes off in every
+  policy with a `redirect:` rule: turn it on here again once you have seen the
+  change.
+- A device that is removed keeps what it has and gets no more changes.
+
+Requests are signed with the device's key, answers are signed with the
+router's and encrypted (`shared/follow` in snake-core). The list is in
+`followers.json`.
 
 ## More than ten VPNs: saved tunnels
 
@@ -519,7 +1134,9 @@ few seconds snake resumes the keepalive and the health checks. A tunnel
 several policies use disconnects only when all of them have the switch on
 and are idle. A connection that stays open counts as a connection, also
 when it carries nothing. Saved OpenVPN tunnels and the firmware's clients
-are not covered: they hold a session for as long as they run.
+are not covered: they hold a session for as long as they run. With a
+[`matchReverseDNS`](#reverse-dns-names) rule, a connection to an address
+nobody looked up counts too, because its name is asked for through the tunnel.
 
 **Restart saved tunnels** (Tunnels tab; **Restart** on one tunnel;
 **Restart tunnels** on the Status tab; `POST /api/tunnels/restart?ids=wgx1,ovx2`)
@@ -596,7 +1213,7 @@ PersistentKeepalive = 25
 
 ### Notes
 
-* Saved tunnels are kept in `config.json` (mode 0600); private keys and
+* Saved tunnels are kept in `config.json` and `settings.json` (mode 0600); private keys and
   passwords are shown in the web UI, which needs the API token.
 * Disabling a saved tunnel, or deleting it, stops it on **Save & apply**.
   *Emergency disable* leaves running tunnels up but sends no traffic into
@@ -633,24 +1250,26 @@ configuration the firmware wrote when it last started the client
 inline; a client that was never started since boot must be started once
 first. A client taken over twice is not copied twice.
 
-## snakey tunnels (experimental)
+## Snakey tunnels (experimental)
 
-[snakey](https://github.com/irisariuan/snakey-protocol) is a family of
-three tunnel protocols, named after snakes. snake carries it inside the
+[Snakey](https://github.com/irisariuan/snakey-protocol) is a family of
+five tunnel protocols, named after snakes. snake carries it inside the
 daemon, in both directions, on the Tunnels tab.
 
 | Protocol | Underneath | Good for |
 | --- | --- | --- |
 | **Mamba** | Noise over plain UDP, like WireGuard | the fastest to connect: its first packet already carries data |
+| **Krait** | Mamba to a server without an open port, found through a meeting point | servers behind a router you cannot change; outgoing tunnels only |
+| **Cobra** | Noise over several TCP connections | networks that block UDP; faster than Boa |
 | **Viper** | HTTP/3 (QUIC) over UDP | looking like ordinary web traffic |
 | **Boa** | a WebSocket over TLS, on TCP | networks that block UDP; slower |
 
-**Out: the router connects to a snakey server.** Up to 4 saved tunnels
+**Out: the router connects to a Snakey server.** Up to 4 saved tunnels
 (`skx1`–`skx4`). Paste the server's invite line (`snakey-invite:...`) as
 the configuration and save: the router makes its own key pair and shows
-its **pin** (and, when the server offers Mamba, its **Mamba key**),
-which the server's owner must allow (`snakey device add -name <name>`
-there, then paste them). **Protocol** picks what the tunnel uses:
+its **device code** (its pin and, when the server offers Mamba, its
+Mamba key), which the server's owner adds (`snakey device add` there,
+which asks for the code; on another Snake router "+ Add device"). **Protocol** picks what the tunnel uses:
 **Automatic** tries what the server offers in its order, or one protocol
 only. A policy then uses the tunnel like any saved tunnel. While it is not connected its health is "down", so a policy's
 fallbacks take over. Add `"congestion": "bbr"` to the configuration for
@@ -685,12 +1304,12 @@ handshake once its packets go unanswered). **UDP offload** (on by
 default, also on each outgoing tunnel that has Mamba) lets the kernel
 join and split Mamba's packets (UDP GSO/GRO), about 20% faster. The
 server card shows what the kernel took: the RT-AX models' Linux 4.19
-can join outgoing packets but not incoming ones, and snakey falls back
+can join outgoing packets but not incoming ones, and Snakey falls back
 by itself.
 
 Limits: tunnels live inside the daemon, so they reconnect when it
 restarts or updates, and a one-shot `snake apply` does not run them.
-The server is IPv4 only inside the tunnel. snakey runs in userspace and
+The server is IPv4 only inside the tunnel. Snakey runs in userspace and
 costs far more CPU per megabit than kernel WireGuard.
 
 
@@ -738,10 +1357,13 @@ One rule per line:
 | `/^ipv4-c\d+-.*\.oca\.nflxvideo\.net$/` | RE2 regular expression, case-insensitive (`re:...` also works) |
 | `!=ads.example.com` | exclusion: any rule prefixed with `!` |
 | `drop:ads.example.com` | **block**: any domain rule after `drop:` (`drop:**.tracker.net`, `drop:~adserver`, `drop:/re/`) |
+| `drop:or:(ads.com, track.com)`, `drop:and:(~ads, not:ok.com)` | **block by an [expression](#conditional-rules-if-then-else-finally)**: any of the names; names with "ads" in them, but not `ok.com` |
 | `drop:asn:1234`, `drop:cidr:198.51.100.0/24` | **block** an autonomous system or an address range / single IP (`drop:ip:` also works) |
 | `session:**.akamaized.net` | **device session**: any domain rule after `session:`; its answers are routed only for the device that looked the name up ([below](#device-sessions)) |
 | `session[ttl=10m;onlookup=1]:x.example` | session with [options](#session-options) |
 | `drop[type=pretend]:ads.example.com`, `drop[type=reject]:cidr:198.51.100.0/24` | **block, choosing the drop mode for this rule**: `pretend` = the connection opens and is never answered, `reject` = refused at once (see "Drop mode" below); without `type=` the policy's setting applies |
+| `drop[blockDNS=true]:ads.example.com` | **block the lookup too**: the policy's devices are told that there is no such name, and no DNS server is asked (see "Lookups of blocked names" below) |
+| `route[matchReverseDNS=true]:**.example.net` | **match addresses nobody looked up** by their reverse DNS name ([below](#reverse-dns-names)); names that are looked up are matched as with plain `route:` |
 | `drop[share=kids]:ads.example.com` | **drop session**: blocked only for the device that looked the name up, plus the `share=` devices ([options](#session-options)) |
 | `if:netflix.com;then:route:**.akamaized.net;else:drop:**.akamaized.net` | **conditional rule**: route or drop sessions per device ([below](#conditional-rules-if-then-else-finally)) |
 | `com` | rejected: a bare top-level domain would route everything (`**.com` if you really mean it) |
@@ -772,12 +1394,45 @@ One rule per line:
     rules: `drop:ads.example.com` blocks `ads.example.com` even if
     `example.com` routes the rest, and `!=ok.ads.example.com` still exempts
     that one name. `!drop:...` is an error; write the plain `!` rule.
+  * `drop:or:(...)`, `drop:and:(...)` and `drop:not:...` take the
+    expressions of [conditional rules](#conditional-rules-if-then-else-finally)
+    and are drop rules like any other: for every device, with the same
+    options. They are for names: `asn:` and `cidr:` go on lines of their own.
+    What `not:` excepts is excepted for the whole answer, as with `!`:
+    `drop:and:(~ads, not:ok.com)` does not block `ok.com` when that is an
+    alias (CNAME) of `ads.cdn.net`. Such a rule may span lines while its
+    parentheses are open. An older snake does not start with a configuration
+    that has such a rule: remove it before you go back to an older version.
   * Drop rules do not change what a policy routes: a whole-device policy with
     only `drop:` lines still routes the whole device.
   * Blocking is by address. A CDN address shared by a dropped name and an
     allowed one is blocked for both.
   * Plain `drop:` domains are also handled by dnsmasq; wildcards, keywords,
     regexes and CNAME matches need the DNS inspector.
+  * **Lookups of blocked names**: a plain `drop:` rule does not stop the DNS
+    lookup, so the router's DNS server still sees the name.
+    `drop[blockDNS=true]:ads.example.com` (saved as `blockdns=1`) refuses the
+    lookup as well. The daemon reads the DNS queries (port 53, whichever
+    server is asked) of the policy's devices from an NFQUEUE in the raw
+    table, drops those for the name and answers "no such name" itself; over
+    TCP it resets the connection, also when it cannot read what is sent there.
+    Other devices are not affected.
+    * For domain rules and for `drop` actions of conditional rules, where it
+      holds while the rule blocks the name for the device. Not for `asn:` and
+      `cidr:` (which names lead to an address is only known after the lookup)
+      and not with `ttl`, `onlookup`, `share` or `set`.
+    * The router learns a name's addresses from its lookups. When it refuses
+      them all, it does not know them: a device that has an address from
+      before, or from an encrypted lookup, can still connect. To block those
+      too, turn on reading of server names (SNI) and block encrypted DNS in
+      the policy's leak protection.
+    * It goes by the name that is asked. A name that is an *alias* of a
+      blocked one is still looked up; the connection is blocked.
+    * Lookups over DoT or DoH are not seen: block those in the policy's leak
+      protection. While the daemon is not running, names are looked up as if
+      the option were not set.
+    * It needs NFQUEUE and the raw table in the kernel. *Test a domain* says
+      when a router cannot do it.
   * **Drop mode**: what the device sees of a blocked connection. Each rule
     can choose with the `type=` option, `drop[type=pretend]:ads.example.com`
     or `drop[type=reject]:...` (domain rules, `asn:` and `cidr:`; also with
@@ -806,6 +1461,80 @@ One rule per line:
       without any answer.
     * Blocking is by address: an address that one rule refuses and another
       pretends for is in both sets, and pretending wins for TCP.
+* **Redirect rules** connect to another server in place of a site's own:
+  `redirect:old.example.com;to:new.example.com` (or `;to:192.0.2.10`). The
+  long form is `redirect[mode=connect]:`.
+
+  ```
+  device looks up old.example.com
+            │  read before anybody is asked, as with blockDNS
+            ▼
+  snake looks up new.example.com  the way the policy asks for its names,
+            │                     not at all while names go through a tunnel
+            │                     that is down
+            ▼
+  device gets new.example.com's address, which first joins the policy's set
+            │
+            ▼
+  connection takes the policy's tunnel, or stops at its kill switch
+  ```
+
+  * In front stands a site with its subdomains, or any other domain rule;
+    behind `to:` one name or one address. `!` and `drop:` rules come first (one in
+    an `if:` rule while its condition holds), and a `drop:` rule about the new
+    site blocks it too.
+  * The device still says the old name, so a secure site needs a certificate
+    for the old name on the new server, unless the old name is on the policy's
+    list of intercepted sites and interception is on for the device or the policy. The
+    device then gets the router's own certificate, with nothing more to set up:
+
+    ```
+    device ── old.example.com ──► router ── new.example.com ──► new server
+              router's certificate          its own certificate, always checked,
+                                            through the policy's tunnel
+    ```
+
+    The new server is first asked as the old name; if it cannot prove to be
+    that, it is asked as the new one, and the names in requests, redirects and
+    cookies are changed on the way. It gets what the browser keeps for the old
+    name (cookies, sign-ins), so lead only to servers you trust. The policy need
+    not have `sniff_sni`. This is done on the router, also with a helper device,
+    for port 443 and internet addresses. A device may have to look the name up
+    again first (up to a minute). When the rule changes, the open connections to
+    the site end. Devices get only the IPv4 addresses of the new site, if it has
+    any: the router tells devices apart by their address, and those for IPv6
+    change.
+  * Nobody is asked for the old name, so it need not exist. IPv6 addresses are
+    given only while the policy carries IPv6. On a router without a raw table
+    for IPv6, lookups sent over IPv6 are not redirected.
+  * `redirect[mode=connect]:` is the same rule. `mode=browser`, which sent the
+    browser itself to the other site, is gone. A rule that still has it is kept
+    and blocks its site, but not the one it led to, like a
+    `drop[blockDNS=true]:` rule (so before other `redirect:` rules); the
+    editor says so.
+  * `redirect:203.0.113.7;to:192.0.2.10` starts from an address or a range
+    (`203.0.113.0/24`) and leads to an address or a site. The policy takes the
+    connections to it as if they were in its IP ranges, and the firewall then
+    changes where they go (DNAT), so they still take the tunnel or stop at its
+    kill switch. A site behind `to:` is looked up again about every minute (only
+    every 15 minutes, or not at all once its address is known, while the policy's
+    tunnel is disconnected because nothing uses it); while its
+    address is not known, the connections are refused. Both must be internet
+    addresses, of the same kind (IPv4 or IPv6), and IPv6 needs a policy that
+    carries it: while IPv6 is *off* there, or no tunnel is up and the kill switch
+    is off, IPv6 connections go to the old address directly. The firewall sees no
+    names, so `!` rules and other redirects for a site do not help it at such an
+    address. The policy's own `drop:` rules for names and addresses do;
+    drop sessions (`drop[...]:`) do not. A changed rule restarts the policy's open
+    connections.
+  * Not in rule lists, which may come from elsewhere.
+  * It works on lookups that snake can read: block DoT and DoH in the policy's
+    leak protection. A lookup over TCP is reset. While the daemon is not running,
+    or without NFQUEUE and the raw table, devices reach the old site itself, by
+    the policy's way. *Test a domain* says so.
+  * A device gets an address only once it is in the policy's set; until then the
+    lookup fails.
+  * An older snake does not start with a configuration that has such a rule.
 * **CNAME chains**: when on (the default, per-policy toggle), a rule also
   matches when any name in the answer's CNAME chain matches. For example,
   `play.partner.tv → x1.cdn.nflxvideo.net` is caught by `**.nflxvideo.net`, and
@@ -869,6 +1598,7 @@ editor for the format:
 * syntax highlighting (wildcards, regexes, exclusions, ASNs/CIDRs, directives, comments)
 * line numbers, with errors and warnings marked in the gutter and listed below (click to jump)
 * live validation as you type, with a summary of rule kinds and counts
+* suggestions while you type, as in the apps: rule words, options in brackets with their values, your device groups (arrow keys, then Enter or Tab; Ctrl+Space asks for them)
 * a *test a name* box showing which rule matches or which exclusion vetoes
 * *Tidy* (canonical formatting and de-duplication), import/append file, export
 * Ctrl/Cmd+S to save, Tab inserts spaces
@@ -1120,6 +1850,29 @@ What it costs and where it stops:
   took: put it first if its `drop:` rules must not be bypassed. The Status tab
   counts ECH connections, and how many were dropped, routed or passed
   through.
+
+  Chrome and Firefox also send a **made-up ECH extension** to every site they
+  have no ECH configuration for (RFC 9849, section 6.2), and nothing in the
+  packet tells it from a real one. Such a connection names its site openly
+  and is matched like one without ECH. To find out, the proxy asks the site:
+  it opens a connection of its own with a made-up extension for the same
+  name. A site that does ECH must answer with its current configurations;
+  only if one of them has this very name as its public name may the
+  connection hide another. The site is asked only when the answer matters
+  (Drop, Route, Passthrough, or the interception experiment), through a
+  policy that takes the connection, and its answer is kept for an hour per
+  name and address. The question shows the site's name on the network, as the
+  device's own connection does. Where the router would intercept the
+  connection and hide the name on its own one, the question hides it too: the
+  site's ECH configuration is looked up first and used for it. The first connection to a site waits for it: one more TLS
+  handshake, 5 seconds at most. QUIC does not ask: where the answer matters
+  and is not known, it is dropped, so the device goes on over TCP (*Route*
+  keeps it in the tunnel). A site that gives no valid answer is asked again
+  after a minute. Until then Drop refuses the connection and Route sends it
+  through the tunnel, while Passthrough follows the rules for the name, if
+  there are any; a `drop:` rule for it always applies. The counter in the
+  Status tab includes made-up ECH.
+
   Older configs convert by themselves: `refuse_ech: true` becomes Drop,
   anything else Relay (`refuse_ech` is kept in step for older versions).
 * **Only TLS on port 443.** Other ports, plain HTTP, and non-TLS protocols
@@ -1189,6 +1942,8 @@ renews it. After it ends, the device's next lookup starts a new one.
 | `ttl=TIME` | this rule's session lifetime instead of `session_ttl`: seconds, or `90s`, `10m`, `1h` (10 s to 7 days). **Negative** (`ttl=-1`, `route` and `drop` only): the session never expires, see `set` |
 | `set=1\|0\|toggle` | with a negative `ttl`, what a lookup does to the device's session for each answered address: `1` (default) turns it **on**, `0` turns it **off** (ends a route session for `route`, a drop session for `drop`), `toggle` flips it. Without a negative `ttl` it is rejected |
 | `onlookup=0\|1` | `0` (default): the TTL counts from the device's last connection to the address. `1`: it counts from the lookup that started the session; a new lookup renews it, open connections do not |
+| `blockdns=0\|1` | `drop` only: `1` also refuses the lookup of the name, see "Lookups of blocked names" above. Does not go with the other options of this table |
+| `matchreversedns=0\|1` | `route` only: `1` also matches addresses that no device looked up, by their reverse DNS name, see [Reverse DNS names](#reverse-dns-names). Not with `onlookup=1`, `set=0` or `set=toggle` |
 | `share=VALUE` | also route the session for other devices; repeat it for a list (`share=A,share=B`). `global`: every device the policy covers; a **device group** name (`kids`, or `group:kids`); or a **device**: IP address, subnet or MAC. The shared copies start, renew and end with the session, and a live connection from a shared device (one given by address; `global` counts any device) keeps it alive |
 
 Options are separated by `;` or `,`.
@@ -1231,6 +1986,50 @@ if:netflix.com;then:route[ttl=-1;set=1]:example.tv;else:route[ttl=-1;set=0]:exam
 drop[ttl=-1]:ads.example
 drop[ttl=-1;set=0]:=ok.ads.example
 ```
+
+### Reverse DNS names
+
+Some programs connect to an address they never looked up, so no name is known
+for it. `route[matchReverseDNS=true]:RULE` (saved as `matchreversedns=1`, off
+by default, also for `route` actions of conditional rules) asks DNS for the
+name of such an address and matches the rule against it:
+
+```
+ device ──▶ 203.0.113.80          no lookup seen, no server name read
+              │  first packets are held (2 s at most)
+              ▼
+   "which name has 203.0.113.80?"          ┐ asked only through the
+   host.example.net                        │ policy's own tunnel
+   "which addresses has host.example.net?" │
+   203.0.113.80  ✓ leads back              ┘
+              ▼
+   the rule matches: device session for the address, into the tunnel
+```
+
+* **Only a confirmed name counts.** Whoever owns an address can give it any
+  reverse name, so the name must lead back to the same address.
+* **Many addresses have no such name, or only a general one** of the hosting
+  company (`ec2-203-0-113-80.compute-1.amazonaws.com`), not the name of the
+  site. Where you know the addresses, `cidr:` and `asn:` are more exact.
+* **Best effort.** An address is asked about for 2 seconds while its first
+  packets wait. When the answer comes later, that connection goes on as if the
+  option were not set, and only the next one can match. The same holds while
+  the policy has no tunnel up, while the daemon is not running, and on a
+  kernel without NFQUEUE or the raw table. So do not rely on it as the only
+  thing that keeps traffic in a tunnel.
+* **Who sees the questions:** the policy's DNS server, through the policy's
+  active tunnel, encrypted if the policy's DNS is. They never go out by WAN.
+  Private addresses and the networks on the router are never asked about. A
+  question also wakes a tunnel that is disconnected for being idle. Answers
+  are kept for an hour, failures for a minute.
+* **When an address counts as looked up:** for 24 hours after any device was
+  answered with it, as long as the daemon runs. After a restart of the daemon
+  every address is unknown until the next lookup. With reading of server
+  names (SNI) on, port 443 is left to that.
+* `!` rules veto here too: `!=host.example.net` keeps that address out. Plain
+  rules, `drop:` and `session:` rules do not use reverse names.
+* An older version of snake does not load a configuration with this option:
+  remove it before you go back.
 
 ### Conditional rules (`if:`, `then:`, `else:`, `finally:`)
 
@@ -1444,6 +2243,29 @@ If the active tunnel fails, the policy switches immediately to the
 highest-priority usable one. With auto fail-back on, it returns to a better
 tunnel once that tunnel has been healthy for `failback_hold` seconds.
 
+### Choosing again, and choosing by hand
+
+The Status tab has two ways to step in:
+
+* **Reconsider tunnels** (one policy: **Reconsider**) checks the tunnels now
+  and chooses again without the waits that normally keep a policy on a
+  working tunnel (`failback_hold`, the auto-switch margin and hold, and auto
+  fail-back being off).
+* **Choose tunnel…** puts a policy on one of its own tunnels: for a time you
+  pick, or permanently until you press **Back to automatic**. Health checks
+  go on as usual meanwhile. When the time is over, the policy chooses anew by
+  its normal order.
+
+A tunnel chosen by hand must still be usable (healthy, right exit country).
+While it is not, the policy uses its other tunnels, and returns to the chosen
+one after it has been healthy for `failback_hold` seconds. With no usable
+tunnel at all, the kill switch decides as always. A choice survives a restart
+and an update (`overrides.json`); removing the tunnel from the policy ends it.
+
+The API: `POST /api/reconsider[?policy=ID]`, `PUT /api/policies/ID/tunnel`
+with `{"tunnel": "wgc1", "seconds": 3600}` or `"permanent": true` (0 seconds:
+one `health_interval`), and `DELETE` on the same path.
+
 ### Automatic tunnel selection
 
 By default a policy uses its tunnels in list order (*Tunnel selection:
@@ -1493,7 +2315,11 @@ LAN client ──► mangle PREROUTING -i br+/wgs+/tun2+ ─► SNAKE
             ─► nat POSTROUTING SNAKE_NAT: MASQUERADE marked traffic out of tunnels
 filter FORWARD SNAKE_FWD: DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
 nat PREROUTING SNAKE_DNS: port-53 REDIRECT; TCP 443 → SNAKE_SNI: unclaimed → REDIRECT to the SNI proxy
+                 TCP 443 claimed by a policy with sites to intercept → SNAKE_I<id> → SNI proxy, a port per policy
+                 TCP 443 of device + address in SNK_<id>_m4/6 (redirect: rule, intercepted) → SNAKE_LED → SNI proxy
+filter FORWARD SNAKE_QUIC: QUIC to intercepted names (SNK_QR), unclaimed → REJECT, the device falls back to TCP
 raw PREROUTING SNAKE_RAW: new UDP 443 flows (not in SNK_QF) → NFQUEUE → QUIC server name → policy set
+raw PREROUTING SNAKE_RDNS: new connections of matchreversedns=1 policies (UDP not in SNK_RF) → NFQUEUE → reverse DNS name → device session
 dnsmasq: ipset=/netflix.com/.../SNK_1_d4,SNK_1_d6   server=/netflix.com/9.9.9.9
 mangle OUTPUT SNAKE_DNSO: dnsmasq's UDP and TCP answers → NFQUEUE → DNS inspector → SNK_<id>_d4/d6
 ```
@@ -1620,6 +2446,19 @@ Use **Import** in the UI, or `snake import-dvr`. It reads
 
 `/jffs/addons/snake/config.json` is edited by the UI. You can also edit it by
 hand and run `snake reload`. See `testdata/config.json` for an example.
+If you write interception commands with quotation marks there, put
+`"quoted_sites": true` next to them under `mitm`. Without it, Snake takes the
+lines for ones saved by an older version and reads the marks as part of the
+text.
+
+The daemon writes the same settings a second time to `settings.json` beside it,
+in the format of the Snake Apps. It is there to find out that all settings can
+be kept in the new format, and is read only with the experiment `settings`. Do
+not edit it; you may delete it. It holds your tunnels' keys, as `config.json`
+does, and is left out when it would be larger than 256 KB.
+
+The router's page also reads and saves the settings in that format
+(`/api/settings`). `/api/config` still has them as in `config.json`.
 
 ## Caveats
 
@@ -1641,9 +2480,13 @@ hand and run `snake reload`. See `testdata/config.json` for an example.
 Building needs Go 1.26 or newer (with the default `GOTOOLCHAIN=auto`, an
 older `go` downloads it) and, for the web UI, Node.js 22.
 
-Go packages under `pkg/` (`match`: rule matching, `rulefile`: the rule file
-format, `asn`: ASN prefix lookup, `wgconf`: WireGuard configuration files) hold no router-specific code and are
-imported by the Snake client core as well. Everything else is in `internal/`.
+Code that the router and the Snake client apps both need is in the Go module
+[`shared`](https://github.com/irisariuan/snake-core/tree/main/shared) of the
+`snake-core` repository: rule matching, the rule file format, WireGuard
+configuration files, reading server names, content rules and the engine
+of HTTPS interception. `go.mod` pins one commit of it; after a change there,
+run `go get github.com/irisariuan/snake-core/shared@<commit>`. Everything else
+is in `internal/`.
 
 The web UI is an [Astro](https://astro.build) + [React](https://react.dev) + [Tailwind CSS](https://tailwindcss.com)
 project in `web/`:

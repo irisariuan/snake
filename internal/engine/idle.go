@@ -273,6 +273,7 @@ func (e *Engine) idleReport(woke, slept []string) {
 		go func() { // after the handshake the traffic or the keepalive started
 			time.Sleep(2 * time.Second)
 			e.Kick()
+			e.kickLeads()
 		}()
 	}
 }

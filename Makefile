@@ -1,5 +1,6 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X github.com/irisariuan/snake/internal/engine.Version=$(VERSION)
+LDFLAGS := -s -w -X github.com/irisariuan/snake/internal/engine.Version=$(VERSION) \
+	-X github.com/irisariuan/snake/internal/engine.ReleaseMark=snake-release:$(VERSION):end
 BUILD   := CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "$(LDFLAGS)"
 
 .PHONY: all arm64 armv7 web web-deps test ui-test integration ui-dev clean helper-images

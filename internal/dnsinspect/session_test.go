@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // An answer matching a session: rule starts a session for the device it
@@ -58,8 +58,8 @@ func TestRouteAnswer(t *testing.T) {
 		Cond: func(addrs []string, hits []match.CondHit) {
 			conds = append(conds, fmt.Sprintf("%s %d", strings.Join(addrs, ","), hits[0].Atom))
 		},
-		Route: func(client string, addrs []string, rule, name, matched string) (string, error) {
-			routes = append(routes, client+" "+strings.Join(addrs, ",")+" "+name+" "+matched)
+		Route: func(client string, addrs []string, rule, name, matched string, all []string) (string, error) {
+			routes = append(routes, client+" "+strings.Join(addrs, ",")+" "+name+" "+matched+" "+strings.Join(all, ","))
 			return act, nil
 		}}})
 	// if: name: recorded and routed like a plain rule.
@@ -83,7 +83,7 @@ func TestRouteAnswer(t *testing.T) {
 		t.Fatal("route answer released before the condition was checked")
 	}
 	w()
-	if len(routes) != 1 || routes[0] != "192.168.50.10 203.0.113.80 e1.akamaized.net e1.akamaized.net" || i.Stats().Added != added {
+	if len(routes) != 1 || routes[0] != "192.168.50.10 203.0.113.80 e1.akamaized.net e1.akamaized.net e1.akamaized.net" || i.Stats().Added != added {
 		t.Fatalf("route %q, added %d -> %d", routes, added, i.Stats().Added)
 	}
 	// The branch's action is counted.
@@ -102,7 +102,7 @@ func TestDropSessionAnswer(t *testing.T) {
 	var got []string
 	i := &Inspector{IPSet: netfilter.IPSet{R: rec}, CacheTTL: time.Hour}
 	i.SetRules([]Rules{{ID: 1, Name: "p", Set: match.MustCompile([]string{"drop[share=kids]:ads.example.com"}), Set4: "SNK_1_d4", DropSet4: "SNK_1_x4",
-		Route: func(client string, addrs []string, rule, name, matched string) (string, error) {
+		Route: func(client string, addrs []string, rule, name, matched string, all []string) (string, error) {
 			got = append(got, client+" "+strings.Join(addrs, ",")+" "+rule)
 			return match.ActDrop, nil
 		}}})

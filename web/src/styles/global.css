@@ -82,6 +82,8 @@
 #snake .row { @apply tw:flex tw:flex-wrap tw:gap-2 tw:items-center; }
 #snake .row > * { @apply tw:m-0; }
 #snake .scroll { @apply tw:overflow-x-auto; }
+/* what only screen readers see in a head stays in its cell */
+#snake th { @apply tw:relative; }
 /* The label column takes what it needs up to 45% and wraps beyond; the
    value column may shrink to the card (minmax(0, ...)), and what is in it
    wraps instead of pushing out of a narrow card. */
@@ -118,6 +120,7 @@
 #snake button.btn:hover { @apply tw:border-accent; }
 #snake button.pri { @apply tw:border-accent tw:text-white; background: #8a6d00; }
 #snake button.danger { @apply tw:border-bad; color: #ffd0d0; }
+#snake button[aria-busy=true] { @apply tw:opacity-60; cursor: progress; }
 #snake button:disabled { @apply tw:opacity-50 tw:cursor-default; }
 #snake button.kill { @apply tw:border-bad tw:text-white tw:font-bold; background: #8b1e1e; }
 #snake button.kill:hover { @apply tw:border-white; background: #a82424; }
@@ -168,6 +171,12 @@
 #snake .dd-opt.act { @apply tw:bg-panel2; }
 #snake .dd-opt.sel { @apply tw:text-accent; }
 #snake .dd-opt[aria-disabled=true] { @apply tw:opacity-45 tw:cursor-default; }
+/* suggestions at the cursor of the rule editor: the word, then what it means */
+#snake .sg-in { display: grid; grid-template-columns: auto 1fr; }
+#snake .sg-opt { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: 14px; align-items: baseline; }
+#snake .sg-pop .dd-list { max-height: 236px; }
+#snake .sg-text { white-space: nowrap; }
+#snake .sg-detail { @apply tw:text-muted tw:font-sans; font-size: 11px; }
 #snake .dd-grp { @apply tw:px-2 tw:pt-1.5 tw:pb-0.5 tw:text-muted tw:font-sans; font-size: 11px; }
 #snake [role=group] > .dd-opt { @apply tw:pl-4; }
 /* snakey protocol icons (protoicons.js): text colour, one line high. */
@@ -235,6 +244,17 @@
 @media (max-width: 640px) {
   #snake { @apply tw:p-2; }
   #snake th, #snake td { @apply tw:p-1; }
+  /* one line of tabs that scrolls sideways */
+  #snake .tabs { @apply tw:relative tw:flex-nowrap tw:overflow-x-auto; scrollbar-width: thin; }
+  #snake .tab { @apply tw:shrink-0 tw:whitespace-nowrap; }
+  /* a table whose rows are cards: the switch and the name, then a line for
+     each other column with its name, then the buttons */
+  #snake table.stack, #snake .stack tbody { @apply tw:block; }
+  #snake .stack tr { @apply tw:grid tw:gap-x-2 tw:border-b tw:border-line tw:py-2; grid-template-columns: auto minmax(0, 1fr); }
+  #snake .stack tr:first-child { display: none; }
+  #snake .stack td { @apply tw:border-0 tw:py-0.5; }
+  #snake .stack td:nth-child(n+3) { grid-column: 1 / -1; }
+  #snake .stack td[data-of]:not(:empty)::before { content: attr(data-of) ": "; @apply tw:text-muted; }
 }
 
 /* rule editor: a transparent textarea over a highlighted copy, with a gutter */
@@ -254,6 +274,15 @@
 #snake .redit-status { @apply tw:mt-1; }
 #snake .redit-issue { @apply tw:cursor-pointer; }
 #snake .redit-issue:hover { @apply tw:underline; }
+/* extensions: code to read, and what a script wrote */
+#snake .xt-code, #snake .xt-log { @apply tw:bg-code tw:border tw:border-line tw:rounded-[3px] tw:p-1.5 tw:overflow-auto tw:whitespace-pre; font: 12px/18px var(--tw-font-mono); tab-size: 2; }
+#snake .xt-code > div { @apply tw:w-max tw:min-w-full; }
+#snake .xt-log { @apply tw:whitespace-pre-wrap tw:max-h-[420px]; overflow-wrap: anywhere; }
+#snake .xt-no { @apply tw:inline-block tw:text-right tw:pr-2 tw:select-none; min-width: 14px; color: #6f858b; }
+#snake .xt-no:first-child { min-width: 40px; }
+#snake .xt-new { background: rgba(46, 158, 79, .25); }
+#snake .xt-gone { background: rgba(196, 43, 28, .28); }
+#snake .xt-odd { background: rgba(224, 138, 0, .3); }
 /* rule syntax highlighting */
 #snake .t-com { @apply tw:italic; color: #7f9499; }
 #snake .t-dir { color: #c792ea; }
@@ -266,6 +295,9 @@
 #snake .t-op { @apply tw:font-bold; color: #89ddff; }
 #snake .t-wild { @apply tw:font-bold; color: #ff9cac; }
 #snake .t-dom { @apply tw:text-fg; }
+
+#snake .tr-code { @apply tw:max-h-[260px] tw:whitespace-pre-wrap tw:break-all; }
+#snake .tr-mark { font-weight: inherit; text-decoration: underline; text-underline-offset: 3px; background: rgba(255, 255, 255, .16); }
 
 /* ---- React components (src/components) ---- */
 #snake button.btn-sm { @apply tw:px-2 tw:py-0.5; font-size: 12px; }
@@ -285,7 +317,7 @@
 #snake label.pick-row { @apply tw:cursor-pointer; }
 #snake .pick-row.st-include { box-shadow: inset 3px 0 0 var(--tw-color-ok); }
 #snake .pick-row.st-exclude { box-shadow: inset 3px 0 0 var(--tw-color-bad); }
-#snake .kind { @apply tw:rounded tw:px-1.5 tw:text-muted tw:bg-panel2 tw:whitespace-nowrap; font-size: 10px; }
+#snake .kind { @apply tw:rounded tw:px-1.5 tw:text-fg tw:bg-panel2 tw:whitespace-nowrap; font-size: 10px; }
 #snake .kind-group { color: #cfe7ff; background: #1c4466; }
 #snake .kind-vpn { color: #e4d2ff; background: #3f2a63; }
 /* include / - / exclude switch */
@@ -312,3 +344,31 @@
 #snake .live-table { table-layout: fixed; min-width: 640px; }
 #snake .live-table td { @apply tw:align-top; }
 #snake .live-cut { @apply tw:truncate; max-width: 0; }
+
+/* Pairing icons: a tile per icon, in its colour with that colour's mark. */
+#snake .pi-tile { position: relative; display: block; width: 100%; aspect-ratio: 1; border-radius: 20%; background: var(--tw-color-panel2); color: var(--tw-color-fg); }
+#snake .pi-pic { position: absolute; inset: 14%; }
+#snake .pi-mark { position: absolute; right: 7%; bottom: 7%; width: 24%; }
+#snake .pi-pic svg, #snake .pi-mark svg { display: block; width: 100%; height: 100%; }
+#snake .pi-tinted .pi-pic { inset: 6% auto auto 8%; width: 66%; height: 66%; }
+#snake .pi-c0 { background: #d63a3a; color: #fff; }
+#snake .pi-c1 { background: #f2bd1d; color: #2a2200; }
+#snake .pi-c2 { background: #1c8a50; color: #fff; }
+#snake .pi-c3 { background: #2a74dc; color: #fff; }
+#snake .pi-c4 { background: #9250cf; color: #fff; }
+#snake .pi-row { display: flex; gap: clamp(6px, 2%, 14px); margin: 10px 0; } /* one row, so that the order is clear */
+#snake .pi-show { flex: 0 1 76px; min-width: 0; text-align: center; }
+#snake .pi-show .small { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+#snake .pi-colors { display: flex; gap: 10px; margin: 8px 0; }
+#snake .pi-color { position: relative; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
+#snake .pi-color .pi-mark { inset: 30%; width: auto; }
+#snake .pi-color[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--tw-color-panel), 0 0 0 6px var(--tw-color-fg); }
+#snake .pi-pad { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 400px)); gap: 8px 24px; }
+#snake .pi-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+#snake .pi-key { padding: 0; border: 0; background: none; cursor: pointer; border-radius: 20%; }
+#snake .pi-key:hover:not(:disabled) { filter: brightness(1.15); }
+#snake .pi-key:disabled { opacity: .5; cursor: default; }
+#snake .pi-slots { display: flex; gap: 8px; margin: 12px 0; }
+#snake .pi-slots .pi-tile { width: 50px; }
+#snake .pi-empty { background: none; border: 1px solid var(--tw-color-line); }
+#snake .pi-next { border: 2px solid var(--tw-color-accent); }

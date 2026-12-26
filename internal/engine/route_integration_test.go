@@ -147,4 +147,19 @@ except Exception:
 	if g := get("snakeb", "203.0.113.80"); g != "refused" {
 		t.Errorf("device B's drop session: %s", g)
 	}
+	// The same when snake-core decides (the decide experiment).
+	e.clearSessions(p.ID)
+	e.configureRemember(true)
+	if g := get("snakeb", "203.0.113.80"); g != "ok" {
+		t.Errorf("sessions cleared: %s", g)
+	}
+	if a := route("192.168.77.2"); a != "route" {
+		t.Errorf("snake-core, with a live connection to the trigger: %q", a)
+	}
+	if a := route("192.168.77.3"); a != "drop" {
+		t.Errorf("snake-core, without one: %q", a)
+	}
+	if a, b := get("snakea", "203.0.113.80"), get("snakeb", "203.0.113.80"); a != "timeout" || b != "refused" {
+		t.Errorf("snake-core: device A got %s, B %s", a, b)
+	}
 }

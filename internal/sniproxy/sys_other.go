@@ -15,6 +15,9 @@ func originalDst(*net.TCPConn) (netip.AddrPort, error) {
 	return netip.AddrPort{}, errors.New("SO_ORIGINAL_DST requires Linux")
 }
 
+// OriginalDst is where a redirected connection was meant to go.
+func OriginalDst(c *net.TCPConn) (netip.AddrPort, error) { return originalDst(c) }
+
 func markedDialer(mark uint32, timeout time.Duration) *net.Dialer {
 	d := &net.Dialer{Timeout: timeout}
 	if mark != 0 {

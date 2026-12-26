@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,16 +20,18 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/importdvr"
 	"github.com/irisariuan/snake/internal/logx"
+	"github.com/irisariuan/snake/internal/settings"
+	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 	"github.com/irisariuan/snake/internal/webui"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Server is the API server.
@@ -44,13 +48,18 @@ type Server struct {
 	// clientKey); handlers read it through clientKey only.
 	ClientKey     ed25519.PrivateKey
 	ClientKeyPath string
+	needs         sync.Mutex // mitmNeeds, one at a time
 	keyMu         sync.Mutex
 	keyTried      time.Time
 	keyLoading    bool
 	keyErr        string
-	// copyUntil is when the window for devices to copy the policies
-	// closes, in Unix nanoseconds; 0 or past: closed (see client.go).
-	copyUntil atomic.Int64
+	// copying is the window for a device to copy the policies
+	// (copywindow.go).
+	copying copyWindow
+	// FollowersPath is where the devices that may follow the policies are
+	// kept (follow.go; "": in memory only).
+	FollowersPath string
+	followers     followers
 }
 
 // LoadToken reads or creates the API token.
@@ -74,7 +83,10 @@ func LoadToken(path string, rotate bool) (string, error) {
 // PublishToken writes the token into Merlin's custom_settings.txt so the
 // Addons page (served behind the router login) can read it.
 func PublishToken(customSettings, token string) error {
-	b, _ := os.ReadFile(customSettings)
+	b, err := os.ReadFile(customSettings)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err // the other add-ons' settings are in it
+	}
 	var lines []string
 	for _, l := range strings.Split(string(b), "\n") {
 		if l == "" || strings.HasPrefix(l, "snake_token ") {
@@ -83,7 +95,8 @@ func PublishToken(customSettings, token string) error {
 		lines = append(lines, l)
 	}
 	lines = append(lines, "snake_token "+token)
-	return os.WriteFile(customSettings, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	_, err = system.WriteIfChanged(customSettings, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	return err
 }
 
 // Handler is the unauthenticated handler served on the unix socket.
@@ -93,8 +106,18 @@ func (s *Server) routes(authed bool) http.Handler {
 	mux := http.NewServeMux()
 	s.clientRoutes(mux)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Status()) })
-	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Config()) })
+	getConfig := func(w http.ResponseWriter, r *http.Request) {
+		v, err := shown(r, s.E.Config())
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, v)
+	}
+	mux.HandleFunc("GET /api/config", getConfig)
 	mux.HandleFunc("PUT /api/config", s.putConfig)
+	mux.HandleFunc("GET /api/settings", getConfig)
+	mux.HandleFunc("PUT /api/settings", s.putConfig)
 	mux.HandleFunc("GET /api/presets/doh", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, config.DefaultDoHPresets()) })
 	mux.HandleFunc("POST /api/apply", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.E.Apply("manual"); err != nil {
@@ -143,6 +166,63 @@ func (s *Server) routes(authed bool) http.Handler {
 	mux.HandleFunc("POST /api/recheck", func(w http.ResponseWriter, r *http.Request) {
 		s.E.Kick()
 		writeJSON(w, map[string]string{"result": "scheduled"})
+	})
+	// Choose the tunnels again now (policy: one policy's id; every policy
+	// without it), and choose one by hand.
+	mux.HandleFunc("POST /api/reconsider", func(w http.ResponseWriter, r *http.Request) {
+		id := 0
+		if v := r.URL.Query().Get("policy"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				writeErr(w, 400, errors.New("policy: a policy's id"))
+				return
+			}
+			id = n
+		}
+		if err := s.E.Reconsider(id); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]string{"result": "scheduled"})
+	})
+	mux.HandleFunc("PUT /api/policies/{id}/tunnel", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		var req struct {
+			Tunnel string `json:"tunnel"`
+			// Seconds a temporary choice lasts; 0: until the next
+			// regular health check.
+			Seconds   int  `json:"seconds"`
+			Permanent bool `json:"permanent"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if req.Seconds < 0 || req.Seconds > int(engine.MaxOverride/time.Second) {
+			writeErr(w, 400, errors.New("seconds: 0 to 2592000 (30 days)"))
+			return
+		}
+		if err := s.E.SetOverride(id, req.Tunnel, time.Duration(req.Seconds)*time.Second, req.Permanent); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]string{"result": "chosen"})
+	})
+	mux.HandleFunc("DELETE /api/policies/{id}/tunnel", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.E.ClearOverride(id); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]string{"result": "automatic"})
 	})
 	mux.HandleFunc("POST /api/recheck-speed", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"result": "scheduled", "tunnels": s.E.RecheckSpeed()})
@@ -265,8 +345,25 @@ func (s *Server) routes(authed bool) http.Handler {
 		writeJSON(w, map[string]string{"invite": invite, "host": host})
 	})
 	s.pairRoutes(mux)
+	s.manageRoutes(mux)
 	s.learnRoutes(mux)
 	s.experimentRoutes(mux)
+	s.extensionRoutes(mux)
+	// The page's texts in the browser's language. No token: a <script>
+	// cannot send one, and the texts are the same on every router.
+	mux.HandleFunc("GET /lang.js", func(w http.ResponseWriter, r *http.Request) {
+		lang := webui.PickLang(r.Header.Get("Accept-Language"))
+		plain, gz := webui.Lang(lang)
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Vary", "Accept-Encoding, Accept-Language, Origin")
+		if acceptsGzip(r) {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(gz)
+			return
+		}
+		_, _ = w.Write(plain)
+	})
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -303,7 +400,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			w.WriteHeader(204)
 			return
 		}
-		if r.URL.Path == "/" || publicPath(r) || strings.HasPrefix(r.URL.Path, "/api/client/") {
+		if r.URL.Path == "/" || r.URL.Path == "/lang.js" || publicPath(r) || strings.HasPrefix(r.URL.Path, "/api/client/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -328,24 +425,138 @@ func sameHost(origin, host string) bool {
 	return strings.EqualFold(u.Hostname(), h)
 }
 
+// savedConfig is the configuration as the page reads and sends it. Revision
+// names the policies it was made from ("" from older pages). The answers
+// that change a rule list also give the one before, so that a page with
+// unsaved changes knows whether anything but the list is new.
+type savedConfig struct {
+	*config.Config
+	Revision string `json:"revision,omitempty"`
+}
+
+func withRevision(c *config.Config) savedConfig {
+	return savedConfig{c, engine.PoliciesRevision(c)}
+}
+
+// savedSettings is savedConfig in the format of the Snake Apps.
+type savedSettings struct {
+	*shared.Config
+	Revision string `json:"revision,omitempty"`
+}
+
+// inAppsFormat: the page wants the configuration of the answer in the format of
+// the Snake Apps (package settings), and sends it so. That has a path of its
+// own, which older versions refuse: read as /api/config, it would be a
+// configuration whose policies name no devices.
+func inAppsFormat(r *http.Request) bool {
+	return r.URL.Path == "/api/settings" || r.URL.Query().Get("format") == "apps"
+}
+
+// shown is c as the page asked for it.
+func shown(r *http.Request, c *config.Config) (any, error) {
+	if !inAppsFormat(r) {
+		return withRevision(c), nil
+	}
+	s, err := settings.Show(c)
+	if err != nil {
+		return nil, err
+	}
+	return savedSettings{s, engine.PoliciesRevision(c)}, nil
+}
+
+// writeChanged answers a change of the configuration to c. When c cannot be
+// shown, which no valid one is known to do, the change is still saved and the
+// page asks to be loaded again.
+func writeChanged(w http.ResponseWriter, r *http.Request, c *config.Config, more map[string]any) {
+	v := map[string]any{}
+	if s, err := shown(r, c); err == nil {
+		v["config"] = s
+	}
+	maps.Copy(v, more)
+	writeJSON(w, v)
+}
+
+// changeErr answers a change of the configuration that failed. One that was
+// saved and could not be applied has the current configuration too, and
+// more: the page goes on from there.
+func changeErr(w http.ResponseWriter, r *http.Request, err error, now *config.Config, more map[string]any) {
+	var apply *engine.ApplyError
+	if !errors.As(err, &apply) {
+		writeErr(w, 400, err)
+		return
+	}
+	v := map[string]any{"error": err.Error()}
+	if s, err := shown(r, now); err == nil {
+		v["config"] = s
+	}
+	maps.Copy(v, more)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
 func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
-	var c config.Config
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-	if err := dec.Decode(&c); err != nil {
+	c, err := readConfig(w, r)
+	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
 	// Saved configurations are converted on load; new rules must use the
 	// new form.
-	if err := legacyRoutes(&c); err != nil {
+	if err := legacyRoutes(c.Config); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := s.E.SetConfig(&c); err != nil {
+	if c.Extensions == nil { // an older page does not know them
+		c.Extensions = s.E.Config().Extensions
+	}
+	if c.MITMLists == nil { // nor these
+		c.MITMLists = s.E.Config().MITMLists
+	}
+	if err := c.MITM.CheckQuoted(); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	writeJSON(w, s.E.Config())
+	now, err := s.E.SetConfigFrom(c.Config, c.Revision)
+	if errors.Is(err, engine.ErrPoliciesChanged) {
+		writeErr(w, 409, err)
+		return
+	}
+	if err != nil {
+		changeErr(w, r, err, now, nil)
+		return
+	}
+	v, err := shown(r, now)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, v)
+}
+
+// readConfig is the configuration that the page sent.
+func readConfig(w http.ResponseWriter, r *http.Request) (savedConfig, error) {
+	c := savedConfig{Config: &config.Config{}}
+	body := http.MaxBytesReader(w, r.Body, 4<<20)
+	if !inAppsFormat(r) {
+		return c, json.NewDecoder(body).Decode(&c)
+	}
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return c, err
+	}
+	var rev struct {
+		Revision string `json:"revision"`
+	}
+	if err := json.Unmarshal(b, &rev); err != nil {
+		return c, err
+	}
+	c.Revision = rev.Revision
+	if c.Config, err = settings.Take(b, "revision"); err != nil {
+		return c, err
+	}
+	c.MITM.PerPolicy = true // a page that knows this format knows lists per policy
+	return c, nil
 }
 
 func (s *Server) importDVR(w http.ResponseWriter, r *http.Request) {

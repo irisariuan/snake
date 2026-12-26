@@ -172,10 +172,11 @@ const nlFaultLimit = 3
 
 // AddFlow adds one connection to a hash:ip,port,ip set: the source
 // address, the protocol ("tcp" or "udp") with the source port, and the
-// destination address. An entry already there starts its timeout again.
+// destination address. It stays for the given seconds (0: the set's own
+// timeout); an entry already there starts its timeout again.
 // Client apps register every connection they open this way, so it goes
 // over netlink when it can: no process is started.
-func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst netip.Addr) error {
+func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst netip.Addr, seconds int) error {
 	var num uint8
 	switch proto {
 	case "tcp":
@@ -197,7 +198,7 @@ func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst 
 		return errors.New("source and destination must be addresses without a zone")
 	}
 	if x.NL.Usable() && x.NL.flowFaults.Load() < nlFaultLimit {
-		err := x.NL.AddFlow(name, src, num, uint16(port), dst)
+		err := x.NL.AddFlow(name, src, num, uint16(port), dst, seconds)
 		done, out, fault := addAnswer(name, err)
 		noteAnswer(&x.NL.flowFaults, fault, err, " for registered connections")
 		if done {
@@ -205,8 +206,27 @@ func (x IPSet) AddFlow(name string, src netip.Addr, proto string, port int, dst 
 		}
 	}
 	entry := fmt.Sprintf("%s,%s:%d,%s", src, proto, port, dst)
+	if seconds > 0 {
+		entry += " timeout " + strconv.Itoa(seconds)
+	}
 	_, err := x.R.RunInput("add "+name+" "+entry+"\n", "ipset", "-exist", "restore")
 	return err
+}
+
+// DelFlow takes one connection out of sets it may be in (AddFlow).
+func (x IPSet) DelFlow(names []string, src netip.Addr, proto string, port int, dst netip.Addr) {
+	src, dst = src.Unmap(), dst.Unmap()
+	num := map[string]uint8{"tcp": 6, "udp": 17}[proto]
+	var b strings.Builder
+	for _, n := range names {
+		if x.NL.Usable() && x.NL.DelFlow(n, src, num, uint16(port), dst) == nil {
+			continue
+		}
+		fmt.Fprintf(&b, "del %s %s,%s:%d,%s\n", n, src, proto, port, dst)
+	}
+	if b.Len() > 0 {
+		_, _ = x.R.RunInput(b.String(), "ipset", "-exist", "restore")
+	}
 }
 
 // addAnswer reads the kernel's answer to a netlink add: whether that
@@ -313,6 +333,28 @@ func (x IPSet) Test(name, ip string) bool {
 	}
 	_, err := x.R.Run("ipset", "test", name, ip)
 	return err == nil
+}
+
+// TestFlow is Test for a set of connections. It starts a program.
+func (x IPSet) TestFlow(name string, src netip.Addr, proto string, port int, dst netip.Addr) bool {
+	_, err := x.R.Run("ipset", "test", name, fmt.Sprintf("%s,%s:%d,%s", src, proto, port, dst))
+	return err == nil
+}
+
+// In is Test for who must not take a failed test for a no.
+func (x IPSet) In(name, ip string) (bool, error) {
+	if x.NL.Usable() {
+		if a := net.ParseIP(ip); a != nil {
+			if in, err := x.NL.Test(name, a); err == nil {
+				return in, nil
+			}
+		}
+	}
+	out, err := x.R.Run("ipset", "test", name, ip)
+	if err != nil && strings.Contains(out, "is NOT in set") {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Names lists sets with the snake prefix.

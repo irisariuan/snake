@@ -78,19 +78,21 @@ func TestGenerateDrop(t *testing.T) {
 			Leak: config.Leak{DNSViaTunnel: true, DNSServer: "9.9.9.9"}},
 		{ID: 2, Name: "block", Enabled: true, Devices: []string{"aa:bb:cc:00:00:01"}, Domains: []string{"drop:games.example"}},
 		{ID: 3, Name: "excl", Enabled: true, Domains: []string{"x.example", "drop:ads.x.example", "!=ok.ads.x.example"}},
+		{ID: 4, Name: "expr", Enabled: true, Devices: []string{"aa:bb:cc:00:00:01"}, Domains: []string{"drop:or:(\none.example,\ntwo.example,\n~three\n)", "drop:and:(four.example, not:ok.four.example)"}},
 	}
 	out := Generate(c, true)
 	for _, s := range []string{
 		"ipset=/netflix.com/SNK_1_d4,SNK_1_d6",
 		"ipset=/ads.netflix.com/SNK_1_x4,SNK_1_x6",
 		"ipset=/games.example/SNK_2_x4,SNK_2_x6",
+		"ipset=/one.example/two.example/SNK_4_x4,SNK_4_x6",
 		"server=/netflix.com/9.9.9.9",
 	} {
 		if !strings.Contains(out, s) {
 			t.Errorf("missing %q in\n%s", s, out)
 		}
 	}
-	for _, s := range []string{"tracker.example", "ads.netflix.com/9.9.9.9", "SNK_2_d4", "ads.x.example/SNK_3_x4"} {
+	for _, s := range []string{"four.example", "tracker.example", "ads.netflix.com/9.9.9.9", "SNK_2_d4", "ads.x.example/SNK_3_x4"} {
 		if strings.Contains(out, s) {
 			t.Errorf("unexpected %q in\n%s", s, out)
 		}

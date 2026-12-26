@@ -108,10 +108,20 @@ func (e *Engine) configureHelper(cfg *config.Config, sniPort int, sniIfaces []st
 	h := &e.helper
 	_, mitmOn := mitmScope(cfg)
 	addr, err := netip.ParseAddr(hc.Addr)
-	if !mitmOn || !hc.On() || err != nil || sniPort == 0 || len(sniIfaces) == 0 || (!e.DryRun && !e.isDaemon()) {
+	// Extensions are allowed on the router, and run there only.
+	scripts := cfg.MITM.AsksExtensions()
+	// The helper does not know which policy takes a connection: it has the
+	// list for those that none takes only.
+	if scripts || !mitmOn || !cfg.MITM.Intercepts() || !hc.On() || err != nil || sniPort == 0 || len(sniIfaces) == 0 || (!e.DryRun && !e.isDaemon()) {
 		h.mu.Lock()
 		was := h.on
 		h.on, h.ifaces, h.skipped, h.nets, h.content, h.alive = false, nil, nil, nil, nil, false
+		if h.lastErr == errScripts {
+			h.lastErr = ""
+		}
+		if scripts && mitmOn && hc.On() {
+			h.lastErr = errScripts
+		}
 		h.mu.Unlock()
 		if was && !e.DryRun {
 			_ = e.ipset().Flush(netfilter.HelperAliveSet)
@@ -153,6 +163,9 @@ func (e *Engine) configureHelper(cfg *config.Config, sniPort int, sniIfaces []st
 	}
 	return addr.String(), hc.ListenPort(), ifaces
 }
+
+// errScripts is why a helper gets no traffic.
+const errScripts = "the list of intercepted sites has an extension: rule: extensions run only on the router, so it intercepts itself"
 
 func onNet(i fwnet.Iface, a netip.Addr) bool {
 	for _, p := range i.Prefixes {
@@ -353,6 +366,8 @@ func (e *Engine) HelperBundle(hl helper.Health) (helper.Bundle, error) {
 		return b, errors.New("the router has no certificate authority yet")
 	}
 	b.CACert, b.CAKey = cert, key
+	b.ECHAsSent = cfg.MITM.ECHAsSent
+	b.SiteRules, b.QuotedSites = cfg.MITM.SiteRules, true
 	b.Domains, b.MaxConns, b.Plain, b.BlockRefused = cfg.MITM.Domains, cfg.MITM.Max(), !cfg.MITM.ECHOnly, cfg.MITM.BlockRefused
 	if lan := e.lanAddr(); lan != "" {
 		b.DNS = lan + ":53"
@@ -369,7 +384,7 @@ func (e *Engine) HelperBundle(hl helper.Health) (helper.Bundle, error) {
 			}
 		}
 	}
-	b.Watching, b.KeepContent = e.mitm.Hub.Watching(), e.mitm.Hub.Content()
+	b.Watching, b.KeepContent = e.Hub().Watching(), e.Hub().Content()
 	return b, nil
 }
 
@@ -411,7 +426,7 @@ func (e *Engine) HelperReport(r helper.Report) {
 		}
 	}
 	for _, ev := range r.Events {
-		e.mitm.Hub.Remote(ev)
+		e.Hub().Remote(ev)
 	}
 }
 

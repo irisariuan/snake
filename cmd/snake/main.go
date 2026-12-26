@@ -21,6 +21,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/extension/worker"
 	"github.com/irisariuan/snake/internal/api"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsmasq"
@@ -32,6 +33,7 @@ import (
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/internal/update"
 	"github.com/irisariuan/snake/internal/webui"
 )
 
@@ -40,6 +42,7 @@ const (
 	binPath        = baseDir + "/snake"
 	tokenPath      = baseDir + "/token"
 	clientKeyPath  = baseDir + "/client.key"
+	followersPath  = baseDir + "/followers.json"
 	aspPath        = baseDir + "/snake.asp"
 	customSettings = "/jffs/addons/custom_settings.txt"
 	lockPath       = "/var/lock/snake.lock"
@@ -92,6 +95,9 @@ Usage: snake <command> [args]
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == worker.Arg { // before anything else is opened
+		os.Exit(worker.Main(os.Args[2:]))
+	}
 	fixCACerts()
 	if len(os.Args) < 2 {
 		usage()
@@ -161,6 +167,7 @@ func main() {
 		err = hook(args)
 	case "version", "--version", "-v":
 		fmt.Println("snake", engine.Version)
+		runtime.KeepAlive(engine.ReleaseMark) // or the linker leaves the text out
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -294,8 +301,8 @@ func runDaemon() error {
 		return err
 	}
 	lanIP := system.NVRAM{R: system.Exec{}}.Get("lan_ipaddr")
-	u := newUpdater(func() string { return e.Config().Settings.UpdateRepo })
-	srv := &api.Server{E: e, Token: tok, U: u, Restart: restartVerified, ClientKeyPath: clientKeyPath}
+	u := newUpdater(func() string { return e.Settings().UpdateRepo })
+	srv := &api.Server{E: e, Token: tok, U: u, Restart: restartVerified, ClientKeyPath: clientKeyPath, FollowersPath: followersPath}
 	if srv.ClientKey, err = api.LoadClientKey(clientKeyPath); err != nil {
 		logx.Warnf("client key: %v (tried again when an app asks)", err)
 	}
@@ -612,7 +619,7 @@ func status() error {
 			avg = fmt.Sprintf("%.0fms", t.RTTMs)
 		}
 		if t.ThroughputMbps > 0 {
-			mbps = fmt.Sprintf("%.1f", t.ThroughputMbps)
+			mbps = fmt.Sprintf("%.1f", max(t.ThroughputMbps, 0.1))
 		}
 		v6 := "no"
 		switch {
@@ -948,10 +955,8 @@ func install() error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(binPath+".new", b, 0o755); err != nil {
-			return err
-		}
-		if err := os.Rename(binPath+".new", binPath); err != nil {
+		update.RemoveLeftovers(binPath)
+		if err := system.WriteFile(binPath, b, 0o755); err != nil {
 			return err
 		}
 		fmt.Println("installed binary to", binPath)
@@ -1008,7 +1013,7 @@ func uninstall(purge bool) error {
 				keep = append(keep, l)
 			}
 		}
-		_ = os.WriteFile(customSettings, []byte(strings.Join(keep, "\n")+"\n"), 0o644)
+		_ = system.WriteFile(customSettings, []byte(strings.Join(keep, "\n")+"\n"), 0o644)
 	}
 	_ = os.Remove("/opt/bin/snake")
 	_ = os.Remove(paths().Disabled) // a reinstall starts enabled

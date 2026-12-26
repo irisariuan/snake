@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
 )
 
@@ -41,6 +43,10 @@ type PassRequest struct {
 	Name     string `json:"name"`
 	Pin      string `json:"pin"`
 	MambaKey string `json:"mamba_key,omitempty"`
+	// Hops is how many servers further on than the tunnel's own the pass
+	// may be for (pass.Request.Hops). An app that does not know tokens for
+	// those leaves it out.
+	Hops int `json:"hops,omitempty"`
 	// Policy is the router policy the pass is for and From the address
 	// that asked; set by the router, not sent by the app.
 	Policy int        `json:"-"`
@@ -57,6 +63,8 @@ type PassAnswer struct {
 	// send heartbeats and how long the router waits for one.
 	HeartbeatSeconds int `json:"heartbeat_seconds"`
 	TimeoutSeconds   int `json:"timeout_seconds"`
+	// End is why the token is for no server further on, if Hops was set.
+	End pass.Why `json:"end,omitempty"`
 }
 
 // heldPass is a pass the router renews.
@@ -70,10 +78,25 @@ type heldPass struct {
 	renewed time.Time // last renewal the server confirmed
 }
 
+// drop takes a pass out. d.mu is held.
+func (d *passDesk) drop(id string, now time.Time) *heldPass {
+	h := d.passes[id]
+	if h == nil {
+		return nil
+	}
+	delete(d.passes, id)
+	if d.left == nil {
+		d.left = map[int]time.Time{}
+	}
+	d.left[h.policy] = now
+	return h
+}
+
 // passDesk keeps the router's passes.
 type passDesk struct {
 	mu      sync.Mutex
 	passes  map[string]*heldPass
+	left    map[int]time.Time // by policy: when a pass last ended
 	stop    chan struct{}
 	running bool
 }
@@ -159,6 +182,9 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 	if !ok {
 		return PassAnswer{}, fmt.Errorf("snakey tunnel %s is not connected", tunnelName)
 	}
+	if req.Hops <= 0 && !tokenCanSay(conf) {
+		return PassAnswer{}, errOnlyKrait
+	}
 	d := m.desk()
 	if req.From.IsValid() {
 		n := 0
@@ -184,7 +210,7 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 			continue
 		}
 		cl := m.passClient(tunnelName, gw)
-		is, err := cl.Issue(ctx, pass.Request{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey})
+		is, err := cl.Issue(ctx, pass.Request{Name: req.Name, Pin: req.Pin, MambaKey: req.MambaKey, Hops: min(max(req.Hops, 0), pass.MaxHops)})
 		if err != nil {
 			lastErr = err
 			if isRefusal(err) {
@@ -195,13 +221,25 @@ func (m *Manager) IssuePass(ctx context.Context, tunnelName string, req PassRequ
 		if len(is.ID) < 16 {
 			return PassAnswer{}, fmt.Errorf("the snakey server answered a malformed pass id %q", is.ID)
 		}
+		token := is.Token // made by the server before the one it is for
+		if token == "" && !tokenCanSay(conf) {
+			m.cancelAtServer(&heldPass{id: is.ID, tunnel: tunnelName, gw: gw})
+			return PassAnswer{}, errOnlyKrait
+		}
+		if token == "" {
+			token = tokenFor(conf, is).String()
+		} else if t, err := pass.ParseToken(token); err != nil || t.ID != is.ID {
+			m.cancelAtServer(&heldPass{id: is.ID, tunnel: tunnelName, gw: gw})
+			return PassAnswer{}, errors.New("the snakey server answered a token that is not for this pass")
+		}
 		now := time.Now()
 		d.mu.Lock()
 		d.passes[is.ID] = &heldPass{id: is.ID, tunnel: tunnelName, gw: gw, policy: req.Policy, from: req.From, beat: now, renewed: now}
 		d.mu.Unlock()
 		m.startRenewing(d)
 		return PassAnswer{
-			Token:            tokenFor(conf, is).String(),
+			Token:            token,
+			End:              is.End,
 			ID:               is.ID,
 			Tunnel:           tunnelName,
 			HeartbeatSeconds: int(HeartbeatEvery / time.Second),
@@ -240,6 +278,15 @@ func isRefusal(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "server refused")
 }
 
+// errOnlyKrait: a token has no place for Krait's meeting point.
+var errOnlyKrait = errors.New("this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router")
+
+// tokenCanSay reports whether a token can name a way to the tunnel's server.
+func tokenCanSay(c *Conf) bool {
+	t := tokenFor(c, pass.Issued{})
+	return t.QUICAddr != "" || t.MambaAddr != "" || t.CobraAddr != "" || t.WSURL != ""
+}
+
 // tokenFor builds the app's token from how this router reaches the server.
 func tokenFor(c *Conf, is pass.Issued) pass.Token {
 	t := pass.Token{Version: 1, ID: is.ID, Issuer: c.Name, ServerPin: c.ServerPin, UseBy: is.UseBy.Unix(), Grace: is.GraceSeconds}
@@ -263,21 +310,16 @@ func tokenFor(c *Conf, is pass.Issued) pass.Token {
 		t.WSURL, t.PinOuter = c.WS.URL, c.WS.PinOuter
 	}
 	for _, n := range c.Transports {
-		if n = configName(n); n != CobraTCP || t.CobraAddr != "" {
+		if n = snakeyconf.TransportName(n); n != KraitUDP && (n != CobraTCP || t.CobraAddr != "") {
 			t.Order = append(t.Order, n)
 		}
 	}
-	return t
-}
-
-func configName(s string) string {
-	switch s {
-	case "viper", "Viper":
-		return "quic"
-	case "boa", "Boa":
-		return "ws"
+	if len(c.Transports) > 0 && len(t.Order) == 0 {
+		// The tunnel is held to Krait: no order would mean every other
+		// protocol, which is not what the person chose.
+		t.QUICAddr, t.MambaAddr, t.CobraAddr, t.WSURL = "", "", "", ""
 	}
-	return s
+	return t
 }
 
 // Heartbeat notes a heartbeat for each pass id and returns the ids the
@@ -302,10 +344,9 @@ func (m *Manager) Heartbeat(ids []string) []string {
 func (m *Manager) CancelPass(id string) {
 	d := m.desk()
 	d.mu.Lock()
-	h, ok := d.passes[id]
-	delete(d.passes, id)
+	h := d.drop(id, time.Now())
 	d.mu.Unlock()
-	if ok {
+	if h != nil {
 		m.cancelAtServer(h)
 	}
 }
@@ -316,6 +357,19 @@ func (m *Manager) PassCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return len(d.passes)
+}
+
+// PassPolicies returns the policies the router holds passes of, and when a
+// pass of a policy last ended.
+func (m *Manager) PassPolicies() (held map[int]bool, left map[int]time.Time) {
+	d := m.desk()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	held = map[int]bool{}
+	for _, h := range d.passes {
+		held[h.policy] = true
+	}
+	return held, maps.Clone(d.left)
 }
 
 // renewLoop renews passes whose app still sends heartbeats and cancels
@@ -360,7 +414,7 @@ func (m *Manager) renewOnce(d *passDesk, now time.Time) {
 			continue
 		}
 		cancel = append(cancel, h)
-		delete(d.passes, id)
+		d.drop(id, now)
 	}
 	d.mu.Unlock()
 	for i, h := range cancel {
@@ -383,7 +437,7 @@ func (m *Manager) renewOnce(d *passDesk, now time.Time) {
 		d.mu.Lock()
 		for _, id := range ids {
 			if !keep[id] {
-				delete(d.passes, id) // ended at the server
+				d.drop(id, now) // ended at the server
 			} else if h := d.passes[id]; h != nil {
 				h.renewed = now
 			}

@@ -1,70 +1,63 @@
-// Package mitm is the "mitm" experiment: for chosen domains it terminates
-// a client's TLS connection with a certificate from the router's own
-// authority and opens its own TLS connection to the site with Encrypted
-// Client Hello (ECH), so the site name does not appear in clear between
-// the router and the site.
+// Package mitm is the "mitm" experiment: for chosen domains the router
+// terminates a client's TLS connection with a certificate from its own
+// authority and opens its own TLS connection to the site, with Encrypted
+// Client Hello (ECH) where the site offers it (unless AsSent), so the site name does not
+// appear in clear between the router and the site.
 //
-// It only ever takes a connection when all of this holds:
-//   - the experiment is on for the client (router, policy or network),
-//   - the server name is one of the listed domains,
-//   - the client's ClientHello is not already ECH,
-//   - the site publishes an ECH configuration (HTTPS DNS record),
-//   - the router's TLS handshake with the site succeeded with ECH accepted
-//     and a certificate valid for the name under the router's roots,
-//   - the device has not refused the router's certificate for this name
-//     recently.
+// The engine is the client apps' (snake-core, shared/intercept): it says when
+// a connection is taken over, what is noted about a device that refuses the
+// certificate, and how the messages are relayed. This package gives it what
+// is the router's own:
+//   - which clients the experiment is on for (router, policy or network),
+//   - the authority's files and texts,
+//   - who connects: a device by its address, and apart from it the Firefox
+//     on it, which has a list of authorities of its own,
+//   - the resolver of the policy, its content rules, and br and zstd bodies.
 //
-// In every other case the connection is relayed untouched, exactly as the
+// A connection that is not taken over is relayed untouched, exactly as the
 // SNI proxy does without this package, and the device does its own TLS
-// with the site. The router never accepts an upstream certificate on the
-// device's behalf that the device would not have accepted itself.
-//
-// ECH upstream is crypto/tls's own client implementation
-// (tls.Config.EncryptedClientHelloConfigList, Go 1.23+).
+// with the site.
 package mitm
 
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
-	"errors"
-	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
-	"os"
-	"sort"
+	"reflect"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/intercept"
+	rules "github.com/irisariuan/snake-core/shared/intercept/inspect"
+
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 )
 
-const (
-	handshakeTimeout = 10 * time.Second
-	bypassFor        = 24 * time.Hour
-	// A device that completes the handshake and hangs up without sending
-	// anything this many times in a row is taken to pin certificates
-	// (pinning apps check after the handshake).
-	silentStrikes = 3
-	silentWithin  = 5 * time.Second
-	bypassMax     = 4096
-)
-
 // Config is the proxy's desired state.
 type Config struct {
-	Enabled  bool
-	Domains  []string // config.MITM.Domains: names, "*" and "!name" exclusions
-	MaxConns int      // intercepted connections at once
+	Enabled bool
+	// Sites are the rules (config.MITM.SiteLines) for connections that no
+	// policy takes, Lists those of the policies (config.Policy.MITM), by id,
+	// and by config.Led of it for what its redirect: rules lead elsewhere, if
+	// that is another list.
+	Sites    []string
+	Lists    map[int][]string
+	MaxConns int // intercepted connections at once
 	// Plain also intercepts sites that offer no ECH: the router's
 	// connection to them is ordinary TLS, with the server name visible
 	// as it was from the device.
 	Plain bool
+	// AsSent does not hide the names of sites that offer ECH either, if
+	// Plain (config.MITM.ECHAsSent).
+	AsSent bool
 	// BlockRefused drops, for as long as it would otherwise be passed
 	// through, the connections of a device to a site whose certificate
 	// from the router it refused.
@@ -72,236 +65,188 @@ type Config struct {
 	Router       bool           // on for every client the SNI proxy sees
 	Policies     map[int]bool   // on for these policies' clients
 	Nets         []netip.Prefix // on for clients with an address in these networks
+	// Redirects are the policies' redirect: rules (Request.To). When they
+	// change, what was noted about sites that failed is forgotten.
+	Redirects []string
 }
 
-// Proxy intercepts connections handed over by the SNI proxy.
+// Proxy intercepts connections handed over by the SNI proxy. It is made by
+// New.
 type Proxy struct {
 	Dir string // where the authority's files live
 
-	cfg atomic.Pointer[Config]
-	ca  atomic.Pointer[CA]
-	// Roots verify upstream certificates (nil: the system's).
-	Roots *x509.CertPool
-
-	ech    echCache
-	active atomic.Int64
-
-	mu      sync.Mutex
-	bypass  map[string]bypassEntry
-	strikes map[string]int
-	lastErr string
-	lastAt  time.Time
-
-	intercepted atomic.Uint64
-	// interceptedPlain: of intercepted, those sent on as ordinary TLS.
-	interceptedPlain atomic.Uint64
-	passNoECH        atomic.Uint64
-	passUp           atomic.Uint64
-	passBusy         atomic.Uint64
-	passBypass       atomic.Uint64
-	blocked          atomic.Uint64
-	echRetried       atomic.Uint64
-	clientFail       atomic.Uint64
-	quicDropped      atomic.Uint64
-
-	// Hub shows the relayed messages to the live viewer (nil: no viewer).
-	Hub *inspect.Hub
-
-	// OnTrust, if set, is told about a device that accepted the router's
-	// certificate and sent data over an intercepted connection.
-	OnTrust func(client netip.Addr)
-
-	now func() time.Time
+	engine  intercept.Proxy
+	alone   atomic.Uint64 // intercepted without a connection to the site
+	cfg     atomic.Pointer[Config]
+	onTrust atomic.Pointer[func(client netip.Addr)]
+	isFire  func(hello []byte) bool // for tests (nil: isFirefox)
 }
 
-type bypassEntry struct {
-	until  time.Time
-	reason string
-}
-
-// Bypass is one device and name that is passed through untouched.
-type Bypass struct {
-	Client string    `json:"client"`
-	Name   string    `json:"name"`
-	Until  time.Time `json:"until"`
-	Reason string    `json:"reason"`
-}
-
-// Stats are the proxy's counters and state.
-type Stats struct {
-	Enabled      bool     `json:"enabled"`
-	CA           *Info    `json:"ca,omitempty"`
-	CAError      string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
-	Active       int64    `json:"active"`
-	Intercepted  uint64   `json:"intercepted"`  // connections terminated and re-originated with ECH
-	Plain        uint64   `json:"plain"`        // of intercepted: sent on as ordinary TLS (the site offers no ECH)
-	NoECH        uint64   `json:"no_ech"`       // passed through: the site publishes no ECH configuration
-	UpstreamErr  uint64   `json:"upstream_err"` // passed through: the router's handshake with the site failed or ECH was rejected
-	Busy         uint64   `json:"busy"`         // passed through: connection cap reached
-	Bypassed     uint64   `json:"bypassed"`     // passed through: the device refused the certificate earlier
-	Blocked      uint64   `json:"blocked"`      // dropped: the device refused the certificate earlier (Config.BlockRefused)
-	BlockRefused bool     `json:"block_refused,omitempty"`
-	ECHRetried   uint64   `json:"ech_retried"`  // handshakes repeated with the site's fresh ECH configuration
-	ClientErr    uint64   `json:"client_err"`   // devices that refused the router's certificate
-	QUICDropped  uint64   `json:"quic_dropped"` // QUIC connections dropped so the device falls back to TCP
-	Bypass       []Bypass `json:"bypass,omitempty"`
-	LastError    string   `json:"last_error,omitempty"`
-	LastErrorAt  string   `json:"last_error_at,omitempty"`
-}
-
-func (m *Proxy) clock() time.Time {
-	if m.now != nil {
-		return m.now()
+// New returns a proxy that keeps its authority in dir. roots verify the
+// sites' certificates (nil: the system's).
+func New(dir string, roots *x509.CertPool) *Proxy {
+	m := &Proxy{Dir: dir}
+	e := &m.engine
+	e.Roots = roots
+	e.ManyPrograms = true // the router tells devices apart, not programs
+	e.Load = func() (*CA, error) { return LoadCA(dir) }
+	e.Create = func(now time.Time) (*CA, error) {
+		ca, err := CreateCA(dir, now)
+		if err == nil {
+			logx.Infof("mitm: created certificate authority %q in %s", ca.Cert.Subject.CommonName, dir)
+		}
+		return ca, err
 	}
-	return time.Now()
+	e.Blocked = "Blocked by a content rule of this network's router (snake).\n"
+	e.Log = func(text string) { logx.Debugf("mitm: %s", text) }
+	e.Trusted = func(app config.App, ca *CA) {
+		f := m.onTrust.Load()
+		if a, err := netip.ParseAddr(app.Device); f != nil && err == nil && m.CA() == ca {
+			(*f)(a)
+		}
+	}
+	// The page also shows the requests to sites with rules from before it
+	// was opened.
+	e.Hub.KeepAll = true
+	return m
+}
+
+// SetExtensions says who asks the extensions that extension: lines name. It is
+// called before the first connection comes.
+func (m *Proxy) SetExtensions(x rules.Extensions) { m.engine.Extensions = x }
+
+// OnTrust sets who is told about a device that accepted the router's
+// certificate and sent data over an intercepted connection.
+func (m *Proxy) OnTrust(f func(client netip.Addr)) { m.onTrust.Store(&f) }
+
+// Hub shows the relayed messages to the live viewer.
+func (m *Proxy) Hub() *inspect.Hub { return &m.engine.Hub }
+
+// firefox is the App.ID of a device's Firefox.
+const firefox = "firefox"
+
+// who is a device for the engine, or its Firefox.
+func who(client netip.Addr, id string) config.App {
+	return config.App{Device: client.Unmap().String(), ID: id}
 }
 
 // Configure sets the desired state. Turning the proxy on loads the
 // authority, creating it the first time.
 func (m *Proxy) Configure(c Config) error {
-	if !c.Enabled {
-		m.cfg.Store(&Config{})
+	// The helper's agent configures every few seconds.
+	if was := m.cfg.Load(); was != nil && reflect.DeepEqual(*was, c) && (m.CA() != nil || !c.Enabled) {
 		return nil
 	}
-	if m.ca.Load() == nil {
-		ca, err := LoadCA(m.Dir)
-		if errors.Is(err, os.ErrNotExist) {
-			ca, err = CreateCA(m.Dir, m.clock())
-			if err == nil {
-				logx.Infof("mitm: created certificate authority %q in %s", ca.Cert.Subject.CommonName, m.Dir)
-			}
-		}
-		if err != nil {
-			m.cfg.Store(&c) // enabled, but Wants stays false without an authority
-			m.fail("%v", err)
-			return err
-		}
-		m.ca.Store(ca)
+	c.Sites, c.Lists = slices.Clone(c.Sites), maps.Clone(c.Lists)
+	// Without content rules: each connection brings its policy's (Request.Content).
+	lists := make(map[int]config.Intercept, len(c.Lists)+1)
+	for id, l := range c.Lists {
+		lists[id] = config.Intercept{Lines: l}
 	}
-	m.cfg.Store(&c)
-	return nil
+	lists[0] = config.Intercept{Lines: c.Sites}
+	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
+	c.Redirects = slices.Clone(c.Redirects)
+	m.engine.Limit(c.MaxConns)
+	was := m.cfg.Swap(&c)
+	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, ECHAsSent: c.AsSent, BlockRefused: c.BlockRefused}, lists)
+	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
+		m.EndFakes()
+	}
+	return err
 }
 
 // CA returns the authority (nil: none loaded).
-func (m *Proxy) CA() *CA { return m.ca.Load() }
+func (m *Proxy) CA() *CA { return m.engine.CA() }
 
 // LoadExisting loads the authority if one exists on disk, without
 // creating one (so its certificate can be downloaded while the
 // experiment is off).
 func (m *Proxy) LoadExisting() {
-	if m.ca.Load() != nil {
+	if m.CA() != nil {
 		return
 	}
 	if ca, err := LoadCA(m.Dir); err == nil {
-		m.ca.Store(ca)
+		m.SetCA(ca)
 	}
 }
 
 // Regenerate replaces the authority with a new one. Every device must
 // install the new certificate; the old one stops being used at once.
-func (m *Proxy) Regenerate() (*CA, error) {
-	ca, err := CreateCA(m.Dir, m.clock())
-	if err != nil {
-		return nil, err
-	}
-	m.ca.Store(ca)
-	m.ClearBypass()
-	logx.Infof("mitm: created a new certificate authority %q", ca.Cert.Subject.CommonName)
-	return ca, nil
-}
+func (m *Proxy) Regenerate() (*CA, error) { return m.engine.NewCA() }
 
 // SetCA uses an authority that is kept elsewhere (the helper gets the
 // router's). A different authority than before clears the bypass list.
-func (m *Proxy) SetCA(ca *CA) {
-	old := m.ca.Swap(ca)
-	if old != nil && ca != nil && !old.Cert.Equal(ca.Cert) {
-		m.ClearBypass()
-	}
-}
+func (m *Proxy) SetCA(ca *CA) { m.engine.SetCA(ca) }
 
 // ClearBypass forgets which devices refused the certificate.
-func (m *Proxy) ClearBypass() {
-	m.mu.Lock()
-	m.bypass, m.strikes = nil, nil
-	m.mu.Unlock()
-}
+func (m *Proxy) ClearBypass() { m.engine.Forget() }
 
-func (m *Proxy) fail(f string, a ...any) {
-	msg := fmt.Sprintf(f, a...)
-	m.mu.Lock()
-	m.lastErr, m.lastAt = msg, m.clock()
-	m.mu.Unlock()
-	logx.Debugf("mitm: %s", msg)
-}
-
-func bypassKey(client netip.Addr, name string) string { return client.String() + " " + name }
-
-// Wants reports whether a connection from client (a client of the given
-// policies) to name is a candidate for interception. It does no I/O.
-func (m *Proxy) Wants(client netip.Addr, policies []int, name string) bool {
-	if m == nil || name == "" {
+// onFor reports whether the experiment is on for client, a client of the
+// given policies.
+func (m *Proxy) onFor(client netip.Addr, policies []int) bool {
+	if m == nil {
 		return false
 	}
 	c := m.cfg.Load()
-	if c == nil || !c.Enabled || !config.MITMCovers(c.Domains, name) {
-		return false
-	}
-	on := c.Router
-	for i := 0; !on && i < len(policies); i++ {
-		on = c.Policies[policies[i]]
-	}
-	for i := 0; !on && i < len(c.Nets); i++ {
-		on = c.Nets[i].Contains(client)
-	}
-	if !on {
-		return false
-	}
-	ca := m.ca.Load()
-	if ca == nil || ca.Usable() != nil {
-		return false
-	}
-	m.mu.Lock()
-	e, by := m.bypass[bypassKey(client, name)]
-	if by && !m.clock().Before(e.until) {
-		delete(m.bypass, bypassKey(client, name))
-		by = false
-	}
-	m.mu.Unlock()
-	if by && !c.BlockRefused {
-		m.passBypass.Add(1)
-		return false
-	}
-	// With BlockRefused the connection is still taken: Intercept drops it
-	// (and QUIC to the name stays dropped, so there is no way around).
-	return true
+	return c != nil && c.Enabled && (c.Router || slices.ContainsFunc(policies, func(id int) bool { return c.Policies[id] }) ||
+		slices.ContainsFunc(c.Nets, func(n netip.Prefix) bool { return n.Contains(client) }))
 }
 
-// refused reports whether the device refused the certificate for the
-// name earlier and that has not run out.
-func (m *Proxy) refused(client netip.Addr, name string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	e, by := m.bypass[bypassKey(client, name)]
-	return by && m.clock().Before(e.until)
+// Fakes reports whether fake: lines answer some requests from client (a
+// client of the given policies) to name, on a connection that the policy taker
+// takes (0: none), and whether they answer all, so that the site is not needed.
+func (m *Proxy) Fakes(client netip.Addr, policies []int, taker int, name string) (some, all bool) {
+	if !m.onFor(client, policies) {
+		return false, false
+	}
+	return m.engine.Fakes(who(client, ""), taker, name)
 }
 
-// ECH returns the site's ECHConfigList (nil: it publishes none), from the
-// cache or the resolver.
-func (m *Proxy) ECH(ctx context.Context, d DNS, name string) []byte {
-	now := m.clock()
-	if e, ok := m.ech.get(name, now); ok {
-		return e.cfg
+// Ended is for Request.Ended.
+func (m *Proxy) Ended() uint64 { return m.engine.Ended() }
+
+// EndFakes ends the connections on which fake: lines may answer, once the
+// requests under way are answered. The engine does not know for whom the
+// experiment is on, so whoever changes that calls this afterwards.
+func (m *Proxy) EndFakes() { m.engine.EndFakes() }
+
+// Wants reports whether a connection from client (a client of the given
+// policies), taken by the policy taker (0: by none; config.Led of it for one
+// that its rule leads elsewhere), to name is a candidate for
+// interception. It does no I/O.
+func (m *Proxy) Wants(client netip.Addr, policies []int, taker int, name string) bool {
+	if !m.onFor(client, policies) {
+		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, echLookupTimeout)
-	defer cancel()
-	cfg, ttl, err := lookupECH(ctx, d, name)
-	if err != nil {
-		m.fail("ECH configuration of %s: %v", name, err)
-		m.ech.put(name, nil, 30*time.Second, now) // do not ask again for every connection
+	// Which program connects is only seen later: a site that another one
+	// could not be given is no way around for a Firefox that is blocked. (The
+	// other may then be refused too where it is not known whether it hides
+	// the name, for as long as the site fails.)
+	if fox := who(client, firefox); m.engine.Blocks(fox, name) && m.engine.Wants(fox, taker, name) {
+		return true
+	}
+	return m.engine.Wants(who(client, ""), taker, name)
+}
+
+// Blocks reports whether the device, or its Firefox, refused the certificate
+// for the site and its connections there are to be blocked for that. Where it
+// is asked, nobody has looked which of the two connects.
+func (m *Proxy) Blocks(client netip.Addr, name string) bool {
+	return m.engine.Blocks(who(client, ""), name) || m.engine.Blocks(who(client, firefox), name)
+}
+
+// NoECH reports whether the site is known to publish no ECH
+// configuration. It never asks.
+func (m *Proxy) NoECH(name string) bool { return m.engine.NoECH(name) }
+
+// ECHOf is the ECHConfigList with which the router will hide the site's name,
+// nil if it has none or hides none (Config.AsSent). dns is asked if that is not
+// known.
+func (m *Proxy) ECHOf(ctx context.Context, name string, dns DNS) []byte {
+	if c := m.cfg.Load(); c == nil || c.AsSent && c.Plain {
 		return nil
 	}
-	m.ech.put(name, cfg, ttl, now)
-	return cfg
+	return m.engine.ECHOf(ctx, dns.ask, name)
 }
 
 // Plain reports whether sites without ECH are intercepted too.
@@ -310,231 +255,124 @@ func (m *Proxy) Plain() bool {
 	return c != nil && c.Enabled && c.Plain
 }
 
-// NoteQUICDrop counts a QUIC connection dropped for interception.
-func (m *Proxy) NoteQUICDrop() { m.quicDropped.Add(1) }
+// ListOf is the taker, for Wants, Fakes and Request.Policy, of a connection that a
+// redirect: rule of a policy leads to another site: config.Led of the policy, with
+// the sites that it opens by itself. Not for an address: the server there is asked
+// for the old name, and needs no other certificate.
+func ListOf(policy int, to string) int {
+	if _, err := netip.ParseAddr(to); err == nil {
+		return policy
+	}
+	return config.Led(policy)
+}
+
+// NoteQUICDrop counts a QUIC connection refused for interception (unless a
+// policy has claimed it, which only the kernel knows).
+func (m *Proxy) NoteQUICDrop() { m.engine.NoteQUICDrop() }
 
 // Request is one connection handed over by the SNI proxy.
 type Request struct {
 	Client     net.Conn   // the device's connection
 	ClientAddr netip.Addr // its address
+	MAC        string     // and its hardware address ("": not known)
 	Prefix     []byte     // what was already read from it (the ClientHello)
 	Name       string     // TLS server name
+	Policy     int        // the policy that takes the connection (0: none), as for Wants
 	ALPN       []string   // protocols the device offered
-	Up         net.Conn   // connection to the site, nothing sent yet
+	// Ended is Proxy.Ended from before Wants or Fakes was asked about the
+	// connection.
+	Ended uint64
+	// Ours reports whether the router itself has ended Client, which then says
+	// nothing about the device (nil: it does not).
+	Ours func() bool
+	// Up is a connection to the site, nothing sent yet. nil: there is none,
+	// and only fake: lines can answer (Fakes).
+	Up net.Conn
 	// Content are the content rules of the policy that takes this
 	// device's connections to this site (nil: none).
 	Content *inspect.Set
 	Dst     netip.Addr // the site's address (learned by a "route" rule)
 	// Redial opens another connection to the site the same way (same
-	// tunnel), for a second handshake.
+	// tunnel), for a second handshake. nil without Up.
 	Redial func(ctx context.Context) (net.Conn, error)
-	DNS    DNS
+	// Later is how a new connection of the device to the site goes by the
+	// policies of then, for a request that was held. Taker is the one that
+	// this connection goes by (0: none).
+	Later func() (Route, error)
+	Taker int
+	DNS   DNS // without Dial: nobody is asked about Name
+	// To is where a redirect: rule leads this device's connections to Name (a
+	// name or an address), and ToDNS the resolver that is asked about it. If
+	// the site cannot prove to be Name, it is asked for as To. "": no rule.
+	To    string
+	ToDNS DNS
+	// Other is the way of this device's requests to another site, to which a
+	// rewrite: line leads them. nil: none can go there.
+	Other func(site string) Other
+	// Elsewhere: Dst is the address of To, not of Name.
+	Elsewhere bool
 }
 
-// Intercept tries to take the connection over. done: it did, and both
-// connections are closed when it returns. Otherwise up is a connection to
-// the site with nothing sent on it (r.Up, or a new one if r.Up was used
-// up; nil with an error if none could be opened), and the caller relays
-// the device's bytes untouched.
+// Intercept tries to take the connection over. done: it did, or refused it,
+// and both connections are closed when it returns. Otherwise up is a
+// connection to the site with nothing sent on it (r.Up, or a new one if r.Up
+// was used up; nil with an error if none could be opened, nil without one if
+// there was no r.Up), and the caller relays the device's bytes untouched.
 func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
-	c := m.cfg.Load()
-	ca := m.ca.Load()
-	if c == nil || !c.Enabled || ca == nil {
-		return r.Up, false, nil
+	id := ""
+	if isFirefox(r.Prefix) || m.isFire != nil && m.isFire(r.Prefix) {
+		id = firefox
 	}
-	if c.BlockRefused && m.refused(r.ClientAddr, r.Name) {
-		m.blocked.Add(1)
-		if r.Up != nil {
-			_ = r.Up.Close()
-		}
-		_ = r.Client.Close()
-		return nil, true, nil
-	}
-	max := int64(c.MaxConns)
-	if max <= 0 {
-		max = 256
-	}
-	if m.active.Add(1) > max {
-		m.active.Add(-1)
-		m.passBusy.Add(1)
-		return r.Up, false, nil
-	}
-	defer m.active.Add(-1)
-
-	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
-	defer cancel()
-	ech := m.ECH(ctx, r.DNS, r.Name)
-	// plain: the router's connection to the site is ordinary TLS, because
-	// the site offers no ECH (only with Config.Plain).
-	plain := ech == nil
-	if plain && !c.Plain {
-		m.passNoECH.Add(1)
-		return r.Up, false, nil
-	}
-
-	// The router's handshake with the site comes first: the device is only
-	// answered once it is known that ECH works and the site's certificate
-	// is good. Until then nothing was sent to the device, so falling back
-	// to an untouched relay is always possible.
-	raw := r.Up
-	var site *tls.Conn
-	for attempt := 0; ; attempt++ {
-		tc := &tls.Config{ServerName: r.Name, NextProtos: r.ALPN, RootCAs: m.Roots, MinVersion: tls.VersionTLS12}
-		if !plain {
-			tc.MinVersion = tls.VersionTLS13 // ECH needs TLS 1.3
-			tc.EncryptedClientHelloConfigList = ech
-		}
-		site = tls.Client(raw, tc)
-		herr := site.HandshakeContext(ctx)
-		if herr == nil {
-			break
-		}
-		_ = raw.Close()
-		var rej *tls.ECHRejectionError
-		retry := errors.As(herr, &rej) && len(rej.RetryConfigList) > 0 && attempt == 0
-		if retry {
-			// The site rotated its keys: it authenticated itself as the
-			// public name and sent its current configuration.
-			ech = rej.RetryConfigList
-			m.ech.put(r.Name, ech, echMinTTL, m.clock())
-			m.echRetried.Add(1)
-		} else if errors.As(herr, &rej) {
-			m.ech.put(r.Name, nil, echRejectedTTL, m.clock()) // ECH is off at the site
-			if c.Plain {
-				// The site authenticated itself and turned ECH down:
-				// once more, as ordinary TLS.
-				plain, retry = true, true
+	q := intercept.Request{App: who(r.ClientAddr, id), Policy: r.Policy, Name: r.Name, ALPN: r.ALPN,
+		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
+		Ended:  r.Ended, Ours: r.Ours, Up: r.Up, Redial: r.Redial,
+		Exchange: func(o *inspect.Options) {
+			r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst)
+			w := went{policy: max(r.Policy, -r.Policy), elsewhere: r.Elsewhere}
+			if r.Content != nil {
+				w.content = r.Content.PolicyID
 			}
-		}
-		if !retry {
-			m.passUp.Add(1)
-			m.fail("%s: handshake with the site: %v; passing through", r.Name, herr)
-		}
-		raw, err = r.Redial(ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		if !retry {
-			return raw, false, nil
-		}
+			if r.Other != nil {
+				w.other = r.Other
+			}
+			o.Way = w
+		}}
+	if r.Later != nil {
+		q.Later = r.later
 	}
-	if !plain && !site.ConnectionState().ECHAccepted {
-		// Cannot happen with a configuration list set (the handshake
-		// fails instead), but nothing is intercepted without ECH.
-		_ = site.Close()
-		m.passUp.Add(1)
-		if raw, err = r.Redial(ctx); err != nil {
-			return nil, false, err
-		}
-		return raw, false, nil
+	if r.Other != nil {
+		q.Elsewhere = otherWay(r.Other)
 	}
-
-	leaf, err := ca.Leaf(r.Name)
-	if err != nil {
-		_ = site.Close()
-		m.fail("%s: issuing a certificate: %v", r.Name, err)
-		if raw, err = r.Redial(ctx); err != nil {
-			return nil, false, err
-		}
-		return raw, false, nil
+	if r.Up == nil {
+		q.Began = func() uint64 { m.alone.Add(1); return 0 }
 	}
-	scfg := &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
-	if p := site.ConnectionState().NegotiatedProtocol; p != "" {
-		scfg.NextProtos = []string{p} // the device speaks what the site chose
+	if r.DNS.Dial != nil {
+		q.Ask = r.DNS.ask
 	}
-	dev := tls.Server(&prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)}, scfg)
-	key := bypassKey(r.ClientAddr, r.Name)
-	if herr := dev.HandshakeContext(ctx); herr != nil {
-		// The device did not accept the router's certificate (authority
-		// not installed, or the app pins the site's). It reconnects, and
-		// from now on its connections to this name pass through.
-		m.clientFail.Add(1)
-		m.setBypass(key, "refused the router's certificate: "+herr.Error())
-		then := "passing its connections through"
-		if c.BlockRefused {
-			then = "dropping its connections to it"
-		}
-		m.fail("%s refused the certificate for %s: %v; %s for %s", r.ClientAddr, r.Name, herr, then, bypassFor)
-		_ = site.Close()
-		_ = r.Client.Close()
-		return nil, true, nil
+	if r.To != "" {
+		q.To, q.AskTo = r.To, r.ToDNS.ask
 	}
-	m.intercepted.Add(1)
-	if plain {
-		m.interceptedPlain.Add(1)
+	if r.Content != nil {
+		q.Rules = &rules.Set{Rules: r.Content.Rules}
 	}
-	start := m.clock()
-	// With content rules for this device and site, or the live viewer
-	// open, the connection is relayed as HTTP; otherwise as bytes.
-	var fromDev int64
-	if proto := site.ConnectionState().NegotiatedProtocol; useHTTP(proto, r.Content, m.Hub) {
-		fromDev = relayHTTP(dev, site, proto, r.Name, r.ClientAddr, r.Dst, r.Content, m.Hub)
-	} else {
-		fromDev = relayTLS(dev, site)
+	if up, done, err = m.engine.Intercept(q); done {
+		err = nil // it is in Stats
 	}
-	switch {
-	case fromDev > 0:
-		m.mu.Lock()
-		delete(m.strikes, key)
-		m.mu.Unlock()
-		if m.OnTrust != nil {
-			m.OnTrust(r.ClientAddr)
-		}
-	case m.clock().Sub(start) < silentWithin:
-		m.mu.Lock()
-		if m.strikes == nil {
-			m.strikes = map[string]int{}
-		}
-		m.strikes[key]++
-		n := m.strikes[key]
-		if len(m.strikes) > bypassMax {
-			m.strikes = map[string]int{}
-		}
-		m.mu.Unlock()
-		if n >= silentStrikes {
-			m.setBypass(key, "hung up right after the handshake several times (certificate pinning?)")
-		}
-	}
-	return nil, true, nil
+	return up, done, err
 }
 
-func (m *Proxy) setBypass(key, reason string) {
-	now := m.clock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.bypass == nil {
-		m.bypass = map[string]bypassEntry{}
+// isFirefox reports whether a ClientHello is one of Firefox, by the order
+// of the TLS 1.3 ciphers, which its library NSS has for itself (AES-128,
+// ChaCha20, AES-256; seen from Firefox 162). A program on the router's
+// networks cannot be told otherwise. The others are not judged as a whole:
+// apps share Chrome's hello but not its list of authorities.
+func isFirefox(hello []byte) bool {
+	const session = 5 + 4 + 2 + 32 // record, handshake, version, random
+	if len(hello) <= session || hello[0] != 0x16 || hello[5] != 1 {
+		return false
 	}
-	if len(m.bypass) >= bypassMax {
-		for k, e := range m.bypass {
-			if !now.Before(e.until) {
-				delete(m.bypass, k)
-			}
-		}
-		if len(m.bypass) >= bypassMax {
-			m.bypass = map[string]bypassEntry{}
-		}
-	}
-	m.bypass[key] = bypassEntry{until: now.Add(bypassFor), reason: reason}
-	delete(m.strikes, key)
-}
-
-// relayTLS copies plaintext both ways until both directions end and
-// returns how many bytes the device sent.
-func relayTLS(dev, site *tls.Conn) int64 {
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(dev, site)
-		_ = dev.CloseWrite()
-	}()
-	n, _ := io.Copy(site, dev)
-	_ = site.CloseWrite()
-	wg.Wait()
-	_ = dev.Close()
-	_ = site.Close()
-	return n
+	at := session + 1 + int(hello[session]) + 2 // the ciphers, after their length
+	return len(hello) >= at+6 && bytes.Equal(hello[at:at+6], []byte{0x13, 1, 0x13, 3, 0x13, 2})
 }
 
 // prefixConn replays bytes already read from a connection.
@@ -545,42 +383,88 @@ type prefixConn struct {
 
 func (c *prefixConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
+// Bypass is one device and name that is passed through untouched ("*":
+// all sites, for the device's Firefox).
+type Bypass struct {
+	Client string    `json:"client"`
+	Name   string    `json:"name"`
+	Until  time.Time `json:"until"`
+	Reason string    `json:"reason"`
+	// Dropped: with Config.BlockRefused, the connections are dropped
+	// instead.
+	Dropped bool `json:"dropped,omitempty"`
+}
+
+// Stats are the proxy's counters and state.
+type Stats struct {
+	Enabled      bool     `json:"enabled"`
+	CA           *Info    `json:"ca,omitempty"`
+	CAError      string   `json:"ca_error,omitempty"` // why nothing is intercepted although enabled
+	Active       int64    `json:"active"`
+	Intercepted  uint64   `json:"intercepted"`     // connections terminated and re-originated
+	Plain        uint64   `json:"plain"`           // of intercepted: sent on as ordinary TLS (the site offers no ECH, or AsSent)
+	Alone        uint64   `json:"alone,omitempty"` // of intercepted: answered by fake: lines, without a connection to the site
+	NoECH        uint64   `json:"no_ech"`          // passed through: the site publishes no ECH configuration
+	UpstreamErr  uint64   `json:"upstream_err"`    // passed through: the router's handshake with the site failed or ECH was rejected
+	Busy         uint64   `json:"busy"`            // passed through: connection cap reached
+	Bypassed     uint64   `json:"bypassed"`        // passed through: the device or the site is in Bypass
+	Blocked      uint64   `json:"blocked"`         // dropped: the device refused the certificate earlier (Config.BlockRefused)
+	BlockRefused bool     `json:"block_refused,omitempty"`
+	ECHRetried   uint64   `json:"ech_retried"`  // handshakes repeated with the site's fresh ECH configuration
+	ClientErr    uint64   `json:"client_err"`   // handshakes devices did not finish: they refused the router's certificate
+	QUICDropped  uint64   `json:"quic_dropped"` // QUIC connections refused so the device falls back to TCP
+	Bypass       []Bypass `json:"bypass,omitempty"`
+	LastError    string   `json:"last_error,omitempty"`
+	LastErrorAt  string   `json:"last_error_at,omitempty"`
+}
+
+// reasons are the engine's in the router's words. The page translates them:
+// they are also in web/i18n/daemon.txt.
+var reasons = map[string]string{
+	intercept.ReasonRefused:     "refused the router's certificate",
+	intercept.ReasonUnknown:     "does not know the router's certificate",
+	intercept.ReasonSilent:      "hung up right after the handshake several times (certificate pinning?)",
+	intercept.ReasonClientCert:  "the site asks for a client certificate",
+	intercept.ReasonNotVerified: "the router could not verify the site",
+	intercept.ReasonNotReached:  "the router could not reach the site",
+}
+
+const (
+	firefoxUnknown = "Firefox on this device does not know the router's certificate"
+	noAuthority    = "no certificate authority"
+)
+
 // Stats returns a snapshot.
 func (m *Proxy) Stats() Stats {
-	s := Stats{Active: m.active.Load(), Intercepted: m.intercepted.Load(), Plain: m.interceptedPlain.Load(), NoECH: m.passNoECH.Load(), UpstreamErr: m.passUp.Load(),
-		Busy: m.passBusy.Load(), Bypassed: m.passBypass.Load(), ECHRetried: m.echRetried.Load(), ClientErr: m.clientFail.Load(), QUICDropped: m.quicDropped.Load()}
-	s.Blocked = m.blocked.Load()
+	alone := m.alone.Load()
+	e := m.engine.Status()
+	s := Stats{Enabled: e.On, CA: e.CA, CAError: e.Problem, Active: e.Active, Intercepted: e.Intercepted, Alone: alone, Plain: e.Intercepted - min(e.Hidden+alone, e.Intercepted),
+		NoECH: e.NoECH, UpstreamErr: e.SiteErr, Busy: e.Busy, Bypassed: e.Passed, Blocked: e.Refused, ECHRetried: e.ECHRetried, ClientErr: e.Denied,
+		QUICDropped: e.QUICDropped, LastError: e.LastError, LastErrorAt: e.LastErrorAt}
+	if e.On && e.CA == nil && s.CAError == "" {
+		s.CAError = noAuthority
+	}
 	if c := m.cfg.Load(); c != nil {
-		s.BlockRefused = c.BlockRefused
-		s.Enabled = c.Enabled
+		s.BlockRefused = c.Enabled && c.BlockRefused
 	}
-	if ca := m.ca.Load(); ca != nil {
-		in := ca.Info()
-		s.CA = &in
-		if err := ca.Usable(); err != nil {
-			s.CAError = err.Error()
+	for _, p := range e.List {
+		b := Bypass{Client: p.App.Device, Name: p.Name, Until: p.Until, Reason: p.Reason, Dropped: p.Blocked}
+		if r, ok := reasons[p.Reason]; ok {
+			b.Reason = r
 		}
-	} else if s.Enabled {
-		s.CAError = "no certificate authority"
+		if p.App.ID == firefox {
+			b.Client += " (Firefox)"
+			if p.Reason == intercept.ReasonUnknown {
+				b.Reason = firefoxUnknown
+			}
+		}
+		s.Bypass = append(s.Bypass, b)
 	}
-	now := m.clock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for k, e := range m.bypass {
-		if !now.Before(e.until) {
-			continue
+	slices.SortStableFunc(s.Bypass, func(a, b Bypass) int {
+		if n := strings.Compare(a.Client, b.Client); n != 0 {
+			return n
 		}
-		client, name, _ := strings.Cut(k, " ")
-		s.Bypass = append(s.Bypass, Bypass{Client: client, Name: name, Until: e.until, Reason: e.reason})
-	}
-	sort.Slice(s.Bypass, func(i, j int) bool {
-		if s.Bypass[i].Client != s.Bypass[j].Client {
-			return s.Bypass[i].Client < s.Bypass[j].Client
-		}
-		return s.Bypass[i].Name < s.Bypass[j].Name
+		return strings.Compare(a.Name, b.Name)
 	})
-	if m.lastErr != "" {
-		s.LastError, s.LastErrorAt = m.lastErr, m.lastAt.Format(time.RFC3339)
-	}
 	return s
 }

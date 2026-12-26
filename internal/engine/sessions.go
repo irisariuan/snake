@@ -7,15 +7,17 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Sessions are device + address pairs a policy routes for that device only:
@@ -73,6 +75,8 @@ type Session struct {
 	// Type (drop sessions): the rule's type= option, match.TypeReject or
 	// match.TypePretend; "" is the policy's drop mode.
 	Type string `json:"type,omitempty"`
+	// loaded: the session's rule is in the kernel (writeSessionChains).
+	loaded bool
 }
 
 func (se *Session) ttl(def time.Duration) time.Duration {
@@ -105,6 +109,8 @@ type sessionChains struct {
 	// the policy's drop session chain too, for the sessions that pretend
 	// (0: none).
 	Sink [2]int
+	// Kept: its drop sessions are also in a netfilter.KeptChain.
+	Kept [2]bool
 }
 
 func (s *sessionStore) init() {
@@ -128,12 +134,27 @@ func (e *Engine) sessionTTL() time.Duration {
 // ttl (opts.Permanent), the sessions never expire and opts.SetMode says
 // whether the lookup turns them on, off or flips them.
 func (e *Engine) AddSessions(policy int, client string, addrs []string, source, rule, name string, opts match.Opts) error {
+	changed, err := e.putSessions(policy, client, addrs, source, rule, name, opts)
+	if !changed || err != nil {
+		return err
+	}
+	return e.writeSessionChains(policy)
+}
+
+// putSessions is AddSessions without installing anything: it reports whether
+// the policy's chains have to be written.
+func (e *Engine) putSessions(policy int, client string, addrs []string, source, rule, name string, opts match.Opts) (changed bool, err error) {
 	c := net.ParseIP(client)
 	if c == nil {
-		return fmt.Errorf("session: bad device address %q", client)
+		return false, fmt.Errorf("session: bad device address %q", client)
 	}
 	client = c.String()
-	now := time.Now()
+	e.rem.mu.Lock() // also below: the experiment is not switched meanwhile
+	defer e.rem.mu.Unlock()
+	if changed, ok := e.putCore(policy, client, addrs, source, rule, name, opts); ok {
+		return changed, nil
+	}
+	now := e.rem.time()
 	ttl := e.sessionTTL()
 	if opts.TTL > 0 {
 		ttl = opts.TTL
@@ -143,7 +164,6 @@ func (e *Engine) AddSessions(policy int, client string, addrs []string, source, 
 	s := &e.sess
 	s.mu.Lock()
 	s.init()
-	changed := false
 	for _, a := range addrs {
 		ip := net.ParseIP(a)
 		if ip == nil || (ip.To4() == nil) != (c.To4() == nil) {
@@ -171,6 +191,15 @@ func (e *Engine) AddSessions(policy int, client string, addrs []string, source, 
 			ok = false
 		}
 		if ok {
+			timed := se.Permanent && !opts.Permanent() // changes nothing, see below
+			if !timed && (rule != "" && (!sameStrings(se.Share, opts.Share) || se.Type != opts.Type) || opts.Permanent() && !se.Permanent) {
+				// Its rules may change. A copy, not loaded yet: a writer
+				// that has read the old one marks only that.
+				c := *se
+				c.loaded = false
+				se = &c
+				s.m[k] = se
+			}
 			se.Seen = now
 			if opts.Permanent() {
 				if !se.Permanent {
@@ -180,8 +209,9 @@ func (e *Engine) AddSessions(policy int, client string, addrs []string, source, 
 			} else if se.Permanent {
 				// A timed rule does not shorten a permanent session.
 				continue
-			} else if exp.After(se.Expires) || se.OnLookup {
-				// A lookup renews every session, onlookup or not.
+			} else if exp.After(se.Expires) || se.OnLookup && rule != "" {
+				// A lookup renews every session, onlookup or not. (A peer's
+				// address does not make one shorter.)
 				se.Expires = exp
 			}
 			if rule != "" {
@@ -211,10 +241,36 @@ func (e *Engine) AddSessions(policy int, client string, addrs []string, source, 
 		s.trim(policy)
 	}
 	s.mu.Unlock()
-	if !changed {
-		return nil
+	return changed, nil
+}
+
+// loadSession returns once the rule of the device's session for an address is
+// in the kernel, and reports whether there is one. Another caller may have
+// started the session and still be loading it; of several that wait, one
+// writes for all.
+func (e *Engine) loadSession(policy int, client, addr string) (bool, error) {
+	if e.sessionLoaded(policy, client, addr) {
+		return true, nil
 	}
-	return e.writeSessionChains(policy)
+	if e.sessionState(policy, client, []string{addr}) == "" {
+		return false, nil
+	}
+	err := e.writeSessionChainsUnless(func() bool { return e.sessionLoaded(policy, client, addr) }, policy)
+	// Written, although another caller may have changed it since.
+	ok := err == nil && e.sessionState(policy, client, []string{addr}) != ""
+	return ok || e.sessionLoaded(policy, client, addr), err
+}
+
+func (e *Engine) sessionLoaded(policy int, client, addr string) bool {
+	c, a := net.ParseIP(client), net.ParseIP(addr)
+	if c == nil || a == nil {
+		return false
+	}
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	se := s.m[sessionKey{policy, c.String(), a.String()}]
+	return se != nil && se.loaded
 }
 
 // sessionState says what the device's sessions do with these addresses
@@ -458,6 +514,14 @@ func (e *Engine) Sessions(policy int) []Session {
 // setSessionChains records which policies have a session chain (per
 // family) after an apply, and forgets sessions of the others.
 func (e *Engine) setSessionChains(active map[int]sessionChains) {
+	r := &e.rem
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id := range r.pol {
+		if _, ok := active[id]; !ok {
+			delete(r.pol, id)
+		}
+	}
 	s := &e.sess
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -472,21 +536,36 @@ func (e *Engine) setSessionChains(active map[int]sessionChains) {
 
 // writeSessionChains rewrites the session chains of the given policies
 // (iptables-restore --noflush: declaring the chain flushes only it).
-func (e *Engine) writeSessionChains(ids ...int) error {
+func (e *Engine) writeSessionChains(ids ...int) error { return e.writeSessionChainsUnless(nil, ids...) }
+
+// writeSessionChainsUnless does nothing if done, asked when it is this
+// writer's turn, says that an earlier writer did it.
+func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 	e.savePermanent()
 	if e.DryRun || e.Disabled() {
 		return nil
 	}
+	e.unlead()
 	// One writer at a time, from reading the sessions to loading the
 	// chains: two concurrent writers could load the older reading last
 	// and drop a session added in between.
 	e.sessWriteMu.Lock()
 	defer e.sessWriteMu.Unlock()
+	if done != nil && done() {
+		return nil
+	}
 	s := &e.sess
 	s.mu.Lock()
 	active := s.active
+	var writing []*Session
+	for k, se := range s.m {
+		if slices.Contains(ids, k.Policy) {
+			writing = append(writing, se)
+		}
+	}
 	s.mu.Unlock()
 	var errs []string
+	var failed [2]bool // per family
 	for _, v6 := range []bool{false, true} {
 		var mg, fl, nt strings.Builder
 		for _, id := range ids {
@@ -515,6 +594,13 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 						nt.WriteString("-A " + dc + " " + r + "\n")
 					}
 				}
+				if ch.Kept[b2i(v6)] {
+					kc := netfilter.KeptChain(id)
+					nt.WriteString(":" + kc + " - [0:0]\n")
+					for _, r := range netfilter.KeptRules(ch.Excluded, pairs, v6) {
+						nt.WriteString("-A " + kc + " " + r + "\n")
+					}
+				}
 				e.resetDropHits(id, v6) // counters restart with the chain
 			}
 		}
@@ -537,8 +623,16 @@ func (e *Engine) writeSessionChains(ids ...int) error {
 		}
 		if _, err := e.R.RunInput(in, bin, "--noflush"); err != nil {
 			errs = append(errs, err.Error())
+			failed[b2i(v6)] = true
 		}
 	}
+	s.mu.Lock()
+	for _, se := range writing {
+		if !failed[b2i(isV6(se.Addr))] {
+			se.loaded = true
+		}
+	}
+	s.mu.Unlock()
 	if len(errs) > 0 {
 		err := fmt.Errorf("sessions: %s", strings.Join(errs, "; "))
 		logx.Warnf("%v", err)
@@ -578,8 +672,6 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 	}
 	groups := e.groupMembers()
 	attempts := e.dropAttempts()
-	def := e.sessionTTL()
-	changed := map[int]bool{}
 	s.mu.Lock()
 	// A blocked attempt renews only the sessions whose own rules counted
 	// it (their device, or one they are shared with), not every device's
@@ -596,6 +688,29 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 			}
 		}
 	}
+	s.mu.Unlock()
+	ids, ok := e.scanOwn(live, byDst, hits, groups, now)
+	if !ok {
+		ids = e.scanCore(live, hits)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	sort.Ints(ids)
+	_ = e.writeSessionChains(ids...)
+}
+
+// scanOwn renews and ends the sessions; ok is false when snake-core keeps them.
+func (e *Engine) scanOwn(live map[[2]string]bool, byDst map[string][]string, hits map[sessionKey]bool, groups map[string][]string, now time.Time) (ids []int, ok bool) {
+	e.rem.mu.Lock()
+	defer e.rem.mu.Unlock()
+	if e.rem.on {
+		return nil, false
+	}
+	def := e.sessionTTL()
+	s := &e.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for k, se := range s.m {
 		if se.Permanent {
 			continue // ends only by set=0 / set=toggle
@@ -614,19 +729,12 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 		}
 		if now.After(se.Expires) {
 			delete(s.m, k)
-			changed[k.Policy] = true
+			if !slices.Contains(ids, k.Policy) {
+				ids = append(ids, k.Policy)
+			}
 		}
 	}
-	s.mu.Unlock()
-	if len(changed) == 0 {
-		return
-	}
-	ids := make([]int, 0, len(changed))
-	for id := range changed {
-		ids = append(ids, id)
-	}
-	sort.Ints(ids)
-	_ = e.writeSessionChains(ids...)
+	return ids, true
 }
 
 // refreshSessionsNow reads the kernel's connection table.
@@ -643,14 +751,7 @@ func (e *Engine) refreshSessionsNow() {
 
 // clearSessions ends every session of a policy (Flush learned).
 func (e *Engine) clearSessions(policy int) {
-	s := &e.sess
-	s.mu.Lock()
-	for k := range s.m {
-		if k.Policy == policy {
-			delete(s.m, k)
-		}
-	}
-	s.mu.Unlock()
+	e.endSessions(policy, func(*Session) bool { return true })
 	_ = e.writeSessionChains(policy)
 }
 
@@ -828,12 +929,7 @@ func (e *Engine) savePermanent() {
 	}
 	s.saved = string(b)
 	s.mu.Unlock()
-	tmp := e.P.Sessions + ".tmp"
-	err = os.WriteFile(tmp, b, 0o600)
-	if err == nil {
-		err = os.Rename(tmp, e.P.Sessions)
-	}
-	if err != nil {
+	if err = system.WriteFile(e.P.Sessions, b, 0o600); err != nil {
 		logx.Warnf("sessions: save: %v", err)
 		// Not saved: the next call must try again.
 		s.mu.Lock()
@@ -859,10 +955,13 @@ func (e *Engine) loadPermanent() {
 		logx.Warnf("sessions: %s: %v", e.P.Sessions, err)
 		return
 	}
+	e.rem.mu.Lock()
+	defer e.rem.mu.Unlock()
 	s := &e.sess
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.init()
+	add := map[sessionKey]*Session{}
 	for _, se := range perm {
 		if net.ParseIP(se.Client) == nil || net.ParseIP(se.Addr) == nil || !se.Permanent {
 			continue
@@ -870,8 +969,9 @@ func (e *Engine) loadPermanent() {
 		se := se
 		k := sessionKey{se.Policy, se.Client, se.Addr}
 		if _, ok := s.m[k]; !ok {
-			s.m[k] = &se
+			s.m[k], add[k] = &se, &se
 		}
 	}
+	e.adopt(add)
 	s.saved = string(b)
 }

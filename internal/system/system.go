@@ -78,15 +78,19 @@ func (r *Recorder) RunInput(input, name string, args ...string) (string, error) 
 	r.Commands = append(r.Commands, line)
 	for p := range r.Fail {
 		if strings.HasPrefix(line, p) {
-			return "", fmt.Errorf("forced failure: %s", line)
+			return r.canned(line), fmt.Errorf("forced failure: %s", line)
 		}
 	}
+	return r.canned(line), nil
+}
+
+func (r *Recorder) canned(line string) string {
 	for p, out := range r.Responses {
 		if strings.HasPrefix(line, p) {
-			return out, nil
+			return out
 		}
 	}
-	return "", nil
+	return ""
 }
 
 // Joined returns all recorded commands joined by newlines.
@@ -126,9 +130,33 @@ func WriteIfChanged(path string, data []byte, perm os.FileMode) (bool, error) {
 	if err == nil && bytes.Equal(old, data) {
 		return false, nil
 	}
+	return true, WriteFile(path, data, perm)
+}
+
+// WriteFile replaces a file in one step. The data is on the disk before the
+// new file takes the old one's name: without that, a power cut can leave an
+// empty file on the router's flash (UBIFS can write the name first).
+func WriteFile(path string, data []byte, perm os.FileMode) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return false, err
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
 	}
-	return true, os.Rename(tmp, path)
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(perm) // a file left from before keeps its own
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }

@@ -1,13 +1,18 @@
 package engine
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
 	"sort"
 	"strings"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/config"
+
+	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
@@ -42,6 +47,11 @@ type ExperimentsInfo struct {
 	Portal       *PortalInfo       `json:"portal,omitempty"`
 	Helper       *HelperInfo       `json:"helper,omitempty"`
 	Content      *inspect.Counters `json:"content,omitempty"`
+	Compare      *compare.Stats    `json:"compare,omitempty"` // while it is on
+	Decide       *decide.Stats     `json:"decide,omitempty"`  // while it is on
+	// CanDecide: this router's kernel has what the decide experiment needs.
+	CanDecide bool        `json:"can_decide"`
+	Manage    *ManageInfo `json:"manage,omitempty"` // while it is on
 }
 
 // Networks lists the router's client networks.
@@ -59,9 +69,15 @@ func (e *Engine) Experiments() ExperimentsInfo {
 		in.MITM = &st
 		in.Portal = e.portalInfo()
 		in.Helper = e.helperInfo()
-		cs := e.Hub().Stats()
+		cs := inspect.Stats(e.Hub())
 		in.Content = &cs
 	}
+	in.Compare = e.compare.Stats()
+	in.Decide = e.decider.Stats()
+	in.Manage = e.Manage()
+	e.mu.Lock()
+	in.CanDecide = e.caps.canDecide()
+	e.mu.Unlock()
 	return in
 }
 
@@ -69,10 +85,10 @@ func (e *Engine) Experiments() ExperimentsInfo {
 func (e *Engine) MITM() *mitm.Proxy { return e.mitm }
 
 // mitmScope returns the mitm experiment's flag if it is in use: on
-// somewhere, with domains to intercept.
+// somewhere, with sites to intercept.
 func mitmScope(cfg *config.Config) (config.FlagScope, bool) {
 	sc := cfg.Experiment(config.FlagMITM, Experimental())
-	return sc, sc.Any() && config.MITMIncludes(cfg.MITM.Domains)
+	return sc, sc.Any() && cfg.Intercepts()
 }
 
 // mitmIfaces are the networks whose HTTPS must reach the SNI proxy for
@@ -97,6 +113,54 @@ func mitmIfaces(cfg *config.Config, live []fwnet.Iface) []string {
 	return out
 }
 
+// wholeIfaces are those of the experiment's networks whose whole HTTPS goes to the
+// proxy: none when policies only open sites by themselves (config.LedLines), which
+// have rules of their own.
+func wholeIfaces(cfg *config.Config, ifaces []string) []string {
+	if !cfg.HasSites() {
+		return nil
+	}
+	return ifaces
+}
+
+// takenScope reports whether the HTTPS connections that a policy claims go to the
+// SNI proxy: the experiment is on for it or for some networks, and its list has
+// sites. A policy that an app's pick of a tunnel makes has no list.
+func takenScope(cfg *config.Config, p config.Policy) bool {
+	if !cfg.InterceptsFor(p) {
+		return false
+	}
+	sc, on := mitmScope(cfg)
+	return on && (sc.ForPolicy(p.ID) || len(sc.Networks) > 0)
+}
+
+// takenPolicies returns these policies for the proxy, and notes the port and the
+// networks in the states. ifaces: the experiment's networks that are up.
+func (e *Engine) takenPolicies(cfg *config.Config, states []netfilter.PolicyState, ifaces []string, errs *[]string) []sniproxy.Taken {
+	sc, _ := mitmScope(cfg)
+	var out []sniproxy.Taken
+	for i := range states {
+		st := &states[i]
+		all := sc.ForPolicy(st.Policy.ID)
+		if !takenScope(cfg, st.Policy) || !all && len(ifaces) == 0 {
+			continue
+		}
+		port := cfg.Settings.InterceptPort(st.Policy.ID)
+		if what := cfg.UsesPort(port); what != "" { // never in the way of it
+			*errs = append(*errs, fmt.Sprintf("policy %s: sites are not intercepted: port %d is used by %s", st.Policy.Name, port, what))
+			continue
+		}
+		if st.TakenPort = port; !all {
+			st.TakenIfaces = ifaces
+		}
+		sp := e.wayOf(cfg, *st)
+		sp.MACs, sp.Nets = splitClients(st.Clients)
+		sp.ExcludeMACs, sp.ExcludeNets = splitClients(st.Excluded)
+		out = append(out, sniproxy.Taken{Policy: sp, Port: st.TakenPort})
+	}
+	return out
+}
+
 // configureMITM applies the mitm experiment's flag and settings. It runs
 // with every apply, before the SNI proxy is configured, and reports
 // whether the experiment can intercept (it is on and has its authority).
@@ -104,9 +168,21 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 	sc, on := mitmScope(cfg)
 	c := mitm.Config{Enabled: on}
 	if c.Enabled {
-		c.Domains = append([]string(nil), cfg.MITM.Domains...)
+		c.Sites = cfg.MITM.SiteLines()
+		c.Lists = map[int][]string{}
+		for _, p := range cfg.Policies {
+			if !p.Enabled {
+				continue
+			}
+			if lines := cfg.SiteLines(p); len(lines) > 0 {
+				c.Lists[p.ID] = lines
+			}
+			if lines := cfg.LedLines(p); lines != nil {
+				c.Lists[shared.Led(p.ID)] = lines
+			}
+		}
 		c.MaxConns = cfg.MITM.Max()
-		c.Plain = !cfg.MITM.ECHOnly
+		c.Plain, c.AsSent = !cfg.MITM.ECHOnly, cfg.MITM.ECHAsSent
 		c.BlockRefused = cfg.MITM.BlockRefused
 		c.Router = sc.Router
 		c.Policies = map[int]bool{}
@@ -114,6 +190,11 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 			c.Policies[id] = true
 		}
 		c.Nets = fwnet.Prefixes(sc.Networks, live)
+		for _, p := range cfg.Policies {
+			if rs := e.redirectsOf(p); p.Enabled && len(rs) > 0 {
+				c.Redirects = append(c.Redirects, fmt.Sprintf("%d %q", p.ID, rs))
+			}
+		}
 	}
 	// An error (no authority could be created) is kept in the proxy's
 	// stats; nothing is intercepted then.
@@ -187,11 +268,11 @@ func (e *Engine) configurePortal(cfg *config.Config, sniPort int, sniIfaces []st
 		e.portal.Strict = e.portalStrict
 		// A device seen using an intercepted connection trusts the
 		// authority: no window for it.
-		e.mitm.OnTrust = func(ip netip.Addr) {
+		e.mitm.OnTrust(func(ip netip.Addr) {
 			if e.portal.Running() {
 				e.portal.Trusted(ip)
 			}
-		}
+		})
 	})
 	if err := e.portal.Start(port); err != nil {
 		// Without the page nothing may be redirected to it.
@@ -359,7 +440,12 @@ func (e *Engine) strictSync() {
 }
 
 // Hub returns the live viewer's event hub.
-func (e *Engine) Hub() *inspect.Hub { return e.mitm.Hub }
+func (e *Engine) Hub() *inspect.Hub { return e.mitm.Hub() }
+
+// TookRequest is mitm.Proxy.Took.
+func (e *Engine) TookRequest(id uint64) (policy, content int, ok bool) {
+	return e.mitm.Took(id, e.sni.ContentPolicy)
+}
 
 // contentPolicies returns the policies with content rules, in policy
 // order, with the clients they apply to: what the SNI proxy resolves a

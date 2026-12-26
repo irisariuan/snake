@@ -7,30 +7,75 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-core/shared/suggest"
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/pkg/match"
-	"github.com/irisariuan/snake/pkg/rulefile"
+	"github.com/irisariuan/snake/internal/engine"
 )
 
 const maxRuleFile = 4 << 20
 
 func (s *Server) ruleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/rulefile/parse", s.parseRuleFile)
+	mux.HandleFunc("POST /api/rulefile/suggest", s.suggestRule)
 	mux.HandleFunc("POST /api/rulefile/fetch", s.fetchRuleFile)
 	mux.HandleFunc("GET /api/rulefile/export", s.exportRuleFile)
 	mux.HandleFunc("PUT /api/lists/{name}", s.putList)
 	mux.HandleFunc("DELETE /api/lists/{name}", s.deleteList)
 	mux.HandleFunc("POST /api/lists/{name}/refresh", s.refreshList)
+	s.mitmListRoutes(mux)
 }
 
 type parseReq struct {
 	Text    string `json:"text"`
 	Convert bool   `json:"convert"`
 	Name    string `json:"name"` // optional: test this name against the rules
+	// Sites: the text is the list of intercepted sites (package sitelist).
+	Sites bool `json:"sites"`
+	// List: the text is a rule list's, not a policy's.
+	List bool `json:"list"`
+}
+
+// ParseRules reads a rule file. In one that is converted, as it is not the
+// owner's own, extension: rules are errors.
+func ParseRules(text string, convert bool) rulefile.Result {
+	res := rulefile.Parse(text, convert)
+	res.Errors = slices.DeleteFunc(res.Errors, func(e rulefile.Issue) bool {
+		// "! Extension: x" is a comment in other programs' lists.
+		return convert && e.Message == rulefile.ErrExtension && strings.HasPrefix(strings.TrimSpace(e.Text), "!")
+	})
+	return res
+}
+
+// ParseList is ParseRules for a rule list, which cannot ask extensions.
+func ParseList(text string, convert bool) rulefile.Result {
+	res := ParseRules(text, convert)
+	if !convert && slices.ContainsFunc(res.File.Domains, match.IsExtension) {
+		for i, l := range strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n") {
+			if l = strings.TrimSpace(l); match.IsExtension(l) && !slices.ContainsFunc(res.Errors, func(e rulefile.Issue) bool { return e.Line == i+1 }) {
+				res.Errors = append(res.Errors, rulefile.Issue{Line: i + 1, Text: l, Message: rulefile.ErrExtension})
+			}
+		}
+		slices.SortStableFunc(res.Errors, func(a, b rulefile.Issue) int { return a.Line - b.Line })
+	}
+	return res
+}
+
+// noExtension is the warning for a line that asks an extension that is not
+// there ("": it is).
+func noExtension(name string, extensions []string) string {
+	if slices.ContainsFunc(extensions, func(n string) bool { return match.ExtensionKey(n) == match.ExtensionKey(name) }) {
+		return ""
+	}
+	return fmt.Sprintf("there is no extension %q: until there is one, the rule counts as an extension that gives no answer", name)
 }
 
 // parseRuleFile validates rule-file text for the editor: per-line errors,
@@ -41,7 +86,15 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	res := rulefile.Parse(req.Text, req.Convert)
+	if req.Sites {
+		writeJSON(w, parseSites(req.Text, req.Name, s.E.ExtensionNames()))
+		return
+	}
+	parse := ParseRules
+	if req.List {
+		parse = ParseList
+	}
+	res := parse(req.Text, req.Convert)
 	set := match.MustCompile(res.File.Domains)
 	kinds := map[string]int{}
 	for _, d := range res.File.Domains {
@@ -67,6 +120,19 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 			kinds[k]++
 		}
 	}
+	extensions := s.E.ExtensionNames()
+	for i, l := range strings.Split(req.Text, "\n") {
+		if match.IsExtension(l) && !req.List {
+			if p, err := match.Parse(l); err == nil {
+				if w := noExtension(p.Value, extensions); w != "" {
+					res.Warnings = append(res.Warnings, rulefile.Issue{Line: i + 1, Text: l, Message: w})
+				}
+			}
+		}
+		if match.BrowserRedirect(match.StripComment(l)) {
+			res.Warnings = append(res.Warnings, rulefile.Issue{Line: i + 1, Text: l, Message: "the browser mode is gone, and this line now blocks the site: delete it"})
+		}
+	}
 	out := map[string]any{
 		"file": res.File, "errors": res.Errors, "warnings": res.Warnings, "converted": res.Converted,
 		"kinds": kinds, "inspector": set.NeedsInspector(),
@@ -78,6 +144,93 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 		out["result"] = set.MatchAny(match.Normalize(req.Name))
 	}
 	writeJSON(w, out)
+}
+
+// parseSites is parseRuleFile for the list of intercepted sites.
+func parseSites(text, name string, extensions []string) map[string]any {
+	errs, warns, kinds, lines := []rulefile.Issue{}, []rulefile.Issue{}, map[string]int{}, strings.Split(text, "\n")
+	var limits sitelist.Limits
+	for i, line := range lines {
+		l, err := config.ReadSite(&limits, line)
+		switch {
+		case err != nil:
+			errs = append(errs, rulefile.Issue{Line: i + 1, Text: line, Message: err.Error()})
+		case l.Blank:
+		default:
+			k := string(l.Pattern.Kind)
+			if l.Pattern.Negate {
+				k = "!" + k
+			}
+			if l.Action != nil {
+				k = l.Action.Rules[0].Action
+				if k == content.Block {
+					k = "drop" // as the line says it
+				}
+			}
+			kinds[k]++
+			if l.Warning == "" && l.Action != nil && l.Action.Rules[0].Action == content.Extension {
+				l.Warning = noExtension(l.Action.Rules[0].Run.Name, extensions)
+			}
+			if l.Warning != "" {
+				warns = append(warns, rulefile.Issue{Line: i + 1, Text: line, Message: l.Warning})
+			}
+		}
+	}
+	out := map[string]any{"errors": errs, "warnings": warns, "kinds": kinds}
+	if name != "" {
+		out["result"] = sitelist.Compile(nil, lines).Match(match.Normalize(name))
+	}
+	return out
+}
+
+// listStart are the lines a rule list has besides its rules.
+var listStart = []suggest.Item{
+	{Text: "@name ", Detail: "the list's name", Kind: "keyword"},
+	{Text: "@description ", Detail: "what the list is for", Kind: "keyword"},
+	{Text: "@source ", Detail: "the address the list comes from", Kind: "keyword"},
+}
+
+// suggestRule says how the rule at the cursor can go on. The editor sends
+// the lines around the cursor, not a whole list.
+func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text   string `json:"text"`
+		Cursor int    `json:"cursor"` // in UTF-16 code units, as JavaScript counts
+		List   bool   `json:"list"`   // the text is a rule list's, not a policy's
+		Sites  bool   `json:"sites"`  // the text is the list of intercepted sites
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if req.Sites {
+		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false, s.E.ExtensionNames())
+		if c == nil || len(c.Items) == 0 {
+			c = &suggest.Completion{Start: req.Cursor, End: req.Cursor, Items: []suggest.Item{}}
+		}
+		writeJSON(w, c)
+		return
+	}
+	writeJSON(w, suggestions(req.Text, max(req.Cursor, 0), req.List, s.E.GroupNames(), s.E.ExtensionNames()))
+}
+
+// suggestions never returns nil: Items is empty when nothing fits.
+func suggestions(text string, cursor int, list bool, groups, extensions []string) *suggest.Completion {
+	start := slices.DeleteFunc(slices.Clone(suggest.Start), func(i suggest.Item) bool {
+		return list && strings.HasPrefix(i.Text, "redirect") // lists cannot
+	})
+	if list {
+		start = append(start, listStart...)
+		extensions = nil // nor ask extensions
+	}
+	rule := suggest.Rule{Start: start, Extensions: extensions}
+	for _, g := range groups {
+		rule.Share = append(rule.Share, suggest.Item{Text: g, Detail: "a device group", Kind: "value"})
+	}
+	if c := rule.Complete(text, cursor); c != nil {
+		return c
+	}
+	return &suggest.Completion{Start: cursor, End: cursor, Items: []suggest.Item{}}
 }
 
 // fetchRuleFile downloads a rule list through the router.
@@ -121,7 +274,18 @@ func FetchRules(raw string) (string, error) {
 	if len(b) > maxRuleFile {
 		return "", errors.New("file larger than 4 MB")
 	}
+	// A sign-in or error page. Lines of its style sheet and scripts read as
+	// rules: the "*/" that ends a comment is one for every name.
+	if t := strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff")); strings.HasPrefix(t, "<") {
+		return "", errors.New("the address answered with a web page, not a rule list")
+	}
 	return string(b), nil
+}
+
+// HasRules reports whether a rule file has any rule: comments are among its
+// domains.
+func HasRules(f rulefile.File) bool {
+	return len(f.ASNs)+len(f.CIDRs) > 0 || slices.ContainsFunc(f.Domains, func(l string) bool { return match.StripComment(l) != "" })
 }
 
 // ExportList renders a rule list.
@@ -193,7 +357,7 @@ func FileName(name string) string {
 // SaveList parses text and creates or replaces the rule list called orig
 // (renaming it, and every policy reference, when the text's @name differs).
 func SaveList(c *config.Config, orig, text string, convert bool) (rulefile.Result, error) {
-	res := rulefile.Parse(text, convert)
+	res := ParseList(text, convert)
 	if len(res.Errors) > 0 {
 		var msgs []string
 		for _, e := range res.Errors {
@@ -244,21 +408,30 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 		orig = ""
 	}
 	var res rulefile.Result
+	var before string
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
+		before = engine.PoliciesRevision(c)
 		var err error
 		res, err = SaveList(c, orig, req.Text, req.Convert)
 		return err
 	})
+	name := res.File.Name
+	if name == "" {
+		name = orig
+	}
 	if err != nil {
-		writeErr(w, 400, err)
+		changeErr(w, r, err, c, map[string]any{"before": before, "list": name})
 		return
 	}
-	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings, "converted": res.Converted})
+	// "list", not "name": the page translates some values of "name".
+	writeChanged(w, r, c, map[string]any{"before": before, "list": name, "warnings": res.Warnings, "converted": res.Converted})
 }
 
 func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	var before string
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
+		before = engine.PoliciesRevision(c)
 		var users []string
 		for _, p := range c.Policies {
 			for _, n := range p.Lists {
@@ -280,10 +453,10 @@ func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeErr(w, 400, err)
+		changeErr(w, r, err, c, map[string]any{"before": before})
 		return
 	}
-	writeJSON(w, map[string]any{"config": c})
+	writeChanged(w, r, c, map[string]any{"before": before})
 }
 
 // refreshList re-downloads a list from its @source.
@@ -299,22 +472,46 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	var res rulefile.Result
+	res := ParseRules(text, true)
+	if err := wrongDrop(res.Errors); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if !HasRules(res.File) { // its policies would lose their rules
+		writeErr(w, 400, errors.New("the list was not changed: the download has no rules"))
+		return
+	}
+	var before string
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
-		res = rulefile.Parse(text, true)
+		before = engine.PoliciesRevision(c)
 		// Keep our name and source even if the remote file says otherwise.
 		f := res.File
 		f.Name, f.Source = name, l.Source
 		if f.Description == "" {
 			f.Description = l.Description
 		}
-		var err error
-		res, err = SaveList(c, name, rulefile.Format(f), false)
+		_, err := SaveList(c, name, rulefile.Format(f), false)
 		return err
 	})
 	if err != nil {
-		writeErr(w, 400, err)
+		changeErr(w, r, err, c, map[string]any{"before": before})
 		return
 	}
-	writeJSON(w, map[string]any{"config": c, "warnings": res.Warnings})
+	// Of the downloaded text: a line with an error was left out of the list.
+	writeChanged(w, r, c, map[string]any{"before": before, "warnings": res.Warnings, "skipped": len(res.Errors)})
+}
+
+// wrongDrop is an error for a list with a wrong drop: rule of several names.
+// Without the rule its names would be routed, or what follows a missing )
+// would be gone. So is one for a drop: rule for every name that is refused,
+// such as drop:**:443: without it nothing would be blocked.
+func wrongDrop(errs []rulefile.Issue) error {
+	for _, e := range errs {
+		first, _, _ := strings.Cut(e.Text, "\n")
+		stars := e.Message == match.ErrStars && strings.HasPrefix(strings.ToLower(strings.TrimSpace(first)), "drop")
+		if stars || match.IsDropExpr(first) || match.OpensDrop(first) {
+			return fmt.Errorf("the list was not changed: its line %d has a mistake: %s", e.Line, e.Message)
+		}
+	}
+	return nil
 }

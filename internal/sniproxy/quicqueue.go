@@ -27,12 +27,16 @@ package sniproxy
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
 	nfqueue "github.com/florianl/go-nfqueue/v2"
 
+	"github.com/irisariuan/snake-core/shared/sni"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/packet"
 )
@@ -75,7 +79,7 @@ type quicHeld struct {
 // quicFlow is a connection whose ClientHello is being collected.
 type quicFlow struct {
 	key    quicKey
-	crypto cryptoStream
+	crypto sni.CryptoStream
 	held   []quicHeld
 	timer  *time.Timer
 	// deciding: the ClientHello is complete (or timed out) and a worker
@@ -113,11 +117,23 @@ type verdicter interface {
 	Drop(id uint32) error
 }
 
-type nfVerdicter struct{ nf *nfqueue.Nfqueue }
+type nfVerdicter struct {
+	nf    *nfqueue.Nfqueue
+	after *decide.After
+}
 
-func (v nfVerdicter) Accept(id uint32) error { return v.nf.SetVerdict(id, nfqueue.NfAccept) }
-func (v nfVerdicter) Drop(id uint32) error   { return v.nf.SetVerdict(id, nfqueue.NfDrop) }
+func (v nfVerdicter) Accept(id uint32) error {
+	if v.after.Accept(id, v.nf) {
+		return nil
+	}
+	return v.nf.SetVerdict(id, nfqueue.NfAccept)
+}
+func (v nfVerdicter) Drop(id uint32) error {
+	v.after.Drop(id)
+	return v.nf.SetVerdict(id, nfqueue.NfDrop)
+}
 func (v nfVerdicter) AcceptMark(id, mark uint32) error {
+	v.after.Drop(id)
 	return v.nf.SetVerdictWithOption(id, nfqueue.NfAccept, nfqueue.WithMark(mark))
 }
 
@@ -156,6 +172,7 @@ func (p *Proxy) configureQUICLocked(queue uint16, markMask uint32) error {
 		return fmt.Errorf("quic nfqueue %d: %w", queue, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	after := &decide.After{D: p.Decider}
 	fn := func(a nfqueue.Attribute) int {
 		if a.PacketID == nil {
 			return 0
@@ -168,7 +185,12 @@ func (p *Proxy) configureQUICLocked(queue uint16, markMask uint32) error {
 		if a.Payload != nil {
 			payload = *a.Payload
 		}
-		p.quicPacket(q, nfVerdicter{nf}, *a.PacketID, mark, payload)
+		mac := ""
+		if a.HwAddr != nil && len(*a.HwAddr) == 6 {
+			mac = net.HardwareAddr(*a.HwAddr).String()
+		}
+		after.Note(*a.PacketID, payload, mac, mark)
+		p.quicPacket(q, nfVerdicter{nf, after}, *a.PacketID, mark, payload)
 		return 0
 	}
 	errFn := func(e error) int {
@@ -235,7 +257,7 @@ func (p *Proxy) quicPacket(q *quicState, v verdicter, id, mark uint32, raw []byt
 		q.mu.Unlock()
 		return
 	}
-	pkts, perr := parseDatagram(pk.Payload)
+	pkts, perr := sni.ParseDatagram(pk.Payload)
 	if f == nil {
 		if perr != nil || len(q.flows) >= maxQUICFlows {
 			// Not the start of a QUIC connection snake can read (a
@@ -256,26 +278,26 @@ func (p *Proxy) quicPacket(q *quicState, v verdicter, id, mark uint32, raw []byt
 	f.held = append(f.held, quicHeld{id: id, mark: mark})
 	bad := false
 	for _, ip := range pkts {
-		if f.crypto.add(ip.frags) != nil {
+		if f.crypto.Add(ip) != nil {
 			bad = true
 		}
 	}
-	var hello Hello
-	herr := errNotTLS
+	var hello sni.Hello
+	herr := sni.ErrNotTLS
 	if !bad {
-		hello, herr = f.crypto.hello()
+		hello, herr = f.crypto.Hello()
 	}
-	if herr == errNeedMore && len(f.held) < maxQUICHeld {
+	if herr == sni.ErrNeedMore && len(f.held) < maxQUICHeld {
 		q.mu.Unlock()
 		return // wait for the rest of the ClientHello
 	}
 	f.deciding = true
 	f.timer.Stop()
 	q.mu.Unlock()
-	if herr == errNeedMore {
-		hello = f.crypto.partialHello()
+	if herr == sni.ErrNeedMore {
+		hello = f.crypto.PartialHello()
 	} else if herr != nil {
-		hello = Hello{}
+		hello = sni.Hello{}
 	}
 	p.quicDecideAsync(q, v, f, hello)
 }
@@ -289,12 +311,12 @@ func (p *Proxy) quicTimeout(q *quicState, v verdicter, f *quicFlow) {
 		return
 	}
 	f.deciding = true
-	hello := f.crypto.partialHello()
+	hello := f.crypto.PartialHello()
 	q.mu.Unlock()
 	p.quicDecideAsync(q, v, f, hello)
 }
 
-func (p *Proxy) quicDecideAsync(q *quicState, v verdicter, f *quicFlow, hello Hello) {
+func (p *Proxy) quicDecideAsync(q *quicState, v verdicter, f *quicFlow, hello sni.Hello) {
 	select {
 	case q.sem <- struct{}{}:
 		go func() {
@@ -307,7 +329,7 @@ func (p *Proxy) quicDecideAsync(q *quicState, v verdicter, f *quicFlow, hello He
 }
 
 // quicDecide routes a flow by its ClientHello and releases its packets.
-func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) {
+func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello sni.Hello) {
 	done := quicDone{at: time.Now(), verdict: verdictAccept}
 	defer func() {
 		if r := recover(); r != nil {
@@ -325,14 +347,23 @@ func (p *Proxy) quicDecide(q *quicState, v verdicter, f *quicFlow, hello Hello) 
 		}
 	}()
 	client, dst := f.key.src.Addr(), f.key.dst
-	d := p.decide(client, dst, hello, "sni proxy (quic)")
+	// The site is not asked about ECH here: that would hold the packets,
+	// and unlike a TCP connection that reaches the proxy, these may belong
+	// to a policy or a network the proxy knows nothing of.
+	d := p.decide(client, dst, hello, "sni proxy (quic)", false)
+	if !d.reset {
+		if refused, drop := p.quicMITM(f.key.src, dst, hello, d); refused {
+			// Not learned and not marked: a policy that claims it already
+			// keeps it, and otherwise the kernel refuses it.
+			if drop {
+				done.verdict = verdictDrop
+			}
+			return
+		}
+	}
 	switch {
-	case !d.reset && p.quicMITM(client, dst, hello, d):
-		// The mitm experiment intercepts this name over TCP: without
-		// QUIC the device falls back to it.
-		done.verdict = verdictDrop
 	case d.reset && !d.res.Drop:
-		done.verdict = verdictDrop // ech: drop
+		done.verdict = verdictDrop // ech: drop, or not known yet whether it applies
 	case d.reset:
 		// A drop: rule: the destination is in the drop set now (or a drop
 		// session started), so the router rejects the connection. If it
@@ -385,19 +416,43 @@ func (q *quicState) sweepLocked(now time.Time) {
 	}
 }
 
-// quicMITM reports whether a QUIC connection must be dropped because the
-// mitm experiment would intercept the same connection over TCP: the name
-// is covered for the client and the site publishes an ECH configuration
-// (or sites without one are intercepted too).
-func (p *Proxy) quicMITM(client netip.Addr, dst netip.AddrPort, hello Hello, d decision) bool {
-	if !p.wantsMITM(client, dst, hello) {
-		return false
+// quicMITM reports whether the mitm experiment would intercept the same
+// connection over TCP, and has the kernel refuse this one, so the device
+// falls back to TCP. Only the kernel can tell whether a policy has claimed
+// the connection (a device whose whole traffic belongs in a tunnel, say),
+// and packets are queued before it has looked: so the packets go on, and
+// the rules refuse them if they would have sent the TCP connection here.
+//
+// For the same reason nothing is looked up. While it is not known whether
+// the connection hides its name, or whether the site publishes an ECH
+// configuration (if only such sites are intercepted), it is refused too:
+// that is found out over TCP.
+//
+// drop: the kernel could not be told, the packets must not go on.
+func (p *Proxy) quicMITM(client netip.AddrPort, dst netip.AddrPort, hello sni.Hello, d decision) (refused, drop bool) {
+	refuse := p.refuseQUIC.Load()
+	if refuse == nil || *refuse == nil {
+		return false, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if !p.MITM.Plain() && p.MITM.ECH(ctx, p.mitmDNS(d.pol, d.routed), hello.ServerName) == nil {
-		return false
+	_, want := p.wantsMITM(client.Addr(), dst, hello, d)
+	if !want || hello.ECH && p.echKnown(hello.ServerName, dst) == echHides {
+		return false, false
+	}
+	if !p.MITM.Plain() && p.MITM.NoECH(hello.ServerName) && !p.MITM.Blocks(client.Addr(), hello.ServerName) {
+		ids := p.policyIDs(client.Addr())
+		if !slices.ContainsFunc(d.lists(), func(list int) bool {
+			_, all := p.MITM.Fakes(client.Addr(), ids, list, hello.ServerName)
+			return all
+		}) {
+			return false, false
+		}
+	}
+	ok, err := (*refuse)(client, dst.Addr())
+	if err != nil {
+		logx.Debugf("sni proxy: refuse QUIC %s -> %s: %v", client, dst, err)
+	} else if !ok {
+		return false, false
 	}
 	p.MITM.NoteQUICDrop()
-	return true
+	return true, err != nil
 }

@@ -1,6 +1,8 @@
 // Validation of device entries typed by hand. The daemon validates again
 // when the configuration is saved; this gives feedback while typing.
 
+import { tx } from '../scripts/i18n.js';
+
 const MAC = /^([0-9a-f]{2})[:-]([0-9a-f]{2})[:-]([0-9a-f]{2})[:-]([0-9a-f]{2})[:-]([0-9a-f]{2})[:-]([0-9a-f]{2})$/i;
 const V4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
@@ -12,7 +14,7 @@ function isV6(s) {
 /** Returns { value } (normalized) or { error }. */
 export function parseDevice(text) {
   const s = (text || '').trim();
-  if (!s) return { error: 'Enter a MAC address, IP address or subnet.' };
+  if (!s) return { error: tx`Enter a MAC address, IP address or subnet.` };
   const m = s.match(MAC);
   if (m) return { value: m.slice(1).join(':').toLowerCase() };
   const [addr, bits, extra] = s.split('/');
@@ -22,24 +24,23 @@ export function parseDevice(text) {
       if (bits === undefined) return { value: v6 ? addr.toLowerCase() : addr };
       const n = Number(bits);
       if (/^\d+$/.test(bits) && n >= 0 && n <= (v4 ? 32 : 128)) return { value: (v6 ? addr.toLowerCase() : addr) + '/' + n };
-      return { error: `/${bits} is not a valid prefix length for ${v4 ? 'IPv4 (0-32)' : 'IPv6 (0-128)'}.` };
+      return { error: tx`/${bits} is not a valid prefix length for ${v4 ? 'IPv4 (0-32)' : 'IPv6 (0-128)'}.` };
     }
   }
-  return { error: `"${s}" is not a MAC address (aa:bb:cc:dd:ee:ff), IP address or subnet (10.8.0.0/24).` };
+  return { error: tx`"${s}" is not a MAC address (aa:bb:cc:dd:ee:ff), IP address or subnet (10.8.0.0/24).` };
 }
-
-function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 
 function describe(ids) {
   const g = ids.filter((i) => i.startsWith('group:')).length;
   const d = ids.length - g;
-  return [d ? plural(d, 'device', 'devices') : '', g ? plural(g, 'group', 'groups') : ''].filter(Boolean).join(' and ');
+  const devices = d === 1 ? tx`1 device` : tx`${d} devices`, groups = g === 1 ? tx`1 group` : tx`${g} groups`;
+  return d && g ? tx`${devices} and ${groups}` : d ? devices : g ? groups : '';
 }
 
 /** The selection in one sentence, shown above the device list. */
 export function summary({ include, exclude, emptyMeaning, noun, allowExclude }) {
-  if (!allowExclude) return include.length ? `${noun} has ${describe(include)}.` : `${noun} has ${emptyMeaning}.`;
-  if (!include.length && !exclude.length) return `${noun} applies to ${emptyMeaning}.`;
-  if (!include.length) return `${noun} applies to ${emptyMeaning} except ${describe(exclude)}.`;
-  return `${noun} applies only to ${describe(include)}` + (exclude.length ? `, minus ${describe(exclude)} excluded.` : '.');
+  if (!allowExclude) return include.length ? tx`${noun} has ${describe(include)}.` : tx`${noun} has ${emptyMeaning}.`;
+  if (!include.length && !exclude.length) return tx`${noun} applies to ${emptyMeaning}.`;
+  if (!include.length) return tx`${noun} applies to ${emptyMeaning} except ${describe(exclude)}.`;
+  return exclude.length ? tx`${noun} applies only to ${describe(include)}, minus ${describe(exclude)} excluded.` : tx`${noun} applies only to ${describe(include)}.`;
 }

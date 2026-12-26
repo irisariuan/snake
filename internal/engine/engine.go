@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -19,20 +21,26 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/asn"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/dnsmasq"
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/helper"
-	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/mitm"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/portal"
+	"github.com/irisariuan/snake/internal/reversedns"
 	"github.com/irisariuan/snake/internal/routing"
 	"github.com/irisariuan/snake/internal/sink"
 	"github.com/irisariuan/snake/internal/snakey"
@@ -40,12 +48,15 @@ import (
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
 	"github.com/irisariuan/snake/internal/wireguard"
-	"github.com/irisariuan/snake/pkg/asn"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Version is set at build time.
 var Version = "dev"
+
+// ReleaseMark is the version as text that can be found in the file without
+// running it ("snake-release:vX.Y.Z:end", set at build time): an uploaded
+// file is run only after its checksum was compared (internal/update/upload.go).
+var ReleaseMark = ""
 
 // Paths are the on-router file locations.
 type Paths struct {
@@ -57,8 +68,10 @@ type Paths struct {
 	Learnings string
 	// Sessions holds the permanent (ttl=-1) device sessions.
 	Sessions string
-	Socket   string
-	PID      string
+	// Overrides holds the tunnels chosen by hand (override.go).
+	Overrides string
+	Socket    string
+	PID       string
 	// Disabled is the emergency-disable flag file; present = disabled.
 	Disabled string
 }
@@ -73,6 +86,7 @@ func DefaultPaths(base string) Paths {
 		ASNDir:    filepath.Join(base, "asn"),
 		Learnings: filepath.Join(base, "learnings.json"),
 		Sessions:  filepath.Join(base, "sessions.json"),
+		Overrides: filepath.Join(base, "overrides.json"),
 		Socket:    "/var/run/snake.sock",
 		PID:       "/var/run/snake.pid",
 		Disabled:  filepath.Join(base, "disabled"),
@@ -108,12 +122,17 @@ type Event struct {
 
 // Engine owns the running state.
 type Engine struct {
-	P      Paths
-	R      system.Runner
-	DryRun bool
+	followed followed // follow.go
+	// mitmLooks and listRT (tests): mitmlists.go.
+	mitmLooks mitmLooks
+	listRT    http.RoundTripper
+	P         Paths
+	R         system.Runner
+	DryRun    bool
 
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates
+	manage      manage         // devices that manage the router (manage.go)
 	cfgMu       sync.Mutex     // serialises read-modify-write config updates
 	pair        pairing        // pairing by matching icons (snakey_pair.go)
 	cfg         *config.Config // as stored (rule lists referenced by name)
@@ -128,17 +147,31 @@ type Engine struct {
 	learnMu     sync.Mutex   // serialises learning-set syncs
 	learnRoute  atomic.Value // map[string]int: server -> policy (0 = WAN), as installed
 	dns         *dnsinspect.Inspector
+	dnsBlock    *dnsinspect.Blocker
+	leaders     map[int]*leader        // of the policies with redirect: rules (mu)
+	leadTo      map[leadFor]netip.Addr // where those lead that start from an address (mu)
+	leadAsked   map[leadFor]time.Time  // when they were last looked up (mu)
+	leadKick    chan struct{}
+	leadIn      leadsApplied     // applyMu
+	leadLeft    []leadLeft       // applyMu
+	led         ledPairs         // what the KindLed sets hold (led.go)
+	ledNote     string           // why nothing goes there (last logged; applyMu)
+	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
 	dnsOn       bool
-	fwd         dnsfwd.Manager       // DoT/DoH forwarders for resolve-via-tunnel
-	sni         *sniproxy.Proxy      // transparent SNI proxy (sniff_sni)
-	sink        *sink.Sink           // holds blocked connections (drop mode "pretend")
-	mitm        *mitm.Proxy          // the mitm experiment, behind the SNI proxy
-	portal      *portal.Server       // the mitm experiment's join page
-	ifaces      func() []fwnet.Iface // test hook for fwnet.Live
-	wg          *wireguard.Manager   // snake's own WireGuard tunnels (wgx1...)
-	ovpn        *openvpn.Manager     // snake's own OpenVPN clients (ovx1...)
-	sk          *snakey.Manager      // snake's outbound snakey tunnels (skx1...)
-	sks         *snakey.Server       // the inbound snakey server (sks1)
+	fwd         dnsfwd.Manager           // DoT/DoH forwarders for resolve-via-tunnel
+	sni         *sniproxy.Proxy          // transparent SNI proxy (sniff_sni)
+	sink        *sink.Sink               // holds blocked connections (drop mode "pretend")
+	mitm        *mitm.Proxy              // the mitm experiment, behind the SNI proxy
+	portal      *portal.Server           // the mitm experiment's join page
+	ifaces      func() []fwnet.Iface     // test hook for fwnet.Live
+	wg          *wireguard.Manager       // snake's own WireGuard tunnels (wgx1...)
+	ovpn        *openvpn.Manager         // snake's own OpenVPN clients (ovx1...)
+	sk          *snakey.Manager          // snake's outbound snakey tunnels (skx1...)
+	sks         *snakey.Server           // the inbound snakey server (sks1)
+	wanSeen     atomic.Pointer[[]string] // see noteWAN
+	// quicRefuse4/6: the family's rules refuse the QUIC flows in the
+	// refused QUIC set (see refuseQUIC).
+	quicRefuse4, quicRefuse6 atomic.Bool
 	// skHost is the name devices reach the inbound server at, as of
 	// the last syncSnakey (its invite names it).
 	skHost atomic.Value
@@ -150,10 +183,16 @@ type Engine struct {
 	sniStats    func() sniproxy.Stats
 	sessWriteMu sync.Mutex // serialises writeSessionChains
 	cond        condStore  // addresses of route: rules' if: atoms
+	rem         rememberStore
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
-	sniErr        string               // why the SNI proxy is not running
-	quicNote      string               // why QUIC is not read (last logged)
+	sniErr        string // why the SNI proxy is not running
+	quicNote      string // why QUIC is not read (last logged)
+	localNets     localNets
+	reverseKey    string               // the devices it reads, at the last apply
+	reverseNote   string               // why matchreversedns=1 does nothing ("": it works)
+	dnsBlockNote  string               // why blockdns=1 does nothing ("": it works)
+	dnsBlockNo6   bool                 // blockdns=1 does nothing for lookups sent over IPv6
 	clientFlows   bool                 // the client connection sets exist (see client.go)
 	passFails     map[string]time.Time // failed pass requests last logged (client.go)
 	directWhy     map[int]string       // per policy: may apps go straight to the server (client.go)
@@ -173,13 +212,29 @@ type Engine struct {
 	helperHealth func(context.Context, helper.Key, string) (helper.Health, error) // tests replace it
 	routerBench  float64                                                          // this router's interception throughput, MB/s (guarded by mu)
 	asnCache     *asn.Cache
+	compare      compare.Comparer // the compare experiment
+	decider      decide.Decider   // the decide experiment
+	decides      bool             // it is on (held under applyMu)
+	decidesUDP   atomic.Bool      // UDP too
+	comparing    comparing
+	extOnce      sync.Once
+	ext          atomic.Pointer[keep.Keeper] // see Extensions
+	asks         ask.Kept                    // their answers
 	active       map[int]string
 	cands        map[int][]Candidate
 	activeSince  map[int]time.Time // when the active tunnel was chosen
+	overrides    map[int]Override  // tunnels chosen by hand (override.go); nil: not loaded
+	sync         map[int]time.Time // policies kept on a snakey tunnel, until when (sync.go)
+	flowsKept    time.Time         // keepFlowsNow (the daemon loop only)
+	reconsider   map[int]bool      // policies to choose anew at the next health check
+	overrideMu   sync.Mutex        // serialises writing overrides; taken before mu
 	events       []Event
 	plan         netfilter.Plan
 	lastApply    time.Time
 	lastError    string
+	retry        applyRetry // after an apply that had errors
+	dnsmasqOwed  bool       // a restart that failed, for the next apply (applyMu)
+	rtcErr       string     // why a WebRTC queue did not open (applyMu)
 	asnErrors    map[int]string
 	netHashes    map[string]string
 	rtcKey       string
@@ -187,14 +242,18 @@ type Engine struct {
 	applyCount   int
 	linkKey      string
 	kick         chan struct{}
+	sharedKick   chan struct{} // see keepSettings
 	daemon       bool
 	disabled     atomic.Bool // emergency disable: see disable.go
+	stopping     atomic.Bool // the daemon ends: extensions ask no site any more
 }
 
 // New creates an engine.
 func New(p Paths, r system.Runner) *Engine {
-	mp := &mitm.Proxy{Dir: p.Base, Hub: &inspect.Hub{}}
+	mp := mitm.New(p.Base, nil)
 	e := &Engine{
+		dnsBlock:    dnsinspect.NewBlocker(),
+		leadKick:    make(chan struct{}, 1),
 		P:           p,
 		mitm:        mp,
 		portal:      &portal.Server{Dir: p.Base, CA: mp.CA, MAC: sniproxy.MAC},
@@ -206,8 +265,8 @@ func New(p Paths, r system.Runner) *Engine {
 		sink:        &sink.Sink{},
 		wg:          NewWireGuard(r),
 		ovpn:        NewOpenVPN(r),
-		sk:          &snakey.Manager{R: r, Log: newSnakeyLogger()},
-		sks:         &snakey.Server{R: r, Log: newSnakeyLogger()},
+		sk:          &snakey.Manager{R: r, Log: newSnakeyLogger("")},
+		sks:         &snakey.Server{R: r, Log: newSnakeyLogger("snakey server: ")},
 		active:      map[int]string{},
 		cands:       map[int][]Candidate{},
 		activeSince: map[int]time.Time{},
@@ -215,8 +274,11 @@ func New(p Paths, r system.Runner) *Engine {
 		netHashes:   map[string]string{},
 		started:     time.Now(),
 		kick:        make(chan struct{}, 1),
+		sharedKick:  make(chan struct{}, 1),
 	}
+	e.sni.MayReach = e.mayLeadTo
 	e.sks.Host = e.snakeyHost
+	e.sks.Next = e.snakeyOnward
 	e.sk.OnInvite = e.saveSnakeyInvite
 	if p.Disabled != "" {
 		if _, err := os.Stat(p.Disabled); err == nil {
@@ -237,6 +299,9 @@ func New(p Paths, r system.Runner) *Engine {
 		}
 		e.Kick() // check its health now, not at the next interval
 	}
+	e.sni.Decided = e.compare.Proxied
+	e.sni.Decider, e.reverse.Decider = &e.decider, &e.decider
+	e.sni.Claimed, e.sni.Leads = e.ledClaimed, e.ledTo
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
 	e.rtc.OnServer = e.onServer
@@ -253,19 +318,28 @@ func (e *Engine) Load() error {
 	if err != nil {
 		return err
 	}
-	c.Normalize()
+	was := e.runtime() // no policies at the first load
+	c.NormalizeAfter(e.Config())
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	if old := c.MigratedMarkMask(); old != 0 {
 		e.migrateMarks(c, old)
 	}
+	c = e.readSettings(c)
+	e.applyMu.Lock() // as in setConfig
 	e.mu.Lock()
 	e.cfg, e.rt = c, c.Runtime()
 	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	e.mu.Unlock()
+	e.movePicks(was)
+	e.applyMu.Unlock()
+	e.followExtensions()
 	e.loadPermanent()
+	e.loadOverrides()
+	e.pruneOverrides(c, nil)
+	e.settingsChanged()
 	return e.openLearnings()
 }
 
@@ -285,6 +359,21 @@ func (e *Engine) Config() *config.Config {
 	return cloneConfig(e.cfg)
 }
 
+// GroupNames are the names of the device groups, without the copy that
+// Config makes.
+func (e *Engine) GroupNames() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cfg == nil {
+		return nil
+	}
+	var out []string
+	for _, g := range e.cfg.Groups {
+		out = append(out, g.Name)
+	}
+	return out
+}
+
 func cloneConfig(c *config.Config) *config.Config {
 	if c == nil {
 		return config.Default()
@@ -302,6 +391,13 @@ func cloneConfig(c *config.Config) *config.Config {
 	return &cp
 }
 
+// ApplyError is a failure to apply a configuration that was saved and is
+// the current one.
+type ApplyError struct{ Err error }
+
+func (a *ApplyError) Error() string { return a.Err.Error() }
+func (a *ApplyError) Unwrap() error { return a.Err }
+
 // SetConfig validates, persists and applies a new configuration. Writers
 // take turns: two at once could leave one configuration on disk and the
 // other one running.
@@ -314,9 +410,19 @@ func (e *Engine) SetConfig(c *config.Config) error {
 // setConfig is SetConfig for callers holding cfgMu.
 func (e *Engine) setConfig(c *config.Config) error {
 	c.ApplyDefaults()
-	c.Normalize()
+	old := map[int]bool{} // policies that had an id before this save
+	for _, p := range c.Policies {
+		old[p.ID] = true
+	}
+	c.NormalizeAfter(e.Config())
 	if err := c.Validate(); err != nil {
 		return err
+	}
+	added := map[int]bool{}
+	for _, p := range c.Policies {
+		if !old[p.ID] {
+			added[p.ID] = true
+		}
 	}
 	if !e.DryRun {
 		if err := config.Save(e.P.Config, c); err != nil {
@@ -324,7 +430,11 @@ func (e *Engine) setConfig(c *config.Config) error {
 		}
 	}
 	var dropped []int
+	// No apply of the new configuration before movePicks: it removes the
+	// sets the connections are moved from.
+	e.applyMu.Lock()
 	e.mu.Lock()
+	was := e.rt
 	e.cfg, e.rt = c, c.Runtime()
 	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
@@ -335,11 +445,20 @@ func (e *Engine) setConfig(c *config.Config) error {
 		}
 	}
 	e.mu.Unlock()
+	e.movePicks(was)
+	e.applyMu.Unlock()
+	e.followExtensions()
 	e.event("", "config", "configuration saved")
+	e.pruneOverrides(c, added)
+	e.settingsChanged()
 	err := e.Apply("config change")
+	if err != nil {
+		err = &ApplyError{err}
+	}
 	for _, id := range dropped {
 		e.flushConntrack(id)
 	}
+	e.flushLeads(was, e.runtime())
 	if e.isDaemon() {
 		e.Kick()
 	}
@@ -449,19 +568,33 @@ func speedTunnels(c *config.Config) map[string]bool {
 }
 
 // decide runs failover for every policy; returns the ids whose active tunnel changed.
-func (e *Engine) decide() []int {
-	e.mu.Lock()
-	cfg := e.rt
-	e.mu.Unlock()
-	snap := e.mon.Snapshot()
-	now := time.Now()
+func (e *Engine) decide() []int { return e.decideFresh(nil) }
+
+// decideFresh is decide; the policies in fresh choose without the waits
+// that keep them on a working tunnel.
+func (e *Engine) decideFresh(fresh map[int]bool) []int {
 	var changed []int
 	type change struct {
 		name, from, to string
-		why            string // automatic selection: why it left a working tunnel
+		why            string // why it left a working tunnel, when that was not a failover
 	}
 	var changes []change
+	// Before the lock: a renewal of passes asks passStillOK, which takes
+	// e.mu, while it holds theirs.
+	held, left := e.sk.PassPolicies()
+	// The health results are read under the lock too: a second decision
+	// running now must not go by older ones and undo this one.
 	e.mu.Lock()
+	cfg, snap, now := e.rt, e.mon.Snapshot(), time.Now()
+	// Temporary choices that are over: their policies choose anew, or one
+	// with auto fail-back off would stay on the tunnel for good.
+	ended := map[int]bool{}
+	for id, o := range e.overrides {
+		if o.over(now) {
+			delete(e.overrides, id)
+			ended[id] = true
+		}
+	}
 	ids := map[int]bool{}
 	for _, p := range cfg.Policies {
 		if !p.Enabled {
@@ -469,14 +602,41 @@ func (e *Engine) decide() []int {
 		}
 		ids[p.ID] = true
 		cur := e.active[p.ID]
-		next, cands := Select(p, cur, e.activeSince[p.ID], snap, cfg.Settings, now)
+		pin := e.overrides[p.ID].Tunnel
+		if p.ChoiceOf != 0 {
+			pin = p.Choice
+		}
+		synced, syncEnded := e.syncLocked(p, held[p.ID], left[p.ID], now)
+		anew := fresh[p.ID] || ended[p.ID] || fresh[p.ChoiceOf] || syncEnded
+		next, cands := chooseTunnel(p, cur, pin, anew, e.activeSince[p.ID], snap, cfg.Settings, now)
+		if p.ChoiceOf != 0 && next != pin {
+			// Runtime lists it after its policy, which has decided.
+			next = e.active[p.ChoiceOf]
+		}
+		if synced && (pin == "" || next != pin) {
+			if t := syncChoose(cfg, p, cur, anew, e.activeSince[p.ID], snap, now); t != "" {
+				next = t
+			}
+		}
 		e.cands[p.ID] = cands
 		if next != cur {
 			e.active[p.ID] = next
 			e.activeSince[p.ID] = now
 			changed = append(changed, p.ID)
 			c := change{name: p.Name, from: cur, to: next}
-			if p.AutoSelect() && cur != "" && next != "" {
+			switch {
+			case cur == "" || next == "":
+			case p.ChoiceOf != 0:
+			case next == pin:
+				c.why = "chosen by hand"
+			case ended[p.ID]:
+				c.why = "the manual choice ended"
+			case synced:
+				c.why = "same tunnel as the connected devices"
+			case syncEnded:
+				c.why = "no device is connected any more"
+			}
+			if c.why == "" && p.ChoiceOf == 0 && p.AutoSelect() && cur != "" && next != "" {
 				var from, to Candidate
 				for _, cd := range cands {
 					switch cd.Tunnel {
@@ -498,9 +658,13 @@ func (e *Engine) decide() []int {
 			delete(e.active, id)
 			delete(e.cands, id)
 			delete(e.activeSince, id)
+			delete(e.sync, id)
 		}
 	}
 	e.mu.Unlock()
+	if len(ended) > 0 {
+		e.saveOverrides()
+	}
 	for _, c := range changes {
 		switch {
 		case c.to == "":
@@ -524,7 +688,7 @@ func orNone(s string) string {
 }
 
 // activeTunnel is the policy's active tunnel, "" when the policy no longer
-// lists it (its tunnels changed since the last health check).
+// lists it (its tunnels changed since the last health check). e.mu is held.
 func (e *Engine) activeTunnel(p config.Policy) string {
 	cur := e.active[p.ID]
 	for _, t := range p.Tunnels {
@@ -538,12 +702,19 @@ func (e *Engine) activeTunnel(p config.Policy) string {
 // states computes the runtime state for each enabled policy.
 func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 	snap := e.mon.Snapshot()
+	active := map[int]string{}
+	e.mu.Lock()
+	for _, p := range cfg.Policies {
+		active[p.ID] = e.activeTunnel(p)
+	}
+	e.mu.Unlock()
+	_, mitmOn := mitmScope(cfg)
 	var out []netfilter.PolicyState
 	for _, p := range cfg.Policies {
 		if !p.Enabled {
 			continue
 		}
-		st := netfilter.PolicyState{Policy: p, Clients: cfg.ResolveDevices(p), Excluded: cfg.ResolveExcluded(p), ActiveTunnel: e.activeTunnel(p)}
+		st := netfilter.PolicyState{Policy: p, Clients: cfg.ResolveDevices(p), Excluded: cfg.ResolveExcluded(p), ActiveTunnel: active[p.ID]}
 		switch {
 		case !caps.IPv6 || p.Leak.IPv6 == config.IPv6Off:
 			st.IPv6Mode = netfilter.V6Off
@@ -562,6 +733,11 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		}
 		rs := e.domainSet(p)
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
+		st.BlockDNS = rs.BlocksDNS()
+		st.Redirects = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Kind != match.CIDR })
+		st.Led = mitmOn && st.Redirects && p.ChoiceOf == 0 && !p.TagOnly()
+		st.Leads = e.leadsOf(cfg, p)
+		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
 		if p.Leak.WebRTC == config.WebRTCTrack && p.HasDestinations() {
 			if caps.NFQueue {
@@ -618,11 +794,11 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 	}
 	// SNI proxy heartbeat sets: the redirect to the proxy matches them.
 	// Needed when a policy sniffs, or the mitm experiment redirects whole
-	// networks to the proxy.
+	// networks to the proxy or takes sites that redirect: rules lead elsewhere.
 	sc, mitmOn := mitmScope(cfg)
 	sniff := mitmOn && len(sc.Networks) > 0
 	for _, st := range states {
-		sniff = sniff || st.Policy.Sniffs()
+		sniff = sniff || st.Policy.Sniffs() || st.Led || takenScope(cfg, st.Policy)
 	}
 	if sniff {
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.SNIAliveSet4, Type: "hash:net", Timeout: netfilter.SNIAliveTimeout})
@@ -654,6 +830,9 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 func (e *Engine) Apply(reason string) error {
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
+	if cfg := e.runtime(); cfg != nil {
+		e.configureManage(cfg) // also while snake is disabled
+	}
 	if e.Disabled() {
 		logx.Infof("apply (%s) skipped: snake is disabled", reason)
 		return nil
@@ -665,6 +844,7 @@ func (e *Engine) Apply(reason string) error {
 	if cfg == nil {
 		return fmt.Errorf("no configuration loaded")
 	}
+	again := e.retryDue(time.Now())
 	s := cfg.Settings
 	ips := e.ipset()
 	nf := netfilter.Applier{R: e.R}
@@ -681,8 +861,13 @@ func (e *Engine) Apply(reason string) error {
 		}
 	}
 	states := e.states(cfg, caps)
+	keptFlows(states, ips)
+
+	e.compare.Pause() // both until configureCompare
+	e.decider.Pause()
 
 	// 1. ipsets
+	setErrs := len(errs)
 	specs := setSpecs(cfg, states, caps.IPv6)
 	want := map[string]bool{}
 	for _, sp := range specs {
@@ -697,8 +882,9 @@ func (e *Engine) Apply(reason string) error {
 	// QUIC flow sets, if QUIC can be read. A kernel without the
 	// hash:ip,port,ip set type cannot: QUIC is then rejected as before.
 	quicOK := e.quicPossible(cfg, states, caps)
+	_, quicRefuse := mitmScope(cfg)
 	if quicOK {
-		for _, sp := range quicSetSpecs(caps) {
+		for _, sp := range quicSetSpecs(caps, quicRefuse) {
 			if err := ips.Ensure(sp); err != nil {
 				e.noteQUIC(fmt.Sprintf("QUIC flow set: %v", err))
 				quicOK = false
@@ -719,6 +905,7 @@ func (e *Engine) Apply(reason string) error {
 		want[sp.Name] = true
 		flowsOK = true
 	}
+	e.ensureLed(ips, states, caps.IPv6, want)
 	e.mu.Lock()
 	e.clientFlows = flowsOK
 	e.mu.Unlock()
@@ -750,6 +937,8 @@ func (e *Engine) Apply(reason string) error {
 			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
 		}
 	}
+
+	setsOK := len(errs) == setErrs
 
 	// 2. routing
 	snap := e.mon.Snapshot()
@@ -803,8 +992,22 @@ func (e *Engine) Apply(reason string) error {
 	sniPort, quicQueue, sniIfaces := e.configureSNI(cfg, states, caps, quicOK, &errs)
 	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
+	sniIfaces = wholeIfaces(cfg, sniIfaces)
 	helperAddr, helperPort, helperIfaces := e.configureHelper(cfg, sniPort, sniIfaces, states)
 	sinkPort := e.configureSink(cfg, states, caps, &errs)
+	if dnsOn && !e.DryRun && e.isDaemon() {
+		// Before the lookups are answered for redirect: rules, which fills
+		// the same sets.
+		ttl := 10 * time.Minute
+		if s.DomainSetTimeout > 0 {
+			ttl = time.Duration(s.DomainSetTimeout/2) * time.Second
+		}
+		e.dns.SetCacheTTL(ttl)
+		e.dns.SetRules(dnsRules)
+	}
+	dnsBlockQueue := e.configureDNSBlock(cfg, states, caps, &errs)
+	reverseQueue, reverseUDP := e.configureReverseDNS(cfg, states, caps, sniPort > 0, ips, want, &errs)
+	decideQueue, decideUDP := e.configureDecide(cfg, states, caps, ips, want, &errs)
 	sessActive := map[int]sessionChains{}
 	var sessIDs []int
 	for _, st := range states {
@@ -817,6 +1020,7 @@ func (e *Engine) Apply(reason string) error {
 		}
 		if st.DropSessions {
 			ch.Drop = [2]bool{true, caps.IPv6}
+			ch.Kept = [2]bool{netfilter.Takes(states, false, false), caps.IPv6 && netfilter.Takes(states, true, caps.IPv6NAT)}
 			if st.HoldSessions && sinkPort > 0 {
 				ch.Sink[0] = sinkPort
 				if caps.IPv6 && caps.IPv6NAT {
@@ -829,15 +1033,37 @@ func (e *Engine) Apply(reason string) error {
 	}
 	e.setSessionChains(sessActive)
 	used := usedTunnels(cfg)
+	refuses := quicRefuse && sniPort > 0 && quicQueue > 0
+	refuses6 := refuses && caps.IPv6 && caps.IPv6NAT && caps.Raw6
+	// QUIC is queued again before the rules that refuse it are back (raw
+	// is written before filter): until then, if they are gone, the
+	// policies' own rules apply to it.
+	if e.quicRefuse4.Load() && (!refuses || !nf.RefusesQUIC(false)) {
+		e.quicRefuse4.Store(false)
+	}
+	if e.quicRefuse6.Load() && (!refuses6 || !nf.RefusesQUIC(true)) {
+		e.quicRefuse6.Store(false)
+	}
+	wan := e.noteWAN(e.wanAddrs())
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: e.wanAddrs(), SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
-		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue,
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
+		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP, DecideQueue: decideQueue, DecideUDP: decideUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
+	applied := true
 	if err := nf.Apply(plan); err != nil {
+		applied = false
 		errs = append(errs, err.Error())
-	} else if len(sessIDs) > 0 {
-		// Sessions that started while the plan was being applied.
-		_ = e.writeSessionChains(sessIDs...)
+		e.leadIn = leadsApplied{}
+		e.quicRefuse4.Store(false)
+		e.quicRefuse6.Store(false)
+	} else {
+		e.quicRefuse4.Store(refuses)
+		e.quicRefuse6.Store(refuses6)
+		e.leadIn = leadsIn(plan, states)
+		if len(sessIDs) > 0 {
+			// Sessions that started while the plan was being applied.
+			_ = e.writeSessionChains(sessIDs...)
+		}
 	}
 
 	// 4. stale sets (now unreferenced)
@@ -853,15 +1079,14 @@ func (e *Engine) Apply(reason string) error {
 		}
 	}
 
+	if applied {
+		e.led.settled()
+		e.sni.Settled()
+	}
+
 	// 5. dnsmasq
 	if !e.DryRun && e.isDaemon() {
 		if dnsOn {
-			ttl := 10 * time.Minute
-			if s.DomainSetTimeout > 0 {
-				ttl = time.Duration(s.DomainSetTimeout/2) * time.Second
-			}
-			e.dns.CacheTTL = ttl
-			e.dns.SetRules(dnsRules)
 			if err := e.dns.Start(uint16(s.QueueBase)); err != nil {
 				errs = append(errs, err.Error())
 			}
@@ -883,11 +1108,13 @@ func (e *Engine) Apply(reason string) error {
 		changed, err := system.WriteIfChanged(e.P.DNSMasq, []byte(frag), 0o644)
 		if err != nil {
 			errs = append(errs, err.Error())
-		} else if changed {
+		} else if changed || e.dnsmasqOwed {
 			logx.Infof("dnsmasq fragment changed, restarting dnsmasq")
-			if _, err := e.R.Run("service", "restart_dnsmasq"); err != nil {
+			_, err := e.R.Run("service", "restart_dnsmasq")
+			if err != nil {
 				errs = append(errs, err.Error())
 			}
+			e.dnsmasqOwed = err != nil
 		}
 	}
 
@@ -904,9 +1131,17 @@ func (e *Engine) Apply(reason string) error {
 	rtcChanged := key != e.rtcKey
 	e.rtcKey = key
 	e.mu.Unlock()
-	if rtcChanged && !e.DryRun && e.isDaemon() {
-		if err := e.rtc.Configure(tracks, caps.NFQueue); err != nil {
-			errs = append(errs, err.Error())
+	if !e.DryRun && e.isDaemon() {
+		// Queues that did not open are tried again with the retries only:
+		// it restarts the ones that work too.
+		if rtcChanged || e.rtcErr != "" && again {
+			e.rtcErr = ""
+			if err := e.rtc.Configure(tracks, caps.NFQueue); err != nil {
+				e.rtcErr = err.Error()
+			}
+		}
+		if e.rtcErr != "" {
+			errs = append(errs, e.rtcErr)
 		}
 	}
 
@@ -919,12 +1154,14 @@ func (e *Engine) Apply(reason string) error {
 	e.plan = plan
 	e.lastApply = time.Now()
 	e.applyCount++
-	if len(errs) > 0 {
-		e.lastError = strings.Join(errs, " | ")
-	} else {
-		e.lastError = ""
-	}
+	e.lastError = strings.Join(errs, " | ")
+	e.retry.note(e.lastError, e.lastApply)
 	e.mu.Unlock()
+	e.kickLeads() // the policies' DNS is ready
+	// Last, as compiling its rules takes a while.
+	e.configureCompare(cfg, states, wan, applied, setsOK)
+	e.ext.Load().Apply(cfg.Extensions, e.codes)
+	e.carryErrands(cfg)
 	if len(errs) > 0 {
 		logx.Errorf("apply (%s): %s", reason, strings.Join(errs, " | "))
 		return fmt.Errorf("%s", strings.Join(errs, " | "))
@@ -950,6 +1187,15 @@ func (e *Engine) wanAddrs() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// noteWAN keeps the WAN addresses for snakeyOnward, which any device can
+// make run. While WAN is down the last ones stay.
+func (e *Engine) noteWAN(addrs []string) []string {
+	if len(addrs) > 0 {
+		e.wanSeen.Store(&addrs)
+	}
+	return addrs
 }
 
 // lanAddr is the router's LAN IPv4 address ("" if unknown).
@@ -1129,6 +1375,95 @@ func (e *Engine) configureSink(cfg *config.Config, states []netfilter.PolicyStat
 	return port
 }
 
+// configureDNSBlock starts, updates or stops what refuses the lookups of
+// drop: rules with blockdns=1, and returns the queue the rules may send the
+// devices' DNS queries to (0: none).
+func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.PolicyState, caps Caps, errs *[]string) int {
+	var pols []dnsinspect.BlockPolicy
+	last := -1 // of the policies with redirect: rules; those before it count too
+	for i, st := range states {
+		if st.Redirects && !st.Policy.TagOnly() {
+			last = i
+		}
+	}
+	leaders := map[int]*leader{}
+	for _, st := range states {
+		if st.Policy.ChoiceOf == 0 && (st.Redirects || len(st.Leads) > 0) {
+			leaders[st.Policy.ID] = e.newLeader(cfg, st)
+		}
+	}
+	for i, st := range states {
+		p := st.Policy
+		if !st.BlockDNS && i > last || p.TagOnly() {
+			continue
+		}
+		id := p.ID
+		bp := dnsinspect.BlockPolicy{ID: id, Name: p.Name, Set: e.domainSet(p), Holds: func(client string, r *match.Route) bool {
+			return e.condHolds(id, r, e.liveDsts(client))
+		}, Refused: func(client, rule, name string) {
+			if err := e.refusedLookup(id, client, rule, name); err != nil {
+				logx.Warnf("refused lookup of a blockdns name: %v", err)
+			}
+		}}
+		bp.All = len(st.Clients) > 0 && !p.HasDestinations()
+		if st.Redirects {
+			bp.Lead = leaders[id].lead
+		}
+		bp.MACs, bp.Nets = splitClients(st.Clients)
+		bp.ExcludeMACs, bp.ExcludeNets = splitClients(st.Excluded)
+		if len(st.Clients) > 0 && len(bp.MACs)+len(bp.Nets) == 0 {
+			continue // no usable device entry: the policy applies to no one here
+		}
+		pols = append(pols, bp)
+	}
+	e.mu.Lock()
+	e.leaders = leaders
+	e.mu.Unlock()
+	no6 := len(pols) > 0 && caps.IPv6 && !caps.Raw6
+	note := func(why string) {
+		e.mu.Lock()
+		same, same6 := e.dnsBlockNote == why, e.dnsBlockNo6 == no6
+		e.dnsBlockNote, e.dnsBlockNo6 = why, no6
+		e.mu.Unlock()
+		if no6 && why == "" && !same6 {
+			logx.Warnf("blockdns=1 and redirect: work for lookups sent over IPv4 only: this router's kernel has no raw table for IPv6")
+		}
+		if why != "" && !same {
+			logx.Warnf("blockdns=1 and redirect: do nothing, the names are still looked up: %s", why)
+		}
+	}
+	daemon := !e.DryRun && e.isDaemon()
+	if len(pols) == 0 {
+		note("")
+		if daemon {
+			e.dnsBlock.Stop()
+			e.dnsBlock.SetPolicies(nil)
+			e.sni.RecheckLeads()
+		}
+		return 0
+	}
+	if daemon {
+		e.dnsBlock.SetPolicies(pols)
+		e.sni.RecheckLeads()
+	}
+	if !caps.NFQueue || !caps.Raw {
+		note("this router's kernel cannot queue packets before connection tracking (NFQUEUE, raw table)")
+		return 0
+	}
+	queue := cfg.Settings.DNSBlockQueue()
+	if daemon {
+		if err := e.dnsBlock.Start(uint16(queue)); err != nil {
+			*errs = append(*errs, err.Error())
+			note(err.Error())
+			return 0
+		}
+	}
+	note("")
+	// Also for one-shot applies (firewall hooks): the daemon's queue is
+	// open, and without a daemon the packets go on by themselves.
+	return queue
+}
+
 // sniPolicies is the SNI proxy's view of the sniffing policies.
 func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState, caps Caps) []sniproxy.Policy {
 	s := cfg.Settings
@@ -1224,7 +1559,8 @@ func splitClients(clients []string) (map[string]bool, []netip.Prefix) {
 
 // configureSNI starts, updates or stops the SNI proxy and its QUIC queue
 // (when quic) and returns the port the rules may redirect to and the queue
-// they may send QUIC to (0: none).
+// they may send QUIC to (0: none). The states lose their Led where nothing can
+// be intercepted, and get their TakenPort.
 //
 // ifaces are the networks whose HTTPS is redirected to the proxy as a
 // whole, for the mitm experiment (nil: none, or the experiment cannot
@@ -1235,11 +1571,13 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	ifaces = mitmIfaces(cfg, live)
 	s := cfg.Settings
 	port = s.SNIProxyPort
+	led := e.ledPolicies(cfg, states)
+	taken := e.takenPolicies(cfg, states, ifaces, errs)
 	if quic {
 		queue = s.QUICQueue()
 	}
 	if e.DryRun {
-		if len(pols) == 0 && len(ifaces) == 0 {
+		if len(pols) == 0 && len(ifaces) == 0 && len(led) == 0 && len(taken) == 0 {
 			return 0, 0, nil
 		}
 		return port, queue, ifaces // show the rules in plans
@@ -1247,14 +1585,25 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if !e.isDaemon() {
 		// One-shot applies (firewall hooks) have no proxy to redirect to;
 		// the daemon re-applies within 30 seconds.
+		for i := range states {
+			states[i].TakenPort = 0
+		}
 		return 0, 0, nil
 	}
 	if !e.configureMITM(cfg, live) {
-		ifaces = nil // nothing would be intercepted: do not redirect whole networks for it
+		ifaces, led = nil, nil // nothing would be intercepted: do not redirect whole networks for it
+		noLed(states)
+		taken = nil
+		for i := range states {
+			states[i].TakenPort = 0
+		}
+	}
+	if err := e.syncLed(led, states); err != nil {
+		*errs = append(*errs, err.Error())
 	}
 	err := e.sni.Configure(sniproxy.Config{Port: port, IPv6: caps.IPv6 && caps.IPv6NAT, Policies: pols,
-		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0, Hold: e.sink.Hold,
-		Content: e.contentPolicies(cfg, states, caps)})
+		QUICQueue: uint16(queue), MarkMask: s.MarkMask, KeepRunning: len(ifaces) > 0 || len(led) > 0 || len(taken) > 0, Taken: taken, Hold: e.sink.Hold,
+		Content: e.contentPolicies(cfg, states, caps), RefuseQUIC: e.refuseQUIC, Kernel: e.kernelPolicies(cfg, states)})
 	e.mu.Lock()
 	e.sniErr = ""
 	if err != nil {
@@ -1264,7 +1613,13 @@ func (e *Engine) configureSNI(cfg *config.Config, states []netfilter.PolicyState
 	if err != nil {
 		*errs = append(*errs, err.Error())
 	}
-	if len(pols) == 0 && len(ifaces) == 0 {
+	ports := e.sni.TakenPorts()
+	for i := range states {
+		if !ports[states[i].TakenPort] || !e.sni.Running() {
+			states[i].TakenPort = 0
+		}
+	}
+	if len(pols) == 0 && len(ifaces) == 0 && len(led) == 0 && len(taken) == 0 {
 		return 0, 0, nil
 	}
 	if !e.sni.Running() {
@@ -1348,13 +1703,30 @@ func (e *Engine) quicPossible(cfg *config.Config, states []netfilter.PolicyState
 	return on && len(sc.Networks) > 0
 }
 
-// quicSetSpecs are the QUIC flow sets of the families QUIC is read in.
-func quicSetSpecs(caps Caps) []netfilter.SetSpec {
+// quicSetSpecs are the QUIC flow sets of the families QUIC is read in, and
+// the refused QUIC sets if the mitm experiment is on (refuse).
+func quicSetSpecs(caps Caps, refuse bool) []netfilter.SetSpec {
 	specs := []netfilter.SetSpec{{Name: netfilter.QUICFlowSet4, Type: "hash:ip,port,ip", Timeout: netfilter.QUICFlowTimeout, MaxElem: 65536}}
 	if caps.IPv6 && caps.Raw6 {
 		specs = append(specs, netfilter.SetSpec{Name: netfilter.QUICFlowSet6, Type: "hash:ip,port,ip", V6: true, Timeout: netfilter.QUICFlowTimeout, MaxElem: 65536})
 	}
+	if refuse {
+		for _, sp := range specs {
+			sp.Name, sp.Timeout = netfilter.QUICRefuseSet(sp.V6), netfilter.QUICRefuseTimeout
+			specs = append(specs, sp)
+		}
+	}
 	return specs
+}
+
+// refuseQUIC is sniproxy.Config.RefuseQUIC.
+func (e *Engine) refuseQUIC(client netip.AddrPort, dst netip.Addr) (bool, error) {
+	v6 := dst.Unmap().Is6()
+	if !v6 && !e.quicRefuse4.Load() || v6 && !e.quicRefuse6.Load() {
+		return false, nil
+	}
+	err := e.ipset().AddFlow(netfilter.QUICRefuseSet(v6), client.Addr(), "udp", int(client.Port()), dst, netfilter.QUICRefuseTimeout)
+	return err == nil, err
 }
 
 // noteQUIC logs why QUIC is not read (once per reason).
@@ -1371,6 +1743,8 @@ func (e *Engine) noteQUIC(msg string) {
 // stopSNI removes the redirect to the proxy before it stops, so HTTPS
 // keeps working while the daemon is down.
 func (e *Engine) stopSNI() {
+	e.quicRefuse4.Store(false)
+	e.quicRefuse6.Store(false)
 	if e.DryRun || !e.sni.Running() {
 		e.sni.Stop()
 		return
@@ -1383,7 +1757,7 @@ func (e *Engine) stopSNI() {
 		}
 		_, _ = nf.R.Run(b, "-t", "nat", "-F", netfilter.ChainSNI)
 	}
-	for _, set := range []string{netfilter.SNIAliveSet4, netfilter.SNIAliveSet6, netfilter.HelperAliveSet} {
+	for _, set := range []string{netfilter.SNIAliveSet4, netfilter.SNIAliveSet6, netfilter.HelperAliveSet, netfilter.QUICRefuseSet4, netfilter.QUICRefuseSet6} {
 		_ = e.ipset().Flush(set)
 	}
 	e.sni.Stop()
@@ -1425,8 +1799,8 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 		}
 		if st.Sessions || st.DropSessions {
 			id := p.ID
-			r.Route = func(client string, addrs []string, rule, name, matched string) (string, error) {
-				return e.RouteAction(id, client, addrs, rule, name, matched)
+			r.Route = func(client string, addrs []string, rule, name, matched string, all []string) (string, error) {
+				return e.RouteAction(id, client, addrs, rule, name, matched, all...)
 			}
 		}
 		out = append(out, r)
@@ -1541,25 +1915,54 @@ func (e *Engine) PreResolve() {
 	r := LocalResolver()
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
+	for _, h := range e.preResolveNames(cfg) {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(h string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = r.LookupIPAddr(ctx, h)
+		}(h)
+	}
+	wg.Wait()
+}
+
+// preResolveNames are the names PreResolve asks for: not those whose lookup
+// the policy itself refuses, or a policy for every device does (blockdns=1).
+func (e *Engine) preResolveNames(cfg *config.Config) []string {
+	never := func(*match.Route) bool { return false }
+	var everyone []*match.Set
+	for _, p := range cfg.Policies {
+		if s := e.domainSet(p); p.Enabled && !p.TagOnly() && len(p.Devices) == 0 && s.BlocksDNS() {
+			everyone = append(everyone, s)
+		}
+	}
+	var out []string
 	for _, p := range cfg.Policies {
 		if !p.Enabled {
 			continue
 		}
-		for _, d := range e.domainSet(p).Bases() {
+		set := e.domainSet(p)
+		for _, d := range set.Bases() {
 			for _, h := range []string{d, "www." + d} {
-				wg.Add(1)
-				sem <- struct{}{}
-				go func(h string) {
-					defer wg.Done()
-					defer func() { <-sem }()
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					_, _ = r.LookupIPAddr(ctx, h)
-				}(h)
+				_, no := set.BlocksLookup(h, never)
+				if _, led := set.Redirect(h, netip.Addr{}); led {
+					no = true // devices do not go there
+				}
+				for _, s := range everyone {
+					if !no {
+						_, no = s.BlocksLookup(h, never)
+					}
+				}
+				if !no {
+					out = append(out, h)
+				}
 			}
 		}
 	}
-	wg.Wait()
+	return out
 }
 
 // LocalResolver queries the router's dnsmasq.
@@ -1617,6 +2020,17 @@ func (e *Engine) Warnings() []string {
 	if caps.AdaptiveQoS && cfg.Settings.ConnMarkMask&config.AdaptiveQoSMask != 0 {
 		w = append(w, "connection policy marks overlap Adaptive QoS; use the default connection mark mask")
 	}
+	_, mitmOn := mitmScope(cfg)
+	for _, p := range cfg.Policies {
+		// What the settings block for every device is not the policy's doing.
+		s, l := cfg.Settings, p.Leak
+		acts := p.HasDestinations() || p.HasDrops() || p.HasContent() && mitmOn || p.ClientTag != 0 || l.HijackDNS || l.BlockQUIC ||
+			l.BlockDoT && s.BlockDoT != config.BlockAlways && s.BlockDoT != config.BlockNever ||
+			l.BlockDoH && s.BlockDoH != config.BlockAlways && s.BlockDoH != config.BlockNever
+		if p.Enabled && p.ChoiceOf == 0 && acts && cfg.EmptyGroups(p) && !e.Disabled() {
+			w = append(w, fmt.Sprintf("policy %q is not limited to any devices, because its device groups are empty: its rules and settings apply to every device. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device", p.Name))
+		}
+	}
 	if ts := usedTunnels(cfg); len(ts) > 0 && !e.DryRun {
 		var ifaces []string
 		for _, t := range ts {
@@ -1638,6 +2052,13 @@ func (e *Engine) flushConntrack(id int) {
 	if cfg == nil || !cfg.Settings.FlushConntrack || !caps.Conntrack || e.DryRun {
 		return
 	}
+	e.rememberFlows(id)
+	e.dropConntrack(id)
+}
+
+// dropConntrack is flushConntrack whatever the settings say.
+func (e *Engine) dropConntrack(id int) {
+	cfg, caps := e.runtime(), e.Caps()
 	m := fmt.Sprintf("0x%x/0x%x", cfg.Settings.ConnMark(id), cfg.Settings.ConnMarkMask)
 	_, _ = e.R.Run("conntrack", "-D", "-f", "ipv4", "--mark", m)
 	if caps.IPv6 {
@@ -1771,6 +2192,10 @@ func (e *Engine) UpdateConfig(fn func(c *config.Config) error) (*config.Config, 
 		return nil, err
 	}
 	if err := e.setConfig(c); err != nil {
+		var apply *ApplyError
+		if errors.As(err, &apply) {
+			return e.Config(), err
+		}
 		return nil, err
 	}
 	return e.Config(), nil

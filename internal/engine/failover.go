@@ -4,6 +4,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/choose"
+
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/health"
 )
@@ -37,124 +39,60 @@ type Candidate struct {
 //     been active for AutoSwitchHold seconds.
 func Select(p config.Policy, current string, since time.Time, st map[string]health.Status, s config.Settings, now time.Time) (string, []Candidate) {
 	cands := make([]Candidate, 0, len(p.Tunnels))
-	best, curIdx := -1, -1
+	tunnels := make([]choose.Tunnel, 0, len(p.Tunnels))
+	cur := -1
 	for i, t := range p.Tunnels {
-		ok, why := health.PolicyOK(st[t], p, s.GeoStrict)
+		h := st[t]
+		ok, why := health.PolicyOK(h, p, s.GeoStrict)
 		cands = append(cands, Candidate{Tunnel: t, OK: ok, Reason: why})
-		if ok && best < 0 {
-			best = i
-		}
+		tunnels = append(tunnels, choose.Tunnel{Usable: ok, UsableSince: h.HealthySince, RTT: h.RTTMs, Loss: h.Loss, Mbps: h.ThroughputMbps})
 		if t == current {
-			curIdx = i
+			cur = i
 		}
 	}
-	if best < 0 {
+	next, costs := choose.Next(tunnels, cur, since, choose.Rules{
+		By: p.Selection, Back: s.AutoFailback, Hold: time.Duration(s.FailbackHold) * time.Second,
+		Margin: s.AutoSwitchMargin, Stay: time.Duration(s.AutoSwitchHold) * time.Second,
+	}, now)
+	if best := choose.Best(costs); best >= 0 {
+		for i, c := range costs {
+			cands[i].Score = math.Round(c/costs[best]*100) / 100
+		}
+	}
+	if next < 0 {
 		return "", cands
 	}
-	if p.AutoSelect() {
-		return selectAuto(p, cands, curIdx, best, since, st, s, now)
+	return p.Tunnels[next], cands
+}
+
+// chooseTunnel is Select under a manual choice (pin, "" for none) and on
+// request (fresh). fresh drops the waits that keep a policy on a working
+// tunnel. pin wins while it is usable; a policy that had to leave it
+// returns once it has been healthy for FailbackHold, or at once when the
+// policy has nothing better than a dead tunnel.
+func chooseTunnel(p config.Policy, current, pin string, fresh bool, since time.Time, st map[string]health.Status, s config.Settings, now time.Time) (string, []Candidate) {
+	if fresh {
+		s.AutoFailback, s.FailbackHold, s.AutoSwitchMargin, s.AutoSwitchHold = true, 0, 0, 0
 	}
-	if curIdx < 0 || !cands[curIdx].OK {
-		return p.Tunnels[best], cands
+	next, cands := Select(p, current, since, st, s, now)
+	usable := func(t string) bool {
+		for _, c := range cands {
+			if c.Tunnel == t {
+				return c.OK
+			}
+		}
+		return false
 	}
-	if best < curIdx && s.AutoFailback && heldHealthy(st[p.Tunnels[best]], s, now) {
-		return p.Tunnels[best], cands
+	if pin == "" || !usable(pin) {
+		return next, cands
 	}
-	return current, cands
+	if current == pin || fresh || !usable(current) || heldHealthy(st[pin], s, now) {
+		return pin, cands
+	}
+	return next, cands
 }
 
 // heldHealthy reports whether a tunnel has been healthy for FailbackHold.
 func heldHealthy(h health.Status, s config.Settings, now time.Time) bool {
-	return !h.HealthySince.IsZero() && now.Sub(h.HealthySince) >= time.Duration(s.FailbackHold)*time.Second
-}
-
-// selectAuto is Select for latency, speed and balanced selection. first is
-// the first usable candidate in list order.
-func selectAuto(p config.Policy, cands []Candidate, curIdx, first int, since time.Time, st map[string]health.Status, s config.Settings, now time.Time) (string, []Candidate) {
-	costs := scores(p.Selection, cands, st)
-	best := -1
-	for i, c := range costs {
-		if c > 0 && (best < 0 || c < costs[best]) {
-			best = i
-		}
-	}
-	if best >= 0 {
-		for i, c := range costs {
-			if c > 0 {
-				cands[i].Score = math.Round(c/costs[best]*100) / 100
-			}
-		}
-	}
-	if curIdx < 0 || !cands[curIdx].OK {
-		if best < 0 {
-			return p.Tunnels[first], cands
-		}
-		return p.Tunnels[best], cands
-	}
-	cur := p.Tunnels[curIdx]
-	if best < 0 || best == curIdx || costs[curIdx] == 0 {
-		// Nothing measured to compare against: stay.
-		return cur, cands
-	}
-	better := costs[best] <= costs[curIdx]*(1-float64(s.AutoSwitchMargin)/100)
-	settled := since.IsZero() || now.Sub(since) >= time.Duration(s.AutoSwitchHold)*time.Second
-	if better && settled && heldHealthy(st[p.Tunnels[best]], s, now) {
-		return p.Tunnels[best], cands
-	}
-	return cur, cands
-}
-
-// scores returns each usable candidate's cost under the selection mode
-// (lower is better; 0 = unusable or not measured).
-//
-//   - latency: smoothed probe round trip, divided by the share of probes
-//     that succeed;
-//   - speed: inverse of the measured throughput;
-//   - balanced: latency and throughput relative to the best usable
-//     tunnel, multiplied; a tunnel not speed tested yet counts as the
-//     best on throughput.
-func scores(mode string, cands []Candidate, st map[string]health.Status) []float64 {
-	out := make([]float64, len(cands))
-	lat := func(h health.Status) float64 {
-		if h.RTTMs <= 0 {
-			return 0
-		}
-		return h.RTTMs / (1 - math.Min(h.Loss, 0.9))
-	}
-	minLat, maxBW := 0.0, 0.0
-	for _, c := range cands {
-		if !c.OK {
-			continue
-		}
-		h := st[c.Tunnel]
-		if l := lat(h); l > 0 && (minLat == 0 || l < minLat) {
-			minLat = l
-		}
-		maxBW = math.Max(maxBW, h.ThroughputMbps)
-	}
-	for i, c := range cands {
-		if !c.OK {
-			continue
-		}
-		h := st[c.Tunnel]
-		switch mode {
-		case config.SelectLatency:
-			out[i] = lat(h)
-		case config.SelectSpeed:
-			if h.ThroughputMbps > 0 {
-				out[i] = 1 / h.ThroughputMbps
-			}
-		case config.SelectBalanced:
-			l := lat(h)
-			if l <= 0 {
-				continue
-			}
-			cost := l / minLat
-			if h.ThroughputMbps > 0 {
-				cost *= maxBW / h.ThroughputMbps
-			}
-			out[i] = cost
-		}
-	}
-	return out
+	return choose.Held(choose.Tunnel{UsableSince: h.HealthySince}, time.Duration(s.FailbackHold)*time.Second, now)
 }

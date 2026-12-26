@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/irisariuan/snake-core/shared/wgconf"
 	"github.com/irisariuan/snake/internal/system"
-	"github.com/irisariuan/snake/pkg/wgconf"
 )
 
 // Tunnel is an interface to run.

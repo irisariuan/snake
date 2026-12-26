@@ -136,3 +136,20 @@ func TestOpenVPNConfig(t *testing.T) {
 		}
 	}
 }
+
+// The same cases as in web/src/scripts/snakeycode.test.js.
+func TestSnakeyDeviceName(t *testing.T) {
+	for name, want := range map[string]string{
+		"phone": "phone", " My_phone-2.0+ ": "My_phone-2.0+", "Ann's MacBook": "Anns MacBook", "Ann’s  Büro/Mac": "Anns Buro Mac",
+		"我的手机": "device", "": "device", strings.Repeat("a", 39) + " bc": strings.Repeat("a", 39), "ｉＰａｄ 我": "iPad",
+	} {
+		got := SnakeyDeviceName(name)
+		if got != want || !nameRe.MatchString(got) {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+	s := SnakeyServer{Devices: []SnakeyDevice{{Name: "Anns MacBook"}}}
+	if got := s.FreeSnakeyDeviceName("Ann's MacBook"); got != "Anns MacBook-2" {
+		t.Errorf("taken name: %q", got)
+	}
+}

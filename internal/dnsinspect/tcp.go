@@ -19,7 +19,8 @@ import (
 //
 // Anything unexpected (a gap, a connection first seen mid-stream, a full
 // table) stops tracking that connection and lets it through unchanged,
-// like the rest of the queue.
+// like the rest of the queue. feed reports it (lost), for a caller that must
+// not let anything past unread.
 
 const (
 	// maxTCPFlows bounds the connections tracked at once.
@@ -50,8 +51,17 @@ type tcpFlow struct {
 	seen time.Time
 }
 
+// tcpLimits bounds what a tracker keeps.
+type tcpLimits struct {
+	flows, buf int
+	// perSource, if not 0, bounds the connections of one sender. The oldest
+	// then makes room for a new one, here and when the table is full.
+	perSource int
+}
+
 // tcpTracker reassembles the DNS messages of TCP connections.
 type tcpTracker struct {
+	lim   tcpLimits // zero: maxTCPFlows and maxTCPBuf
 	mu    sync.Mutex
 	flows map[flowKey]*tcpFlow
 	now   func() time.Time // for tests
@@ -60,9 +70,14 @@ type tcpTracker struct {
 // seqLess reports whether a comes before b in sequence space.
 func seqLess(a, b uint32) bool { return int32(a-b) < 0 }
 
-// feed takes one segment of a server-to-client stream and returns the DNS
-// messages it completes, in order.
-func (t *tcpTracker) feed(pk packet.Packet) [][]byte {
+// feed takes one segment of one side of a connection and returns the DNS
+// messages it completes, in order. lost: it has bytes that cannot be read,
+// because the connection is not (or no longer) followed.
+func (t *tcpTracker) feed(pk packet.Packet) (msgs [][]byte, lost bool) {
+	lim := t.lim
+	if lim == (tcpLimits{}) {
+		lim = tcpLimits{flows: maxTCPFlows, buf: maxTCPBuf}
+	}
 	now := time.Now
 	if t.now != nil {
 		now = t.now
@@ -75,22 +90,25 @@ func (t *tcpTracker) feed(pk packet.Packet) [][]byte {
 	}
 	f := t.flows[k]
 	if pk.Flags&packet.FlagSYN != 0 {
-		// SYN-ACK: the stream starts at the next byte. A repeated SYN-ACK
-		// (retransmitted) restarts the same state.
-		if f == nil && len(t.flows) >= maxTCPFlows {
+		// SYN or SYN-ACK: the stream starts at the next byte. A repeated
+		// one (retransmitted) restarts the same state.
+		if f == nil && len(t.flows) >= lim.flows {
 			t.sweep(now())
-			if len(t.flows) >= maxTCPFlows {
-				return nil
+			if len(t.flows) >= lim.flows && lim.perSource == 0 {
+				return nil, len(pk.Payload) > 0
 			}
 		}
-		t.flows[k] = &tcpFlow{next: pk.Seq + 1, seen: now()}
-		return nil
+		if f == nil && lim.perSource > 0 {
+			t.makeRoom(k.src, lim)
+		}
+		f = &tcpFlow{next: pk.Seq + 1}
+		t.flows[k] = f
+		pk.Seq++ // of the first byte, if it brings some (TCP Fast Open)
 	}
 	if f == nil {
-		return nil
+		return nil, len(pk.Payload) > 0
 	}
 	f.seen = now()
-	var msgs [][]byte
 	if data := pk.Payload; len(data) > 0 {
 		end := pk.Seq + uint32(len(data))
 		switch {
@@ -100,7 +118,7 @@ func (t *tcpTracker) feed(pk packet.Packet) [][]byte {
 		case seqLess(f.next, pk.Seq):
 			// A gap: the stream can no longer be followed.
 			delete(t.flows, k)
-			return nil
+			return nil, true
 		default:
 			data = data[f.next-pk.Seq:]
 		}
@@ -119,16 +137,47 @@ func (t *tcpTracker) feed(pk packet.Packet) [][]byte {
 			}
 			if len(f.buf) == 0 {
 				f.buf = nil
-			} else if len(f.buf) > maxTCPBuf {
+			} else if len(f.buf) > lim.buf {
 				delete(t.flows, k)
-				return msgs
+				return msgs, true
 			}
 		}
 	}
 	if pk.Flags&(packet.FlagFIN|packet.FlagRST) != 0 {
 		delete(t.flows, k)
 	}
-	return msgs
+	return msgs, false
+}
+
+// forget stops following a segment's connection.
+func (t *tcpTracker) forget(pk packet.Packet) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.flows, keyOf(pk))
+}
+
+// makeRoom drops the oldest connection of a sender that has its share, else
+// the oldest of all when the table is full; t.mu must be held.
+func (t *tcpTracker) makeRoom(src [16]byte, lim tcpLimits) {
+	var mine, any flowKey
+	var mineAt, anyAt time.Time
+	n := 0
+	for k, f := range t.flows {
+		if anyAt.IsZero() || f.seen.Before(anyAt) {
+			any, anyAt = k, f.seen
+		}
+		if k.src == src {
+			if n++; mineAt.IsZero() || f.seen.Before(mineAt) {
+				mine, mineAt = k, f.seen
+			}
+		}
+	}
+	switch {
+	case n >= lim.perSource:
+		delete(t.flows, mine)
+	case len(t.flows) >= lim.flows:
+		delete(t.flows, any)
+	}
 }
 
 // sweep drops idle connections; t.mu must be held.
@@ -150,7 +199,8 @@ func (t *tcpTracker) len() int {
 // handleTCP inspects one segment of a DNS-over-TCP answer stream.
 func (i *Inspector) handleTCP(pk packet.Packet) func() {
 	var works []func()
-	for _, msg := range i.tcp.feed(pk) {
+	msgs, _ := i.tcp.feed(pk)
+	for _, msg := range msgs {
 		if w := i.handleMsg(pk.Dst, msg, true); w != nil {
 			works = append(works, w)
 		}

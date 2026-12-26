@@ -1,7 +1,6 @@
 package health
 
 import (
-	"bytes"
 	"errors"
 	"math"
 	"net"
@@ -36,16 +35,6 @@ func TestObserve(t *testing.T) {
 	st.observe(52*time.Millisecond, nil)
 	if st.ProbeFails != 0 || math.Abs(st.Loss-0.09) > 1e-9 {
 		t.Fatalf("recovery: %+v", st)
-	}
-}
-
-func TestMeasure(t *testing.T) {
-	if _, err := measure(bytes.NewReader(make([]byte, 1000))); err == nil {
-		t.Fatal("tiny body measured")
-	}
-	mbps, err := measure(bytes.NewReader(make([]byte, 4<<20)))
-	if err != nil || mbps <= 0 {
-		t.Fatalf("measure: %v %v", mbps, err)
 	}
 }
 

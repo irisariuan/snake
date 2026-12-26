@@ -2,9 +2,11 @@ package netfilter
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -765,6 +767,56 @@ func TestSNIIfaces(t *testing.T) {
 	}
 }
 
+// QUIC the mitm experiment wants over TCP is refused where the TCP
+// connection would be redirected: same exceptions, in the same order, but
+// for the DoH and drop sets, whose rules QUIC has already passed.
+func TestQUICRefuse(t *testing.T) {
+	c, st := states(t)
+	st[0].Drops, st[0].Holds = true, true
+	opt := Options{IPv6: true, IPv6NAT: true, Raw: true, Raw6: true, SNIPort: 5340, QUICQueue: 455, QUICRefuse: true, SNIIfaces: []string{"br52"},
+		WANAddrs: []string{"198.51.100.7", "2001:db8::7"}, HelperAddr: "192.168.50.9", HelperPort: 5350, HelperIfaces: []string{"br52"}}
+	plan := Build(c.Settings, st, opt)
+	returns := func(text, chain string) (out []string) {
+		for _, l := range strings.Split(text, "\n") {
+			if rule, ok := strings.CutPrefix(l, "-A "+chain+" "); ok && strings.HasSuffix(l, "-j RETURN") && !strings.Contains(l, "SNK_UP") {
+				out = append(out, rule)
+			}
+		}
+		return out
+	}
+	for fam, ip := range map[string]string{"4": "198.51.100.7", "6": "2001:db8::7"} {
+		filter := plan.Restore[fam+"/filter"]
+		mustContain(t, filter,
+			"-A SNAKE_FWD -p udp --dport 443 -m set --match-set SNK_QR"+fam+" src,src,dst -j SNAKE_QUIC",
+			"-A SNAKE_QUIC -m connmark ! --mark 0/0x3fc00000 -j RETURN",
+			"-A SNAKE_QUIC -d "+ip+" -j RETURN",
+		)
+		tcp, quic := returns(plan.Restore[fam+"/nat"], "SNAKE_SNI"), returns(filter, "SNAKE_QUIC")
+		tcp = slices.DeleteFunc(tcp, func(r string) bool { return strings.Contains(r, "--match-set") })
+		if !slices.Equal(tcp, quic) {
+			t.Errorf("IPv%s exceptions differ:\nTCP  %q\nQUIC %q", fam, tcp, quic)
+		}
+		jump := strings.Index(filter, "-j SNAKE_QUIC\n")
+		for _, set := range []string{"SNK_DOH", "SNK_1_x", "SNK_1_h"} {
+			if i := strings.LastIndex(filter, set+fam+" "); i < 0 || i > jump {
+				t.Errorf("IPv%s: the %s rules do not come first", fam, set)
+			}
+		}
+		if last := strings.LastIndex(filter, "-A SNAKE_QUIC "); !strings.HasPrefix(filter[last:], "-A SNAKE_QUIC -j REJECT") {
+			t.Errorf("IPv%s: the refusal is not last", fam)
+		}
+	}
+	// IPv6 TCP is not redirected without NAT: its QUIC is not refused.
+	opt.IPv6NAT = false
+	if strings.Contains(Build(c.Settings, st, opt).Restore["6/filter"], "SNAKE_QUIC") {
+		t.Error("IPv6 QUIC refused where TCP is not redirected")
+	}
+	opt.QUICRefuse = false
+	if strings.Contains(Build(c.Settings, st, opt).Restore["4/filter"], "SNAKE_QUIC") {
+		t.Error("QUIC refused without the experiment")
+	}
+}
+
 func TestPortalRules(t *testing.T) {
 	c, st := states(t)
 	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, SNIIfaces: []string{"br52"}, PortalPort: 8446, PortalIfaces: []string{"br52"}})
@@ -1054,5 +1106,351 @@ func TestBuildSnakeyServer(t *testing.T) {
 	plan = Build(c.Settings, st, Options{Snakey: &SnakeyServer{Iface: "sks1", Port: 4443, Net: "10.99.0.0/24", MTU: 1280}})
 	if strings.Contains(plan.Restore["4/filter"], "-p tcp --dport 4443") {
 		t.Error("TCP port open without the fallback")
+	}
+}
+
+// A tunnel devices may pick has a policy of its own without a tag: only
+// registered connections of the policy's devices reach it, never the
+// devices' other traffic.
+func TestBuildClientPick(t *testing.T) {
+	c, st := states(t)
+	pick := func(from PolicyState) PolicyState {
+		p := from.Policy
+		return PolicyState{Policy: config.Policy{ID: 40 + p.ID, Name: "pick", Enabled: true, KillSwitch: true, Tunnels: p.Tunnels, Devices: p.Devices,
+			ChoiceOf: p.ID, Choice: p.Tunnels[0], Leak: config.Leak{IPv6: p.Leak.IPv6, WebRTC: config.WebRTCOff}},
+			Clients: from.Clients, ActiveTunnel: p.Tunnels[0], IPv6Mode: from.IPv6Mode, WebRTCMode: RTCOff}
+	}
+	if len(st[1].Clients) == 0 || st[2].IPv6Mode != V6Off {
+		t.Fatal("the test's policies changed")
+	}
+	st = append(st, pick(st[0]), pick(st[1]), pick(st[2]))
+	plan := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: true, ClientFlows: true})
+	m4 := plan.Restore["4/mangle"]
+	mustContain(t, m4, "-A SNAKE_TAG -m set --match-set SNK_41_c4 src,src,dst -g SNAKE_T41", "-A SNAKE_T42 -g SNAKE_M42")
+	for _, m := range clientMatches(st[1].Clients, false) {
+		mustContain(t, m4, "-A SNAKE_TAG "+m+" -m set --match-set SNK_42_c4 src,src,dst -g SNAKE_T42")
+	}
+	for _, l := range strings.Split(m4, "\n") {
+		if strings.HasPrefix(l, "-A SNAKE_P42") && strings.Contains(l, "SNAKE_M42") {
+			t.Errorf("the devices' own traffic goes to the pick: %s", l)
+		}
+	}
+	for name, rules := range plan.Restore {
+		if strings.Contains(rules, "--dscp 0x") || strings.Contains(rules, "-m dscp --dscp") {
+			t.Errorf("%s: tag rules for a pick without a tag", name)
+		}
+	}
+	f6 := plan.Restore["6/filter"]
+	if !strings.Contains(f6, "--match-set SNK_43_c6 src,src,dst -p tcp -j REJECT") {
+		t.Error("registered IPv6 of a pick with IPv6 off is not refused")
+	}
+}
+
+func TestDNSBlockQueue(t *testing.T) {
+	c, st := states(t)
+	st[1].BlockDNS = true
+	opt := Options{IPv6: true, SNIPort: 5340, Raw: true, Raw6: true, DNSBlockQueue: 4454}
+	plan := Build(c.Settings, st, opt)
+	mustContain(t, plan.Restore["4/raw"],
+		"-A SNAKE_RAW -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass",
+		"-A SNAKE_RAW -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p tcp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass")
+	mustContain(t, plan.Restore["6/raw"], "--mac-source aa:bb:cc:00:00:01 -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass")
+
+	// A policy with an excluded device: that device's lookups go on.
+	st[0].BlockDNS, st[0].Excluded = true, []string{"aa:bb:cc:00:00:99"}
+	mustContain(t, Build(c.Settings, st, opt).Restore["4/raw"],
+		"-A SNAKE_X1_DNSB -m mac --mac-source aa:bb:cc:00:00:99 -j RETURN",
+		"-A SNAKE_X1_DNSB -i br+ -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass",
+		"-A SNAKE_RAW -j SNAKE_X1_DNSB")
+
+	// A policy that leaves IPv6 alone: the name is still refused there.
+	st[1].IPv6Mode = V6Off
+	mustContain(t, Build(c.Settings, st, opt).Restore["6/raw"], "--mac-source aa:bb:cc:00:00:01 -p udp --dport 53 -j NFQUEUE --queue-num 4454 --queue-bypass")
+
+	// No raw table in IPv6, no queue, or no policy that asks for it.
+	opt.Raw6 = false
+	if _, ok := Build(c.Settings, st, opt).Restore["6/raw"]; ok {
+		t.Error("raw table rules without a raw table")
+	}
+	opt.DNSBlockQueue = 0
+	if strings.Contains(Build(c.Settings, st, opt).Restore["4/raw"], "--dport 53") {
+		t.Error("lookups queued without the queue")
+	}
+	opt.DNSBlockQueue = 4454
+	_, st = states(t)
+	if strings.Contains(Build(c.Settings, st, opt).Restore["4/raw"], "--dport 53") {
+		t.Error("lookups queued without a policy that refuses them")
+	}
+}
+
+func TestReverseDNSQueue(t *testing.T) {
+	c, st := states(t)
+	st[1].ReverseDNS = true
+	st[1].IPv6Mode = V6Route
+	opt := Options{IPv6: true, Raw: true, Raw6: true, ReverseDNSQueue: 4453, ReverseDNSUDP: true, WANAddrs: []string{"203.0.113.5"}}
+	plan := Build(c.Settings, st, opt)
+	r4 := plan.Restore["4/raw"]
+	mustContain(t, r4,
+		"-A SNAKE_RDNS -d 203.0.113.5 -j RETURN",
+		"-A SNAKE_RDNS -p tcp -j NFQUEUE --queue-num 4453 --queue-bypass",
+		"-A SNAKE_RDNS -p udp -m set ! --match-set SNK_RF4 src,src,dst -j NFQUEUE --queue-num 4453 --queue-bypass",
+		"--mac-source aa:bb:cc:00:00:01 -p tcp --syn ! --dport 53 -j SNAKE_RDNS",
+		"--mac-source aa:bb:cc:00:00:01 -p udp ! --dport 53 -j SNAKE_RDNS")
+	if a, b := strings.Index(r4, "10.0.0.0/8"), strings.Index(r4, "--queue-num 4453"); a < 0 || a > b {
+		t.Errorf("private addresses do not come first:\n%s", r4)
+	}
+	mustContain(t, plan.Restore["4/mangle"],
+		"-A SNAKE -p udp -m conntrack --ctstate ESTABLISHED -m set ! --match-set SNK_RF4 src,src,dst -j SNAKE_RDNS",
+		"-A SNAKE_RDNS -d 203.0.113.5 -j RETURN",
+		"-A SNAKE_RDNS -p udp ! --dport 53 -j SET --add-set SNK_RF4 src,src,dst")
+	mustContain(t, plan.Restore["6/raw"],
+		"--match-set SNK_RF6 src,src,dst -j NFQUEUE --queue-num 4453 --queue-bypass")
+
+	// A kernel without the flow sets: TCP only.
+	opt.ReverseDNSUDP = false
+	plan = Build(c.Settings, st, opt)
+	if s := plan.Restore["4/raw"] + plan.Restore["4/mangle"]; strings.Contains(s, "SNK_RF4") || strings.Contains(s, "-p udp ! --dport 53") || !strings.Contains(s, "--syn ! --dport 53 -j SNAKE_RDNS") {
+		t.Errorf("TCP only:\n%s", s)
+	}
+
+	// A policy that leaves IPv6 alone reads none of it.
+	st[1].IPv6Mode = V6Off
+	if s := Build(c.Settings, st, opt).Restore["6/raw"]; strings.Contains(s, "--syn") {
+		t.Errorf("IPv6 queued for a policy with IPv6 off:\n%s", s)
+	}
+
+	// No queue, or no policy that asks for it.
+	opt.ReverseDNSUDP, opt.ReverseDNSQueue = true, 0
+	if s := Build(c.Settings, st, opt).Restore; strings.Contains(s["4/raw"]+s["4/mangle"], ChainReverse) {
+		t.Error("connections queued without the queue")
+	}
+	opt.ReverseDNSQueue = 4453
+	_, st = states(t)
+	if strings.Contains(Build(c.Settings, st, opt).Restore["4/raw"], "-j "+ChainReverse) {
+		t.Error("connections queued without a policy that has such rules")
+	}
+}
+
+func TestPrivateNets(t *testing.T) {
+	var got []string
+	for _, n := range config.PrivateNets {
+		got = append(got, n.String())
+	}
+	if want := append(append([]string{}, PrivateV4...), PrivateV6...); !slices.Equal(got, want) {
+		t.Errorf("config has %q, the firewall %q", got, want)
+	}
+}
+
+func TestLeadRules(t *testing.T) {
+	leads := []Lead{
+		{From: netip.MustParsePrefix("203.0.113.7/32"), To: netip.MustParseAddr("192.0.2.1")},
+		{From: netip.MustParsePrefix("198.51.100.0/24")}, // to a name without an address
+		{From: netip.MustParsePrefix("2001:db8::/32"), To: netip.MustParseAddr("2001:db8:1::1")},
+	}
+	if got, want := LeadRules(leads, false), []string{
+		"-d 203.0.113.7/32 -j DNAT --to-destination 192.0.2.1", "-d 203.0.113.7/32 -j RETURN",
+		"-d 198.51.100.0/24 -j RETURN"}; !slices.Equal(got, want) {
+		t.Errorf("IPv4: %q", got)
+	}
+	if got := LeadRules(leads, true); !slices.Equal(got, []string{"-d 2001:db8::/32 -j DNAT --to-destination 2001:db8:1::1", "-d 2001:db8::/32 -j RETURN"}) {
+		t.Errorf("IPv6: %q", got)
+	}
+	if got := LeadRejects([]Lead{{From: netip.MustParsePrefix("203.0.113.0/24"), To: netip.MustParseAddr("203.0.113.90")}}, false); len(got) != 3 || got[0] != "-d 203.0.113.90/32 -j RETURN" && got[0] != "-d 203.0.113.90 -j RETURN" {
+		t.Errorf("to one of its own: %q", got)
+	}
+	// Every family refuses what does not go elsewhere, also without NAT.
+	c := config.Default()
+	st := []PolicyState{{Policy: config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, CIDRs: []string{"203.0.113.7/32"}}, ActiveTunnel: "wgc1", IPv6Mode: V6Route, Leads: leads}}
+	p := Build(c.Settings, st, Options{IPv6: true, IPv6NAT: false})
+	if !strings.Contains(p.Restore["6/filter"], "-A SNAKE_A1 -d 2001:db8::/32 -m conntrack ! --ctstate DNAT -j REJECT") || strings.Contains(p.Restore["6/nat"], "DNAT --to") {
+		t.Error("IPv6 without NAT is let through")
+	}
+	if !strings.Contains(p.Restore["4/nat"], ":SNAKE_A1 ") {
+		t.Error("no chain")
+	}
+}
+
+// The decide experiment: new connections are queued after all other queues,
+// and its marks count for new connections only.
+func TestDecideQueue(t *testing.T) {
+	c, st := states(t)
+	st[1].WebRTCMode = RTCQueue
+	st[1].Excluded = []string{"192.168.1.9"}
+	st[1].Policy.ClientTag = 9
+	opt := Options{IPv6: true, Raw: true, Raw6: true, ClientFlows: true, DecideQueue: 4452, DecideUDP: true, ReverseDNSQueue: 4453, WANAddrs: []string{"203.0.113.5"}}
+	st[1].ReverseDNS = true
+	plan := Build(c.Settings, st, opt)
+	r4, m4 := plan.Restore["4/raw"], plan.Restore["4/mangle"]
+	id := st[1].Policy.ID
+	mustContain(t, r4,
+		"-A SNAKE_RAW -i br+ -j SNAKE_CORE",
+		"-A SNAKE_CORE -d 203.0.113.5 -j RETURN",
+		"-A SNAKE_CORE -m dscp --dscp 9 -j RETURN",
+		"-A SNAKE_CORE -m set --match-set "+SetName(id, KindFlow, false)+" src,src,dst -j RETURN",
+		"-A SNAKE_CORE -p tcp --syn ! --dport 53 -j NFQUEUE --queue-num 4452 --queue-bypass",
+		"-A SNAKE_CORE -p udp ! --dport 53 -m set ! --match-set SNK_CF4 src,src,dst -j NFQUEUE --queue-num 4452 --queue-bypass")
+	order := func(s string, parts ...string) {
+		t.Helper()
+		last := -1
+		for _, p := range parts {
+			i := strings.Index(s, p)
+			if i <= last {
+				t.Errorf("%q is missing or too early in:\n%s", p, s)
+			}
+			last = i
+		}
+	}
+	order(r4, "-A SNAKE_RAW -j SNAKE_X", "-A SNAKE_RAW -i br+ -j SNAKE_CORE")
+	order(r4, "-A SNAKE_CORE -d 0.0.0.0/8,10.0.0.0/8", "-A SNAKE_CORE -m dscp", "-A SNAKE_CORE -p tcp")
+	order(m4, "--ctstate ESTABLISHED -m set ! --match-set SNK_CF4 src,src,dst -j SNAKE_CORE",
+		"-A SNAKE -m connmark --mark", "-g SNAKE_COLD", "-j SNAKE_CNEW", "-g SNAKE_SAVE", "-A SNAKE -j SNAKE_TAG")
+	mustContain(t, m4,
+		"-A SNAKE_COLD -m mark --mark "+hex(c.Settings.PolicyMark(id))+"/"+hex(c.Settings.RouteMask())+" -j MARK --set-xmark 0/"+hex(c.Settings.MarkMask),
+		"-A SNAKE_CNEW -j "+GuardChain(id, "rtc"),
+		"-A "+GuardChain(id, "rtc")+" -s 192.168.1.9 -j RETURN")
+	mustContain(t, plan.Restore["6/raw"], "--match-set SNK_CF6 src,src,dst -j NFQUEUE --queue-num 4452 --queue-bypass")
+
+	if s := r4 + m4 + plan.Restore["4/filter"]; strings.Contains(s, "SNK_AG") || strings.Contains(s, "SNAKE_AGAIN") {
+		t.Error("without extensions, something looks for forgotten connections")
+	}
+	// What the kernel forgot, before a policy can take it but after an app's
+	// choice.
+	rules := st[1].Policy.Domains
+	st[1].Policy.Domains = append(slices.Clone(rules), "extension:x")
+	plan = Build(c.Settings, st, opt)
+	mustContain(t, plan.Restore["4/raw"], "-A SNAKE_CORE -p udp ! --dport 53 -m set --match-set SNK_AG4 dst,dst,src -j NFQUEUE --queue-num 4452 --queue-bypass")
+	order(plan.Restore["4/mangle"], "-A SNAKE -m conntrack ! --ctstate NEW -j RETURN", "-A SNAKE -j SNAKE_TAG",
+		"-A SNAKE -p udp ! --dport 53 -m set --match-set SNK_CF4 src,src,dst -j SNAKE_AGAIN", "-A SNAKE -p tcp ! --syn -j SNAKE_AGAIN", "-A SNAKE -j "+PolicyChain(st[0].Policy.ID))
+	order(plan.Restore["4/mangle"], "-j SET --add-set SNK_AG4 dst,dst,src --exist", "-p udp -j SET --del-set SNK_CF4 src,src,dst", "-p udp -j DROP")
+	mustContain(t, plan.Restore["4/filter"], "-m set --match-set SNK_AG4 dst,dst,src -j SNAKE_AGAIN", "-A SNAKE_AGAIN -o br+ -j RETURN")
+	opt.DecideUDP = false
+	plan = Build(c.Settings, st, opt)
+	if s := plan.Restore["4/raw"] + plan.Restore["4/mangle"] + plan.Restore["4/filter"]; strings.Contains(s, "SNK_AG") || !strings.Contains(s, "-m connmark --mark 0/"+hex(c.Settings.ConnMarkMask)+" -j SNAKE_AGAIN") {
+		t.Errorf("TCP only, with an extension:\n%s", s)
+	}
+	st[1].Policy.Domains = rules
+
+	plan = Build(c.Settings, st, opt)
+	if s := plan.Restore["4/raw"] + plan.Restore["4/mangle"]; strings.Contains(s, "SNK_CF4") || !strings.Contains(s, "--queue-num 4452") {
+		t.Errorf("TCP only:\n%s", s)
+	}
+	opt.DecideQueue = 0
+	plan = Build(c.Settings, st, opt)
+	for _, x := range []string{"4/raw", "4/mangle", "6/raw", "6/mangle"} {
+		for _, ch := range []string{ChainCore, ChainCoreNew, ChainCoreOld, GuardChain(id, "rtc")} {
+			if strings.Contains(plan.Restore[x], ch) {
+				t.Errorf("%s has %s with the experiment off", x, ch)
+			}
+		}
+	}
+}
+
+// HTTPS that a redirect: rule leads elsewhere and that is intercepted goes to
+// the proxy although its policy claimed it, but not what another one claimed.
+func TestLedToProxy(t *testing.T) {
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 3, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"redirect:a.example;to:b.example"}, Leak: config.Leak{IPv6: "block", WebRTC: "off"}}}
+	c.Settings.LANInterfaces = "br0"
+	st := []PolicyState{{Policy: c.Policies[0], ActiveTunnel: "wgc1", IPv6Mode: V6Route, Redirects: true, Led: true}}
+	opt := Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, PortalPort: 1, PortalIfaces: []string{"br5"}, StrictIfaces: []string{"br5"}, WANAddrs: []string{"198.51.100.20"}}
+	conn := hex(c.Settings.ConnMark(3)) + "/" + hex(c.Settings.ConnMarkMask)
+	plan := Build(c.Settings, st, opt)
+	for _, f := range []string{"4", "6"} {
+		s := plan.Restore[f+"/nat"] + plan.Restore[f+"/filter"]
+		at := -1
+		for _, want := range []string{
+			"-A SNAKE_DNS -i br0 -p tcp --dport 443 -m connmark --mark " + conn + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
+			"-A SNAKE_DNS -i br0 -p tcp --dport 443 -m connmark --mark 0/" + hex(c.Settings.ConnMarkMask) + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
+			"-A SNAKE_LED -i br5 -m set ! --match-set SNK_PK" + f + " src",
+			"-A SNAKE_LED -m set --match-set SNK_DOH" + f + " dst -j RETURN\n",
+			"-A SNAKE_LED -m set ! --match-set SNK_UP" + f + " dst -j RETURN\n",
+			"-A SNAKE_LED -p tcp -j REDIRECT --to-ports 5340\n",
+		} {
+			i := strings.Index(s, want)
+			if i <= at {
+				t.Errorf("IPv%s: %q is missing or out of place", f, want)
+			}
+			at = i
+		}
+		for _, want := range []string{"-A SNAKE_IN -i br0 -p tcp --dport 5340 -m conntrack --ctstate DNAT -j ACCEPT\n", "-A SNAKE_FWD -i br0 -p udp --dport 443 -m set --match-set SNK_3_m" + f + " src,dst,dst -m set --match-set SNK_UP" + f + " dst -j REJECT"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("IPv%s: no %q in\n%s", f, want, s)
+			}
+		}
+		if strings.Contains(s, "SNAKE_SNI") {
+			t.Errorf("IPv%s: other connections go to the proxy too", f)
+		}
+	}
+	opt.SNIPort = 0
+	if s := Build(c.Settings, st, opt).Restore["4/nat"]; strings.Contains(s, "SNAKE_LED") {
+		t.Error("rules without the proxy")
+	}
+}
+
+// HTTPS that a policy with sites to intercept has claimed goes to the proxy on
+// the policy's own port, after everything that keeps other connections from it.
+func TestTakenToProxy(t *testing.T) {
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 3, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Devices: []string{"192.168.1.5"}, Leak: config.Leak{IPv6: "block", WebRTC: "off"}}}
+	c.Settings.LANInterfaces = "br+ wgs+"
+	port := c.Settings.InterceptPort(3)
+	if port != 5553 {
+		t.Errorf("port %d", port)
+	}
+	st := []PolicyState{{Policy: c.Policies[0], Clients: []string{"192.168.1.5"}, ActiveTunnel: "wgc1", IPv6Mode: V6Route, Drops: true, TakenPort: port},
+		{Policy: config.Policy{ID: 4, Enabled: true}, Clients: []string{"192.168.1.6"}, Excluded: []string{"192.168.1.7"}, IPv6Mode: V6Off, DropSessions: true}}
+	opt := Options{IPv6: true, IPv6NAT: true, SNIPort: 5340, PortalPort: 1, PortalIfaces: []string{"br5"}, StrictIfaces: []string{"br5"}, HelperAddr: "192.168.1.9", WANAddrs: []string{"198.51.100.20"},
+		DropPairs: func(id int, v6 bool) []DropPair { return []DropPair{{Src: "-s 192.168.1.6", Addr: "203.0.113.1"}} }}
+	conn := "-m connmark --mark " + hex(c.Settings.ConnMark(3)) + "/" + hex(c.Settings.ConnMarkMask)
+	plan := Build(c.Settings, st, opt)
+	for _, f := range []string{"4", "6"} {
+		nat, filter := plan.Restore[f+"/nat"], plan.Restore[f+"/filter"]
+		helper, kept := "", ""
+		if f == "4" {
+			kept = "-A SNAKE_I3 -i br+ -s 192.168.1.6 -j SNAKE_J4\n"
+			helper = "-A SNAKE_I3 -s 192.168.1.9 -j RETURN\n"
+		}
+		at := -1
+		for _, want := range []string{
+			"-A SNAKE_DNS -i br+ -p tcp --dport 443 " + conn + " -j SNAKE_I3\n",
+			"-A SNAKE_DNS -i wgs+ -p tcp --dport 443 " + conn + " -j SNAKE_I3\n",
+			"-A SNAKE_I3 -i br5 -m set ! --match-set SNK_PK" + f + " src",
+			helper,
+			"-A SNAKE_I3 -m set --match-set SNK_DOH" + f + " dst -j RETURN\n",
+			"-A SNAKE_I3 -m set --match-set SNK_3_x" + f + " dst -j RETURN\n",
+			kept,
+			"-A SNAKE_I3 -m set ! --match-set SNK_UP" + f + " dst -j RETURN\n",
+			"-A SNAKE_I3 -p tcp -j REDIRECT --to-ports 5553\n",
+		} {
+			i := strings.Index(nat, want)
+			if want != "" && i <= at {
+				t.Errorf("IPv%s: %q is missing or out of place in\n%s", f, want, nat)
+			}
+			at = max(at, i)
+		}
+		if f == "4" && !strings.Contains(nat, "-A SNAKE_J4 -s 192.168.1.7 -j RETURN\n-A SNAKE_J4 -s 192.168.1.6 -d 203.0.113.1 -j ACCEPT\n") {
+			t.Errorf("no drop sessions in\n%s", nat)
+		}
+		not := ""
+		if f == "4" {
+			not = " ! -s 192.168.1.9"
+		}
+		quic := strings.Index(filter, "-A SNAKE_FWD -i br+ -p udp --dport 443 "+conn+not+" -m set --match-set SNK_UP"+f+" dst -j REJECT")
+		if accept := strings.Index(filter, "-o wgc1 "+conn+" -j ACCEPT"); quic < 0 || accept < quic {
+			t.Errorf("IPv%s: QUIC is not refused (%d, %d) in\n%s", f, quic, accept, filter)
+		}
+		if !strings.Contains(filter, "-A SNAKE_IN -i br+ -p tcp --dport 5553 -m conntrack --ctstate DNAT -j ACCEPT\n") {
+			t.Errorf("IPv%s: the port is closed", f)
+		}
+	}
+	// Some networks only; IPv6 that the tunnel does not carry is left to the
+	// rules that refuse it.
+	st[0].TakenIfaces, st[0].IPv6Mode = []string{"br5"}, V6Block
+	plan = Build(c.Settings, st, opt)
+	if s := plan.Restore["4/nat"] + plan.Restore["4/filter"]; strings.Contains(s, "-i br+ -p tcp --dport 443") || !strings.Contains(s, "-i br5 -p tcp --dport 443 "+conn+" -j SNAKE_I3") || strings.Contains(s, "-i br+ -p udp --dport 443") {
+		t.Errorf("one network:\n%s", s)
+	}
+	if strings.Contains(plan.Restore["6/nat"], "SNAKE_I3") {
+		t.Error("IPv6 that is blocked")
 	}
 }

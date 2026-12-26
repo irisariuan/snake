@@ -20,7 +20,7 @@ var wgPeerKey = regexp.MustCompile(`^wgs(\d+)_c(\d+)_(enable|name|addr)$`)
 // device entry to use in a policy (an address or subnet).
 func (e *Engine) VPNClients() []Client {
 	var out []Client
-	if show, err := e.R.Run("nvram", "show"); err == nil {
+	if show, err := e.nvramShow(); err == nil {
 		out = parseVPNClients(show)
 	}
 	return append(out, snakeyClients(e.runtime())...)

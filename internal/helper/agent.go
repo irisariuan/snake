@@ -73,16 +73,16 @@ func (a *Agent) Run(ctx context.Context) error {
 		return errors.New("helper: the router's address and the pairing token are needed")
 	}
 	a.key = KeyOf(a.Token)
-	a.hub = &inspect.Hub{}
-	a.mitm = &mitm.Proxy{Hub: a.hub, Roots: a.testRoots}
-	a.mitm.OnTrust = func(ip netip.Addr) {
+	a.mitm = mitm.New("", a.testRoots)
+	a.hub = a.mitm.Hub()
+	a.mitm.OnTrust(func(ip netip.Addr) {
 		a.mu.Lock()
 		if len(a.pending.Trusted) < 256 {
 			a.pending.Trusted = append(a.pending.Trusted, ip.Unmap())
 		}
 		a.mu.Unlock()
-	}
-	a.sni = &sniproxy.Proxy{MITM: a.mitm, Resolve: a.resolve, Allow: a.allow}
+	})
+	a.sni = &sniproxy.Proxy{MITM: a.mitm, Roots: a.testRoots, Resolve: a.resolve, Allow: a.allow}
 	if a.testDial != nil {
 		a.sni.SetDial(a.testDial)
 	}
@@ -107,7 +107,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}))
 	mux.HandleFunc("POST "+PathSpeed, a.speed)
 	mux.HandleFunc("POST "+PathWatch, a.beats)
-	ctl := &http.Server{Addr: ":" + strconv.Itoa(a.Port+1), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	ctl := &http.Server{Addr: ":" + strconv.Itoa(a.Port+1), Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 	ln, err := net.Listen("tcp", ctl.Addr)
 	if err != nil {
 		return fmt.Errorf("helper: control port: %w", err)
@@ -180,7 +180,10 @@ func (a *Agent) apply(b Bundle) error {
 		}
 		a.mitm.SetCA(ca)
 	}
-	if err := a.mitm.Configure(mitm.Config{Enabled: true, Domains: b.Domains, MaxConns: b.MaxConns, Plain: b.Plain, BlockRefused: b.BlockRefused, Nets: b.Nets}); err != nil {
+	if !b.QuotedSites {
+		b.SiteRules = config.UpgradeSites(b.SiteRules)
+	}
+	if err := a.mitm.Configure(mitm.Config{Enabled: true, Sites: config.MITM{Domains: b.Domains, SiteRules: b.SiteRules}.SiteLines(), MaxConns: b.MaxConns, Plain: b.Plain, AsSent: b.ECHAsSent, BlockRefused: b.BlockRefused, Nets: b.Nets}); err != nil {
 		return err
 	}
 	var pols []sniproxy.Policy
@@ -242,19 +245,20 @@ func (a *Agent) watch(on bool) {
 		a.unwatch = nil
 		return
 	}
-	_, ch, cancel := a.hub.Subscribe()
+	v := a.hub.Subscribe()
+	v.Events() // the router shows what comes from now on
 	done := make(chan struct{})
-	a.unwatch = func() { cancel(); close(done) }
+	a.unwatch = func() { v.Close(); close(done) }
 	go func() {
 		for {
 			select {
 			case <-done:
 				return
-			case ev := <-ch:
+			case <-v.Wake():
+				evs := v.Events()
 				a.mu.Lock()
-				if len(a.pending.Events) < 512 {
-					a.pending.Events = append(a.pending.Events, ev)
-				}
+				evs = evs[:min(len(evs), 512-len(a.pending.Events))]
+				a.pending.Events = append(a.pending.Events, evs...)
 				a.mu.Unlock()
 			}
 		}
@@ -296,7 +300,7 @@ func (a *Agent) health() Health {
 		h.Listen, h.Conns, h.Active, h.Refused, h.NoName, h.Errors = st.Listen, st.Conns, st.Active, st.Refused, st.NoSNI, st.Errors
 		h.MITM = a.mitm.Stats()
 		h.MITM.CA = nil // the router knows its own authority
-		h.Counters = a.hub.Stats()
+		h.Counters = inspect.Stats(a.hub)
 	}
 	a.mu.Lock()
 	h.Ready, h.Error, h.BenchMBps = a.ready, a.lastErr, a.bench

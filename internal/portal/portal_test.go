@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake/internal/mitm"
+	"github.com/irisariuan/snake/internal/testport"
 )
 
 type fakeFW struct {
@@ -40,25 +40,6 @@ func (f *fakeFW) has(ip string) (time.Duration, bool) {
 	return d, ok
 }
 
-func freePort(t *testing.T) int {
-	t.Helper()
-	for i := 0; i < 50; i++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := l.Addr().(*net.TCPAddr).Port
-		l2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p+1))
-		_ = l.Close()
-		if err == nil {
-			_ = l2.Close()
-			return p
-		}
-	}
-	t.Fatal("no two free ports")
-	return 0
-}
-
 func start(t *testing.T) (*Server, *fakeFW, *mitm.CA, int) {
 	t.Helper()
 	dir := t.TempDir()
@@ -69,7 +50,7 @@ func start(t *testing.T) (*Server, *fakeFW, *mitm.CA, int) {
 	fw := &fakeFW{}
 	s := &Server{Dir: dir, CA: func() *mitm.CA { return ca }, MAC: func(netip.Addr) string { return "AA:BB:CC:00:00:01" },
 		Pass: fw.pass, Reset: func() error { fw.mu.Lock(); fw.resets++; fw.passed = nil; fw.mu.Unlock(); return nil }}
-	port := freePort(t)
+	port := testport.Free(t, 2)
 	if err := s.Start(port); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +287,7 @@ func TestSystem(t *testing.T) {
 		"Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0":      "linux",
 		"curl/8": "",
 	} {
-		if got := system(ua); got != want {
+		if got := systemOf(ua); got != want {
 			t.Errorf("%q: %q, want %q", ua, got, want)
 		}
 	}

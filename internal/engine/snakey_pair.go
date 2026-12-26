@@ -12,7 +12,7 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
-// Pairing by matching icons (internal/snakey/pairing.go): one wait for a
+// Pairing by icons (internal/snakey/pairing.go): one wait for a
 // device on the router's own server at a time, and joins of other servers
 // keyed by id.
 
@@ -23,7 +23,9 @@ type pairing struct {
 }
 
 // pairListen is where the router waits for a device; tests change it.
-var pairListen = ":7445"
+var pairListen = pairAll
+
+const pairAll = ":7445"
 
 // pairBrowseWait is how long a nearby search listens for answers.
 const pairBrowseWait = 2 * time.Second
@@ -43,6 +45,9 @@ func (e *Engine) SnakeyPairWait() (snakey.PairStatus, error) {
 	if _, _, err := e.SnakeyInvite(); err != nil {
 		return snakey.PairStatus{}, err
 	}
+	if e.managePairs() {
+		return snakey.PairStatus{}, errors.New("the router is waiting for a device that will manage it: stop that first")
+	}
 	var addrs []string
 	if ip := e.lanAddr(); ip != "" {
 		addrs = append(addrs, ip)
@@ -51,12 +56,7 @@ func (e *Engine) SnakeyPairWait() (snakey.PairStatus, error) {
 	if host != "" {
 		addrs = append(addrs, host)
 	}
-	name := host
-	if name == "" {
-		name = "snake router"
-	}
-	name, _, _ = strings.Cut(name, ".")
-	w, err := snakey.WaitForDevice(pairListen, name, addrs, e.addPairedDevice)
+	w, err := snakey.WaitForDevice(pairListen, e.shownName(c), addrs, e.addPairedDevice)
 	if err != nil {
 		return snakey.PairStatus{}, err
 	}
@@ -64,7 +64,16 @@ func (e *Engine) SnakeyPairWait() (snakey.PairStatus, error) {
 	return w.Status(), nil
 }
 
-// addPairedDevice adds a device that matched icons to the router's own
+// shownName is what devices nearby list the router as.
+func (e *Engine) shownName(c *config.Config) string {
+	name, _, _ := strings.Cut(e.hostOf(c), ".")
+	if name == "" {
+		return "Snake router"
+	}
+	return name
+}
+
+// addPairedDevice adds a device that the icons have proven to the router's own
 // server, saves and applies, and returns its name and the invite.
 func (e *Engine) addPairedDevice(d pair.Device) (string, string, error) {
 	var name string
@@ -102,7 +111,8 @@ func (e *Engine) SnakeyPairWaitStatus(id string) (snakey.PairStatus, error) {
 	return w.Status(), nil
 }
 
-// SnakeyPairWaitAnswer passes the person's verdict on the icons.
+// SnakeyPairWaitAnswer passes the person's verdict on the icons of an
+// older device.
 func (e *Engine) SnakeyPairWaitAnswer(id string, match bool) (snakey.PairStatus, error) {
 	w, err := e.pairWait(id)
 	if err != nil {
@@ -115,13 +125,13 @@ func (e *Engine) SnakeyPairWaitAnswer(id string, match bool) (snakey.PairStatus,
 }
 
 // SnakeyPairWaitCancel stops waiting.
-func (e *Engine) SnakeyPairWaitCancel(id string) error {
+func (e *Engine) SnakeyPairWaitCancel(id string) (snakey.PairStatus, error) {
 	w, err := e.pairWait(id)
 	if err != nil {
-		return err
+		return snakey.PairStatus{}, err
 	}
 	w.Cancel()
-	return nil
+	return w.Status(), nil
 }
 
 func (e *Engine) pairWait(id string) (*snakey.Waiting, error) {
@@ -140,13 +150,10 @@ func (e *Engine) SnakeyPairNearby(ctx context.Context) []pair.Found {
 }
 
 // SnakeyPairJoin connects to a server waiting for a device, as a new
-// outbound tunnel named name, and returns the icons to compare.
+// outbound tunnel named name; the state says whether to enter its icons or
+// to compare them.
 func (e *Engine) SnakeyPairJoin(ctx context.Context, where, name string) (snakey.PairStatus, error) {
-	targets, err := snakey.PairTargets(where)
-	if err != nil {
-		return snakey.PairStatus{}, err
-	}
-	j, err := snakey.JoinServer(ctx, targets, name, nil)
+	j, err := snakey.JoinServer(ctx, where, name)
 	if err != nil {
 		return snakey.PairStatus{}, err
 	}
@@ -164,10 +171,10 @@ func (e *Engine) SnakeyPairJoin(ctx context.Context, where, name string) (snakey
 	return st, nil
 }
 
-// SnakeyPairJoinAnswer passes the person's verdict. On a match it waits
-// for the server to confirm too and returns the tunnel's configuration
+// SnakeyPairJoinAnswer passes the person's answer. When it is right it
+// waits for the server to add this router and returns the tunnel's configuration
 // text, for the web UI to put into the new tunnel.
-func (e *Engine) SnakeyPairJoinAnswer(id string, match bool) (snakey.PairStatus, string, error) {
+func (e *Engine) SnakeyPairJoinAnswer(id string, v snakey.Verdict) (snakey.PairStatus, string, error) {
 	e.pair.mu.Lock()
 	j := e.pair.joins[id]
 	e.pair.mu.Unlock()
@@ -179,7 +186,7 @@ func (e *Engine) SnakeyPairJoinAnswer(id string, match bool) (snakey.PairStatus,
 		delete(e.pair.joins, id)
 		e.pair.mu.Unlock()
 	}()
-	c, err := j.Answer(match)
+	c, err := j.Answer(v)
 	if err != nil {
 		return j.Status(), "", err
 	}

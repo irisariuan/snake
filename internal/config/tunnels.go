@@ -1,10 +1,16 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"sort"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/irisariuan/snake-core/shared/snakeyserve"
 
 	"github.com/irisariuan/snake/internal/openvpn"
 	"github.com/irisariuan/snake/internal/snakey"
@@ -174,7 +180,7 @@ func (s SnakeyServer) HomeIfaces(main string) []string {
 // devices reach when Reach is "lan".
 func (s SnakeyServer) Conf(lan []netip.Prefix) (*snakey.ServerConf, error) {
 	c := &snakey.ServerConf{
-		Iface: SnakeyServerIface, Cert: s.Cert, Key: s.Key, KnockKey: s.KnockKey,
+		Self: "the router", Iface: SnakeyServerIface, Cert: s.Cert, Key: s.Key, KnockKey: s.KnockKey,
 		Port: s.Port, NoViper: s.NoViper, WS: s.WS, WSPath: s.WSPath, MTU: s.MTU, Congestion: s.Congestion,
 		Passthrough: s.Passthrough,
 	}
@@ -361,7 +367,8 @@ func (c *Config) normalizeSnakeyServer() {
 	if !s.Enabled {
 		return
 	}
-	if s.Port == 0 {
+	if s.Port == 0 || (s.NoViper && !s.WS && (s.Port < 1 || s.Port > 65535)) {
+		// Neither Viper nor Boa: nothing uses it, and the page hides it.
 		s.Port = DefaultSnakeyPort
 	}
 	if s.Network == "" {
@@ -593,7 +600,8 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 				add("snakey server: device name %q invalid (1-40 chars: letters, digits, space, _.-+)", d.Name)
 			}
 		}
-		for _, p := range []int{s.APIPort, s.APIPort + 1, s.SNIProxyPort, s.SinkPort(), s.PortalPort(), s.PortalPort() + 1} {
+		own := []int{s.APIPort, s.APIPort + 1, s.SNIProxyPort, s.SinkPort(), s.PortalPort(), s.PortalPort() + 1}
+		for _, p := range own {
 			if sv.WS && sv.Port == p {
 				add("snakey server: port %d is used by snake itself", sv.Port)
 			}
@@ -601,6 +609,9 @@ func (c *Config) validateSnakeTunnels(add func(string, ...any)) map[string]bool 
 		if conf, err := sv.Conf(nil); err != nil {
 			add("snakey server: %v", err)
 		} else if err := conf.Check(); err != nil {
+			if errors.Is(err, snakeyserve.ErrNoProtocol) { // which names Krait too: not offered here
+				err = errString("turn on at least one protocol: Viper, Boa, Mamba or Cobra")
+			}
 			add("snakey server: %v", err)
 		}
 	}
@@ -631,13 +642,34 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// FreeSnakeyDeviceName is name, or the first of name-2, name-3, … that no
-// device of the inbound server uses yet; "device" if name is not valid.
-func (s *SnakeyServer) FreeSnakeyDeviceName(name string) string {
-	name = strings.TrimSpace(name)
-	if !nameRe.MatchString(name) {
-		name = "device"
+// SnakeyDeviceName is name in the characters a device's name may have
+// (nameRe): "Ann's Büro-Mac" becomes "Anns Buro-Mac". "device" when nothing
+// is left of it. The web page does the same (deviceName in snakeycode.js).
+func SnakeyDeviceName(name string) string {
+	var b strings.Builder
+	for _, r := range norm.NFKD.String(name) {
+		switch {
+		case r == '\'' || r == '’' || unicode.Is(unicode.Mn, r):
+		case r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_.-+", r)):
+			b.WriteRune(r)
+		default:
+			b.WriteByte(' ')
+		}
 	}
+	name = strings.Join(strings.Fields(b.String()), " ")
+	if len(name) > 40 {
+		name = strings.TrimSpace(name[:40])
+	}
+	if name == "" {
+		return "device"
+	}
+	return name
+}
+
+// FreeSnakeyDeviceName is name as SnakeyDeviceName writes it, or the first
+// of name-2, name-3, … that no device of the inbound server uses yet.
+func (s *SnakeyServer) FreeSnakeyDeviceName(name string) string {
+	name = SnakeyDeviceName(name)
 	taken := func(n string) bool {
 		for _, d := range s.Devices {
 			if d.Name == n {

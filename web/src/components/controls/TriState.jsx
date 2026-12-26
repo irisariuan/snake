@@ -2,10 +2,12 @@
  * A segmented control for one item: Include / — / Exclude (or just
  * Include / — when exclude is off). Arrow keys move between the choices.
  */
+import { tx } from '../../scripts/i18n.js';
+
 const CHOICES = [
-  { id: 'include', label: 'Include', short: '✓' },
+  { id: 'include', label: tx`Include`, short: '✓' },
   { id: 'none', label: '—', short: '—' },
-  { id: 'exclude', label: 'Exclude', short: '✕' },
+  { id: 'exclude', label: tx`Exclude`, short: '✕' },
 ];
 
 export default function TriState({ value, onChange, allowExclude = true, label }) {
@@ -27,7 +29,7 @@ export default function TriState({ value, onChange, allowExclude = true, label }
           aria-checked={value === c.id}
           tabIndex={value === c.id ? 0 : -1}
           className={'seg-b seg-' + c.id + (value === c.id ? ' on' : '')}
-          title={c.id === 'none' ? 'Not selected' : c.label}
+          title={c.id === 'none' ? tx`Not selected` : c.label}
           onClick={() => onChange(c.id)}
         >
           {c.label}

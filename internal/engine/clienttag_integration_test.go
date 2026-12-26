@@ -8,12 +8,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/system"
 )
+
+// realConntrack is fakeMerlin with a conntrack tool that also deletes.
+type realConntrack struct{ fakeMerlin }
+
+func (r realConntrack) Run(name string, args ...string) (string, error) {
+	if name == "conntrack" {
+		return system.Exec{Timeout: 5 * time.Second}.Run(name, args...)
+	}
+	return r.fakeMerlin.Run(name, args...)
+}
 
 // TestIntegrationClientTag: with real packets, a connection whose first
 // packet carries a policy's client tag is routed by that policy, and so is
@@ -56,6 +68,12 @@ func TestIntegrationClientTag(t *testing.T) {
 	sh(t, "ip netns exec snakevpn sh -c 'ip link set lo up; ip addr add 203.0.113.80/32 dev lo; sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.vpn1.rp_filter=0 net.ipv4.conf.vpn2.rp_filter=0'")
 	server := `
 import socket, sys
+import threading
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("203.0.113.80", 80))
+def udp():
+    while True:
+        _, a = u.recvfrom(100); u.sendto(("%s %s\n" % (sys.argv[1], a[0])).encode(), a)
+threading.Thread(target=udp, daemon=True).start()
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("203.0.113.80", 80)); s.listen()
 while True:
@@ -83,9 +101,12 @@ while True:
 	c := config.Default()
 	leak := config.Leak{IPv6: "off", WebRTC: "off"}
 	c.Policies = []config.Policy{
-		{Name: "anyone", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, ClientTag: 27, Leak: leak},
+		{Name: "anyone", Enabled: true, Tunnels: []string{"wgc1", "wgc2"}, KillSwitch: true, ClientTag: 27, Leak: leak,
+			ClientTunnels: []config.ClientTunnel{{Tunnel: "wgc2", ID: 7}}},
 		{Name: "only b", Enabled: true, Tunnels: []string{"wgc2"}, KillSwitch: true, ClientTag: 5, Devices: []string{"192.168.77.3"},
-			CIDRs: []string{"198.51.100.0/24"}, Leak: leak},
+			ClientTunnels: []config.ClientTunnel{{Tunnel: "wgc2", ID: 8}},
+			CIDRs:         []string{"198.51.100.0/24"}, Leak: leak},
+		{Name: "second", Enabled: true, Tunnels: []string{"wgc2"}, KillSwitch: true, ClientTag: 7, Leak: leak},
 	}
 	c.Settings.PreResolve = false
 	c.Settings.LANInterfaces = "br0"
@@ -96,7 +117,7 @@ while True:
 	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
 		t.Fatal(err)
 	}
-	e := New(DefaultPaths(dir), fakeMerlin{})
+	e := New(DefaultPaths(dir), realConntrack{})
 	if err := e.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +189,143 @@ print(c.recv(100).decode().strip())
 		t.Fatal(err)
 	}
 	expect("registered for a policy that lists the device", get("snakeb", 0, 40004), "vpn 10.9.2.2")
+	// A tunnel the device picked, while the policy uses another one. The
+	// devices' other traffic is not affected (checked above).
+	if err := e.ClientFlow(7, "tcp", netip.MustParseAddr("192.168.77.2"), 40006, dst); err != nil {
+		t.Fatal(err)
+	}
+	expect("registered for a picked tunnel", get("snakea", 0, 40006), "vpn 10.9.2.2")
+	expect("the policy itself meanwhile", get("snakea", 27, 0), "vpn 10.9.1.2")
+	expect("no tag, a device a policy with a pick lists", get("snakeb", 0, 0), "wan 198.18.0.1")
+	if err := e.ClientFlow(8, "tcp", netip.MustParseAddr("192.168.77.2"), 40007, dst); err != nil {
+		t.Fatal(err)
+	}
+	expect("a pick of a policy that does not list the device", get("snakea", 0, 40007), "wan 198.18.0.1")
 	if err := e.ClientFlow(9, "tcp", netip.MustParseAddr("192.168.77.2"), 40005, dst); err == nil {
 		t.Error("a policy without a tag accepted a registration")
 	}
+
+	// A registered connection stays with its policy however long it lives,
+	// also when its conntrack entry goes. A UDP socket on a fixed port:
+	udp := func(port int) string {
+		out, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", fmt.Sprintf(`
+import socket
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(1.5); c.bind(("0.0.0.0", %d))
+c.sendto(b"x", ("203.0.113.80", 80)); print(c.recv(100).decode().strip())
+`, port)).CombinedOutput()
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		return lines[len(lines)-1]
+	}
+	left := func(set, flow string) int {
+		for _, m := range e.ipset().Members(set, 0) {
+			if rest, ok := strings.CutPrefix(m, flow+" timeout "); ok {
+				n, _ := strconv.Atoi(rest)
+				return n
+			}
+		}
+		return -1
+	}
+	a, flow := netip.MustParseAddr("192.168.77.2"), "192.168.77.2,udp:40010,203.0.113.80"
+	if err := e.ClientFlow(7, "udp", a, 40010, dst); err != nil {
+		t.Fatal(err)
+	}
+	if n := left("SNK_7_c4", flow); n < 1 || n > 30 {
+		t.Errorf("a connection not opened yet is kept for %d s, want at most 30", n)
+	}
+	expect("picked, udp", udp(40010), "vpn 10.9.2.2")
+	if n := left("SNK_7_c4", flow); n < 500 {
+		t.Errorf("an open connection is kept for %d s, want 10 minutes", n)
+	}
+	// The daemon renews it while it lives.
+	sh(t, "ipset -exist add SNK_7_c4 "+flow+" timeout 100")
+	e.keepFlowsNow(time.Now())
+	if n := left("SNK_7_c4", flow); n < 500 {
+		t.Errorf("a live connection was not renewed: %d s left", n)
+	}
+	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
+	expect("idle until conntrack forgot it", udp(40010), "vpn 10.9.2.2")
+	// The picked tunnel goes down: the connection follows the policy.
+	st, _ := e.mon.Get("wgc2")
+	st.Healthy, st.Reason = false, "down"
+	e.mon.Set(st)
+	if err := e.choose(nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if n := left("SNK_7_c4", flow); n < 3000 {
+		t.Errorf("a connection that has to move is kept for %d s, want an hour", n)
+	}
+	expect("the picked tunnel is down", udp(40010), "vpn 10.9.1.2")
+	st.Healthy, st.Reason, st.HealthySince = true, "", time.Now().Add(-time.Hour)
+	e.mon.Set(st)
+	if err := e.choose(nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	expect("the picked tunnel is back", udp(40010), "vpn 10.9.2.2")
+	// The device registers the same port and destination for the policy
+	// itself: that counts, not what is remembered.
+	if err := e.ClientFlow(1, "udp", a, 40010, dst); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
+	expect("registered again for the policy", udp(40010), "vpn 10.9.1.2")
+	if err := e.ClientFlow(7, "udp", a, 40010, dst); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
+	expect("and for the pick", udp(40010), "vpn 10.9.2.2")
+	change := func(f func(p *config.Policy)) {
+		t.Helper()
+		if _, err := e.UpdateConfig(func(c *config.Config) error { f(&c.Policies[0]); return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The owner takes the pick away: the policy carries it. Another pick
+	// does not get its id.
+	change(func(p *config.Policy) { p.ClientTunnels = []config.ClientTunnel{{Tunnel: "wgc1"}} })
+	if id := e.Config().Policies[0].ClientTunnels[0].ID; id == 7 {
+		t.Error("a pick's id went to another tunnel")
+	}
+	if n := left("SNK_1_c4", flow); n < 3000 {
+		t.Errorf("a connection of a pick that was taken away is kept for %d s, want an hour", n)
+	}
+	expect("the pick was taken away", udp(40010), "vpn 10.9.1.2")
+	expect("another udp port", udp(40011), "wan 198.18.0.1")
+	// The same when the file is changed and read again.
+	change(func(p *config.Policy) { p.ClientTunnels = []config.ClientTunnel{{Tunnel: "wgc2", ID: 7}} })
+	if err := e.ClientFlow(7, "udp", a, 40012, dst); err != nil {
+		t.Fatal(err)
+	}
+	expect("picked again", udp(40012), "vpn 10.9.2.2")
+	file := e.Config()
+	file.Policies[0].ClientTunnels = nil
+	if err := config.Save(filepath.Join(dir, "config.json"), file); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("reload"); err != nil {
+		t.Fatal(err)
+	}
+	expect("taken away in the file", udp(40012), "vpn 10.9.1.2")
+	// The policy is not offered any more: open connections stay in it,
+	// new ones are refused a place.
+	change(func(p *config.Policy) { p.ClientTunnels = []config.ClientTunnel{{Tunnel: "wgc2", ID: 7}} })
+	if err := e.ClientFlow(7, "udp", a, 40013, dst); err != nil {
+		t.Fatal(err)
+	}
+	expect("picked a third time", udp(40013), "vpn 10.9.2.2")
+	change(func(p *config.Policy) { p.ClientTag, p.CIDRs = 0, []string{"198.51.100.0/25"} })
+	expect("a pick of a policy no longer offered", udp(40013), "vpn 10.9.1.2")
+	expect("a connection of a policy no longer offered", udp(40012), "vpn 10.9.1.2")
+	expect("a tag of a policy no longer offered", get("snakea", 27, 0), "wan 198.18.0.1")
+	if err := e.ClientFlow(1, "udp", a, 40014, dst); err == nil {
+		t.Error("a policy no longer offered took a registration")
+	}
+	// Another policy can have the port of one it still remembers.
+	if err := e.ClientFlow(3, "udp", a, 40012, dst); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "conntrack -D -p udp >/dev/null 2>&1 || true")
+	expect("registered for another policy than the one no longer offered", udp(40012), "vpn 10.9.2.2")
 }

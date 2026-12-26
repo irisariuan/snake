@@ -10,6 +10,7 @@ import (
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/internal/testport"
 )
 
 func TestParseTestIP(t *testing.T) {
@@ -94,9 +95,7 @@ func TestTestIPWithoutPolicyProbesViaWAN(t *testing.T) {
 	}
 
 	// A closed port is refused.
-	ln2, _ := net.Listen("tcp", "127.0.0.1:0")
-	closed := ln2.Addr().(*net.TCPAddr).Port
-	ln2.Close()
+	closed := testport.Free(t, 1)
 	r = e.TestTarget("127.0.0.1", closed)
 	if len(r.Probes) != 1 || r.Probes[0].Result != "refused" {
 		t.Fatalf("closed port %d: %+v", closed, r.Probes)

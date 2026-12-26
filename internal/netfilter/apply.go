@@ -2,6 +2,7 @@ package netfilter
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -136,8 +137,23 @@ func (a Applier) removeIfaceHooks(v6 bool, drop func(table, chain, iface, target
 	}
 }
 
+// RefusesQUIC reports whether the family's rules refuse the flows in the
+// refused QUIC set. They may be gone without the daemon having removed
+// them: a one-shot apply, a disable, a firewall restart.
+func (a Applier) RefusesQUIC(v6 bool) bool {
+	for _, rule := range []string{"FORWARD -j " + ChainFwd, ChainFwd + " " + quicRefuseJump(v6)} {
+		if _, err := a.R.Run(bin(v6, "tables"), append([]string{"-t", "filter", "-C"}, strings.Fields(rule)...)...); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (a Applier) ensureHook(h Hook) error {
 	b := bin(h.V6, "tables")
+	if h.Table == "raw" {
+		return a.ensureLast(b, h)
+	}
 	args := append([]string{"-t", h.Table, "-C", h.Chain}, h.Args...)
 	if _, err := a.R.Run(b, args...); err == nil {
 		return nil
@@ -147,16 +163,111 @@ func (a Applier) ensureHook(h Hook) error {
 	return err
 }
 
-// HooksPresent reports whether every hook is installed (used to detect a
-// firewall restart that wiped our jumps).
-func (a Applier) HooksPresent(hooks []Hook) bool {
+// KeepLast moves the raw hooks behind rules that other programs added since.
+func (a Applier) KeepLast(hooks []Hook) error {
+	var errs []error
 	for _, h := range hooks {
-		args := append([]string{"-t", h.Table, "-C", h.Chain}, h.Args...)
-		if _, err := a.R.Run(bin(h.V6, "tables"), args...); err != nil {
-			return false
+		if h.Table == "raw" {
+			errs = append(errs, a.ensureHook(h))
 		}
 	}
-	return true
+	return errors.Join(errs...)
+}
+
+// ensureLast puts a hook behind the chain's other rules. A packet that a
+// queue lets go on skips the rest of the chain, and a firewall add-on may
+// block addresses there.
+func (a Applier) ensureLast(b string, h Hook) error {
+	mine := "-A " + h.Chain + " " + strings.Join(h.Args, " ")
+	out, err := a.R.Run(b, "-t", h.Table, "-S", h.Chain)
+	if err != nil {
+		return err
+	}
+	rules := strings.Split(strings.TrimSpace(out), "\n")
+	extra := 0
+	for _, r := range rules {
+		if r == mine {
+			extra++
+		}
+	}
+	if rules[len(rules)-1] == mine {
+		extra--
+	} else if _, err := a.R.Run(b, append([]string{"-t", h.Table, "-A", h.Chain}, h.Args...)...); err != nil {
+		return err
+	}
+	for ; extra > 0; extra-- { // -D takes the first
+		if _, err := a.R.Run(b, append([]string{"-t", h.Table, "-D", h.Chain}, h.Args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CheckHooks reports whether every hook is installed (used to detect a
+// firewall restart that wiped our jumps), and whether the raw ones stand last
+// in their chains (KeepLast). It runs every 30 s, so it reads each family's
+// rules with one command and asks for a hook by itself only when it does not
+// find it there.
+func (a Applier) CheckHooks(hooks []Hook) (present, last bool) {
+	rules := map[bool]map[string][]string{} // family: "table/chain": rules
+	last = true
+	for _, h := range hooks {
+		if rules[h.V6] == nil {
+			out, err := a.R.Run(bin(h.V6, "tables-save"))
+			if err != nil {
+				out = ""
+			}
+			rules[h.V6] = parseSave(out)
+		}
+		chain := rules[h.V6][h.Table+"/"+h.Chain]
+		mine := strings.Join(h.Args, " ")
+		n := 0
+		for _, r := range chain {
+			if r == mine {
+				n++
+			}
+		}
+		if h.Table == "raw" && (n != 1 || chain[len(chain)-1] != mine) {
+			last = false
+		}
+		if n > 0 {
+			continue
+		}
+		args := append([]string{"-t", h.Table, "-C", h.Chain}, h.Args...)
+		if _, err := a.R.Run(bin(h.V6, "tables"), args...); err != nil {
+			return false, false
+		}
+	}
+	return true, last
+}
+
+// parseSave returns the rules of the built-in chains in the output of
+// iptables-save, by "table/chain", without the match the tool adds to a
+// protocol ("-p udp -m udp --sport 53").
+func parseSave(out string) map[string][]string {
+	rules := map[string][]string{}
+	builtIn := map[string]bool{}
+	table := ""
+	sc := bufio.NewScanner(strings.NewReader(out))
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		l := sc.Text()
+		switch {
+		case strings.HasPrefix(l, "*"):
+			table = l[1:]
+		case strings.HasPrefix(l, ":"): // ":PREROUTING ACCEPT [0:0]"; a chain of its own has the policy "-"
+			if f := strings.Fields(l[1:]); len(f) > 1 && f[1] != "-" {
+				builtIn[table+"/"+f[0]] = true
+			}
+		case strings.HasPrefix(l, "-A "):
+			chain, rule, _ := strings.Cut(l[3:], " ")
+			if key := table + "/" + chain; builtIn[key] {
+				rule = strings.Replace(rule, "-p udp -m udp ", "-p udp ", 1)
+				rules[key] = append(rules[key], strings.Replace(rule, "-p tcp -m tcp ", "-p tcp ", 1))
+			}
+		}
+	}
+	return rules
 }
 
 // Teardown removes every hook and chain snake owns. lan is the configured

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,8 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/webrtc"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Conditional rules (if:COND;then:ACTION;else:ACTION;finally:ACTION, see
@@ -90,7 +92,9 @@ func (e *Engine) conntrackTable() (io.ReadCloser, bool) {
 	var b strings.Builder
 	ok := false
 	for _, fam := range []string{"ipv4", "ipv6"} {
-		if out, err := e.R.Run("conntrack", "-L", "-o", "extended", "-f", fam); err == nil {
+		// Without its last line, the number of entries: Run would get it from
+		// stderr in the middle of an entry, which then is lost.
+		if out, err := e.R.Run("sh", "-c", "exec conntrack -L -o extended -f "+fam+" 2>/dev/null"); err == nil {
 			b.WriteString(out + "\n")
 			ok = true
 		}
@@ -139,14 +143,52 @@ func (e *Engine) condHolds(policy int, rt *match.Route, live map[string]bool) bo
 	})
 }
 
+// refusedLookup does for a lookup that blockdns=1 refused what RouteAction
+// does with an answer: the device may still know the name's addresses from
+// before, when another branch of the rule routed them. Those sessions become
+// what the rules say now. After a plain drop: rule, which comes before the
+// others and has no sessions, they end, and the addresses join the drop set.
+func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
+	q, err := match.Parse(rule)
+	plain := err == nil && q.Drop
+	var addrs []string
+	its := func(se *Session) bool { return se.Client == client && se.Name == name && se.Source != SessionDrop }
+	if plain {
+		for _, se := range e.endSessions(policy, its) {
+			addrs = append(addrs, se.Addr)
+		}
+	} else {
+		for _, se := range e.Sessions(policy) {
+			if its(&se) {
+				addrs = append(addrs, se.Addr)
+			}
+		}
+	}
+	if len(addrs) == 0 {
+		return nil
+	}
+	if plain {
+		kind := netfilter.KindDrop
+		for _, p := range e.runtime().Policies {
+			if p.ID == policy && match.Pretends(q.Opts.Type, p.Pretends()) {
+				kind = netfilter.KindHold
+			}
+		}
+		return errors.Join(e.ipset().AddMany(netfilter.SetName(policy, kind, isV6(client)), addrs), e.writeSessionChains(policy))
+	}
+	_, err = e.RouteAction(policy, client, addrs, rule, name, name)
+	return err
+}
+
 // RouteAction handles a lookup matching route/drop session rules (if:,
 // route: and drop[...]: rules): every rule matching name or matched (the
 // name the rules matched: name or a CNAME of it) applies, top to bottom,
 // so for an address the last one wins. An if: rule's branch is picked by
 // the device's condition (then: or else:, then finally:). It reports what
 // the device's sessions do with the addresses afterwards (match.ActRoute,
-// match.ActDrop or "").
-func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, name, matched string) (string, error) {
+// match.ActDrop or ""). all are the answer's names, for what a drop[...]:
+// rule excepts with not: (none: matched and name).
+func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, name, matched string, all ...string) (string, error) {
 	cfg := e.runtime()
 	if cfg == nil {
 		return "", nil
@@ -162,7 +204,10 @@ func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, na
 	}
 	var live map[string]bool
 	var errs []string
-	for _, st := range set.StepsFor(matched, name) {
+	if len(all) == 0 {
+		all = []string{matched, name}
+	}
+	for _, st := range set.StepsOf(all, matched, name) {
 		kind, opts := match.ActDrop, match.Opts{}
 		if st.Route != nil {
 			if st.Route.If != nil && live == nil {

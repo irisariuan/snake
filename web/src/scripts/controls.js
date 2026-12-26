@@ -11,12 +11,14 @@
  *   passwordInput, ipInput,   its <input>, or a wrapper with the input in
  *   urlInput, hexInput,       .input when it has buttons of its own
  *   searchInput, textArea
- *   confirmBox, promptBox     modal dialogs (promises) for confirm/prompt
+ *   suggestions               a list of suggestions at the cursor of a textArea
+ *   confirmBox, promptBox, formBox  modal dialogs (promises) for confirm/prompt
  *   installTooltips           one tooltip for every title in the page
  *
  * Controls keep the native element where one exists (input, textarea), so
  * forms, labels, screen readers and the tests see ordinary fields. */
 import { el, add, withClass } from './dom.js';
+import { tx } from './i18n.js';
 
 var seq = 0;
 function uid(p) { seq++; return 'snk-' + p + '-' + seq; }
@@ -171,12 +173,12 @@ export function select(attrs) {
     list = el('div', { class: 'dd-list', role: 'listbox', id: id + '-list', tabindex: '-1' });
     pop = el('div', { class: 'dd-pop' });
     if (search === true || (search !== false && items.length >= SEARCH_FROM)) {
-      q = el('input', { type: 'text', class: 'in dd-q', placeholder: 'Search', 'aria-label': 'Filter choices', role: 'combobox', 'aria-expanded': 'true',
+      q = el('input', { type: 'text', class: 'in dd-q', placeholder: tx`Search`, 'aria-label': tx`Filter choices`, role: 'combobox', 'aria-expanded': 'true',
         'aria-controls': list.id, 'aria-autocomplete': 'list', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', oninput: filter,
         onkeydown: function (e) { keys(e, true); },
         // Leaving for anything but the dropdown's own button closes the list.
         onblur: function (e) { if (e.relatedTarget !== b) close(); } });
-      none = el('div', { class: 'dd-none', hidden: true }, 'Nothing matches');
+      none = el('div', { class: 'dd-none', hidden: true }, tx`Nothing matches`);
       pop.appendChild(el('div', { class: 'dd-qbox' }, q));
     }
     pop.appendChild(list);
@@ -197,7 +199,8 @@ export function select(attrs) {
     // The focus stays where it is (the button or the search field): a
     // press on the list must not take it.
     pop.addEventListener('pointerdown', function (e) { if (e.target !== q) e.preventDefault(); });
-    host(b).appendChild(pop);
+    // An open dialog covers everything outside itself, the layer too.
+    (b.closest('dialog') || host(b)).appendChild(pop);
     fit();
     b.setAttribute('aria-expanded', 'true'); b.setAttribute('aria-controls', list.id);
     var at = index(value);
@@ -341,6 +344,87 @@ export function textInput(attrs) { return el('input', withClass(Object.assign({ 
 /** A multi-line text field; text is its content. */
 export function textArea(attrs, text) { return el('textarea', withClass(attrs, 'in'), text == null ? '' : text); }
 
+// ---------- suggestions while typing ----------
+/**
+ * A list of suggestions at the cursor of a textarea, which keeps the
+ * focus. { label, rect(start), choose(item) }: rect gives the place of a
+ * character of the text, choose is told the item that was picked.
+ * Returns { show(items, start, pick), open(), narrow(), hide(), key(event) }:
+ * items are { text, detail }; without pick none is picked yet, so that
+ * Enter stays a new line. narrow() keeps what goes on from the word as it
+ * is now, until newer items come: Enter must not pick for an older text.
+ * key() goes first in the textarea's keydown handler and is true when the
+ * list used the key.
+ */
+export function suggestions(ta, o) {
+  var pop = null, nodes = [], items = [], active = -1, start = 0;
+  var id = uid('sg');
+  ta.setAttribute('aria-autocomplete', 'list');
+  function setActive(i) {
+    if (nodes[active]) { nodes[active].classList.remove('act'); nodes[active].setAttribute('aria-selected', 'false'); }
+    active = i;
+    nodes[i].classList.add('act'); nodes[i].setAttribute('aria-selected', 'true');
+    ta.setAttribute('aria-activedescendant', nodes[i].id);
+    nodes[i].scrollIntoView({ block: 'nearest' });
+  }
+  function hide() {
+    if (!pop) return;
+    pop.remove(); pop = null; nodes = []; items = []; active = -1;
+    ta.removeAttribute('aria-activedescendant'); ta.removeAttribute('aria-controls');
+    window.removeEventListener('scroll', moved, true);
+    window.removeEventListener('resize', hide);
+  }
+  // The page or the text scrolls under the list.
+  function moved(e) { if (pop && !pop.contains(e.target)) { if (ta.isConnected) fit(); else hide(); } }
+  function fit() {
+    var r = o.rect(start), box = ta.getBoundingClientRect();
+    // The word is scrolled out of the box.
+    if (!r || r.bottom <= box.top || r.top >= box.bottom || r.left < box.left - 1 || r.left > box.right + 8) { hide(); return; }
+    place(pop, { getBoundingClientRect: function () { return r; } });
+  }
+  function choose(i) { var it = items[i]; hide(); if (it) o.choose(it); }
+  function show(list, at, pick) {
+    hide();
+    if (!list.length || !ta.isConnected) return;
+    items = list; start = at;
+    var box = el('div', { class: 'dd-list', role: 'listbox', id: id, 'aria-label': o.label });
+    nodes = items.map(function (it, i) {
+      return el('div', { class: 'dd-opt sg-opt', role: 'option', id: id + '-' + i, 'aria-selected': 'false', 'data-value': it.text,
+        onpointermove: function () { if (active !== i) setActive(i); }, onclick: function () { choose(i); } },
+      el('span', { class: 'sg-text' }, it.text), it.detail ? el('span', { class: 'sg-detail' }, it.detail) : null);
+    });
+    box.appendChild(el('div', { class: 'sg-in' }, nodes));
+    pop = el('div', { class: 'dd-pop sg-pop' }, box);
+    // The focus stays in the text.
+    pop.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    (ta.closest('dialog') || host(ta)).appendChild(pop);
+    ta.setAttribute('aria-controls', id);
+    window.addEventListener('scroll', moved, true);
+    window.addEventListener('resize', hide);
+    fit();
+    if (pop && pick) setActive(0);
+  }
+  function narrow() {
+    if (!pop) return;
+    var word = ta.selectionStart < start ? null : ta.value.slice(start, ta.selectionStart).toLowerCase();
+    show(word == null ? [] : items.filter(function (it) { var t = it.text.toLowerCase(); return t !== word && t.indexOf(word) === 0; }), start, !!word);
+  }
+  function key(e) {
+    if (!pop || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (ta.selectionStart !== ta.selectionEnd) { hide(); return false; }
+    var n = items.length;
+    if (e.key === 'ArrowDown') setActive((active + 1) % n);
+    else if (e.key === 'ArrowUp') setActive(active > 0 ? active - 1 : n - 1);
+    else if (!e.shiftKey && (e.key === 'Tab' || (e.key === 'Enter' && active >= 0))) choose(Math.max(active, 0));
+    else if (e.key === 'Escape') { e.stopPropagation(); hide(); }
+    else return false;
+    e.preventDefault();
+    return true;
+  }
+  ta.addEventListener('blur', hide);
+  return { show: show, open: function () { return !!pop; }, narrow: narrow, hide: hide, key: key };
+}
+
 // A field that checks what is typed: check(value) returns '' or what is
 // wrong. A wrong value is marked (aria-invalid, red edge, the reason as
 // its tooltip) and still stored: the daemon decides when saving.
@@ -383,12 +467,12 @@ export function ipProblem(s, o) {
   o = o || {};
   var addr = s, bits = null, slash = s.indexOf('/');
   if (slash >= 0) {
-    if (!o.cidr) return 'An address without /prefix';
+    if (!o.cidr) return tx`An address without /prefix`;
     addr = s.slice(0, slash); bits = s.slice(slash + 1);
   }
   var v4 = isIPv4(addr), v6 = !o.v4 && isIPv6(addr);
-  if (!v4 && !v6) return o.v4 ? 'Not an IPv4 address (like 192.168.50.9)' : 'Not an IP address';
-  if (bits !== null && (!/^\d{1,3}$/.test(bits) || +bits > (v4 ? 32 : 128))) return 'The prefix must be 0-' + (v4 ? 32 : 128);
+  if (!v4 && !v6) return o.v4 ? tx`Not an IPv4 address (like 192.168.50.9)` : tx`Not an IP address`;
+  if (bits !== null && (!/^\d{1,3}$/.test(bits) || +bits > (v4 ? 32 : 128))) return tx`The prefix must be 0-${v4 ? 32 : 128}`;
   return '';
 }
 /**
@@ -407,13 +491,13 @@ export function ipInput(attrs, opt) {
 export function urlInput(attrs) {
   return checked(Object.assign({ inputmode: 'url' }, attrs), function (v) {
     var u;
-    try { u = new URL(v); } catch (e) { return 'Not an address (like https://example.com/path)'; }
-    return u.protocol === 'http:' || u.protocol === 'https:' ? '' : 'The address must start with http:// or https://';
+    try { u = new URL(v); } catch (e) { return tx`Not an address (like https://example.com/path)`; }
+    return u.protocol === 'http:' || u.protocol === 'https:' ? '' : tx`The address must start with http:// or https://`;
   });
 }
 /** A field for a hexadecimal number (0xff0000). */
 export function hexInput(attrs) {
-  return checked(attrs, function (v) { return /^(0x)?[0-9a-fA-F]{1,8}$/.test(v) ? '' : 'A hexadecimal number, like 0xff0000'; });
+  return checked(attrs, function (v) { return /^(0x)?[0-9a-fA-F]{1,8}$/.test(v) ? '' : tx`A hexadecimal number, like 0xff0000`; });
 }
 /**
  * A number field with its own − and + buttons. Returns the wrapper;
@@ -432,21 +516,21 @@ export function numberInput(attrs) {
   }
   var name = (attrs && attrs['aria-label']) || '';
   var w = el('span', { class: 'num' + (attrs && attrs.class ? ' ' + attrs.class : '') },
-    el('button', { type: 'button', class: 'num-b', tabindex: '-1', 'aria-label': ('Decrease ' + name).trim(), onclick: bump(-1) }, '−'),
+    el('button', { type: 'button', class: 'num-b', tabindex: '-1', 'aria-label': (tx`Decrease ${name}`).trim(), onclick: bump(-1) }, '−'),
     inp,
-    el('button', { type: 'button', class: 'num-b', tabindex: '-1', 'aria-label': ('Increase ' + name).trim(), onclick: bump(1) }, '+'));
+    el('button', { type: 'button', class: 'num-b', tabindex: '-1', 'aria-label': (tx`Increase ${name}`).trim(), onclick: bump(1) }, '+'));
   w.input = inp;
   return w;
 }
 /** A password field with a button that shows what was typed. Returns the wrapper; .input is the field. */
 export function passwordInput(attrs) {
   var inp = el('input', withClass(Object.assign({ type: 'password', spellcheck: 'false', autocapitalize: 'off' }, attrs, { class: null }), 'in'));
-  var eye = el('button', { type: 'button', class: 'pw-b', 'aria-pressed': 'false', 'aria-label': 'Show password', onclick: function () {
+  var eye = el('button', { type: 'button', class: 'pw-b', 'aria-pressed': 'false', 'aria-label': tx`Show password`, onclick: function () {
     var show = inp.type === 'password';
     inp.type = show ? 'text' : 'password';
-    eye.textContent = show ? 'Hide' : 'Show';
+    eye.textContent = show ? tx`Hide` : tx`Show`;
     eye.setAttribute('aria-pressed', String(show));
-  } }, 'Show');
+  } }, tx`Show`);
   var w = el('span', { class: 'pw' + (attrs && attrs.class ? ' ' + attrs.class : '') }, inp, eye);
   w.input = inp;
   return w;
@@ -455,7 +539,7 @@ export function passwordInput(attrs) {
 export function searchInput(attrs) {
   var inp = el('input', withClass(Object.assign({ type: 'text', spellcheck: 'false', autocomplete: 'off' }, attrs, { class: null }), 'in'));
   function clear() { if (!inp.value) return; inp.value = ''; fire(inp, 'input'); fire(inp, 'change'); sync(); inp.focus(); }
-  var x = el('button', { type: 'button', class: 'clear-x', 'aria-label': 'Clear', title: 'Clear (Esc)', onclick: clear }, '×');
+  var x = el('button', { type: 'button', class: 'clear-x', 'aria-label': tx`Clear`, title: tx`Clear (Esc)`, onclick: clear }, '×');
   function sync() { x.style.display = inp.value ? '' : 'none'; }
   inp.addEventListener('input', sync);
   inp.addEventListener('keydown', function (e) { if (e.key === 'Escape' && inp.value) { e.preventDefault(); clear(); } });
@@ -507,8 +591,8 @@ export function confirmBox(text, opt) {
   return dialog(false, function (box, done, titleId) {
     box.parentNode.setAttribute('role', 'alertdialog');
     message(box, text, titleId);
-    var no = el('button', { type: 'button', class: 'btn', onclick: function () { done(false); } }, opt.cancel || 'Cancel');
-    var yes = el('button', { type: 'button', class: 'btn ' + (opt.danger ? 'danger' : 'pri'), onclick: function () { done(true); } }, opt.ok || 'OK');
+    var no = el('button', { type: 'button', class: 'btn', onclick: function () { done(false); } }, opt.cancel || tx`Cancel`);
+    var yes = el('button', { type: 'button', class: 'btn ' + (opt.danger ? 'danger' : 'pri'), onclick: function () { done(true); } }, opt.ok || tx`OK`);
     box.appendChild(el('div', { class: 'dlg-btns' }, no, yes));
     // What cannot be undone must not happen by a stray Enter.
     return opt.danger ? no : yes;
@@ -529,9 +613,25 @@ export function promptBox(text, opt) {
     inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); done(inp.value); } });
     box.appendChild(el('div', { class: 'dlg-field' }, field));
     box.appendChild(el('div', { class: 'dlg-btns' },
-      el('button', { type: 'button', class: 'btn', onclick: function () { done(null); } }, opt.cancel || 'Cancel'),
-      el('button', { type: 'button', class: 'btn pri', onclick: function () { done(inp.value); } }, opt.ok || 'OK')));
+      el('button', { type: 'button', class: 'btn', onclick: function () { done(null); } }, opt.cancel || tx`Cancel`),
+      el('button', { type: 'button', class: 'btn pri', onclick: function () { done(inp.value); } }, opt.ok || tx`OK`)));
     return inp;
+  });
+}
+/**
+ * Asks with fields of the caller's: kids are the elements shown under the
+ * text. opt: confirmBox's. Resolves to true or false; the caller reads its
+ * fields.
+ */
+export function formBox(text, kids, opt) {
+  opt = opt || {};
+  return dialog(false, function (box, done, titleId) {
+    message(box, text, titleId);
+    box.appendChild(el('div', { class: 'dlg-field' }, kids));
+    var yes = el('button', { type: 'button', class: 'btn pri', onclick: function () { done(true); } }, opt.ok || tx`OK`);
+    box.appendChild(el('div', { class: 'dlg-btns' },
+      el('button', { type: 'button', class: 'btn', onclick: function () { done(false); } }, opt.cancel || tx`Cancel`), yes));
+    return yes;
   });
 }
 

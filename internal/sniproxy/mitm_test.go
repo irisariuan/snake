@@ -3,15 +3,18 @@ package sniproxy
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/sni/snitest"
 	"github.com/irisariuan/snake/internal/mitm"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // helloWithALPN captures the ClientHello crypto/tls sends for a name.
@@ -34,22 +37,39 @@ type fakeMITM struct {
 	plain  bool // sites without ECH are intercepted too
 	mu     sync.Mutex
 	want   map[string]bool
+	lists  map[int][]string // instead of want: the sites of each policy's list
 	asked  [][]int
+	takers []int
 	reqs   []mitm.Request
 	take   bool // take the connection over (answer "TAKEN")
 	redial bool // use a second upstream connection for the relay
 	drops  int
-	ech    []byte
+	noECH  bool   // sites are known to publish no ECH configuration
+	blocks bool   // the device refused the certificate and is blocked
+	fakes  bool   // fake: lines answer everything
+	list   []byte // the sites' ECH configuration
 }
 
-func (f *fakeMITM) Wants(client netip.Addr, policies []int, name string) bool {
+func (f *fakeMITM) Wants(client netip.Addr, policies []int, taker int, name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.asked = append(f.asked, policies)
+	f.asked, f.takers = append(f.asked, policies), append(f.takers, taker)
+	if f.lists != nil {
+		return slices.Contains(f.lists[taker], name)
+	}
 	return f.want[name]
 }
-func (f *fakeMITM) ECH(context.Context, mitm.DNS, string) []byte { return f.ech }
-func (f *fakeMITM) Plain() bool                                  { return f.plain }
+func (f *fakeMITM) Fakes(_ netip.Addr, _ []int, taker int, _ string) (bool, bool) {
+	yes := f.fakes && max(taker, -taker) == 2
+	return yes, yes
+}
+func (f *fakeMITM) Ended() uint64 { return 0 }
+func (f *fakeMITM) EndFakes()     {}
+
+func (f *fakeMITM) ECHOf(context.Context, string, mitm.DNS) []byte { return f.list }
+func (f *fakeMITM) NoECH(string) bool                              { return f.noECH }
+func (f *fakeMITM) Plain() bool                                    { return f.plain }
+func (f *fakeMITM) Blocks(netip.Addr, string) bool                 { return f.blocks }
 
 func (f *fakeMITM) NoteQUICDrop() {
 	f.mu.Lock()
@@ -133,8 +153,11 @@ func TestMITMHandover(t *testing.T) {
 	}
 	f.mu.Lock()
 	r := f.reqs[0]
-	asked := f.asked[0]
+	asked, taker := f.asked[0], f.takers[0]
 	f.mu.Unlock()
+	if taker != 7 || r.Policy != 7 {
+		t.Fatalf("asked for policy %d, intercepted for %d", taker, r.Policy)
+	}
 	if r.Name != "www.example.com" || len(r.ALPN) != 2 || r.ALPN[0] != "h2" || r.ALPN[1] != "http/1.1" || string(r.Prefix) != string(hello) ||
 		r.ClientAddr.String() != "127.0.0.1" || r.DNS.Server != "1.1.1.1:53" || len(asked) != 1 || asked[0] != 7 {
 		t.Fatalf("request %+v, policies %v", r, asked)
@@ -163,8 +186,11 @@ func TestMITMHandover(t *testing.T) {
 		t.Fatalf("mark %#x for an unrouted connection", m)
 	}
 	f.mu.Lock()
-	last := f.reqs[len(f.reqs)-1]
+	last, taker := f.reqs[len(f.reqs)-1], f.takers[len(f.takers)-1]
 	f.mu.Unlock()
+	if taker != 0 || last.Policy != 0 {
+		t.Fatalf("policies %d and %d for a connection that none takes", taker, last.Policy)
+	}
 	if last.Name != "other.test" || last.DNS.Server != "127.0.0.1:53" {
 		t.Fatalf("request %+v", last)
 	}
@@ -180,7 +206,8 @@ func TestMITMLeavesOthersAlone(t *testing.T) {
 		t.Fatal("an unlisted name was not relayed untouched")
 	}
 	<-marks
-	ech := buildHello(sniExt("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
+	p.askSite = realECHSite
+	ech := snitest.Hello(snitest.Name("cloudflare-ech.com"), []byte{0xfe, 0x0d, 0, 1, 0})
 	if got := sendTo(t, p, ech); string(got) != string(ech) {
 		t.Fatal("an ECH connection was not relayed untouched")
 	}
@@ -202,11 +229,11 @@ func TestMITMDropsQUIC(t *testing.T) {
 	one := func(t *testing.T, p *Proxy, q *quicState, name string) verdict {
 		t.Helper()
 		r := &recVerdicts{}
-		d := sealInitial(t, quicV1, 1, []byte{7, 7, 7, 7}, 0, cryptoFrame(0, helloMsg(buildHello(sniExt(name)))))
+		d := snitest.Initial(snitest.V1, []byte{7, 7, 7, 7}, 0, snitest.Crypto(0, snitest.Message(snitest.Name(name))))
 		p.quicPacket(q, r, 5, 0, udp4("192.168.50.20", 50010, "203.0.113.80", d))
 		return r.wait(t, 1)[0]
 	}
-	f := &fakeMITM{want: map[string]bool{"www.example.tv": true}, ech: []byte{1}}
+	f := &fakeMITM{want: map[string]bool{"www.example.tv": true}}
 	p, q, _ := quicProxy(quicPolicy())
 	p.MITM = f
 	if v := one(t, p, q, "www.example.tv"); v.kind != "drop" || f.drops != 1 {
@@ -217,12 +244,20 @@ func TestMITMDropsQUIC(t *testing.T) {
 	if v := one(t, p, q, "unlisted.example.tv"); v.kind == "drop" {
 		t.Fatalf("unlisted name: %+v", v)
 	}
-	f.ech = nil
+	f.noECH = true
 	p, q, _ = quicProxy(quicPolicy())
 	p.MITM = f
 	if v := one(t, p, q, "www.example.tv"); v.kind == "drop" {
 		t.Fatalf("no ECH configuration: %+v", v)
 	}
+	// Not if the device refused the certificate and is blocked for that.
+	f.blocks = true
+	p, q, _ = quicProxy(quicPolicy())
+	p.MITM = f
+	if v := one(t, p, q, "www.example.tv"); v.kind != "drop" {
+		t.Fatalf("a blocked device: %+v", v)
+	}
+	f.blocks = false
 	// Sites without ECH are intercepted over TCP too: their QUIC goes as well.
 	f.plain = true
 	p, q, _ = quicProxy(quicPolicy())
@@ -259,5 +294,44 @@ func TestMITMNetworkWithoutPolicies(t *testing.T) {
 	}
 	if err := p.Configure(Config{Port: 0}); err != nil || p.Running() {
 		t.Fatal("the proxy keeps running with nothing to do")
+	}
+}
+
+// Which QUIC connections interception wants refused is the kernel's to
+// carry out: a policy may have claimed them, and the proxy cannot tell.
+func TestMITMQUICKernel(t *testing.T) {
+	errFull := errors.New("set full")
+	for _, c := range []struct {
+		what    string
+		applies bool
+		err     error
+		kind    string
+		learned bool
+	}{
+		{"refused by the rules unless claimed", true, nil, "accept", false},
+		{"TCP of this kind is not intercepted: the policy's rule applies", false, nil, "accept", true},
+		{"the kernel could not be told", false, errFull, "drop", false},
+	} {
+		f := &fakeMITM{want: map[string]bool{"www.example.tv": true}}
+		p, q, sets := quicProxy(quicPolicy())
+		p.MITM = f
+		var got []string
+		refuse := func(client netip.AddrPort, dst netip.Addr) (bool, error) {
+			got = append(got, client.String()+" "+dst.String())
+			return c.applies, c.err
+		}
+		p.refuseQUIC.Store(&refuse)
+		r := &recVerdicts{}
+		d := snitest.Initial(snitest.V1, []byte{7, 7, 7, 7}, 0, snitest.Crypto(0, snitest.Message(snitest.Name("www.example.tv"))))
+		p.quicPacket(q, r, 5, 0x1, udp4("192.168.50.20", 50010, "203.0.113.80", d))
+		if v := r.wait(t, 1)[0]; v.kind != c.kind || v.mark != 0 {
+			t.Errorf("%s: %+v", c.what, v)
+		}
+		if len(got) != 1 || got[0] != "192.168.50.20:50010 203.0.113.80" {
+			t.Errorf("%s: asked for %v", c.what, got)
+		}
+		if l := len(sets.get("SNK_2_d4")) > 0; l != c.learned {
+			t.Errorf("%s: learned %v", c.what, l)
+		}
 	}
 }

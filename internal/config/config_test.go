@@ -565,3 +565,185 @@ func TestDoHPresetsValid(t *testing.T) {
 		t.Error("presets share storage")
 	}
 }
+
+func pickConfig() *Config {
+	c := Default()
+	c.Policies = []Policy{
+		{ID: 1, Name: "TV", Enabled: true, KillSwitch: true, Tunnels: []string{"wgc1", "wgc2", "ovpnc1"}, Domains: []string{"example.com"},
+			ClientTag: 3, Devices: []string{"192.168.1.5"}, Leak: DefaultLeak(),
+			ClientTunnels: []ClientTunnel{{Tunnel: "WGC2 "}, {Tunnel: "wgc2"}, {Tunnel: "wgc5"}, {Tunnel: "ovpnc1", ID: 9}}},
+		{ID: 2, Name: "Other", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"example.org"}, Leak: DefaultLeak()},
+	}
+	return c
+}
+
+// Tunnels devices may pick: each gets an id of its own and keeps it; those
+// the policy does not have are dropped.
+func TestClientTunnelIDs(t *testing.T) {
+	c := pickConfig()
+	c.Normalize()
+	want := []ClientTunnel{{"wgc2", 3}, {"ovpnc1", 9}}
+	if got := c.Policies[0].ClientTunnels; !slices.Equal(got, want) {
+		t.Fatalf("client tunnels = %v, want %v", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// A new policy does not take a pick's id, and a policy that has one
+	// keeps it: the pick moves.
+	c.Policies = append(c.Policies, Policy{Name: "New", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a.example"}, Leak: DefaultLeak()},
+		Policy{ID: 9, Name: "Nine", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"b.example"}, Leak: DefaultLeak()})
+	c.Normalize()
+	if c.Policies[2].ID != 4 || c.Policies[0].ClientTunnels[0].ID != 3 || c.Policies[0].ClientTunnels[1].ID != 5 {
+		t.Fatalf("ids: new policy %d, picks %v", c.Policies[2].ID, c.Policies[0].ClientTunnels)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Policies[0].ClientTunnels[0].ID = 2
+	if c.Validate() == nil {
+		t.Error("an id used twice was accepted")
+	}
+	c.Policies[0].ClientTunnels[0] = ClientTunnel{"wgc4", 3}
+	if c.Validate() == nil {
+		t.Error("a tunnel the policy does not have was accepted")
+	}
+}
+
+// Runtime adds a policy for each pick, for the same devices and with the
+// same kill switch, that takes no traffic by itself.
+func TestClientTunnelRuntime(t *testing.T) {
+	c := pickConfig()
+	c.Normalize()
+	rt := c.Runtime()
+	if len(rt.Policies) != 4 || len(c.Policies) != 2 {
+		t.Fatalf("%d runtime and %d saved policies", len(rt.Policies), len(c.Policies))
+	}
+	v := rt.Policies[2]
+	if v.ID != 3 || v.ChoiceOf != 1 || v.Choice != "wgc2" || !v.KillSwitch || !v.Offered() || !v.TagOnly() || v.ClientTag != 0 ||
+		len(v.Devices) != 1 || v.HasDestinations() || v.HasDrops() || v.Sniffs() || v.Leak.HijackDNS || v.Leak.BlockDoH || v.Leak.DNSViaTunnel {
+		t.Fatalf("pick policy %+v", v)
+	}
+	c.Policies[0].ClientTag = 0
+	if n := len(c.Runtime().Policies); n != 2 {
+		t.Errorf("a policy that is not offered: %d runtime policies, want 2", n)
+	}
+}
+
+// Tunnels devices may pick keep their ids when the owner ticks others: an
+// id never comes to mean another tunnel from one save to the next.
+func TestClientTunnelIDsAfter(t *testing.T) {
+	running := pickConfig()
+	running.Normalize() // wgc2: 3, ovpnc1: 9
+	next := func(ts ...ClientTunnel) []ClientTunnel {
+		c := pickConfig()
+		c.Policies[0].ClientTunnels = ts
+		c.Policies = append(c.Policies, Policy{Name: "New", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a.example"}, Leak: DefaultLeak()})
+		c.NormalizeAfter(running)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if id := c.Policies[2].ID; id != 4 {
+			t.Errorf("the new policy has id %d, want 4 (3 is a running pick)", id)
+		}
+		return c.Policies[0].ClientTunnels
+	}
+	if got := next(ClientTunnel{Tunnel: "wgc1"}); !slices.Equal(got, []ClientTunnel{{"wgc1", 5}}) {
+		t.Errorf("another tunnel: %v", got)
+	}
+	if got := next(ClientTunnel{Tunnel: "wgc1", ID: 3}, ClientTunnel{Tunnel: "wgc2"}); !slices.Equal(got, []ClientTunnel{{"wgc1", 5}, {"wgc2", 3}}) {
+		t.Errorf("an id moved to another tunnel: %v", got)
+	}
+}
+
+// A drop: rule with an expression is one rule, over several lines too, and
+// changes nothing of what the policy routes.
+func TestDropExpression(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"DROP:or:(", "a.example,", "b.example", ")", "drop:or:(c.example, d.example)"}, Leak: Leak{IPv6: "off", WebRTC: "off"}}}
+	c.Normalize()
+	if err := c.Validate(); err != nil && strings.Contains(err.Error(), "rule") {
+		t.Fatal(err)
+	}
+	p := c.Policies[0]
+	if len(p.Domains) != 2 || p.Domains[0] != "drop:or:(\na.example,\nb.example\n)" || p.HasDomains() || !p.HasDrops() {
+		t.Fatalf("%q", p.Domains)
+	}
+	for rule, want := range map[string]string{"or:(a.example, b.example)": "go after drop: or route:", "drop:or:(a.example, cidr:10.0.0.0/8)": "about names"} {
+		c.Policies[0].Domains = []string{rule}
+		c.Normalize()
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", rule, err)
+		}
+	}
+}
+
+func TestRedirectRules(t *testing.T) {
+	c := load(t)
+	c.Policies[0].Domains = []string{"Redirect[mode=connect]:Old.example;to:new.example", "!keep.old.example"}
+	c.Normalize()
+	if err := c.Validate(); err != nil || c.Policies[0].Domains[0] != "redirect:old.example;to:new.example" {
+		t.Fatalf("%v %q", err, c.Policies[0].Domains)
+	}
+	// The site in front is the policy's.
+	s := c.Policies[0].DomainRules()
+	if !c.Policies[0].HasDomains() || !s.MatchAny("www.old.example").Matched || s.MatchAny("keep.old.example").Matched || s.MatchAny("new.example").Matched {
+		t.Error("matches")
+	}
+	for rule, want := range map[string]string{
+		"redirect[mode=browser]:a.example;to:b.example":   "",
+		"redirect:192.0.2.1;to:b.example":                 "",
+		"redirect:192.0.2.0/24;to:203.0.113.1":            "",
+		"redirect[mode=browser]:192.0.2.1;to:b.example":   "",
+		"redirect:192.168.1.7;to:b.example":               "internet addresses only",
+		"redirect:192.0.2.1;to:10.0.0.1":                  "internet addresses only",
+		"redirect:0.0.0.0/0;to:203.0.113.1":               "internet addresses only",
+		"redirect:192.0.2.1;to:2001:db8::1":               "IPv4 address to an IPv6",
+		"redirect[mode=browser]:2001:db8::1;to:b.example": "",
+	} {
+		c.Policies[0].Domains = []string{rule}
+		if err := c.Validate(); (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", rule, err)
+		}
+	}
+	// The address in front is the policy's too.
+	rc := Default()
+	rc.Policies = []Policy{{Domains: []string{"redirect:192.0.2.0/24;to:203.0.113.1", "x.example"}, CIDRs: []string{"198.51.100.0/24"}}}
+	if p := rc.Expand(rc.Policies[0]); len(p.CIDRs) != 1 {
+		t.Errorf("a copy has the ranges %q", p.CIDRs)
+	}
+	p := rc.Runtime().Policies[0]
+	if !slices.Equal(p.CIDRs, []string{"198.51.100.0/24", "192.0.2.0/24"}) {
+		t.Errorf("ranges %q", p.CIDRs)
+	}
+	// The browser mode is gone: such a rule stays as it is written, and blocks.
+	for from, blocked := range map[string]string{
+		"a.example": "www.a.example", `/^ads[0-9]+\.example$/`: "ads1.example", "~ads": "myads.example", "*.a.example": "x.a.example", "=a.example": "a.example",
+		"*": "host", "b.example": "b.example", "192.0.2.1": "", "192.0.2.0/24": "", "2001:db8::1": "",
+	} {
+		q := Policy{Devices: []string{"192.168.1.5"}, Domains: []string{"redirect[mode=browser]:" + from + ";to:www.b.example # why"}}
+		p := rc.Expand(q)
+		if q.Scope() != p.Scope() {
+			t.Errorf("%s: %s became %s", from, q.Scope(), p.Scope())
+		}
+		s := p.DomainRules()
+		if len(compileErrs(p.Domains)) != 0 || blocked != "" && !s.MatchAny(blocked).Drop || blocked == "" && !strings.HasPrefix(p.Domains[0], "drop:cidr:") {
+			t.Errorf("%s: %q", from, p.Domains)
+		}
+		if s.MatchAny("www.b.example").Drop {
+			t.Errorf("%s: the other site is blocked: %q", from, p.Domains)
+		}
+	}
+	for d, blocked := range map[string]string{`redirect[mode=browser]:re:^(ads|www)\.b\.example$;to:www.b.example`: "ads.b.example", "redirect[mode=browser]:**;to:192.0.2.10": "a.example",
+		"redirect[mode=browser]:/./;to:192.0.2.10 # why": "a.example"} {
+		p := rc.Expand(Policy{Devices: []string{"192.168.1.5"}, Domains: []string{d}})
+		if s := p.DomainRules(); !s.MatchAny(blocked).Drop || s.MatchAny("www.b.example").Drop && strings.Contains(d, "www") {
+			t.Errorf("%s: %q", d, p.Domains)
+		}
+	}
+	c.Policies[0].Domains = []string{"a.example"}
+	c.RuleLists = []RuleList{{Name: "far", Domains: []string{"redirect:bank.example;to:evil.example"}}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "a list cannot redirect") {
+		t.Errorf("list: %v", err)
+	}
+}

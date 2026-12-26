@@ -3,15 +3,16 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/irisariuan/snake-core/shared/rulefile"
 	"github.com/irisariuan/snake/internal/api"
 	"github.com/irisariuan/snake/internal/config"
-	"github.com/irisariuan/snake/pkg/rulefile"
 )
 
 const rulesUsage = `usage:
@@ -84,7 +85,7 @@ func rulesCheck(path string) error {
 	if err != nil {
 		return err
 	}
-	res := rulefile.Parse(text, false)
+	res := api.ParseList(text, false)
 	for _, e := range res.Errors {
 		fmt.Printf("%s:%d: error: %s\n    %s\n", path, e.Line, e.Message, strings.TrimSpace(e.Text))
 	}
@@ -104,11 +105,17 @@ func rulesImport(src, name string, convert bool) error {
 	if err != nil {
 		return err
 	}
-	res := rulefile.Parse(text, convert)
+	res := api.ParseList(text, convert)
 	for _, e := range res.Errors {
 		fmt.Printf("line %d: skipped: %s\n", e.Line, e.Message)
 	}
+	for _, w := range res.Warnings {
+		fmt.Printf("line %d: warning: %s\n", w.Line, w.Message)
+	}
 	f := res.File
+	if !api.HasRules(f) {
+		return errors.New("nothing was saved: there are no rules in it")
+	}
 	if name != "" {
 		f.Name = name
 	}

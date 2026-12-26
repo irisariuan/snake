@@ -9,21 +9,12 @@ import (
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/internal/testport"
 )
-
-func freePort(t *testing.T) (int, net.Listener) {
-	t.Helper()
-	ln, err := net.Listen("tcp4", "0.0.0.0:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ln.Addr().(*net.TCPAddr).Port, ln
-}
 
 func TestSNIProxyLifecycle(t *testing.T) {
 	dir := t.TempDir()
-	port, ln := freePort(t)
-	ln.Close()
+	port := testport.Free(t, 1)
 	c := config.Default()
 	c.Settings.PreResolve = false
 	c.Settings.SNIProxyPort = port
@@ -73,8 +64,12 @@ func TestSNIProxyLifecycle(t *testing.T) {
 	}
 
 	// A port that cannot be bound: no redirect, and the reason is shown.
-	busy, bl := freePort(t)
+	bl, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer bl.Close()
+	busy := bl.Addr().(*net.TCPAddr).Port
 	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Settings.SNIProxyPort = busy; return nil }); err == nil {
 		t.Fatal("bind error not reported")
 	}

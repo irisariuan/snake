@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -140,6 +141,11 @@ func TestDoT(t *testing.T) {
 	}
 	defer l.Close()
 	var conns atomic.Int32
+	var slow atomic.Bool
+	var open struct {
+		sync.Mutex
+		conns []net.Conn
+	}
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -147,12 +153,18 @@ func TestDoT(t *testing.T) {
 				return
 			}
 			conns.Add(1)
+			open.Lock()
+			open.conns = append(open.conns, c)
+			open.Unlock()
 			go func(c net.Conn) {
 				defer c.Close()
 				for {
 					q, err := readMsg(c)
 					if err != nil {
 						return
+					}
+					if slow.Load() {
+						time.Sleep(1800 * time.Millisecond)
 					}
 					a := answer(t, q)
 					out := make([]byte, 2+len(a))
@@ -180,23 +192,26 @@ func TestDoT(t *testing.T) {
 	if st.Queries != 3 || st.Errors != 0 {
 		t.Fatalf("stats %+v", st)
 	}
-	// Several stale idle entries must not consume both attempts: after
-	// the first failure, the query must succeed on a fresh connection.
-	d := m.srvs[1].ex.(*dot)
-	for len(d.pool) > 0 {
-		old := <-d.pool
-		old.Close()
+	// A slow tunnel: the connection is not dead.
+	slow.Store(true)
+	checkAnswer(t, exchangeUDP(t, listen, query(8, "slow.example.com.")), 8)
+	slow.Store(false)
+	if n := conns.Load(); n != 1 {
+		t.Errorf("a slow answer cost %d more connections", n-1)
 	}
-	for i := 0; i < 3; i++ {
-		client, peer := net.Pipe()
-		stale := tls.Client(client, tlsConfig(d.up))
-		client.Close()
-		peer.Close()
-		d.pool <- stale
+	// The resolver closed the connection meanwhile: the next query goes
+	// over a new one, and nobody sees a failure.
+	open.Lock()
+	for _, c := range open.conns {
+		c.Close()
 	}
+	open.Unlock()
 	checkAnswer(t, exchangeUDP(t, listen, query(100, "after-idle.example.com.")), 100)
 	if n := conns.Load(); n != 2 {
-		t.Errorf("stale pool recovery used %d connections, want 2 total", n)
+		t.Errorf("%d TLS connections after the first was closed, want 2", n)
+	}
+	if st := m.Stats()[1]; st.Errors != 0 {
+		t.Errorf("stats %+v", st)
 	}
 }
 
@@ -263,6 +278,51 @@ func TestFailureIsServfail(t *testing.T) {
 	}
 	if st := m.Stats()[3]; st.Errors != 1 || st.LastError == "" {
 		t.Fatalf("stats %+v", st)
+	}
+}
+
+// An answer too long for the asker's datagram goes out cut, so that it is
+// asked for again over TCP.
+func TestLongAnswer(t *testing.T) {
+	cfg, pool := testTLS(t)
+	l, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				for {
+					q, err := readMsg(c)
+					if err != nil {
+						return
+					}
+					a := append(answer(t, q), make([]byte, 1000)...)
+					_, _ = c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(a))), a...))
+				}
+			}()
+		}
+	}()
+	ip, port := hostPort(t, l.Addr().String())
+	listen := freeAddr(t)
+	var m Manager
+	if err := m.Configure([]Spec{{ID: 1, Listen: listen, Up: Upstream{Proto: DoT, IP: ip, Port: port, TLSName: "example.com", RootCAs: pool}}}); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop()
+	var p dnsmessage.Parser
+	short := exchangeUDP(t, listen, query(5, "long.example.com."))
+	if h, err := p.Start(short); err != nil || !h.Truncated || h.ID != 5 || len(short) > 512 {
+		t.Errorf("%d bytes, %+v %v", len(short), h, err)
+	}
+	if long := exchangeTCP(t, listen, query(6, "long.example.com.")); len(long) < 1000 {
+		t.Errorf("%d bytes over TCP", len(long))
 	}
 }
 

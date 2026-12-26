@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -27,6 +28,18 @@ import (
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 )
+
+// An uploaded release file of the harness is run with "version".
+func init() {
+	if len(os.Args) != 2 || os.Args[1] != "version" {
+		return
+	}
+	self, _ := os.Executable()
+	b, _ := os.ReadFile(self)
+	i := bytes.LastIndex(b, []byte("snake-release:"))
+	fmt.Println("snake", strings.TrimSuffix(string(b[i+len("snake-release:"):]), ":end"))
+	os.Exit(0)
+}
 
 func TestUIHarness(t *testing.T) {
 	dir := t.TempDir()
@@ -68,10 +81,10 @@ func TestUIHarness(t *testing.T) {
 	_ = config.Save(filepath.Join(dir, "config.json"), &c)
 	rec := &system.Recorder{Responses: map[string]string{"nvram get wan0_ipaddr": "198.51.100.20",
 		// VPN server clients for the device picker: a WireGuard peer and an OpenVPN subnet.
-		"nvram show":          "wgs1_enable=1\nwgs1_c1_enable=1\nwgs1_c1_name=Phone abroad\nwgs1_c1_addr=10.6.0.2/32\nvpn_server1_sn=10.8.0.0\nvpn_server1_nm=255.255.255.0\nvpn_server1_state=2\n",
-		"ipset list -t":       "Name: SNK_1_d4\nType: hash:net\nNumber of entries: 4\n\nName: SNK_1_d6\nType: hash:net\nNumber of entries: 0\n\nName: SNK_1_n4\nType: hash:net\nNumber of entries: 0\n",
-		"ipset list SNK_1_d4": "Name: SNK_1_d4\nType: hash:net\nNumber of entries: 4\nMembers:\n54.155.178.5\n23.246.50.141\n52.31.4.200\n203.0.113.99\n",
-		"ipset list SNK_1_r4": "Name: SNK_1_r4\nNumber of entries: 2\nMembers:\n81.2.69.160 timeout 412\n81.2.69.161 timeout 75\n"}}
+		"sh -c exec nvram show": "wgs1_enable=1\nwgs1_c1_enable=1\nwgs1_c1_name=Phone abroad\nwgs1_c1_addr=10.6.0.2/32\nvpn_server1_sn=10.8.0.0\nvpn_server1_nm=255.255.255.0\nvpn_server1_state=2\n",
+		"ipset list -t":         "Name: SNK_1_d4\nType: hash:net\nNumber of entries: 4\n\nName: SNK_1_d6\nType: hash:net\nNumber of entries: 0\n\nName: SNK_1_n4\nType: hash:net\nNumber of entries: 0\n",
+		"ipset list SNK_1_d4":   "Name: SNK_1_d4\nType: hash:net\nNumber of entries: 4\nMembers:\n54.155.178.5\n23.246.50.141\n52.31.4.200\n203.0.113.99\n",
+		"ipset list SNK_1_r4":   "Name: SNK_1_r4\nNumber of entries: 2\nMembers:\n81.2.69.160 timeout 412\n81.2.69.161 timeout 75\n"}}
 	now0 := time.Now()
 	recs, _ := json.Marshal([]map[string]any{
 		{"set": "SNK_1_d4", "addr": "54.155.178.5", "name": "www.netflix.com", "matched": "www.netflix.com", "rule": "netflix.com", "client": "192.168.50.23", "first_seen": now0.Add(-3 * time.Hour), "last_seen": now0.Add(-2 * time.Minute), "hits": 14},
@@ -139,6 +152,25 @@ func TestUIHarness(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	})
+	// Release files to upload (GET /harness/release-file?version=): this
+	// program with a version at its end (see init below). GitHub confirms
+	// v1.2.0 and refuses to say anything about the others.
+	releaseFile := func(v string) []byte {
+		self, _ := os.Executable()
+		b, _ := os.ReadFile(self)
+		return append(b, "snake-release:"+v+":end"...)
+	}
+	sumsOf := func(v string) string {
+		s := sha256.Sum256(releaseFile(v))
+		return hex.EncodeToString(s[:]) + "  " + update.Asset() + "\n"
+	}
+	gh.HandleFunc("/irisariuan/snake/releases/download/{tag}/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("tag") != "v1.2.0" {
+			w.WriteHeader(403)
+			return
+		}
+		_, _ = w.Write([]byte(sumsOf("v1.2.0")))
+	})
 	gh.HandleFunc("/repos/irisariuan/snake/releases", func(w http.ResponseWriter, r *http.Request) {
 		var rels []map[string]any
 		// Two experimental builds (pre-releases from the experiment branch).
@@ -154,7 +186,7 @@ func TestUIHarness(t *testing.T) {
 	})
 	// The mitm experiment's authority exists (a dry-run engine never
 	// creates it), so the page shows its fingerprint and downloads.
-	if err := e.MITM().Configure(mitm.Config{Enabled: true, Domains: []string{"example.com"}, Router: true}); err != nil {
+	if err := e.MITM().Configure(mitm.Config{Enabled: true, Sites: []string{"example.com"}, Router: true}); err != nil {
 		t.Fatal(err)
 	}
 	_ = e.MITM().Configure(mitm.Config{})
@@ -170,7 +202,7 @@ func TestUIHarness(t *testing.T) {
 	if v := os.Getenv("SNAKE_UI_VERSION"); v != "" {
 		cur, base = v, v
 	}
-	u := &update.Updater{Bin: bin, Current: cur, APIBase: "http://" + ghl.Addr().String()}
+	u := &update.Updater{Bin: bin, Current: cur, APIBase: "http://" + ghl.Addr().String(), WebBase: "http://" + ghl.Addr().String()}
 	// The state before any install: cur runs, v0.9.0 is the rollback copy.
 	var vmu sync.Mutex
 	var restartAt *time.Timer
@@ -187,6 +219,10 @@ func TestUIHarness(t *testing.T) {
 	}
 	reset()
 	s := &Server{E: e, Token: "testtoken", U: u, ClientKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
+	// One device follows the policies and one asks to, for as long as the
+	// harness runs.
+	s.followers.list = []follower{{Device: "Zm9sbG93cw==", Name: "Work laptop"}}
+	s.followers.askers = []asker{{Device: "YXNrcw==", Name: "Pixel 8", IP: "192.168.50.23", seen: now.Add(24 * time.Hour)}}
 	// "Restart": a moment later the installed binary's version is the one
 	// that answers, as if the daemon had come back.
 	s.Restart = func() error {
@@ -206,6 +242,12 @@ func TestUIHarness(t *testing.T) {
 	top := http.NewServeMux()
 	// Test-only: back to the state before any install.
 	top.HandleFunc("POST /harness/reset", func(w http.ResponseWriter, r *http.Request) { reset(); w.WriteHeader(204) })
+	top.HandleFunc("GET /harness/release-file", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(releaseFile(r.URL.Query().Get("version")))
+	})
+	top.HandleFunc("GET /harness/release-sums", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(sumsOf(r.URL.Query().Get("version"))))
+	})
 	top.Handle("/", api)
 	t.Log("listening on 127.0.0.1:18444")
 	_ = http.ListenAndServe("127.0.0.1:18444", top)

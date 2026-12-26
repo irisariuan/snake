@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
@@ -20,16 +21,17 @@ import (
 // and the inbound server (sks1) whose devices are clients of the router.
 // A one-shot command (snake apply) does not run them; the daemon does.
 
-// snakeyLog sends the snakey library's log lines to snake's log.
-type snakeyLog struct{}
+// snakeyLog sends the snakey library's log lines to snake's log, each with
+// this in front.
+type snakeyLog string
 
-func (snakeyLog) Write(p []byte) (int, error) {
-	logx.Infof("%s", strings.TrimSpace(string(p)))
+func (l snakeyLog) Write(p []byte) (int, error) {
+	logx.Infof("%s%s", string(l), strings.TrimSpace(string(p)))
 	return len(p), nil
 }
 
-func newSnakeyLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(snakeyLog{}, &slog.HandlerOptions{
+func newSnakeyLogger(prefix string) *slog.Logger {
+	return slog.New(slog.NewTextHandler(snakeyLog(prefix), &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.TimeKey || a.Key == slog.LevelKey {
@@ -157,7 +159,7 @@ func (e *Engine) snakeyFirewall(c *config.Config) *netfilter.SnakeyServer {
 	if !st.Running || !ok {
 		return nil
 	}
-	mtu, _ := snakey.CheckMTU(c.SnakeyServer.MTU)
+	mtu, _ := snakeyconf.CheckMTU(c.SnakeyServer.MTU)
 	fw := &netfilter.SnakeyServer{Iface: config.SnakeyServerIface, Port: c.SnakeyServer.Port, NoViper: c.SnakeyServer.NoViper, WS: c.SnakeyServer.WS, Net: gw.Masked().String(), MTU: mtu}
 	if c.SnakeyServer.Mamba {
 		fw.MambaPort = c.SnakeyServer.MambaPort

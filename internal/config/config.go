@@ -11,12 +11,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Tunnel names supported by Asuswrt-Merlin.
@@ -204,6 +208,16 @@ type Policy struct {
 	// first one with a rule for the site takes the connection, and its
 	// rules apply top to bottom.
 	Content []ContentRule `json:"content,omitempty"`
+	// MITM are the sites the mitm experiment opens of the connections this
+	// policy takes: lines as in MITM.SiteRules. The policy's own rules open
+	// none, unless MITMAuto is on.
+	MITM []string `json:"mitm,omitempty"`
+	// MITMLists are the names of the lists (Config.MITMLists) whose lines count
+	// behind those of MITM.
+	MITMLists []string `json:"mitm_lists,omitempty"`
+	// MITMAuto also opens the sites that the policy's redirect: rules lead
+	// elsewhere, on the connections that they lead (see LedLines).
+	MITMAuto bool `json:"mitm_auto,omitempty"`
 	// ClientTag lets the snake app on a device choose this policy for
 	// connections it picks itself (by application, for instance): the app
 	// sets this DSCP value on the first packet of such a connection, or
@@ -211,6 +225,47 @@ type Policy struct {
 	// One of ClientTags, used by one policy only. With Devices set, only
 	// those devices may use it.
 	ClientTag int `json:"client_tag,omitempty"`
+	// ClientTunnels are the tunnels of Tunnels a device's app may pick for
+	// its own connections while the policy uses another one. The tunnel in
+	// use needs no entry: it is what a device that picks nothing gets.
+	ClientTunnels []ClientTunnel `json:"client_tunnels,omitempty"`
+	// ClientSync keeps the router and the devices on one tunnel: while a
+	// device is connected straight to the server of a snakey tunnel of the
+	// policy, the policy uses that tunnel. ClientTunnels are not offered
+	// then.
+	ClientSync bool `json:"client_sync,omitempty"`
+
+	// ChoiceOf and Choice are set on the policies Runtime adds for
+	// ClientTunnels: the id of the policy the entry belongs to, and its
+	// tunnel. They are never saved.
+	ChoiceOf int    `json:"-"`
+	Choice   string `json:"-"`
+}
+
+// ClientTunnel is a tunnel devices may pick. ID is assigned by Normalize
+// from the policies' ids: connections of a pick are marked and routed as
+// a policy of their own.
+type ClientTunnel struct {
+	Tunnel string `json:"tunnel"`
+	ID     int    `json:"id"`
+}
+
+// Offered reports whether client apps may send connections to the policy.
+func (p Policy) Offered() bool { return p.ClientTag != 0 || p.ChoiceOf != 0 }
+
+// choice is the runtime policy of the connections devices send to one of
+// the policy's ClientTunnels: the same devices, kill switch and IPv6
+// handling, and no destinations. Everything that looks at other traffic of
+// the devices (DNS, DoH, QUIC, server names, WebRTC) stays with p alone.
+func (p Policy) choice(ct ClientTunnel) Policy {
+	return Policy{
+		ID: ct.ID, Name: p.Name + " via " + ct.Tunnel, Enabled: p.Enabled,
+		ChoiceOf: p.ID, Choice: ct.Tunnel,
+		Tunnels: p.Tunnels, Selection: p.Selection, ExpectedCountry: p.ExpectedCountry,
+		KillSwitch: p.KillSwitch, StopIdle: p.StopIdle,
+		Devices: p.Devices, ExcludeDevices: p.ExcludeDevices,
+		Leak: Leak{IPv6: p.Leak.IPv6, WebRTC: WebRTCOff},
+	}
 }
 
 // ClientTags are the DSCP values a policy can carry as its ClientTag.
@@ -224,7 +279,7 @@ var ClientTags = []int{3, 5, 7, 25, 27, 29, 31}
 // TagOnly reports whether the expanded policy matches nothing by itself:
 // only connections a client app chose for it belong to it.
 func (p Policy) TagOnly() bool {
-	return p.ClientTag != 0 && !p.HasDomains() && !p.HasDrops() && len(p.ASNs)+len(p.CIDRs)+len(p.Devices) == 0
+	return p.ChoiceOf != 0 || p.ClientTag != 0 && !p.HasDomains() && !p.HasDrops() && len(p.ASNs)+len(p.CIDRs)+len(p.Devices) == 0
 }
 
 // ValidClientTag reports whether v can be a policy's ClientTag.
@@ -306,7 +361,7 @@ type Settings struct {
 	FailbackHold    int      `json:"failback_hold"`
 	// SpeedTestURL is downloaded through a tunnel to measure its
 	// throughput, for policies selecting by speed or balanced. Only the
-	// first SpeedTestMaxBytes are read.
+	// first 50 MB (speedtest.MaxBytes) are read.
 	SpeedTestURL string `json:"speed_test_url"`
 	// SpeedTestInterval is how often each such tunnel is measured,
 	// seconds (also right after it becomes healthy).
@@ -536,27 +591,10 @@ func (p Policy) WantsSpeed() bool {
 
 // Upstream DNS protocols for "resolve via tunnel".
 const (
-	DNSUDP = "udp"
-	DNSDoT = "dot"
-	DNSDoH = "doh"
+	DNSUDP = config.DNSPlain
+	DNSDoT = config.DNSOverTLS
+	DNSDoH = config.DNSOverHTTPS
 )
-
-// KnownResolverNames maps well-known resolver addresses to the name on
-// their certificate, so DoT/DoH work without typing it.
-var KnownResolverNames = map[string]string{
-	"9.9.9.9":         "dns.quad9.net",
-	"149.112.112.112": "dns.quad9.net",
-	"9.9.9.11":        "dns11.quad9.net",
-	"1.1.1.1":         "cloudflare-dns.com",
-	"1.0.0.1":         "cloudflare-dns.com",
-	"8.8.8.8":         "dns.google",
-	"8.8.4.4":         "dns.google",
-	"94.140.14.14":    "dns.adguard-dns.com",
-	"94.140.15.15":    "dns.adguard-dns.com",
-	"208.67.222.222":  "dns.opendns.com",
-	"208.67.220.220":  "dns.opendns.com",
-	"194.242.2.2":     "dns.mullvad.net",
-}
 
 // Encrypted reports whether policy domains go to the resolver over DoT/DoH
 // (through snake's local forwarder) rather than plain DNS.
@@ -619,6 +657,12 @@ func (c *Config) DoHBlockedLANWide() bool {
 	return false
 }
 
+// Extension is a script of the owner's.
+type Extension = config.Extension
+
+// ExtensionNames are the names of extensions, never nil.
+func ExtensionNames(all []Extension) []string { return config.ExtensionNames(all) }
+
 // Config is the root document.
 type Config struct {
 	Version   int        `json:"version"`
@@ -626,6 +670,12 @@ type Config struct {
 	Devices   []Device   `json:"devices"`
 	Groups    []Group    `json:"groups"`
 	RuleLists []RuleList `json:"rule_lists"`
+	// Extensions are the scripts that extension: rules ask. Which may run is
+	// in a file of its own (package extension/keep of snake-core).
+	Extensions []Extension `json:"extensions,omitempty"`
+	// MITMLists are lists of lines as in Policy.MITM that several policies can
+	// use, or that follow an address (mitmlists.go).
+	MITMLists []MITMList `json:"mitm_lists,omitempty"`
 	Policies  []Policy   `json:"policies"`
 	// WireGuard are tunnels snake creates and runs itself (wgx1...),
 	// for more VPNs than the firmware's ten clients.
@@ -655,7 +705,53 @@ func (c *Config) List(name string) (RuleList, bool) {
 	return RuleList{}, false
 }
 
-// Expand returns the policy with the content of its rule lists merged in.
+// RedirectNets are the policy's redirect: rules that start from an address.
+func (p Policy) RedirectNets() []match.Pattern {
+	if !slices.ContainsFunc(p.Domains, match.IsRedirect) {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(match.MustCompile(p.Domains).Redirects), func(r match.Pattern) bool { return r.Kind != match.CIDR || r.Browser })
+}
+
+// blockBrowserRules puts drop: rules in the place of redirect[mode=browser]:
+// ones (match.BrowserGone). What they were about stays a destination of the
+// policy, or one with nothing else would take everything.
+func (p *Policy) blockBrowserRules() {
+	if !slices.ContainsFunc(p.Domains, match.BrowserRedirect) {
+		return
+	}
+	var out []string
+	for _, d := range p.Domains {
+		r, err := match.Parse(d)
+		if err != nil || !r.Browser {
+			out = append(out, d)
+			continue
+		}
+		from, to, _ := match.CutRedirect(r.Raw)
+		switch {
+		case r.Kind == match.CIDR:
+			out = append(out, "drop:cidr:"+r.Value)
+			p.CIDRs = append(p.CIDRs, r.Value)
+		default:
+			drop := "drop[blockDNS=true]:" + from
+			if match.MustCompile([]string{from}).MatchAny(to).Matched { // to one of its own
+				name := from
+				if re, ok := strings.CutPrefix(from, "re:"); ok {
+					name = "/" + re + "/" // as an expression has it
+				}
+				// An address is not in an expression, nor in what is asked for.
+				if but := "drop[blockDNS=true]:and:(" + name + ", not:=" + to + ")"; len(compileErrs([]string{but})) == 0 {
+					drop = but
+				}
+			}
+			out = append(out, drop, from)
+		}
+	}
+	p.Domains = out
+}
+
+// Expand returns the policy with the content of its rule lists merged in, and
+// blockBrowserRules applied.
 // Exclusions from any list apply to the whole policy.
 func (c *Config) Expand(p Policy) Policy {
 	q := p
@@ -671,22 +767,127 @@ func (c *Config) Expand(p Policy) Policy {
 		q.ASNs = append(q.ASNs, l.ASNs...)
 		q.CIDRs = append(q.CIDRs, l.CIDRs...)
 	}
+	q.blockBrowserRules()
 	q.Domains = dedupKeepComments(q.Domains)
 	sort.Ints(q.ASNs)
 	q.ASNs = dedupInt(q.ASNs)
 	q.CIDRs = dedup(q.CIDRs)
 	q.Lists = nil
+	q.MITM, q.MITMLists = c.SiteLines(p), nil
 	return q
 }
 
-// Runtime returns a copy with every policy expanded; the engine works on it.
+// Runtime returns a copy with every policy expanded, and after them one
+// policy (ChoiceOf set) for each tunnel devices may pick; the engine works
+// on it.
 func (c *Config) Runtime() *Config {
 	cp := *c
 	cp.Policies = make([]Policy, len(c.Policies))
 	for i, p := range c.Policies {
-		cp.Policies[i] = c.Expand(p)
+		q := c.Expand(p)
+		// The addresses that redirect: rules start from are the policy's, but
+		// not ranges that the person wrote.
+		for _, r := range p.RedirectNets() {
+			q.CIDRs = append(q.CIDRs, r.Value)
+		}
+		q.CIDRs = dedup(q.CIDRs)
+		cp.Policies[i] = q
+	}
+	for _, p := range c.Policies {
+		if !p.Enabled || p.ClientTag == 0 || p.ClientSync {
+			continue
+		}
+		for _, ct := range p.ClientTunnels {
+			cp.Policies = append(cp.Policies, p.choice(ct))
+		}
 	}
 	return &cp
+}
+
+// pick is a policy's tunnel devices may pick.
+type pick struct {
+	policy int
+	tunnel string
+}
+
+func (c *Config) pickIDs() map[int]pick {
+	out := map[int]pick{}
+	if c != nil {
+		for _, p := range c.Policies {
+			for _, ct := range p.ClientTunnels {
+				if ct.ID > 0 {
+					out[ct.ID] = pick{p.ID, ct.Tunnel}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// keepPickIDs gives each pick the id it has in the running configuration,
+// and takes away one that is another pick's there.
+func (c *Config) keepPickIDs(running *Config) {
+	theirs := running.pickIDs()
+	ids := map[pick]int{}
+	for id, k := range theirs {
+		ids[k] = id
+	}
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		for j := range p.ClientTunnels {
+			ct := &p.ClientTunnels[j]
+			k := pick{p.ID, strings.ToLower(strings.TrimSpace(ct.Tunnel))}
+			if id := ids[k]; id > 0 {
+				ct.ID = id
+			} else if _, taken := theirs[ct.ID]; taken {
+				ct.ID = 0
+			}
+		}
+	}
+}
+
+// normalizeClientTunnels drops the entries of tunnels a policy no longer
+// has and gives each entry an id no policy (used), other entry or running pick
+// (reserved) has. An
+// entry keeps its id: connections and routing tables carry it.
+func (c *Config) normalizeClientTunnels(used, reserved map[int]bool) {
+	free := func() int {
+		for id := 1; ; id++ {
+			if !used[id] && !reserved[id] {
+				return id
+			}
+		}
+	}
+	var unset []*ClientTunnel
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		seen := map[string]bool{}
+		var keep []ClientTunnel
+		for _, ct := range p.ClientTunnels {
+			ct.Tunnel = strings.ToLower(strings.TrimSpace(ct.Tunnel))
+			if seen[ct.Tunnel] || !slices.Contains(p.Tunnels, ct.Tunnel) {
+				continue
+			}
+			seen[ct.Tunnel] = true
+			if ct.ID < 0 || used[ct.ID] {
+				ct.ID = 0
+			}
+			if ct.ID > 0 {
+				used[ct.ID] = true
+			}
+			keep = append(keep, ct)
+		}
+		p.ClientTunnels = keep
+		for j := range keep {
+			if keep[j].ID == 0 {
+				unset = append(unset, &keep[j])
+			}
+		}
+	}
+	for _, ct := range unset {
+		ct.ID = free()
+		used[ct.ID] = true
+	}
 }
 
 func dedupKeepComments(in []string) []string {
@@ -895,10 +1096,42 @@ func (s Settings) probeValue(idx int) uint32 {
 	return s.MaxMarkValue() - uint32(idx)
 }
 
+// InterceptPort is the port on which the SNI proxy gets the connections that the
+// firewall sorted into a policy with a list of sites to intercept: after those
+// of the policies' DoT/DoH forwarders. If it is taken, that policy's
+// connections stay closed.
+func (s Settings) InterceptPort(id int) int { return s.DNSForwardPort + s.MaxPolicyID() + id }
+
+// UsesPort names what else of snake listens on a TCP port ("": nothing).
+func (c *Config) UsesPort(port int) string {
+	s, sv := c.Settings, c.SnakeyServer
+	switch {
+	case port >= s.APIPort && port <= s.PortalPort()+1:
+		return "the web interface"
+	case port == s.SNIProxyPort || port == s.SinkPort():
+		return "the SNI proxy"
+	case sv.Enabled && (sv.WS && port == sv.Port || sv.Cobra && port == sv.CobraPort):
+		return "the snakey server"
+	}
+	return ""
+}
+
 // QUICQueue is the NFQUEUE number the SNI proxy reads QUIC on: past the
 // DNS inspector's (QueueBase) and the policies' WebRTC queues
 // (QueueBase+id, ids up to 200).
 func (s Settings) QUICQueue() int { return s.QueueBase + 255 }
+
+// DNSBlockQueue is the NFQUEUE number the devices' DNS queries are read on
+// for drop: rules with blockdns=1, below QUICQueue.
+func (s Settings) DNSBlockQueue() int { return s.QueueBase + 254 }
+
+// ReverseDNSQueue is the NFQUEUE number new connections are read on for
+// rules with matchreversedns=1, below DNSBlockQueue.
+func (s Settings) ReverseDNSQueue() int { return s.QueueBase + 253 }
+
+// DecideQueue is the NFQUEUE number new connections are read on for the decide
+// experiment, below ReverseDNSQueue.
+func (s Settings) DecideQueue() int { return s.QueueBase + 252 }
 
 // MaxPolicyID is the largest policy id allowed.
 func (s Settings) MaxPolicyID() int {
@@ -975,7 +1208,14 @@ func ParseASN(s string) (int, error) {
 }
 
 // Normalize cleans user input in place (dedup, lowercase) and assigns ids.
-func (c *Config) Normalize() {
+func (c *Config) Normalize() { c.NormalizeAfter(nil) }
+
+// NormalizeAfter is Normalize for a configuration that takes the place of
+// a running one. A tunnel devices may pick keeps the id it has there, and
+// no other pick or new policy gets it: connections and the apps' lists
+// still carry it.
+func (c *Config) NormalizeAfter(running *Config) {
+	c.keepPickIDs(running)
 	c.normalizeExperiments()
 	used := map[int]bool{}
 	for _, p := range c.Policies {
@@ -983,11 +1223,19 @@ func (c *Config) Normalize() {
 			used[p.ID] = true
 		}
 	}
+	// A new policy does not take the id of a tunnel devices may pick:
+	// connections with that id would change policy.
+	picks := map[int]bool{}
+	for _, cfg := range []*Config{c, running} {
+		for id := range cfg.pickIDs() {
+			picks[id] = true
+		}
+	}
 	next := 1
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		if p.ID <= 0 || (used[p.ID] && countID(c.Policies[:i], p.ID) > 0) {
-			for used[next] {
+			for used[next] || picks[next] {
 				next++
 			}
 			p.ID = next
@@ -1017,7 +1265,7 @@ func (c *Config) Normalize() {
 		}
 		p.Leak.DNSTLSName = strings.ToLower(strings.TrimSpace(p.Leak.DNSTLSName))
 		if p.Leak.DNSTLSName == "" && p.Leak.DNSProtocol != DNSUDP {
-			p.Leak.DNSTLSName = KnownResolverNames[p.Leak.DNSServer]
+			p.Leak.DNSTLSName = config.ResolverNames[p.Leak.DNSServer]
 		}
 		p.Leak.DNSDoHPath = strings.TrimSpace(p.Leak.DNSDoHPath)
 		p.Leak.ECH = strings.ToLower(strings.TrimSpace(p.Leak.ECH))
@@ -1029,13 +1277,17 @@ func (c *Config) Normalize() {
 		}
 		p.Leak.RefuseECH = p.Leak.ECH == ECHDrop
 		if p.Leak.DNSProtocol == DNSDoH && p.Leak.DNSDoHPath == "" {
-			p.Leak.DNSDoHPath = "/dns-query"
+			p.Leak.DNSDoHPath = config.DNSPath
 		}
 		if p.ASNs == nil {
 			p.ASNs = []int{}
 		}
 		p.Lists = dedup(mapStr(p.Lists, strings.TrimSpace))
+		if len(p.MITMLists) > 0 {
+			p.MITMLists = dedup(mapStr(p.MITMLists, strings.TrimSpace))
+		}
 	}
+	c.normalizeClientTunnels(used, picks)
 	for i := range c.RuleLists {
 		l := &c.RuleLists[i]
 		l.Name = strings.TrimSpace(l.Name)
@@ -1199,6 +1451,9 @@ func (c *Config) Validate() error {
 			add("device %s: %v", d.Name, err)
 		}
 	}
+	if err := config.CheckExtensions(c.Extensions); err != nil {
+		add("extensions: %v", err)
+	}
 	lists := map[string]bool{}
 	for _, l := range c.RuleLists {
 		if !nameRe.MatchString(l.Name) {
@@ -1210,6 +1465,14 @@ func (c *Config) Validate() error {
 		lists[l.Name] = true
 		for _, le := range compileErrs(l.Domains) {
 			add("rule list %s: rule %q: %s", l.Name, le.Rule, le.Error)
+		}
+		for _, r := range l.Domains {
+			if match.IsExtension(r) { // the list may come from elsewhere
+				add("rule list %s: rule %q: %s", l.Name, r, rulefile.ErrExtension)
+			}
+		}
+		for _, r := range match.MustCompile(l.Domains).Redirects {
+			add("rule list %s: rule %q: a list cannot redirect sites: write the rule in the policy itself", l.Name, r.Raw)
 		}
 		for _, cidr := range l.CIDRs {
 			if _, _, err := net.ParseCIDR(cidr); err != nil && net.ParseIP(cidr) == nil {
@@ -1272,6 +1535,19 @@ func (c *Config) Validate() error {
 		}
 		for _, le := range compileErrs(p.Domains) {
 			add(pre+"rule %q: %s", le.Rule, le.Error)
+		}
+		for _, r := range match.MustCompile(p.Domains).Redirects {
+			if r.Kind != match.CIDR || r.Browser {
+				continue
+			}
+			from, _ := netip.ParsePrefix(r.Value)
+			to, err := netip.ParseAddr(r.To)
+			switch {
+			case private(from) || err == nil && private(netip.PrefixFrom(to, to.BitLen())):
+				add(pre+"rule %q: on the router a redirect from an address works between internet addresses only, not with those of private networks", r.Raw)
+			case err == nil && to.Is4() != from.Addr().Is4():
+				add(pre+"rule %q: a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round", r.Raw)
+			}
 		}
 		// share= options name groups that must exist.
 		set := match.MustCompile(c.Expand(p).Domains)
@@ -1361,6 +1637,19 @@ func (c *Config) Validate() error {
 			add("%sdns_forward_port + policy id exceeds 65535", pre)
 		}
 	}
+	for _, p := range c.Policies {
+		for _, ct := range p.ClientTunnels {
+			switch {
+			case !slices.Contains(p.Tunnels, ct.Tunnel):
+				add("policy %s: client_tunnels: %q is not one of its tunnels", p.Name, ct.Tunnel)
+			case ct.ID < 1 || ct.ID > s.MaxPolicyID():
+				add("policy %s: too many policies and tunnels devices may pick (at most %d together)", p.Name, s.MaxPolicyID())
+			case ids[ct.ID]:
+				add("policy %s: client_tunnels: id %d is used twice", p.Name, ct.ID)
+			}
+			ids[ct.ID] = true
+		}
+	}
 	c.validateExperiments(add)
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
@@ -1373,9 +1662,21 @@ func compileErrs(rules []string) []match.LineError {
 	return errs
 }
 
+// AsksExtensions reports whether the policy is on and has extension: rules.
+// Only the decide experiment asks for those.
+func (p Policy) AsksExtensions() bool {
+	return p.Enabled && slices.ContainsFunc(p.Domains, match.IsExtension)
+}
+
 // ResolveDevices expands groups into device entries: MAC addresses, IP
 // addresses and subnets.
 func (c *Config) ResolveDevices(p Policy) []string { return c.resolve(p.Devices) }
+
+// EmptyGroups reports whether the policy is for device groups that have no
+// devices. ResolveDevices then returns none, which means every device.
+func (c *Config) EmptyGroups(p Policy) bool {
+	return len(p.Devices) > 0 && len(c.ResolveDevices(p)) == 0
+}
 
 // ResolveExcluded expands the policy's excluded devices.
 func (c *Config) ResolveExcluded(p Policy) []string { return c.resolve(p.ExcludeDevices) }
@@ -1443,7 +1744,30 @@ func isDrop(rule string) bool {
 }
 
 // DomainRules compiles the policy's domain rules.
-func (p Policy) DomainRules() *match.Set { return match.MustCompile(p.Domains) }
+//
+// The site in front of a redirect: rule counts as a plain rule too: what the
+// device still knows of it, or finds while the lookups are not read, goes the
+// policy's way.
+func (p Policy) DomainRules() *match.Set {
+	s := match.MustCompile(p.Domains)
+	for _, r := range s.Redirects {
+		if r.Kind != match.CIDR {
+			s.Include = append(s.Include, r)
+		}
+	}
+	return s
+}
+
+// PrivateNets are the destinations that no policy routes.
+var PrivateNets = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("ff00::/8"),
+}
+
+// private reports whether some of n is private.
+func private(n netip.Prefix) bool { return slices.ContainsFunc(PrivateNets, n.Overlaps) }
 
 // HasDestinations reports whether the policy matches on destination.
 func (p Policy) HasDestinations() bool {
@@ -1492,6 +1816,10 @@ func Load(path string) (*Config, error) {
 	if c.Version < CurrentVersion {
 		c.Version = CurrentVersion
 	}
+	if !c.MITM.QuotedSites && len(c.MITM.SiteRules) > 0 {
+		c.MITM.SiteRules, c.MITM.QuotedSites = UpgradeSites(c.MITM.SiteRules), true
+	}
+	c.shareSites()
 	c.ApplyDefaults()
 	return c, nil
 }
@@ -1505,11 +1833,7 @@ func Save(path string, c *Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return system.WriteFile(path, b, 0o600)
 }
 
 func mapStr(in []string, f func(string) string) []string {

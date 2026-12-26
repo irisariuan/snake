@@ -47,6 +47,7 @@ func (e *Engine) Disable(reason string) error {
 		}
 	}
 	e.disabled.Store(true)
+	e.endErrands()
 	// Apps' direct passes end with snake.
 	go e.sk.StopPasses()
 
@@ -63,10 +64,13 @@ func (e *Engine) Disable(reason string) error {
 	routing.Manager{R: e.R}.Teardown(caps.IPv6)
 	if !e.DryRun && e.isDaemon() {
 		e.dns.Stop()
+		e.dnsBlock.Stop()
+		e.reverse.Stop()
 		e.rtc.Stop()
 		e.fwd.Stop()
 		e.sni.Stop() // its redirect went with the rules above
 		e.sink.Stop()
+		e.stopCompare()
 	}
 	ips := e.ipset()
 	for _, n := range ips.Names() {
@@ -80,12 +84,14 @@ func (e *Engine) Disable(reason string) error {
 		}
 	}
 
+	e.dnsmasqOwed, e.rtcErr = false, ""
 	e.mu.Lock()
 	e.plan = netfilter.Plan{}
 	e.dnsOn = false
 	e.rtcKey = ""
 	e.netHashes = map[string]string{}
 	e.lastError = ""
+	e.retry = applyRetry{}
 	e.mu.Unlock()
 	e.learnRoute.Store(map[string]int{})
 	e.event("", "disable", "snake DISABLED (%s): all rules removed, traffic uses WAN", reason)

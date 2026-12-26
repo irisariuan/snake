@@ -79,7 +79,7 @@ func (e *Engine) testIP(a netip.Addr) DomainTest {
 			continue
 		}
 		if !pol.HasDestinations() {
-			if len(pol.Devices) > 0 {
+			if len(pol.Devices) > 0 && !pol.TagOnly() {
 				whole = append(whole, pol.Name)
 			}
 			continue
@@ -104,10 +104,19 @@ func (e *Engine) testIP(a netip.Addr) DomainTest {
 	}
 	if set == "" {
 		res.Notes = append(res.Notes, sessionNote(e, cfg, a.String())...)
+		res.Notes = append(res.Notes, e.reverseNotes(cfg)...)
 		res.Notes = append(res.Notes, "no policy's addresses hold it: traffic goes via WAN (a domain rule adds an address only after a device looks the name up through the router)")
 		return res
 	}
 	res.Policy, res.PolicyID, res.Matched = p.Name, p.ID, set
+	if note, to := e.leadNote(p, a); note != "" {
+		res.Notes = append(res.Notes, note)
+		res.Addrs = []AddrResult{} // what is tried is where it leads
+		if to.IsValid() {
+			res.Addrs = e.addrResults(cfg, []net.IP{to.AsSlice()}, &res, true)
+			res.Others = nil
+		}
+	}
 	if kind == netfilter.KindNet {
 		res.Notes = append(res.Notes, "in the policy's address list (its IP ranges, ASNs and rule lists)")
 	} else {

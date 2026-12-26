@@ -3,9 +3,12 @@ package api
 import (
 	"net/http"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/snakeypair"
+	"github.com/irisariuan/snake/internal/snakey"
 )
 
-// Pairing by matching icons (engine/snakey_pair.go). The router's own
+// Pairing by icons (engine/snakey_pair.go). The router's own
 // server waits for a device (pair/wait), or the router joins another
 // server as a device for a new outbound tunnel (pair/join).
 func (s *Server) pairRoutes(mux *http.ServeMux) {
@@ -40,11 +43,18 @@ func (s *Server) pairRoutes(mux *http.ServeMux) {
 		writeJSON(w, st)
 	})
 	mux.HandleFunc("POST /api/snakey/pair/wait/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.E.SnakeyPairWaitCancel(r.PathValue("id")); err != nil {
+		// The state may still say waiting: a device that is being added
+		// right now is added.
+		st, err := s.E.SnakeyPairWaitCancel(r.PathValue("id"))
+		if err != nil {
 			writeErr(w, 404, err)
 			return
 		}
-		writeJSON(w, map[string]string{"result": "canceled"})
+		writeJSON(w, st)
+	})
+	// All 64 icons, to choose from when joining a server.
+	mux.HandleFunc("GET /api/snakey/pair/icons", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, snakey.AllIcons())
 	})
 	mux.HandleFunc("GET /api/snakey/pair/nearby", func(w http.ResponseWriter, r *http.Request) {
 		found := s.E.SnakeyPairNearby(r.Context())
@@ -73,18 +83,21 @@ func (s *Server) pairRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, st)
 	})
-	// Answer waits for the server to confirm too (up to a few minutes),
-	// then returns the new tunnel's configuration.
+	// Answer takes the icons entered, or match after comparing them (an
+	// older server); neither stops the pairing. It waits for the server to
+	// add this router (up to a few minutes), then returns the new tunnel's
+	// configuration.
 	mux.HandleFunc("POST /api/snakey/pair/join/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Match bool `json:"match"`
+			Entered []snakeypair.ColorIcon `json:"entered"`
+			Match   bool                   `json:"match"`
 		}
 		if !decode(w, r, &req) {
 			return
 		}
 		rc := http.NewResponseController(w)
 		rc.SetWriteDeadline(time.Now().Add(6 * time.Minute))
-		st, conf, err := s.E.SnakeyPairJoinAnswer(r.PathValue("id"), req.Match)
+		st, conf, err := s.E.SnakeyPairJoinAnswer(r.PathValue("id"), snakey.Verdict{Entered: req.Entered, Match: req.Match})
 		if err != nil && st.ID == "" {
 			writeErr(w, 400, err)
 			return

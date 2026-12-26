@@ -11,8 +11,11 @@ package dnsinspect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,10 +25,11 @@ import (
 	nfqueue "github.com/florianl/go-nfqueue/v2"
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/irisariuan/snake-core/shared/dnsanswer"
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/packet"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Rules are one policy's compiled domain rules, in policy order.
@@ -51,7 +55,7 @@ type Rules struct {
 	// device's sessions now do with the addresses (match.ActRoute,
 	// match.ActDrop or ""). matched is the name the rules matched (the
 	// question or a CNAME). nil: such rules are not routed.
-	Route func(client string, addrs []string, rule, name, matched string) (string, error)
+	Route func(client string, addrs []string, rule, name, matched string, all []string) (string, error)
 	// Cond receives the addresses of answers matching if: atoms (which are
 	// routed like plain rules too).
 	Cond func(addrs []string, hits []match.CondHit)
@@ -64,59 +68,26 @@ type Answer struct {
 	IPs      []net.IP `json:"ips"`
 }
 
+// maxNames bounds the names kept of an answer; real ones have a few.
+const maxNames = 256
+
 // ParseAnswer extracts the question, CNAME chain and A/AAAA addresses.
 func ParseAnswer(msg []byte) (Answer, bool) {
-	var a Answer
-	var p dnsmessage.Parser
-	h, err := p.Start(msg)
-	if err != nil || !h.Response || h.RCode != dnsmessage.RCodeSuccess {
-		return a, false
+	r, ok := dnsanswer.Parse(msg, maxNames)
+	if !ok || r.RCode != dnsmessage.RCodeSuccess {
+		return Answer{}, false
 	}
-	q, err := p.Question()
-	if err != nil {
-		return a, false
+	a := Answer{Question: r.Names[0], Chain: r.Names[1:], IPs: make([]net.IP, 0, len(r.Addrs))}
+	for _, ip := range r.Addrs {
+		a.IPs = append(a.IPs, ip.AsSlice())
 	}
-	a.Question = clean(q.Name.String())
-	if err := p.SkipAllQuestions(); err != nil {
-		return a, false
-	}
-	for {
-		rh, err := p.AnswerHeader()
-		if err == dnsmessage.ErrSectionDone {
-			break
-		}
-		if err != nil {
-			return a, len(a.IPs) > 0
-		}
-		switch rh.Type {
-		case dnsmessage.TypeA:
-			r, err := p.AResource()
-			if err != nil {
-				return a, len(a.IPs) > 0
-			}
-			a.IPs = append(a.IPs, net.IP(r.A[:]))
-		case dnsmessage.TypeAAAA:
-			r, err := p.AAAAResource()
-			if err != nil {
-				return a, len(a.IPs) > 0
-			}
-			a.IPs = append(a.IPs, net.IP(r.AAAA[:]))
-		case dnsmessage.TypeCNAME:
-			r, err := p.CNAMEResource()
-			if err != nil {
-				return a, len(a.IPs) > 0
-			}
-			a.Chain = append(a.Chain, clean(r.CNAME.String()))
-		default:
-			if err := p.SkipAnswer(); err != nil {
-				return a, len(a.IPs) > 0
-			}
-		}
+	if r.Broken {
+		return a, len(a.IPs) > 0
 	}
 	return a, a.Question != ""
 }
 
-func clean(n string) string { return strings.TrimSuffix(strings.ToLower(n), ".") }
+func clean(n string) string { return dnsanswer.Clean(n) }
 
 // Decide returns the first policy whose rules match the answer.
 func Decide(rules []Rules, a Answer) (Rules, match.Result, bool) {
@@ -171,6 +142,12 @@ type Stats struct {
 // inspectorWorkers bounds concurrent set updates for held answers.
 const inspectorWorkers = 16
 
+// adding is an addition to a set that is under way.
+type adding struct {
+	done chan struct{}
+	err  error // once done
+}
+
 // Inspector runs the queue.
 type Inspector struct {
 	IPSet netfilter.IPSet
@@ -184,10 +161,85 @@ type Inspector struct {
 	cache   map[string]time.Time
 	names   map[string]string // address -> name it was answered for (matched answers only)
 	recs    map[string]*Record
-	pending map[string]chan struct{} // set+addr being added right now
+	pending map[string]*adding // set+addr being added right now
 	stats   Stats
 	queue   uint16
 	tcp     tcpTracker
+
+	// answered are the addresses devices were answered, until when they
+	// count (Remember); nil: not kept.
+	answered map[netip.Addr]time.Time
+
+	note func(client netip.Addr, names []string, addrs []net.IP) // SetNote
+}
+
+// SetNote has every answer to a device told to fn: the queried name, its
+// CNAMEs, and the addresses. The answer waits for it. nil: no longer.
+func (i *Inspector) SetNote(fn func(client netip.Addr, names []string, addrs []net.IP)) {
+	i.mu.Lock()
+	i.note = fn
+	i.mu.Unlock()
+}
+
+// tell passes an answer to the SetNote function.
+func (i *Inspector) tell(dst net.IP, ans Answer) {
+	i.mu.Lock()
+	fn := i.note
+	i.mu.Unlock()
+	if a, ok := netip.AddrFromSlice(dst); ok && fn != nil && !dst.IsLoopback() {
+		fn(a.Unmap(), append([]string{ans.Question}, ans.Chain...), ans.IPs)
+	}
+}
+
+// An address counts as looked up for a day after the last answer that had
+// it: programs keep addresses longer than their TTL.
+const (
+	answeredLife = 24 * time.Hour
+	maxAnswered  = 65536
+)
+
+// Remember says whether to keep the addresses of all answers (Answered).
+func (i *Inspector) Remember(on bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !on {
+		i.answered = nil
+	} else if i.answered == nil {
+		i.answered = map[netip.Addr]time.Time{}
+	}
+}
+
+// Answered reports whether a device looked up a name of this address.
+func (i *Inspector) Answered(a netip.Addr) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return time.Now().Before(i.answered[a.Unmap()])
+}
+
+// rememberLocked keeps the addresses of an answer; i.mu must be held.
+func (i *Inspector) rememberLocked(ips []net.IP) {
+	if i.answered == nil {
+		return
+	}
+	now := time.Now()
+	if len(i.answered) >= maxAnswered {
+		for a, until := range i.answered {
+			if now.After(until) {
+				delete(i.answered, a)
+			}
+		}
+		for a := range i.answered { // any, if that was not enough
+			if len(i.answered) < maxAnswered*3/4 {
+				break
+			}
+			delete(i.answered, a)
+		}
+	}
+	for _, ip := range ips {
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			i.answered[a.Unmap()] = now.Add(answeredLife)
+		}
+	}
 }
 
 // Stats returns a copy of the counters.
@@ -328,6 +380,13 @@ func (i *Inspector) Running() bool {
 	return i.nf != nil
 }
 
+// SetCacheTTL changes CacheTTL while the queue may be open.
+func (i *Inspector) SetCacheTTL(d time.Duration) {
+	i.mu.Lock()
+	i.CacheTTL = d
+	i.mu.Unlock()
+}
+
 // SetRules swaps the rule list without reopening the queue.
 func (i *Inspector) SetRules(r []Rules) {
 	i.mu.Lock()
@@ -442,6 +501,49 @@ func routable(ips []net.IP) []net.IP {
 // handleMsg inspects one DNS message sent to dst.
 func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	ans, ok := ParseAnswer(msg)
+	w := i.handleAnswer(dst, ans, ok, tcp)
+	if w == nil {
+		return nil
+	}
+	return func() { _ = w() } // counted and logged
+}
+
+// Led takes an answer that Snake itself gives the device at dst for name,
+// whose redirect: rule in policy leads to the site ans is about: the addresses
+// go that policy's way, and what any policy says of the other site holds as if
+// the device had looked it up. It returns once that is in force.
+//
+// After an error the device must not get the addresses: they may not go the
+// policy's way.
+func (i *Inspector) Led(policy int, rule, name string, dst net.IP, ans Answer) error {
+	ans.IPs = slices.Clone(ans.IPs)
+	if w := i.handleAnswer(dst, ans, true, false); w != nil {
+		if err := w(); err != nil {
+			return err
+		}
+	}
+	i.mu.Lock()
+	rules := i.rules
+	i.mu.Unlock()
+	at := slices.IndexFunc(rules, func(r Rules) bool { return r.ID == policy })
+	if at < 0 {
+		return errors.New("the policy is not in force yet")
+	}
+	r := rules[at]
+	recordConds(rules, Answer{Question: name, IPs: ans.IPs}) // if: rules about the site in front
+	i.tell(dst, Answer{Question: name, IPs: ans.IPs})
+	for _, ip := range ans.IPs {
+		if v6 := ip.To4() == nil; v6 && r.Set6 == "" || !v6 && r.Set4 == "" {
+			return fmt.Errorf("the policy has no set for %s", ip)
+		}
+	}
+	if w := i.apply(r, match.Result{Matched: true, Rule: rule, Name: name}, Answer{Question: name, IPs: ans.IPs}, dst); w != nil {
+		return w()
+	}
+	return nil
+}
+
+func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() error {
 	ans.IPs = routable(ans.IPs)
 	if !ok || len(ans.IPs) == 0 {
 		return nil
@@ -452,7 +554,11 @@ func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	}
 	i.mu.Lock()
 	rules := i.rules
+	if !dst.IsLoopback() { // not the router's own lookups
+		i.rememberLocked(ans.IPs)
+	}
 	i.mu.Unlock()
+	i.tell(dst, ans)
 	// Addresses of route: rules' if: atoms count for their conditions,
 	// whatever routes the answer (negated atoms are not routed at all).
 	recordConds(rules, ans)
@@ -462,7 +568,7 @@ func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	// got it once, and the second policy's devices then went via WAN, or
 	// past its drop: rule.) Session and route/drop session rules act for
 	// the asking device, so those stay with the first policy that has one.
-	var works []func()
+	var works []func() error
 	perDevice := false
 	for _, d := range DecideAll(rules, ans) {
 		device := d.Result.Route || (d.Result.Session && d.Rules.Session != nil)
@@ -482,17 +588,19 @@ func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	case 1:
 		return works[0]
 	}
-	return func() {
+	return func() error {
+		var errs []error
 		for _, w := range works {
-			w()
+			errs = append(errs, w())
 		}
+		return errors.Join(errs...)
 	}
 }
 
 // apply does what one policy's matching rule asks for an answer sent to
 // dst. It returns the work that must finish before the answer is released
 // (nil: none).
-func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) func() {
+func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) func() error {
 	if res.Route {
 		// Route or drop sessions for the asking device, by its condition;
 		// never the sets.
@@ -504,8 +612,8 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 		for _, ip := range ans.IPs {
 			addrs = append(addrs, ip.String())
 		}
-		return func() {
-			act, err := r.Route(client, addrs, res.Rule, ans.Question, res.Name)
+		return func() error {
+			act, err := r.Route(client, addrs, res.Rule, ans.Question, res.Name, res.Names)
 			if err != nil {
 				atomic.AddUint64(&i.stats.Errors, 1)
 				logx.Warnf("dns inspector: conditional rule: %v", err)
@@ -518,6 +626,7 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 				atomic.AddUint64(&i.stats.Matched, 1)
 				atomic.AddUint64(&i.stats.Dropped, 1)
 			}
+			return err
 		}
 	}
 	if res.Session && r.Session != nil {
@@ -534,11 +643,13 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 			addrs = append(addrs, ip.String())
 		}
 		logx.Debugf("dns: %s matched %q -> session of %s in policy %s", ans.Question, res.Rule, client, r.Name)
-		return func() {
-			if err := r.Session(client, addrs, res.Rule, ans.Question, res.Opts); err != nil {
+		return func() error {
+			err := r.Session(client, addrs, res.Rule, ans.Question, res.Opts)
+			if err != nil {
 				atomic.AddUint64(&i.stats.Errors, 1)
 				logx.Warnf("dns inspector: session: %v", err)
 			}
+			return err
 		}
 	}
 	if res.Drop {
@@ -553,7 +664,7 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 	logx.Debugf("dns: %s matched %q (%s) -> policy %s", ans.Question, res.Rule, res.Name, r.Name)
 	add := map[string][]string{}
 	var keys []string
-	var waits []chan struct{}
+	var waits []*adding
 	now := time.Now()
 	client := dst.String()
 	if dst.IsLoopback() {
@@ -561,7 +672,7 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 	}
 	i.mu.Lock()
 	if i.pending == nil {
-		i.pending = map[string]chan struct{}{}
+		i.pending = map[string]*adding{}
 	}
 	for _, ip := range ans.IPs {
 		set := r.Set4
@@ -578,7 +689,7 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 	for _, ip := range ans.IPs {
 		i.names[ip.String()] = ans.Question
 	}
-	done := make(chan struct{})
+	mine := &adding{done: make(chan struct{})}
 	for _, ip := range ans.IPs {
 		set := r.Set4
 		if ip.To4() == nil {
@@ -588,16 +699,16 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 			continue
 		}
 		key := set + " " + ip.String()
-		if ch, ok := i.pending[key]; ok {
+		if a, ok := i.pending[key]; ok {
 			// Another answer is adding it right now: release after it.
-			waits = append(waits, ch)
+			waits = append(waits, a)
 			continue
 		}
 		if i.CacheTTL > 0 && now.Before(i.cache[key]) {
 			continue
 		}
 		i.cache[key] = now.Add(i.CacheTTL)
-		i.pending[key] = done
+		i.pending[key] = mine
 		keys = append(keys, key)
 		add[set] = append(add[set], ip.String())
 	}
@@ -608,12 +719,14 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 	if len(add) == 0 && len(waits) == 0 {
 		return nil
 	}
-	return func() {
+	return func() error {
 		var failed []string
+		var errs []error
 		for set, ips := range add {
 			if err := i.IPSet.AddMany(set, ips); err != nil {
 				atomic.AddUint64(&i.stats.Errors, 1)
 				logx.Warnf("dns inspector: add to %s: %v", set, err)
+				errs = append(errs, fmt.Errorf("add to %s: %w", set, err))
 				for _, ip := range ips {
 					failed = append(failed, set+" "+ip)
 				}
@@ -629,13 +742,17 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 			delete(i.cache, k) // retry on the next answer
 		}
 		i.mu.Unlock()
-		close(done)
-		for _, ch := range waits {
+		mine.err = errors.Join(errs...)
+		close(mine.done)
+		for _, a := range waits {
 			select {
-			case <-ch:
+			case <-a.done:
+				errs = append(errs, a.err)
 			case <-time.After(time.Second):
+				errs = append(errs, errors.New("the address is still being added"))
 			}
 		}
+		return errors.Join(errs...)
 	}
 }
 

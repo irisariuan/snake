@@ -1,9 +1,14 @@
 package config
 
 import (
+	"errors"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // Experiments are features switched by a flag in Config.Experiments, each
@@ -23,10 +28,25 @@ type Flag struct {
 	// Stable is the release the experiment became part of ("2.0.0");
 	// empty while only experimental builds run it.
 	Stable string `json:"stable,omitempty"`
+	// RouterOnly: it is on for the whole router or off.
+	RouterOnly bool `json:"router_only,omitempty"`
 }
 
 // Flag names.
-const FlagMITM = "mitm"
+const (
+	FlagMITM = "mitm"
+	// FlagCompare compares the router's decisions with snake-core's
+	// (package compare).
+	FlagCompare = "compare"
+	// FlagDecide lets snake-core choose the policy of new connections
+	// (package decide).
+	FlagDecide = "decide"
+	// FlagManage lets paired devices manage the router (engine/manage.go).
+	FlagManage = "manage"
+	// FlagSettings reads the settings from the file in the apps' format
+	// (engine/newsettings.go).
+	FlagSettings = "settings"
+)
 
 // Flags is the registry of experiments this build knows.
 var Flags = []Flag{
@@ -35,10 +55,52 @@ var Flags = []Flag{
 		Stable: "2.0.0",
 		Title:  "TLS interception with Encrypted Client Hello upstream",
 		Description: "For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority " +
-			"and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it, so the site name is hidden from the network between the router and the site. " +
+			"and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it and this is not turned off, so the site name is hidden from the network between the router and the site. " +
 			"Sites that are not listed pass through untouched.",
 		Risk: "The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. " +
 			"Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.",
+	},
+	{
+		Name:   FlagCompare,
+		Stable: "2.2.0",
+		Title:  "Compare decisions with the apps' engine",
+		Description: "For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. " +
+			"The connection always goes the router's way. This prepares one engine for the router and the apps.",
+		Risk: "It uses more memory and a little processor time, most with long rule lists. " +
+			"The list of differences names visited sites, not devices. It is only kept in memory and is gone when you turn this off or the router restarts.",
+		RouterOnly: true,
+	},
+	{
+		Name:   FlagDecide,
+		Stable: "2.2.0",
+		Title:  "Let the apps' engine choose the tunnel",
+		Description: "For each new connection, the engine of the Snake Apps goes through your rules and picks the policy. " +
+			"The router still carries the traffic. What the engine routes nowhere goes by the router's own rules, and so does everything when Snake is not running. " +
+			"Blocking and rules that remember (session:, if:, route:, drop[...]:) stay with the router.",
+		Risk: "It has not been tried on many routers. A mistake can send a site into the wrong tunnel. " +
+			"Each new connection waits a moment for the answer, longer with long rule lists.",
+		RouterOnly: true,
+	},
+	{
+		Name:   FlagManage,
+		Stable: "2.2.0",
+		Title:  "Manage the router from the Snake Apps",
+		Description: "Devices you pair here find the router on the Computers page of the Snake App: they see its policies and tunnels and turn policies on and off. " +
+			"It works on the main home network only. Everything else is still set on this page.",
+		Risk: "Every paired device can turn policies off, also those that block, for the whole home. " +
+			"The router listens on TCP port 7446 of the main network while this is on.",
+		RouterOnly: true,
+	},
+	{
+		Name:   FlagSettings,
+		Stable: "2.2.0",
+		Title:  "Use the settings file of the Snake Apps",
+		Description: "The router keeps its settings twice: in its own format and in the format of the Snake Apps. " +
+			"With this on, it starts from the second file, as long as both hold the same settings. " +
+			"This prepares one kind of settings for the router and the apps.",
+		Risk: "It has not been tried on many routers. The router's own file is always kept up to date: it is used again as soon as you turn this off, " +
+			"and also when the two files do not match, for example after you edited one or went back to an older version.",
+		RouterOnly: true,
 	},
 }
 
@@ -120,18 +182,37 @@ func FlagAvailable(name string, experimental bool) bool {
 
 // MITM are the settings of the mitm experiment.
 type MITM struct {
-	// Domains are intercepted: each entry covers the name and its
+	// Domains are intercepted of the connections that no policy takes (for
+	// the others see Policy.MITM): each entry covers the name and its
 	// subdomains ("example.com" covers www.example.com). "*" covers
 	// every site; "!example.com" excludes a name and its subdomains and
 	// wins over every other entry.
 	Domains []string `json:"domains,omitempty"`
+	// SiteRules are the intercepted sites when the list needs more than
+	// Domains can say: lines of the rule format, as package
+	// shared/sitelist reads them. Normalize moves the whole list to the one
+	// of the two that it fits, so that an older version intercepts nothing
+	// rather than a part of a list it cannot read.
+	SiteRules []string `json:"site_rules,omitempty"`
+	// QuotedSites is true once the values in the lines of SiteRules have
+	// quotation marks where they need them. A file without it is from
+	// before: Load writes its lines the new way.
+	QuotedSites bool `json:"quoted_sites,omitempty"`
+	// PerPolicy is true once the policies have lists of their own
+	// (Policy.MITM). A file without it is from when Domains and SiteRules
+	// were for every connection: see shareSites.
+	PerPolicy bool `json:"per_policy,omitempty"`
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
 	MaxConns int `json:"max_conns,omitempty"`
-	// ECHOnly limits interception to sites that publish an Encrypted
-	// Client Hello configuration, whose name the router then hides
-	// upstream. By default every listed site is intercepted, and the
-	// router connects to a site without ECH with ordinary TLS.
+	// ECHAsSent leaves the name of an intercepted site readable upstream,
+	// as the device sent it. By default the router hides it (Encrypted
+	// Client Hello) where the site publishes a configuration for that. It
+	// says nothing about which sites are on the lists.
+	ECHAsSent bool `json:"ech_as_sent,omitempty"`
+	// ECHOnly limits interception to sites that publish such a
+	// configuration, and always hides their names: a choice from before
+	// ECHAsSent, which the page only takes back.
 	ECHOnly bool `json:"ech_only,omitempty"`
 	// PortalOff turns the join page off. By default, on the networks the
 	// experiment is on for, a device that does not trust the authority
@@ -207,8 +288,8 @@ func (m MITM) Max() int {
 
 func (c *Config) normalizeExperiments() {
 	for name, sc := range c.Experiments {
-		sc.Policies = dedupInt(sc.Policies)
 		sort.Ints(sc.Policies)
+		sc.Policies = dedupInt(sc.Policies)
 		sc.Networks = dedup(mapStr(sc.Networks, strings.TrimSpace))
 		if !sc.Any() {
 			delete(c.Experiments, name)
@@ -220,6 +301,16 @@ func (c *Config) normalizeExperiments() {
 		c.Experiments = nil
 	}
 	c.MITM.Domains = dedup(mapStr(c.MITM.Domains, normalizeMITMDomain))
+	if len(c.MITM.SiteRules) > 0 {
+		if d, r, err := c.MITM.foldSites(); err == nil { // else see validateExperiments
+			c.MITM.Domains, c.MITM.SiteRules = d, r
+		}
+	}
+	c.MITM.QuotedSites = len(c.MITM.SiteRules) > 0
+	c.shareSites()
+	for i := range c.Policies {
+		c.Policies[i].MITM = trimLines(c.Policies[i].MITM)
+	}
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
 	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
 	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)
@@ -248,34 +339,110 @@ func normalizeMITMDomain(s string) string {
 	return d
 }
 
-// MITMCovers reports whether name is intercepted by a domain list: under
-// an entry (or the list has "*") and under no "!" exclusion. Every entry
-// covers the name itself and its subdomains.
-func MITMCovers(domains []string, name string) bool {
-	under := func(d string) bool { return name == d || strings.HasSuffix(name, "."+d) }
-	in := false
-	for _, d := range domains {
-		switch {
-		case strings.HasPrefix(d, "!"):
-			if under(d[1:]) {
-				return false
-			}
-		case d == MITMAll || under(d):
-			in = true
-		}
+// ErrSiteApp is the error for a line of MITM.SiteRules that is for one app.
+var ErrSiteApp = errors.New("the router does not know which app a connection is from: app= works only in the Snake apps")
+
+// CheckSiteAction refuses what the router cannot do for a site.
+func CheckSiteAction(a sitelist.Action) error {
+	if len(a.Apps) > 0 {
+		return ErrSiteApp
 	}
-	return in
+	return nil
 }
 
-// MITMIncludes reports whether a domain list intercepts anything at all
-// (it has an entry that is not an exclusion).
-func MITMIncludes(domains []string) bool {
-	for _, d := range domains {
-		if !strings.HasPrefix(d, "!") {
-			return true
+// ReadSite reads the next line of a list of intercepted sites and refuses what
+// the router cannot do.
+func ReadSite(n *sitelist.Limits, line string) (sitelist.Line, error) {
+	l, err := n.Read(line)
+	if err == nil && l.Action != nil {
+		err = CheckSiteAction(*l.Action)
+	}
+	return l, err
+}
+
+// foldSites returns Domains and SiteRules as they are saved.
+func (m MITM) foldSites() (domains, rules []string, err error) {
+	domains, rules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules))
+	if err == nil {
+		for _, a := range sitelist.Compile(nil, rules).Actions {
+			if err = CheckSiteAction(a); err != nil {
+				break
+			}
 		}
 	}
-	return false
+	return domains, rules, err
+}
+
+// UpgradeSites writes lines from before values had quotation marks the way they
+// are written now, with the meaning they had.
+func UpgradeSites(lines []string) []string {
+	lines = slices.Clone(lines)
+	for i, l := range lines {
+		lines[i] = sitelist.Upgrade(l)
+	}
+	return lines
+}
+
+// ErrOldSites is the error for a list from before values had quotation marks,
+// sent by a page that was open during the update.
+var ErrOldSites = errors.New("the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again")
+
+// CheckQuoted refuses lines that mean something else now, when nothing says
+// that they were written the new way.
+func (m MITM) CheckQuoted() error {
+	if !m.QuotedSites && !slices.Equal(UpgradeSites(m.SiteRules), m.SiteRules) {
+		return ErrOldSites
+	}
+	return nil
+}
+
+// Sites is the list of intercepted sites, ready for use.
+func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
+
+// Intercepts reports whether some list has any site, not only some to leave
+// out, or a policy opens some by itself. It does not compile the lists.
+func (c *Config) Intercepts() bool {
+	return c.HasSites() ||
+		slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.Enabled && c.LedLines(p) != nil })
+}
+
+// HasSites reports whether some list has any site. What a policy opens by itself
+// alone needs no network's HTTPS: its rules send it to the proxy.
+func (c *Config) HasSites() bool {
+	return c.MITM.Intercepts() || slices.ContainsFunc(c.Policies, c.InterceptsFor)
+}
+
+// InterceptsFor reports whether the policy is on and has any site, of its own
+// or in a list it uses.
+func (c *Config) InterceptsFor(p Policy) bool {
+	return p.Enabled && (opensSites(p.MITM) || slices.ContainsFunc(p.MITMLists, func(n string) bool {
+		l, _ := c.MITMList(n)
+		return opensSites(l.Lines)
+	}))
+}
+
+// Intercepts reports whether the list for connections that no policy takes has
+// any site.
+func (m MITM) Intercepts() bool { return opensSites(m.Domains) || opensSites(m.SiteRules) }
+
+// AsksExtensions reports whether the list for connections that no policy takes
+// has an extension: line.
+func (m MITM) AsksExtensions() bool {
+	return slices.ContainsFunc(m.SiteRules, func(l string) bool {
+		a, err := sitelist.Read(l)
+		return err == nil && a.Action != nil && a.Action.Rules[0].Action == content.Extension
+	})
+}
+
+func opensSites(lines []string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool {
+		l = strings.TrimSpace(l)
+		if l == "" || l[0] == '!' || l[0] == '#' {
+			return false
+		}
+		p, _, _ := sitelist.Cut(l)
+		return !p.Global
+	})
 }
 
 // validateExperiments checks what a build of any channel can check: the
@@ -301,6 +468,19 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 		if d != MITMAll && !validDomain(strings.TrimPrefix(d, "!")) {
 			add("mitm.domains: %q is not a domain name (use a name like example.com, !example.com to exclude one, or * for every site)", d)
 		}
+	}
+	if len(c.MITM.SiteRules) > 0 {
+		if _, _, err := c.MITM.foldSites(); err != nil {
+			add("mitm.site_rules: %v", err)
+		}
+	}
+	for _, p := range c.Policies {
+		if err := checkSiteLines(p.MITM); err != nil {
+			add("policy %s: interception rules: %v", p.Name, err)
+		}
+	}
+	if err := c.checkMITMLists(); err != nil {
+		add("%v", err)
 	}
 	for _, n := range c.MITM.StrictNetworks {
 		if !validIfname(n) {
@@ -367,6 +547,3 @@ func validDomain(s string) bool {
 	}
 	return true
 }
-
-// Covers reports whether name is intercepted.
-func (m MITM) Covers(name string) bool { return MITMCovers(m.Domains, name) }

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/parsed"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/helper"
@@ -90,47 +92,47 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 			writeErr(w, 500, errors.New("streaming is not supported"))
 			return
 		}
-		past, ch, cancel := s.E.Hub().Subscribe()
-		defer cancel()
+		viewer := s.E.Hub().Subscribe()
+		defer viewer.Close()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Accel-Buffering", "no")
 		send := func(ev inspect.Event) bool {
-			b, err := json.Marshal(ev)
+			b, err := json.Marshal(readable(ev))
 			if err != nil {
 				return true
 			}
 			_, err = fmt.Fprintf(w, "data: %s\n\n", b)
 			return err == nil
 		}
-		for _, ev := range past {
-			if !send(ev) {
-				return
+		var hold holds
+		sendNew := func() bool {
+			for _, ev := range viewer.Events() {
+				if !send(ev) {
+					return false
+				}
 			}
+			// The sites that are paused; that ends by itself too.
+			if now := holdingNow(s.E.Hub()); !slices.Equal(now.Sites, hold.Sites) || now.What != hold.What {
+				hold = now
+				b, _ := json.Marshal(now)
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+					return false
+				}
+			}
+			fl.Flush()
+			return true
 		}
-		fl.Flush()
 		tick := time.NewTicker(20 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
 			case <-r.Context().Done():
 				return
-			case ev := <-ch:
-				if !send(ev) {
+			case <-viewer.Wake(): // at once for the kept ones
+				if !sendNew() {
 					return
 				}
-				// Whatever else is waiting goes out in the same write.
-				for more := true; more; {
-					select {
-					case ev := <-ch:
-						if !send(ev) {
-							return
-						}
-					default:
-						more = false
-					}
-				}
-				fl.Flush()
 			case <-tick.C:
 				if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil {
 					return
@@ -150,12 +152,14 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 			return
 		}
 		s.E.Hub().SetContent(in.On)
-		writeJSON(w, s.E.Hub().Stats())
+		writeJSON(w, inspect.Stats(s.E.Hub()))
 	})
 	mux.HandleFunc("POST /api/mitm/live/clear", func(w http.ResponseWriter, r *http.Request) {
 		s.E.Hub().Clear()
 		writeJSON(w, map[string]string{"result": "cleared"})
 	})
+	s.againRoutes(mux)
+	s.tryRoutes(mux)
 	// The helper (package helper). Its two requests carry no API token:
 	// they are sealed with the pairing token, and so are the answers (the
 	// first holds the authority's private key).
@@ -184,4 +188,16 @@ func (s *Server) experimentRoutes(mux *http.ServeMux) {
 		s.E.MITM().ClearBypass()
 		writeJSON(w, map[string]string{"result": "cleared"})
 	})
+}
+
+// readable is an event for the page, which shows texts only: what is Protobuf
+// is laid out as one.
+func readable(ev inspect.Event) inspect.Event {
+	if len(ev.ReqData) > 0 {
+		ev.ReqBody = parsed.ProtobufText(ev.ReqHeaders, ev.ReqData, ev.ReqCut)
+	}
+	if len(ev.RespData) > 0 {
+		ev.RespBody = parsed.ProtobufText(ev.RespHeaders, ev.RespData, ev.RespCut)
+	}
+	return ev.WithoutData()
 }

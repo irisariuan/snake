@@ -2,15 +2,16 @@ package engine
 
 import (
 	"fmt"
-	"net"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/system"
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake/internal/testport"
 )
 
 func sessionEngine(t *testing.T) (*Engine, *system.Recorder) {
@@ -46,8 +47,11 @@ func chainWrites(rec *system.Recorder) []string {
 	return out
 }
 
-func TestSessions(t *testing.T) {
+func TestSessions(t *testing.T) { bothEngines(t, sessionsWith) }
+
+func sessionsWith(t *testing.T, core bool) {
 	e, rec := sessionEngine(t)
+	e.configureRemember(core)
 	// The policy has a session chain in the plan.
 	if !strings.Contains(rec.Joined(), "-A SNAKE_P1 -j SNAKE_Q1") {
 		t.Fatalf("no session chain jump:\n%s", rec.Joined())
@@ -69,13 +73,13 @@ func TestSessions(t *testing.T) {
 	// TTL starts after the last connection: a live connection renews it.
 	start := time.Now()
 	live := "ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.50.23 dst=203.0.113.80 sport=50000 dport=443 src=203.0.113.80 dst=10.2.0.2 sport=443 dport=50000 [ASSURED] mark=65536 use=1\n"
-	e.refreshSessions(strings.NewReader(live), start.Add(50*time.Second))
-	e.refreshSessions(strings.NewReader(""), start.Add(100*time.Second)) // 50 s after the last connection
+	refreshAt(e, strings.NewReader(live), start.Add(50*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(100*time.Second)) // 50 s after the last connection
 	if n := len(e.Sessions(1)); n != 1 {
 		t.Fatalf("session ended while its TTL was still running (%d)", n)
 	}
 	rec.Commands = nil
-	e.refreshSessions(strings.NewReader(""), start.Add(115*time.Second)) // 65 s after
+	refreshAt(e, strings.NewReader(""), start.Add(115*time.Second)) // 65 s after
 	if n := len(e.Sessions(1)); n != 0 {
 		t.Fatalf("expired session kept (%d)", n)
 	}
@@ -94,8 +98,11 @@ func TestSessions(t *testing.T) {
 
 // share=: the session is also routed for other devices, and a connection
 // from one of them keeps it alive.
-func TestSessionShare(t *testing.T) {
+func TestSessionShare(t *testing.T) { bothEngines(t, sessionShareWith) }
+
+func sessionShareWith(t *testing.T, core bool) {
 	e, rec := sessionEngine(t)
+	e.configureRemember(core)
 	if _, err := e.UpdateConfig(func(c *config.Config) error {
 		c.Groups = []config.Group{{Name: "kids", MACs: []string{"aa:bb:cc:00:00:31", "192.168.50.31"}}}
 		c.Policies[0].Domains = []string{"session[share=kids;share=192.168.50.40]:**.akamaized.net"}
@@ -121,8 +128,8 @@ func TestSessionShare(t *testing.T) {
 	}
 	// A shared device's connection renews the session.
 	start := time.Now()
-	e.refreshSessions(strings.NewReader(conn("192.168.50.40", "203.0.113.80")), start.Add(50*time.Second))
-	e.refreshSessions(strings.NewReader(""), start.Add(100*time.Second))
+	refreshAt(e, strings.NewReader(conn("192.168.50.40", "203.0.113.80")), start.Add(50*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(100*time.Second))
 	if len(e.Sessions(1)) != 1 {
 		t.Fatal("shared device's connection did not keep the session")
 	}
@@ -153,8 +160,11 @@ func containsPair(ps [][2]string, p [2]string) bool {
 
 // drop[...]: blocks for the asking device (and share= devices); blocked
 // attempts (rule counters) renew it; it ends a TTL after the last one.
-func TestDropSessions(t *testing.T) {
+func TestDropSessions(t *testing.T) { bothEngines(t, dropSessionsWith) }
+
+func dropSessionsWith(t *testing.T, core bool) {
 	e, rec := sessionEngine(t)
+	e.configureRemember(core)
 	if _, err := e.UpdateConfig(func(c *config.Config) error {
 		c.Policies[0].Domains = []string{"example.com", "drop[ttl=60;share=192.168.50.40]:ads.example.net"}
 		return nil
@@ -183,12 +193,12 @@ func TestDropSessions(t *testing.T) {
 	// Blocked attempts renew it.
 	start := time.Now()
 	rec.Responses = map[string]string{"iptables-save -c -t filter": "[3:180] -A SNAKE_D1 -s 192.168.50.40/32 -d 203.0.113.9/32 -p tcp -j REJECT --reject-with tcp-reset\n"}
-	e.refreshSessions(strings.NewReader(""), start.Add(50*time.Second))
-	e.refreshSessions(strings.NewReader(""), start.Add(100*time.Second)) // counter unchanged since
+	refreshAt(e, strings.NewReader(""), start.Add(50*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(100*time.Second)) // counter unchanged since
 	if len(e.Sessions(1)) != 1 {
 		t.Fatal("blocked attempt did not renew the drop session")
 	}
-	e.refreshSessions(strings.NewReader(""), start.Add(115*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(115*time.Second))
 	if len(e.Sessions(1)) != 0 {
 		t.Fatal("drop session kept after its TTL")
 	}
@@ -197,7 +207,12 @@ func TestDropSessions(t *testing.T) {
 // A blocked attempt renews the drop session of the device that made it,
 // not another device's session to the same address.
 func TestDropAttemptRenewsOnlyItsDevice(t *testing.T) {
+	bothEngines(t, dropAttemptRenewsOnlyItsDeviceWith)
+}
+
+func dropAttemptRenewsOnlyItsDeviceWith(t *testing.T, core bool) {
 	e, rec := sessionEngine(t)
+	e.configureRemember(core)
 	if _, err := e.UpdateConfig(func(c *config.Config) error {
 		c.Policies[0].Domains = []string{"example.com", "drop[ttl=60]:ads.example.net"}
 		return nil
@@ -213,8 +228,8 @@ func TestDropAttemptRenewsOnlyItsDevice(t *testing.T) {
 	start := time.Now()
 	rec.Responses = map[string]string{"iptables-save -c -t filter": "[0:0] -A SNAKE_D1 -s 192.168.50.23/32 -d 203.0.113.9/32 -p tcp -j REJECT --reject-with tcp-reset\n" +
 		"[2:120] -A SNAKE_D1 -s 192.168.50.24/32 -d 203.0.113.9/32 -p tcp -j REJECT --reject-with tcp-reset\n"}
-	e.refreshSessions(strings.NewReader(""), start.Add(50*time.Second))
-	e.refreshSessions(strings.NewReader(""), start.Add(100*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(50*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(100*time.Second))
 	ss := e.Sessions(1)
 	if len(ss) != 1 || ss[0].Client != "192.168.50.24" {
 		t.Fatalf("want only 192.168.50.24's session renewed, got %+v", ss)
@@ -239,8 +254,11 @@ func TestRuleSource(t *testing.T) {
 // ttl=-1: sessions never expire; set=1/0/toggle turn them on, off or flip
 // them at each lookup; rules matching one lookup apply top to bottom; they
 // survive a restart.
-func TestPermanentSessions(t *testing.T) {
+func TestPermanentSessions(t *testing.T) { bothEngines(t, permanentSessionsWith) }
+
+func permanentSessionsWith(t *testing.T, core bool) {
 	e, _ := sessionEngine(t)
+	e.configureRemember(core)
 	if _, err := e.UpdateConfig(func(c *config.Config) error {
 		c.Policies[0].Domains = []string{"example.com",
 			"route[ttl=-1]:**.both.example",
@@ -289,7 +307,7 @@ func TestPermanentSessions(t *testing.T) {
 	}
 	_ = look("keep.example", "203.0.113.4")
 	// Never expire.
-	e.refreshSessions(strings.NewReader(""), time.Now().Add(30*24*time.Hour))
+	refreshAt(e, strings.NewReader(""), time.Now().Add(30*24*time.Hour))
 	perm := 0
 	for _, s := range e.Sessions(1) {
 		if !s.Permanent {
@@ -313,15 +331,12 @@ func TestPermanentSessions(t *testing.T) {
 // Drop mode "pretend": a drop session is discarded unanswered in the filter
 // table and, while the drop sink runs, redirected to it in the nat table;
 // attempts counted in either table renew it.
-func TestDropSessionsPretend(t *testing.T) {
+func TestDropSessionsPretend(t *testing.T) { bothEngines(t, dropSessionsPretendWith) }
+
+func dropSessionsPretendWith(t *testing.T, core bool) {
 	e, rec := sessionEngine(t)
-	// A free port for the sink (the one after the SNI proxy's).
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	e.configureRemember(core)
+	port := testport.Free(t, 2) + 1 // for the sink: the one after the SNI proxy's
 	set := func(c *config.Config) error {
 		c.Settings.SNIProxyPort = port - 1
 		c.Policies[0].DropMode = config.DropPretend
@@ -374,12 +389,12 @@ func TestDropSessionsPretend(t *testing.T) {
 	rec.Responses = map[string]string{
 		"iptables-save -c -t filter": "[0:0] -A SNAKE_D1 -s 192.168.50.23/32 -d 203.0.113.9/32 -j DROP\n",
 		"iptables-save -c -t nat":    fmt.Sprintf("[1:60] -A SNAKE_D1 -s 192.168.50.23/32 -d 203.0.113.9/32 -p tcp -j REDIRECT --to-ports %d\n", port)}
-	e.refreshSessions(strings.NewReader(""), start.Add(50*time.Second))
-	e.refreshSessions(strings.NewReader(""), start.Add(100*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(50*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(100*time.Second))
 	if len(e.Sessions(1)) != 1 {
 		t.Fatal("redirected attempt did not renew the drop session")
 	}
-	e.refreshSessions(strings.NewReader(""), start.Add(115*time.Second))
+	refreshAt(e, strings.NewReader(""), start.Add(115*time.Second))
 	if len(e.Sessions(1)) != 0 {
 		t.Fatal("drop session kept after its TTL")
 	}
@@ -396,14 +411,12 @@ func TestDropSessionsPretend(t *testing.T) {
 // a type=pretend rule fills the hold set, which is redirected to the drop
 // sink, and a type=pretend drop session is redirected alone; the others
 // are still refused.
-func TestDropTypePerRule(t *testing.T) {
+func TestDropTypePerRule(t *testing.T) { bothEngines(t, dropTypePerRuleWith) }
+
+func dropTypePerRuleWith(t *testing.T, core bool) {
 	e, rec := sessionEngine(t)
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	e.configureRemember(core)
+	port := testport.Free(t, 2) + 1 // for the sink: the one after the SNI proxy's
 	e.daemon = true
 	defer e.dns.Stop()
 	defer e.sink.Stop()
@@ -470,4 +483,10 @@ func TestDropTypePerRule(t *testing.T) {
 	if e.sink.Running() || strings.Contains(rec.Joined(), "SNAKE_K1") {
 		t.Error("sink or its chain kept with no rule that pretends")
 	}
+}
+
+// refreshAt is refreshSessions at another time.
+func refreshAt(e *Engine, table io.Reader, now time.Time) {
+	e.rem.now = func() time.Time { return now }
+	e.refreshSessions(table, now)
 }

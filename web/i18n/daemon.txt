@@ -1,0 +1,1217 @@
+! and drop: cannot be combined; write !name to exempt a name from drop rules
+! and session: cannot be combined; write !name to exempt a name
+! is for domain lists; to leave something out, use an exclusion list
+"{0}" is a rule: only names of sites can be paused
+"{0}" is not a header: write Name: value
+"{0}" is not a kind of record Snake can ask for
+"{0}" has no topic: use a URL like https://ntfy.sh/my-topic
+"{0}" is not a method, such as GET or POST
+"{0}" is not a release version (vX.Y.Z)
+"{0}" is not an IP address
+"{0}" must be the http(s) URL of an ntfy topic, or "{1}"
+"{0}" would match a whole top-level domain; use **.{1} if you really mean it
+"{0}": only domain rules (and not:, and:, or:) go in an expression; write regexes as /.../
+0 is not a port
+1 day
+1 hour
+10 minutes
+<{0}> is not closed
+a message that is not what it should be
+a name and password do not go in the address: use an Authorization header
+a paused request can only go to the site it was made for
+a redirect: rule led this request elsewhere, so it cannot be sent again
+the redirect: rule for this site has changed
+a request can only be sent again to the site it was made for
+a STUN server is host:port, not "{0}"
+another file is being uploaded
+AS{0} refresh failed, using cache: {1}
+Address "{0}" invalid
+AllowedIPs "{0}" invalid
+at most {0} sites can be paused
+bad meeting point URL: {0}
+Boa already uses TCP port {0}: give Cobra another port
+Boa has no path
+Change that network's address range
+Change the VPN server's subnet (VPN > VPN Server), for example to 10.9.0.0
+cobra lanes {0} is outside 0..{1}
+Cobra port {0} is outside 1..65535
+cobra pub does not belong to cobra key
+DNS hijack off: devices with hardcoded DNS bypass the domain sets
+DNS over HTTPS ({0})
+DNS over TLS ({0})
+DNS server {0} is not an IPv4 address
+DNS-over-TLS servers
+DoH allowed{0}: lookups are hidden, connections are routed by SNI
+DoH not blocked{0}: browsers/apps with DoH bypass the domain sets
+DoT allowed{0}: lookups are hidden, connections are routed by SNI
+DoT not blocked{0} (Android Private DNS bypasses the domain sets)
+DoT/DoQ (853) blocked{0}
+Encrypted Client Hello connections all go through the tunnel, whatever their public name
+Encrypted Client Hello connections are passed through via WAN untouched, unless an earlier policy takes them (no drop: rules apply to them)
+Encrypted Client Hello connections are refused
+Encrypted Client Hello connections are routed by their public name
+Endpoint "{0}" must be host:port
+For the listed sites, the router answers the device's HTTPS connection with a certificate from its own authority and opens its own connection to the site, using Encrypted Client Hello (ECH) where the site offers it and this is not turned off, so the site name is hidden from the network between the router and the site. Sites that are not listed pass through untouched.
+GitHub has not confirmed this file
+GitHub answers no more questions from this network for now. Try again in {0} min.
+GitHub returned {0}
+HTTPS the domain sets miss is routed by TLS server name (SNI proxy {0}); {1}; {2}
+id must be the number of a request
+IPv6 HTTPS over TCP is not sniffed (no ip6tables NAT): devices using encrypted DNS over IPv6 bypass the domain rules
+IPv6 blocked by policy and connection has no TLS server name
+IPv6 blocked for policy traffic
+IPv6 protection off: IPv6 traffic may leak
+IPv6 routed through tunnel
+it cannot be told now which policy this site goes by: try again
+Kernel route
+Kernel route unknown
+does not know the router's certificate
+krait: {0}
+krait has no valid room
+krait key: {0}
+krait pub does not belong to krait key
+krait server_key: {0}
+Leaves the tunnel at {0}
+ListenPort "{0}" invalid
+mamba pub does not belong to mamba key
+meeting point: {0}
+MTU "{0}" invalid (1280-9000)
+Main network
+Mamba port {0} is outside 1..65535
+name at least one site to pause
+Network on {0}
+no answer from the server
+no answer in time
+no direct path to the server: a network in between lets no such connection through
+No healthy tunnel: the query is not sent
+No policy resolves this name through a tunnel
+OpenVPN server {0} clients
+Out interface {0}
+Out interface {0} (WAN, the ISP sees this query)
+PersistentKeepalive "{0}" invalid
+Policy {0} resolves {1} through its tunnel
+Resolver {0}
+Snake {0} is running already
+SNI sniffing on but the proxy is not running
+SNI sniffing on but the proxy is not running: {0}
+Sent by the router itself, without a policy mark
+Sent over TLS to {0}
+Sent through tunnel {0}
+Stubby on {0}
+switch "Show content" on first
+TCP port {0} (Boa): {1}
+TCP port {0} (Cobra): {1}
+the address cannot be read
+the address has to begin with https:// and name a site
+the address of the site is not known
+the address of this request is too long to be kept whole
+the answer could not be read
+refused the router's certificate
+the answer is to another question
+the body of this request goes as it is and cannot be changed
+the contents of this request were not kept: switch "Show content" on before the request is made
+the DNS server must be an IP address, not "{0}"
+the file does not match {0}: it is damaged, changed, or from another version
+the file does not say which Snake release it is: releases made before uploads existed cannot be uploaded
+the file is empty
+the file is not the {0} that {1} published as {2}: it is damaged or was changed
+the file names two versions
+the file says it is {0}, but runs as {1}
+the file was not compared with a checksum: add the release's {0} file
+the header {0} cannot be set: Snake sets it itself
+the helper made this request, and only it knows the way: requests of a device on its network cannot be sent again
+the meeting point answered {0}
+the meeting point is a URL like https://meet.example.com
+the meeting point's URL must start with https://
+the name of the site cannot be read
+the name of this site cannot be hidden, and Snake is set not to send it in clear
+the new binary does not run on this router: {0}
+the policy "{0}" blocks this site
+the policy "{0}" redirects this address
+these settings cannot be written in the format of the Snake Apps yet (nothing else is affected): {0}
+your policies lead this site another way now: send the request again
+the request this was made from is no longer known: open it again
+the router could not reach the site
+the router could not verify the site
+the server did not answer at the meeting point: it may have lost its connection
+the server did not answer in time
+the server is not at the meeting point: it is off, offline, or uses another one
+the server said no: it does not know this device, one of the two clocks is wrong, or it is busy
+the site asks for a client certificate
+the upload was cut off: {0}
+the value of the header {0} has characters that cannot be sent
+the way to the server is gone
+this code is for managing a computer, not for connecting through a server
+this device has no network
+this file is for another processor: this router needs {0}
+this is a DNS server that Snake blocks (DoH)
+this is no longer kept
+this is not a name DNS can look up
+this is not a Snake release file (choose {0})
+this is not the {0} file of a release: it has no checksum for {1}
+this request is no longer waiting
+this answer is no longer waiting
+the body of this answer goes as it is and cannot be changed
+the status has to be a number from 200 to 599
+the answer to a HEAD request has no body
+an answer with the status {0} has no body: leave the body empty
+only requests, answers or both can be paused
+this tunnel reaches its server only through Krait, and passes do not work with Krait: apps use the tunnel through the router
+Compare decisions with the apps' engine
+For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. The connection always goes the router's way. This prepares one engine for the router and the apps.
+It uses more memory and a little processor time, most with long rule lists. The list of differences names visited sites, not devices. It is only kept in memory and is gone when you turn this off or the router restarts.
+Let the apps' engine choose the tunnel
+For each new connection, the engine of the Snake Apps goes through your rules and picks the policy. The router still carries the traffic. What the engine routes nowhere goes by the router's own rules, and so does everything when Snake is not running. Blocking and rules that remember (session:, if:, route:, drop[...]:) stay with the router.
+It has not been tried on many routers. A mistake can send a site into the wrong tunnel. Each new connection waits a moment for the answer, longer with long rule lists.
+Manage the router from the Snake Apps
+Devices you pair here find the router on the Computers page of the Snake App: they see its policies and tunnels and turn policies on and off. It works on the main home network only. Everything else is still set on this page.
+Every paired device can turn policies off, also those that block, for the whole home. The router listens on TCP port 7446 of the main network while this is on.
+Use the settings file of the Snake Apps
+The router keeps its settings twice: in its own format and in the format of the Snake Apps. With this on, it starts from the second file, as long as both hold the same settings. This prepares one kind of settings for the router and the apps.
+It has not been tried on many routers. The router's own file is always kept up to date: it is used again as soon as you turn this off, and also when the two files do not match, for example after you edited one or went back to an older version.
+settings read from the file in the format of the Snake Apps
+settings read from the router's own file: the one in the format of the Snake Apps is missing or not the same
+turn the experiment on and save first
+the snakey server is waiting for a device: stop that first
+the router is waiting for a device that will manage it: stop that first
+a device that manages the router turned the policy on
+a device that manages the router turned the policy off
+managing this router was switched off
+the network changed: start again
+the device went away before it got the invite: nothing was added
+could not add the device: {0}
+let devices manage this router first
+port {0} is where devices pair: choose another
+no pairing in progress: start again
+the file with the devices that may manage this router could not be read ({0}): fix or remove it and restart Snake
+TLS handshake with {0}: {1}
+TLS interception is off
+TLS interception with Encrypted Client Hello upstream
+The router decrypts and re-encrypts this traffic: anyone with access to the router can read it. Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.
+The router's WAN DNS servers
+The router's WAN DNS: {0}
+Tunnel exit
+UDP port {0} (Mamba): {1}
+UDP port {0} (Viper): {1}
+URL must be http:// or https://
+Viper already uses UDP port {0}: give Mamba another port
+Viper/Boa port {0} is outside 1..65535
+WebRTC tracked (STUN learning via NFQUEUE; servers of learning groups routed via this policy are covered before a session starts)
+WebRTC tracked in fallback mode (NFQUEUE unavailable: only STUN/TURN ports during sessions)
+WebRTC tracking off: peer-to-peer media of this service uses WAN
+[Interface] needs a PrivateKey
+[Interface] needs an Address
+a conditional rule starts with if: (if:COND;then:route:EXPR) or route:
+a device group
+a device has no name
+a device sent wrong icons, by mistake or as a guess: start again for new ones
+a group holds at most {0} servers
+a lookup answers that there is no such name
+a network by its number, such as asn:13335
+a regular expression
+a rule list named "{0}" already exists
+a rule that depends on which sites are open
+a session with options, such as ttl=10m
+a temporary choice lasts at most {0} days
+action "{0}" needs a policy with a tunnel and domain rules (the site's address joins the policy's learned addresses)
+action must be "{0}", "{1}", "{2}" or "{3}"
+active tunnel {0}
+add another option
+address {0}: {1}
+all of them hold
+an address counts by its own name too
+an address range, such as cidr:203.0.113.0/24
+an update is already in progress
+any of the sites, with commas between them
+api_port out of range
+apps go through the router: snakey tunnel {0} is not connected
+apps go through the router: the active tunnel {0} is not a snakey tunnel
+apps go through the router: the policy has no healthy tunnel
+apps go through the router: the policy is limited to selected devices, so it gives no passes
+apps may connect straight to the server of snakey tunnel {0}
+as LAN devices ask it; it may answer from its cache
+at least one tunnel is required
+at most {0} {1} tunnels
+auto_switch_margin {0} must be 1-90 (percent)
+bad group id
+bad regex: {0}
+bad wildcard: {0}
+better balanced: score {0} vs {1}
+better latency: score {0} vs {1}
+better speed: score {0} vs {1}
+block
+block a site and the lookups of its name
+block these sites
+block these sites and the lookups of their names
+block what the rule matches
+block with options, such as type=pretend
+blockdns must be 0 or 1, not "{0}"
+blockdns=1 does not go with ttl, onlookup, share or set: those start with the answer to a lookup
+blockdns=1 does not work on this router, so the name is still looked up; connections to it are blocked
+blockdns=1 works for lookups sent over IPv4 only on this router: over IPv6 the name is still looked up
+blockdns=1: while that rule blocks the name for a device, the device's lookups of it are refused too
+either way
+end the options
+every device of the policy
+every name that contains a word
+every site under a name
+exactly this name, not its subdomains
+how long the rule holds
+it never ends by itself
+leave out what the rule matches
+matchreversedns must be 0 or 1, not "{0}"
+matchreversedns=1 does not work on this router: addresses are not matched by their reverse DNS names
+only connections are blocked (the default)
+only names that were looked up (the default)
+opened, then never answered
+refused at once
+route only for the device that looked the name up
+route these sites
+route what and:( ), or:( ) and not: describe
+route with options, such as ttl=10m
+switches it off
+switches it on (the default)
+switches it on and off in turn
+the address the list comes from
+the last connection (the default)
+the last lookup; without one, no effect
+the list's name
+the site is not it
+the sites, with commas between them
+this test does not look up the address's reverse DNS name; policies with matchreversedns=1 rules may still take it: {0}
+matchreversedns=1 does not go with onlookup=1, set=0 or set=toggle: those act when a device looks a name up
+drop[...]: matchreversedns= is for route: rules and route actions
+session[...]: matchreversedns= is for route: rules and route actions
+what a lookup does to the rule
+what the app sees when it is blocked
+what the list is for
+what the time is counted from
+when an app uses an address it never looked up
+whether lookups of the name are blocked too
+while none is
+while one of the if: sites is open
+who else the rule holds for
+{0} has not published a version {1}: the file is not from there
+{0}: looking up whether its name can be hidden: {1}
+{0}: {1} did not accept the certificate: {2}
+{0}: {1}[...]: matchreversedns= is for route actions
+blocked by a content rule
+blocked by a drop rule ({0}): devices of that policy cannot connect
+blocked by a drop: rule that pretends: connections to these addresses open and are never answered for the policy's devices
+blocked by a drop: rule with blockdns=1: the policy's devices are told that there is no such name, and no resolver is asked (not by this test either)
+blocked by a drop: rule: connections to these addresses are rejected for the policy's devices
+bound to {0}, mark 0x{1}
+bring up: {0}
+cannot merge a group into itself
+cannot reach the server (does it wait for a device?): {0}
+cannot read the firmware's settings: {0}
+cannot read the {0} file {1}
+cannot wait for a device on {0}: {1}
+check for updates: release has no tag
+check for updates: {0}
+checksum mismatch for {0}: download corrupted
+chosen by hand
+client
+client_tag {0} invalid (one of {1})
+client_tag {0} is already used by policy {1}
+client_tunnels: "{0}" is not one of its tunnels
+client_tunnels: id {0} is used twice
+cobra has no address
+cobra key: {0}
+cobra server_key: {0}
+config
+config change
+configuration saved
+configured WireGuard tunnel {0}
+conn_mark_mask must be contiguous bits
+conn_mark_mask must have at least as many bits as mark_mask
+conn_mark_mask must not overlap Adaptive QoS bits (0x{0})
+connection closed
+connection lost
+connection lost: {0}
+connection policy marks now use isolated mask 0x{0}; retired mark mask 0x{1}
+connection policy marks overlap Adaptive QoS; use the default connection mark mask
+connection refused
+copying is closed on the router: on the router's snake page, open Policies, press "Let a device copy" and try again within 10 minutes
+could not give {0} a pass for policy {1}, so it goes through the router: {2}
+could not reserve a UDP/TCP DNS listener pair
+create interface (does this firmware have WireGuard?): {0}
+degraded: plain rules only
+destinations
+destinations, some devices excluded
+device "{0}" repeats the pin of another device
+device "{0}": address {1} is already used by {2}
+device "{0}": address {1} is outside the tunnel network {2}
+device "{0}": the Mamba key is not valid (copy it as the device shows it)
+device "{0}": the pin is not valid (copy it as the device shows it)
+device {0}: {1}
+devices "{0}" and "{1}" have the same Mamba key
+devices+destinations
+direction must be "{0}" or "{1}"
+disable
+dns_doh_path must start with /
+dns_forward_port + policy id exceeds 65535
+dns_forward_port must be between 1024 and 65000
+dns_protocol "{0}" invalid (udp, dot or doh)
+dns_server must be an IPv4 address when dns_via_tunnel is on
+dns_tls_name is required for {0} (the name on {1}'s certificate, e.g. dns.quad9.net)
+dnsmasq + inspector (CNAME)
+dnsmasq answers the name locally (no address)
+dnsmasq forwards it to the router's WAN DNS
+dnsmasq on the router (127.0.0.1:53)
+domain or IP address required
+domain rules matched by DNS inspection (wildcards, regexes, CNAME chains)
+domain set empty: no client has resolved these domains through the router yet
+download {0}: too large
+download {0}: {1}
+drop: must be followed by a domain rule, asn: or cidr:
+drop: needs a rule, e.g. drop:ads.example.com
+drop[...] session options need a domain rule (a drop session starts with a DNS lookup); drop:asn:/cidr: block for every device and take type= only
+drop[...]: blockdns=1 needs a domain rule: which names lead to an address is only known after the lookup
+drop_mode "{0}" invalid (reject or pretend)
+dropping its connections to it
+duplicate group "{0}"
+duplicate id {0}
+duplicate policy name "{0}"
+duplicate rule list "{0}"
+duplicate {0} tunnel "{1}"
+ech mode "{0}" invalid (drop, relay, route or passthrough)
+empty rule
+enable
+encrypts the query
+enter all {0} icons: start again
+enter at least one DNS server for devices, or choose another DNS option
+enter the server's address, or paste its snakey-pair: line
+exit country unknown
+exit country unknown (geo lookup failed)
+exit country {0} matches
+exit country {0}, expected {1}
+expected , or ) in {0}:( ... )
+expected ;then:ACTION after the if: condition (if:COND;then:route:EXPR)
+expected a domain rule
+expected a domain rule at "{0}"
+expected key = value
+expected_country "{0}" must be a 2-letter code
+experiments.{0}: "{1}" is not a network interface name
+experiments.{0}: no policy with id {1}
+failover
+file larger than 4 MB
+firewall restart detected
+flush
+flushed learned addresses of policy {0}
+gave a device a pass to snakey tunnel {0}'s server (policy {1})
+geo lookup HTTP {0}
+geo response has no "{0}" field
+group name "{0}" invalid
+group {0}: {1}
+hardcoded DNS (port 53) redirected to router
+Firefox on this device does not know the router's certificate
+hung up right after the handshake several times (certificate pinning?)
+id {0} out of range 1-{1}
+if: and route: rules are compiled with the rule list (if:...;then:...)
+if: needs at least one condition that is not negated
+inspector
+interface down
+interface missing
+invalid ASN "{0}"
+invalid CIDR "{0}"
+invalid CIDR/IP "{0}"
+invalid MAC "{0}"
+invalid address
+invalid config: {0}
+invalid device "{0}" (MAC address, IP address or subnet)
+invalid device "{0}": use the IPv4 form
+invalid domain "{0}"
+ipset add {0}: the set is full
+ipv6 mode "{0}" invalid
+keep previous binary: {0}
+keyword must be non-empty
+keyword must be non-empty and contain no spaces
+known DoH resolvers blocked{0}
+lan_interfaces needs at least one interface pattern
+lan_interfaces: "{0}" is not an interface name or pattern (e.g. br+, wgs1)
+learn
+learning group not found
+learnings are not loaded
+line {0}: enter the username and password in the fields, not inline
+line {0}: {1}
+list not found or has no @source
+list or policy required
+list releases: {0}
+mamba has no address
+mamba key: {0}
+mamba server_key: {0}
+manual choice of tunnel {0} ended: its policy was removed or no longer uses it
+manual tunnel choice taken back
+mark_mask 0x{0} uses bits 24-31, which Broadcom routers use for egress port, IPsec and policy routing (routed traffic breaks); use 0x{1}
+mark_mask bits must be contiguous
+mark_mask has too few bits for snake's own tunnels; use 0x{0}
+mark_mask must contain at least 6 contiguous bits
+matches the if: part of a conditional rule: routed for every device, and connections to these addresses make that rule's condition hold for the device
+mitm.domains: "{0}" is not a domain name (use a name like example.com, !example.com to exclude one, or * for every site)
+mitm.helper.addr: "{0}" is not a private IPv4 address on the LAN
+mitm.helper.port must be between 1024 and 65534
+mitm.helper.token: the pairing token must have at least 32 characters
+mitm.max_conns must be between 0 and 4096
+mitm.strict_networks needs the join page: a device could never pass with mitm.portal_off
+mitm.strict_networks: "{0}" is not a network interface name
+mitm.strict_networks: "{0}" is not one of the networks the mitm experiment is on for (experiments.mitm.networks)
+mitm: authority key does not match its certificate
+mitm: benchmark moved no data
+mitm: certificate authority files are not PEM
+mitm: the router's clock ({0}) is not set yet; not creating a certificate authority
+mtu {0} is outside 576..1372
+name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+name is required
+name must be 1-100 characters
+name required
+needs a [Peer] section
+needs a client line: this does not look like a client configuration
+needs a remote line (the VPN server)
+needs at least one domain, ASN, CIDR, device or drop: rule, or a client tag
+new learning group "{0}" (#{1}): STUN/TURN server {2} from {3}
+no IPv4 address for {0} ({1})
+no uploaded file is waiting: upload it again
+no WAN DNS setting found on the router, so {0} is asked
+no address
+no answer from the server (is this router's pin allowed there, and the server reachable?): {0}
+no answer within {0}
+no certificate authority
+no certificate authority yet: turn the mitm experiment on first
+no configuration loaded
+no device is connected any more
+no device was paired within 10 minutes
+no experimental build is published; pick a release under "Install another version"
+no firmware VPN client can be taken over
+no free OpenVPN slot for {0} (all {1} saved tunnels are in use)
+no free WireGuard slot for {0} (all {1} saved tunnels are in use)
+no healthy tunnel and kill switch off: traffic is using WAN
+no healthy tunnel for DNS
+no healthy tunnel: kill switch engaged (traffic blocked)
+no healthy tunnel: kill switch is blocking this traffic
+no healthy tunnel: traffic currently goes via WAN
+no helper is configured for a network of the experiment
+no icons to confirm
+no name for this router: enter the name or public address devices reach it at (the router has no DDNS name)
+no output from ip route get
+no policy "{0}"
+no policy matches: traffic goes via WAN
+no policy's addresses hold it: traffic goes via WAN (a domain rule adds an address only after a device looks the name up through the router)
+no prefixes announced
+no previous version to roll back to
+no releases published in {0}
+no such device
+no such policy
+no such policy, or it is off
+no such rule list
+no usable tunnel (was {0})
+no valid Mamba key for the server
+no valid knock key
+no valid server pin
+none listed in nvram dnspriv_rulelist
+not a WireGuard key (44 characters of base64)
+not a configured firmware VPN client: {0}
+not in this router's configuration
+not known yet
+notes are limited to 4000 characters
+nothing to import
+off
+onlookup has no effect with a negative ttl (it never expires)
+onlookup must be 0 or 1, not "{0}"
+option "{0}" needs a value (name=value)
+pairing stopped
+pass service: {0}
+passes are not available on this router
+passing its connections through
+peer {0} needs AllowedIPs (0.0.0.0/0, ::/0 to send any traffic)
+peer {0} needs a PublicKey
+peer {0} needs an Endpoint (snake connects out to the VPN server)
+plain DNS
+policy "{0}" is not limited to any devices, because its device groups are empty: its rules and settings apply to every device. Add a device to a group, or remove the groups from the policy if you mean every device: a later version will apply it to no device
+policy "{0}" has a rule for this name too: {1}. What it does for its other devices was not tested
+policy "{0}", content rule {1}: {2}
+policy "{0}": at most {1} content rules
+policy "{0}": {1}
+policy domains resolved by {0} with {1} through the tunnel (CDN picks servers near the exit)
+policy domains resolved via WAN DNS: CDNs may pick servers near your real location
+policy is limited to selected devices
+policy name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+policy {0}
+policy {0} does not exist
+policy {0} is not in this router's configuration
+policy {0} is not offered to client apps
+policy {0} routes it for {1} device(s) through a session (Learnings → Policy addresses)
+policy {0} uses interface {1}: snake only routes through VPN clients, skipped
+policy {0}: invalid rule "{1}": {2}
+policy {0}: {1}
+policy: a policy's id
+port must be 1-65535
+port {0} out of range
+ports
+probe failed {0} times
+probe target "{0}" must be host:port
+protocol "{0}": want tcp or udp
+queue
+quic has no address
+regex must be written /.../
+release {0} has no {1} asset
+release {0} is a draft
+release {0} not found
+remote needs a host
+restarting {0}
+route
+route[...]: blockdns= is for drop rules and drop actions
+route[...]: type= is for drop rules and drop actions
+route_via must be 0 (off) or an existing policy id
+route_via must be a policy id or 0
+routed like the router's own traffic
+routed via {0}
+router has no IPv6
+rule "{0}": {1}
+rule list "{0}" is used by: {1}
+rule list name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+rule list {0}: invalid CIDR "{1}"
+rule list {0}: rule "{1}": {2}
+rule list {0}: {1}
+same tunnel as the connected devices
+saved, but applying had errors: {0}
+saving the firmware's settings
+seconds: 0 to 2592000 (30 days)
+selection "{0}" invalid (priority, latency, speed or balanced)
+server answered {0}
+session: must be followed by a domain rule (a session starts with a DNS lookup)
+session: needs a domain rule, e.g. session:example.com
+session: rule: these addresses are routed only for the device that looked the name up, until {0} after its last connection to them; they are not added to the policy's sets
+session[...]: a negative ttl and set= are for route and drop actions
+session[...]: blockdns= is for drop rules and drop actions
+session[...]: type= is for drop rules and drop actions
+sessions are shared with: {0}
+sessions last {0} from the lookup (onlookup=1)
+set must be 1, 0 or toggle, not "{0}"
+set= needs a negative ttl (ttl=-1): timed sessions end on their own
+share "{0}" is not global, a group name or a device (IP, subnet, MAC)
+share needs global, a device group or a device (IP, subnet, MAC)
+share={0}: no device group with that name
+site "{0}" is not a domain name (use example.com, example.com/path, */path, or ! in front to leave one out)
+site "{0}" leaves out everything
+site "{0}": the path must not contain spaces and is at most 512 characters
+skipped ASN line "{0}"
+skipped malformed line "{0}"
+snake DISABLED ({0}): all rules removed, traffic uses WAN
+snake enabled ({0})
+snake is disabled
+snake is disabled: enable it first
+snake's forwarder answers SERVFAIL without sending the query
+snake's forwarder {0}
+snakey not connected
+snakey server listening on port {0}
+snakey server: device name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+snakey server: home_networks: "{0}" is not the interface of a home network (a bridge like br0, or one of the client interfaces that is not a VPN server's)
+snakey server: home_networks: "{0}" stands alone
+snakey server: host "{0}" must be a plain name or address, without a port
+snakey server: port {0} is used by snake itself
+snakey server: reach must be "{0}" or "{1}"
+snakey server: {0}
+snakey tunnel not running
+snakey tunnel {0} connected
+snakey tunnel {0} is gone
+snakey tunnel {0} is not connected
+snakey tunnel {0} lost its connection
+snakey {0}: could not save the server's new invite: {1}
+snakey {0}: saved the server's new invite (addresses, ports, protocols or keys changed)
+sni_proxy_port must be between 1024 and 65535
+sni_proxy_port must differ from api_port
+sni_proxy_port {0} is inside the DoT/DoH forwarder range {1}-{2}
+sni_proxy_port {0} is one of the web interface's ports ({1}-{2})
+so is QUIC (HTTP/3), from its Initial packets
+socket mark 0x{0}, bound to {1} so it cannot leave by another interface
+speed test HTTP {0}
+speed test: only {0} bytes
+speed_test_url "{0}" must be an http(s) URL
+stale WireGuard handshake
+start (see the system log, tag snake-{0}): {1}
+started OpenVPN client {0}
+started snakey tunnel {0}
+switched {0} -> {1}
+switched {0} -> {1} ({2})
+switching off the OpenVPN clients' start at boot
+switching off {0}
+tap (bridged) tunnels are not supported, only tun
+the ISP sees TLS to port 853, not the query
+the address answered with a TCP reset: nothing listens on that port, or a firewall on the way rejects it
+the address belongs to the request: use direction "{0}"
+the certificate authority has expired; create a new one
+the choice could not be saved: {0}
+the configuration names no way to reach the server
+the connection to the server ended: connect again, and if it no longer waits, start again there
+the connection to the site has ended
+the device did not confirm in time
+the device sent a bad pin
+the firmware has not written its configuration ({0}): start the client once in VPN → VPN Client, then try again
+the helper has not received the router's settings yet
+the helper's settings changed
+the icons differ from those of the server: start again there and enter its new ones. If it still shows the same icons, something else answered in its place: pair on a network you trust
+the icons differ, so someone may be in between: stopped
+the invite is damaged; copy the whole line
+the invite was not turned into a configuration: save it again
+the kill switch blocks it: the policy has no healthy tunnel
+the list needs a name (@name ...)
+the manual choice ended
+the network on {0}
+the pattern is empty
+the pattern is longer than {0} characters
+the pattern is not a regular expression: {0}
+the pattern matches the empty text
+the policy has {0} active session(s) (Learnings → Policy addresses, kind session)
+the policy moved to tunnel {0} meanwhile; ask again
+the replacement is longer than 64 KB
+the resolver sees this address
+the route:...;if:... form was replaced; write it as: {0}
+the router could not add the device: {0}
+the router has no certificate authority yet
+the router's DNS-over-TLS client ({0})
+the router's VPN server on {0}
+the router's WAN DNS setting
+the router's clock is before the certificate authority was created
+the router's clock is not set yet
+the server asks for a username and password (auth-user-pass): enter them
+the server asks for a username and password, and none is saved in the firmware
+the server asks for a username and password: enter them
+the server did not add this router
+the server did not add this router: {0}
+the server sent a bad invite: {0}
+the server went away
+the server went away before it confirmed
+the server's address in the tunnel, {0}, is also one of this router's own addresses, so the router cannot reach it: the tunnel's server and this router (its own Snakey server, most likely) use the same network; change the network of one of them
+the server's key: {0}
+the snakey server answered a malformed pass id "{0}"
+the snakey server answered a token that is not for this pass
+the snakey server did not give a pass (it must allow this router to hand out passes: snakey device passes NAME on): {0}
+the snakey server gave no pass: {0}
+the snakey server is off: enable and save it first
+the snakey server was turned off
+the tunnel network must be an IPv4 address with a prefix length of 16 to 30, like 10.99.0.1/24
+the tunnel network must look like {0}
+the tunnel network {0} has no free address
+the tunnel's server announced no address to ask
+these policies route every address for their devices and come first for those devices: {0}
+this device already holds {0} passes; end one first
+this invite is version {0}; snake understands version 1
+this is a server configuration; snake needs a client one
+this match needs the DNS inspector, which is not running (kernel without NFQUEUE?)
+this pairing is over: start again
+this policy has no healthy tunnel right now
+this policy is limited to selected devices; go through the router
+this policy is not offered to client apps
+this policy is off
+this policy uses tunnel {0} now, which is not a connected snakey tunnel; go through the router
+this router cannot register connections (no hash:ip,port,ip set type)
+this router's key: {0}
+this version does not have TLS interception
+timed out
+too many learning groups ({0})
+too many policies and tunnels devices may pick (at most {0} together)
+took over firmware VPN client {0} as {1}
+transport "{0}" is listed but not configured
+ttl "{0}" must be between 10s and 7 days (or negative: never expires)
+ttl "{0}": seconds or a duration such as 90s, 10m, 1h
+ttl "{0}": seconds or a duration such as 90s, 10m, 1h; negative: never expires
+ttl must be 0 (default) or 60-{0} seconds
+tunnel
+tunnel "{0}" is not one of this policy's tunnels: add it to the policy first
+tunnel "{0}" is not set up (add it under Tunnels)
+tunnel interface {0} ({1}) uses the same address range as {2} ({3}): replies to that network's devices go into the tunnel, so they have no Internet. {4}.
+tunnel restart
+tunnel state change
+tunnel {0} chosen by hand, for {1}
+tunnel {0} chosen by hand, until it is taken back
+tunnels reconsidered: stays on {0}
+tunnels reconsidered: stays on {0} (chosen by hand)
+tunnels reconsidered: still none usable
+turn on at least one protocol: Viper, Boa, Mamba or Cobra
+two devices are named "{0}"
+type must be reject or pretend, not "{0}"
+unauthorized
+unclaimed QUIC is rejected so it falls back to TCP
+unexpected "{0}" at the end
+unexpected "{0}": the parts go in the order if:, then:, else:, finally:, each once
+unexpected version output "{0}"
+unhealthy
+unknown ({0} not readable, nvram wan0_dns empty)
+unknown DNS option {0}
+unknown [Interface] key {0}
+unknown [Peer] key {0}
+unknown directive @{0}
+unknown group "{0}"
+unknown option "{0}" (ttl, onlookup, share, set, type, blockdns, matchreversedns)
+unknown path {0}: router, wan or a tunnel in use
+unknown rule list "{0}"
+unknown section {0}
+unknown tunnel "{0}"
+update_notices {0}
+updates are not available
+use * (one label) or ** (any labels)
+username and password must be single lines
+webrtc mode "{0}" invalid
+where must be "{0}", "{1}" or "{2}"
+whole device routed: WebRTC included
+whole-device
+wildcard "{0}": [ without ]
+wildcard "{0}": empty [ ]
+wildcard/regex/keyword rules and exclusions need NFQUEUE, which this kernel lacks: only plain domain rules are active
+wireguard {0}: not started: {1} connects to the same server with the same key, and the server keeps only one of them connected (both would keep dropping)
+wireguard {0}: remove: {1}
+wireguard {0}: {1}
+ws has no URL
+{0} (Settings: always, whole LAN)
+{0} (Settings: always, whole LAN): lookups are hidden, connections are routed by SNI
+{0} (Settings: never)
+{0} (the tunnel's interface does not exist: the tunnel is down, and the query was not sent another way)
+{0} cannot be taken over: {1}
+{0} did not stop when asked: its interface was removed; reboot the router to clear the firmware's rules for it
+{0} excluded device(s) or group(s) are never routed by this policy
+{0} failed: turn it off in VPN → VPN Client
+{0} has no checksum for {1}
+{0} idle: disconnected until its policies have traffic again
+{0} in use again: reconnected
+{0} is already in group "{1}" (move it instead)
+{0} is both included and excluded
+{0} is in {1}: connections to it are rejected (drop rule)
+{0} is in {1}: connections to it are rejected for that policy's devices (drop rule)
+{0} is not a public address
+{0} is not a saved tunnel: snake restarts only the tunnels it runs itself
+{0} is not in any set yet: is the router's dnsmasq the resolver? (check DNS hijack / DoH blocking)
+{0} is not in the drop set yet: is the router's dnsmasq the resolver? (check DNS hijack / DoH blocking)
+{0} is not running
+{0} is still running: turn it off in VPN → VPN Client
+{0} lookups failing ({1} of {2}): {3}
+{0} must be at most 2147483 seconds
+{0} must be policy, always or never
+{0} refers to the file "{1}": paste its contents inline as <{2}>...</{3}>
+{0} route/drop rules match: a device's lookup applies them top to bottom, so for an address the last one wins
+{0} through its tunnel
+{0} tunnel id "{1}" invalid
+{0} was added, but went away before it got the invite: give it the invite by hand, or remove it and pair again
+{0}: "{1}" is not a hostname
+{0}: "{1}" is not an IP address or CIDR
+{0}: needs an action: route[options]:EXPR or drop[options]:EXPR
+{0}: no valid address
+{0}: rule "{1}": the route:...;if:... form was replaced; write it as: {2}
+{0}: {1}[...]: blockdns= is for drop actions
+{0}: {1}[...]: type= is for drop actions
+{0}; tunnel currently unhealthy: {1}
+and:, or: and not: go after drop: or route:, e.g. route:or:(a.com, b.com)
+a : is missing after {0}, as in drop:or:(a.com, b.com)
+several names need or:, as in drop:or:(a.com, b.com)
+"{0}" is not a rule
+this is no rule: only wildcards are left of it (write ** for every name)
+"{0}": an expression is about names; write a rule for addresses on a line of its own
+{0}: needs ( ... ), e.g. {1}:(a.com, b.com)
+expected , or )
+unterminated /regex/
+the list was not changed: its line {0} has a mistake: {1}
+the list was not changed: the download has no rules
+the address answered with a web page, not a rule list
+only for the snake app, which asks the router by its IP address
+the device does not ask any more: start again on the device
+too many devices follow this router: remove one first
+the device is not on the list any more
+the encrypted DNS server refused the lookup
+the encrypted DNS server refused the lookup (HTTP {0})
+the policies changed meanwhile, on a device or another page: reload this page and make your change again
+device {0} changed the policy
+Snakes and Faces
+Tunnels
+Network
+Security
+Devices
+Travel
+Status
+Things
+connect to another site or address instead
+the site or address to connect to instead
+! and redirect: cannot be combined; write !name to exempt a name
+say where it leads, as in redirect:old.example.com;to:new.example.com
+write a site or an address after redirect:, as in redirect:old.example.com;to:new.example.com
+a redirect cannot lead to {0}
+to: takes one name or one address, without a port or path, not "{0}"
+the redirect leads to where it starts
+redirect: takes one site or address; write a line for each
+redirect: must be followed by a site or an address
+mode must be connect, not "{0}"
+write the option as in redirect[mode=connect]:old.example.com;to:new.example.com
+drop: and extension: cannot be combined; the extension blocks by its answer "block"
+the browser mode is gone, and this line now blocks the site: delete it
+connect to the other server, unseen by the app (the default)
+redirect: takes the option mode= only, not "{0}"
+mode= stands there twice
+rule list {0}: rule "{1}": a list cannot redirect sites: write the rule in the policy itself
+redirect: rule: the policy's devices connect to {0} instead, and nobody is asked for this name
+redirect: works for lookups sent over IPv4 only on this router: over IPv6 the name itself is looked up
+redirect: does not work on this router, so devices still connect to this site itself
+the policy's encrypted DNS is not running
+"{0}" is not an address or address range
+a drop: rule for this site comes before its redirect: rule
+policy {0}: rule "{1}": on the router a redirect from an address works between internet addresses only, not with those of private networks
+policy {0}: rule "{1}": a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round
+redirect: rule: the address of {0} is not known (yet), so connections to this address are refused
+redirect: rule: connections to this address are made to {0} instead
+redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly
+this leaves out every site
+sites are opened by their names: write a name here, not an address or a network number
+this list counts for every app: write only the site
+this matches no site: a name has only letters, digits, dots and hyphens
+this opens very many sites, also those of banks and mail: leave some out with ! in front, such as !bank.example
+this matches only names without a dot: write ~ and a word for every name that contains it
+mitm.site_rules: "{0}": {1}
+mitm.site_rules: more than {0} sites
+mitm.site_rules: more than {0} rules with a pattern
+a site behind ! is never opened, so nothing can be done with its traffic
+a path starts with /, has no spaces, and * only at its end
+the regular expression matches the empty text
+part=url goes with in=upload: an answer has no address
+the port makes no difference: it can be left out
+the site is opened for every app: app= only says for which app something is done
+apps that do not accept the certificate still reach the site: drop: in a policy blocks it for all
+{0}= needs a value
+{0}= stands there twice
+in must be upload or download, not "{0}"
+part must be url, headers, body or message, not "{0}"
+part must be body or message here
+part=message is for WebSockets, whose status is always 101: leave status= out
+regex must be true or false, not "{0}"
+the text to look for is longer than {0} characters
+the regular expression: {0}
+more than {0} rules that do something with the traffic
+more than {0} rules with a pattern
+put another text in place of one
+take a text out
+the text to put there instead
+which way: upload or download
+where to look: url, headers or body
+where to look: url, headers, body or message
+the messages of a WebSocket, if they are text
+the text is a regular expression
+only for this app
+what the device sends
+what the site answers
+the address of the request
+the headers, as name: value
+the contents, if they are text
+the router does not know which app a connection is from: app= works only in the Snake apps
+mitm.site_rules: {0}
+add a text at the end of what a site sends
+set, add or delete a header
+delay a site or slow it down
+the text to replace
+the text to take out
+a field of JSON, such as user.name
+the text to add
+a list in JSON, or a new field
+a header in place of the one there is
+one more header
+the name of a header to take out
+what to put there
+what to put in the field instead
+only for answers such as 404 or 4xx
+how much a second: 50KB or 2Mbit
+what was wrong with the request
+what went wrong at the site
+a slow phone connection
+behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text
+behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:"User-Agent: Test"
+nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com
+write the text to add, as in append:example.com;body:text
+write the field, as in replace:example.com;field:user.name;to:Bob
+say what to add, as in append:example.com;field:user.tags;value:new
+say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:
+regex= does not go with a field
+$ is the whole document: name a field of it
+write the header with its value, as in header:example.com;set:"User-Agent: Test"
+write only the name of the header, as in header:example.com;delete:Cookie
+status must be like 404, 4xx or 400-499
+a request goes out before the site answers: status= goes with in=download
+speed must be like 50KB or 2Mbit a second, from 100B to 1GB
+say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com
+sites send this header, apps do not: write header[in=download]
+the header Host says which site it is: use redirect: in the policy to lead a site elsewhere
+write a field as in user.name, items[0].price or items.*.price, and '"a.b"' for a name with a dot
+the field is too long
+the value is not valid JSON, so it is put there as a text
+too many large JSON documents at once
+unknown option "{0}" ({1})
+delay must be a time such as 500ms or 2s, one minute at most
+method must be one such as GET or POST
+Snake sets the header {0} itself
+"{0}" is not the name of a header
+the header {0} has a character that is not allowed
+only for this kind of request
+how long to wait first, such as 2s
+block every request to a site, or what contains a text
+mark a site's requests in the live traffic
+only what contains this text
+every site that other lines open
+write a name behind the *, as in *.example.com
+write options as in drop[in=upload;part=body]:example.com;text:secret
+write ! in front of the line, as in !example.com
+write a site, as in drop:example.com, or * for every site that is opened
+write the text to look for, as in drop:example.com;text:secret
+say what to put in its place, as in replace:example.com;text:old;to:new, or use remove:
+behind the site goes ;text: with the text to look for, as in drop:example.com;text:secret
+behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new
+say in front what to do, as in drop:example.com;text:secret
+this is not a whole site name: write one such as block.example, or =block for a device with that name
+a path ends before ? and #: for a parameter behind them write drop[param="id=1"]:example.com
+in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret
+put a value with a space, a colon or a quotation mark in "", as in replace:example.com;text:old;to:"new text"
+the quotation mark at the end of the value is missing: write \" for one that belongs to the value
+the value ends at its second quotation mark: write \" for one that belongs to the value
+write straight quotation marks, "like these"
+write \\ for a backslash: only \n, \r and \t mean something else
+nothing is behind the last backslash: write \\ for a backslash, and put a value that ends with a space in ""
+put the value in "": a # behind a space begins a comment
+the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again
+nothing goes behind the value: options go in brackets behind the command, and a value with ; in it goes in ""
+a site is opened or left out as a whole: a path counts only with something to do, as in drop:example.com/shop
+answer a site's requests yourself
+what is answered
+the status, such as 404
+what the body is, such as application/json
+a header of the answer, as in "X-Test: 1"
+{path} and others stand for the request's own
+how the body is written
+for pictures and other files
+a fake response is for what the device asks: leave in= out
+fake: answers a request, not a message of a WebSocket: part must be url, headers or body
+status must be a number from 200 to 599
+write a header as in header="X-Test: 1"
+the Content-Type stands there twice
+as must be text or base64
+the body is not base64
+an answer with this status has no body
+a regular expression goes on one line: \n stands for a new line
+write one site, with a path if you like, as in example.com/api
+apps that do not accept the certificate still get the site's own answer
+a redirect needs to say where to: add header="Location: https://example.org/"
+the body is not valid JSON
+behind the site goes ;text: and then ;body:, as in fake[status=404]:example.com/api;body:"not here"
+the message has too many headers for an extension
+it is not allowed on this device yet
+it is paused, as it failed several times
+the word it answered with is too long or has signs that no rule can have
+the method is not allowed
+an extension can change the path of an address, not its site
+the name of a header is not allowed: {0}
+a header is there twice, in small and in capital letters: {0}
+a header has a line break or another sign that is not allowed: {0}
+an extension cannot change this header: {0}
+it is still busy with earlier questions
+there is no such extension
+the code is too long
+the code is not text
+the code has no function {0}
+the code has neither a function request nor a function answer
+the answer is too long
+the answer cannot be read
+this body cannot be changed: it is too long or not text
+the new body is too long
+it took longer than {0} ms
+it used more memory than it may
+it took too long
+the engine stopped
+async functions cannot be used
+connection must return true, false, "block" or a word
+{0} must return the message, "block" or nothing
+reply can only be used for a request
+headers must be an object
+body must be text; JSON.stringify makes text of an object
+the code of the extension changed meanwhile: look at it again
+could not save which extensions may run: {0}
+this request is no longer kept
+there is no answer to this request
+the address of the connection cannot be read
+there are {0} extensions: {1} are the most
+there are two extensions with the name "{0}"
+the code of the extension "{0}" is too long: {1} KB are the most
+the code of the extension "{0}" has too many lines: {1} are the most
+the code of the extension "{0}" is not text
+the code of all extensions together is too long: {0} KB are the most
+an extension needs a name
+the name of an extension is too long
+the name of an extension has only letters, digits, dots, - and _
+write the option as in extension[onfail=block]:NAME
+extension: takes the option onfail=block only, not "{0}"
+onfail must be block, not "{0}"
+onfail= stands there twice
+name the extension, as in extension:NAME or extension:NAME;is:WORD
+after the name only ;is: can stand, as in extension:NAME or extension:NAME;is:WORD, not "{0}"
+write the word after is:, as in extension:NAME or extension:NAME;is:WORD
+is: is for a word of the extension's own, not "{0}": write extension:{1} for its yes, and its answer "block" always blocks
+the word after is: has only letters, digits, dots, - and _
+there is no extension "{0}": until there is one, the rule counts as an extension that gives no answer
+! and extension: cannot be combined; write !name to exempt a name
+behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME
+ask an extension, a script of your own
+the name of an extension
+what happens when the extension gives no answer
+an extension of yours
+a list from elsewhere cannot redirect sites: write the rule in the policy itself
+rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: and fake:
+a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: or fake:, as in drop:example.com
+the router keeps no list of connections
+the extension was changed meanwhile: copy your code, then open it again
+the policy "{0}" uses this extension by its name, so the name has to stay
+the list of intercepted sites uses this extension by its name, so the name has to stay
+the list of intercepted sites has an extension: rule: extensions run only on the router, so it intercepts itself
+extension: rules do nothing: they need the experiment "Let the apps' engine choose the tunnel"
+extension: rules are asked for each new connection
+a list from elsewhere cannot use your extensions: write the rule in the policy itself
+extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules
+this version of Snake does not have this setting: reload the page and try again: {0}
+the settings of the policy "{0}" are not complete: reload the page and try again
+Keep its own values on this device
+Keep its own values in your iCloud, for all your Apple devices, while the sync with iCloud is on
+Keep its own values. It asks for iCloud, but here they stay on this device
+Read and write the shared storage “{0}” on this device
+Read and write the shared storage “{0}” in your iCloud, for all your Apple devices, while the sync with iCloud is on
+Read and write the shared storage “{0}”. It asks for iCloud, but here it stays on this device
+Have Snake fetch {0} every hour
+Have Snake fetch {0} every {1} hours
+Send anything it knows to every site
+Send anything it knows to {0} and everything below it
+Send anything it knows to {0} only
+Send anything it knows to everything below {0}
+Send anything it knows to every site with “{0}” in its name
+Send anything it knows to every site that the rule “{0}” stands for
+Never to every site
+Never to {0} and everything below it
+Never to {0} only
+Never to everything below {0}
+Never to every site with “{0}” in its name
+Never to every site that the rule “{0}” stands for
+Send messages to the extension “{0}”
+Get messages from the extension “{0}”
+the sites you visit
+the contents of pages you open
+the sites you visit, from the extension “{0}”
+the contents of pages you open, from the extension “{0}”
+there is a sign in this line that cannot be seen
+an extension can ask for {0} things at most
+an extension can have {0} downloads at most
+this name is there twice with different words behind it
+behind @{0} only icloud can stand
+name the storage, as in @shared ads
+write it as in @download list https://example.com/list.txt every 6h
+write it as in @message to sorter, or @message from reader
+say how often in hours or days, from 1h to 30d, as in every 6h
+name the sites, as in @network example.com
+name only the site, without https:// and a path
+only sites can stand here, without a command
+"{0}" is no name of a site, as in api.example.com
+name a site, not an address
+only addresses with https:// can be used
+an address with a user name cannot be used
+only the usual port of https can be used
+a value can only be set inside a function that Snake calls
+the name of a value has 1 to {0} letters
+one call can change {0} values at most
+the storage is full: it has room for {0} KB
+the storage is full: it has room for {0} values
+this is too much for one call
+a message can only be sent inside a function that Snake calls
+a message to an extension has {0} KB at most
+one call can send {0} messages at most
+a request can only be made inside a function that Snake calls
+one call can make {0} requests at most
+the request cannot be read
+there is no such function
+an address has {0} KB at most
+a note has {0} KB at most
+the code does not ask for this site at its top: // @network {0}
+the code does not ask for this at its top: // @shared {0}
+a request with this method has no body
+this header cannot be sent: {0}
+a header has no value: {0}
+the headers are too long
+the network is closed until the extension is allowed again
+nothing is routed at the moment
+{0} requests are on their way already
+the site answered with status {0}
+the download {0} failed: {1}
+this cannot be opened
+the code does not ask for "{0}"
+what extensions stored cannot be read now: try it again later
+there is no such storage
+this site is on your own network, where extensions cannot go
+a redirect rule leads this site elsewhere
+{0} is not one of the sites that it may reach
+the site leads from one address to the next
+the site leads elsewhere: {0}
+the request cannot be made
+the answer is longer than {0} KB
+the answer is not text
+the site did not answer in time
+it made more than {0} requests in a minute: the others are lost
+its network is closed: it could know more by now than you were told. Allow it again to open it
+it could know more by now than you were told, and pass that on in pages: allow it again
+a value was not saved: the storages are full
+it sent more than {0} messages in a minute: the others are lost
+the extension {0} takes no messages from this one: they are lost
+the extension {0} does not keep up: messages are lost
+it does not keep up: messages or answers are lost
+it does not keep up
+a message or an answer is lost: {0}
+respheader= is about the answer: a request goes out before the site answers
+write a parameter as in param="id=1", or only its name
+one parameter each, as in drop[param="id=1";param="lang=en"]:example.com, and * for an & in a value
+write the parameter as it reads: a space, not %20
+* stands for any text only in the value, not in the name
+a header has no line breaks or other control characters in its value
+write a header as in reqheader="X-Test: 1", or only its name
+the header Host is the site: write it behind the command
+this header is only about the connection: a line cannot go by it
+only with this in the address, as in "id=1"
+only if the request has this header, as in "X-Test: 1"
+only if the answer has this header, as in "Content-Type: text/html*"
+a list of MITM rules has no name
+MITM rule list "{0}" exists twice
+MITM rule list "{0}": {1}
+policy "{0}": unknown MITM rule list "{1}"
+policy "{0}": its MITM rules are too many together with the list "{1}": {2}
+more than {0} sites
+more than {0} lines
+a list cannot use your extensions: write the line in the policy itself
+the line is too long
+the patterns in this list are too much work: use fewer or shorter ones (*, regular expressions)
+there is no MITM rule in it
+this does not look like a list of MITM rules: most of its lines are none
+line {0} leaves a site alone and cannot be read, so the list is not used: {1}
+MITM rule list "{0}": "{1}": {2}
+a MITM rule list named "{0}" already exists
+there is no such MITM rule list any more
+MITM rule list "{0}" is used by the policy "{1}"
+another version of the list waits now: look at it again
+the list needs a name
+the web address must start with https://
+the list is larger than 512 KB
+the address answered with a web page, not a list
+behind the site goes ;to: with the new path, as in rewrite:example.com/v1;to:/v2
+write the new path as in rewrite:example.com/v1;to:/v2: what is behind ? stays the same, and it has no spaces, no // and no ..
+behind ;to: goes a path, as in ;to:/v2, or another site with its path, as in ;to:example.net/v2, without a port
+end both paths in the same way, with * or without, as in rewrite:example.com/v1*;to:/v2*
+the new path is the same as the old one
+ask the site for another path, or another site
+the new path, such as /v2, or another site with it
+a request cannot go to another site from here
+a redirect: rule leads this site elsewhere: name that place in the rewrite: line
+this site is on your own network, where a rewrite: line cannot lead on a router
+this connection has a policy that is gone or that only an app can choose: a rewrite: line cannot lead to another site from here
+the MITM rule lists are larger than 1 MB together: delete some first
+too many redirects
+the settings are changing: try it again
+choose what the rule does
+write what to put there, or choose to remove it
+write the text to look for
+write the name of the header
+the address of this request cannot be read
+these are too many rules

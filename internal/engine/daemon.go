@@ -5,12 +5,14 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsfwd"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -21,7 +23,6 @@ import (
 	"github.com/irisariuan/snake/internal/sniproxy"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/webrtc"
-	"github.com/irisariuan/snake/pkg/match"
 )
 
 // Run is the daemon main loop.
@@ -32,6 +33,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err := e.Load(); err != nil {
 		return err
 	}
+	e.Extensions()
 	e.DetectCaps()
 	ips := e.ipset()
 	if e.Disabled() {
@@ -48,10 +50,13 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err := e.Apply("startup"); err != nil {
 		logx.Warnf("startup apply had errors (continuing)")
 	}
+	e.startOverrideTimers()
 	go e.refreshASNs(false)
 	go e.PreResolve()
 	go e.sniHeartbeatLoop(ctx)
 	go e.helperLoop(ctx)
+	go e.leadLoop(ctx)
+	go e.keepSettings(ctx)
 
 	healthEvery, saveEvery := e.intervals()
 	healthT := time.NewTicker(healthEvery)
@@ -95,15 +100,13 @@ func (e *Engine) Run(ctx context.Context) error {
 			case <-e.kick:
 				e.checkHealth(true)
 			case <-hookT.C:
-				e.mu.Lock()
-				hooks := e.plan.Hooks
-				e.mu.Unlock()
-				if len(hooks) > 0 && !(netfilter.Applier{R: e.R}).HooksPresent(hooks) {
-					logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
-					_ = e.Apply("firewall restart detected")
+				e.checkRules(time.Now())
+				if e.manager() != nil {
+					e.followMainNet()
 				}
 			case <-asnT.C:
 				go e.refreshASNs(false)
+				go e.lookAtMITMLists(time.Now())
 			case <-saveT.C:
 				e.saveSets()
 			case <-idleT.C:
@@ -111,6 +114,7 @@ func (e *Engine) Run(ctx context.Context) error {
 			case <-sessT.C:
 				if !e.Disabled() {
 					e.refreshSessionsNow()
+					e.compareNow()
 				}
 			}
 		}
@@ -122,15 +126,43 @@ func (e *Engine) Run(ctx context.Context) error {
 		logx.Warnf("stopping while a health check or apply is still running")
 	}
 	e.saveSets()
+	e.stopping.Store(true)
+	e.endErrands()
+	e.stopManage()
 	e.stopSNI()
 	e.sink.Stop()
 	e.rtc.Stop()
 	e.dns.Stop()
+	e.dnsBlock.Stop()
+	e.reverse.Stop()
+	e.decider.Stop()
+	e.ext.Load().Close()
 	e.fwd.Stop()
 	e.sks.Stop()
 	e.sk.StopAll()
 	logx.Infof("daemon stopped")
 	return nil
+}
+
+// checkRules applies again when the firewall was restarted, or when the last
+// apply had errors and it is time for another try.
+func (e *Engine) checkRules(now time.Time) {
+	e.keepFlowsNow(now)
+	e.mu.Lock()
+	hooks := e.plan.Hooks
+	e.mu.Unlock()
+	nf := netfilter.Applier{R: e.R}
+	if present, last := nf.CheckHooks(hooks); !present {
+		logx.Warnf("firewall hooks missing (firewall restarted?), re-applying")
+		_ = e.Apply("firewall restart detected")
+	} else if e.retryDue(now) {
+		_ = e.Apply("trying again after an error")
+	} else if !last && e.applyMu.TryLock() { // an apply sees to it itself
+		if err := nf.KeepLast(hooks); err != nil {
+			logx.Debugf("raw hook: %v", err)
+		}
+		e.applyMu.Unlock()
+	}
 }
 
 // intervals returns how often tunnels are health-checked and how often the
@@ -153,6 +185,7 @@ var shutdownGrace = 2 * time.Second
 // checkHealth probes all used tunnels in parallel, runs failover and applies
 // when needed.
 func (e *Engine) checkHealth(geo bool) {
+	asked := e.takeReconsider()
 	cfg := e.runtime()
 	if !e.DryRun && !e.Disabled() {
 		e.restartOpenVPN(cfg) // clients that exited (server down, network change)
@@ -203,7 +236,8 @@ func (e *Engine) checkHealth(geo bool) {
 	e.linkKey = linkKey
 	e.mu.Unlock()
 
-	changed := e.decide()
+	changed := e.decideFresh(asked)
+	e.noteReconsidered(asked, changed)
 	if len(changed) > 0 || linkChanged {
 		reason := "tunnel state change"
 		if len(changed) > 0 {
@@ -249,6 +283,7 @@ type PolicyStatus struct {
 	Enabled     bool           `json:"enabled"`
 	Scope       string         `json:"scope"`
 	Active      string         `json:"active"`
+	Synced      bool           `json:"synced,omitempty"` // on a snakey tunnel because devices are connected (sync.go)
 	KillEngaged bool           `json:"kill_engaged"`
 	Leaking     bool           `json:"leaking"` // no tunnel and no kill switch: traffic uses WAN
 	IPv6Mode    string         `json:"ipv6_mode"`
@@ -264,6 +299,9 @@ type PolicyStatus struct {
 	SNIMatched  *uint64        `json:"sni_matched,omitempty"`  // connections routed by server name (sniff_sni)
 	Sessions    int            `json:"sessions,omitempty"`     // active device sessions (session: rules, WebRTC peers)
 	Country     string         `json:"country,omitempty"`
+	// Override is the tunnel chosen by hand. Active differs from it while
+	// that tunnel is not usable (Candidates say why).
+	Override *Override `json:"override,omitempty"`
 }
 
 // Status is the API status document.
@@ -287,7 +325,9 @@ type Status struct {
 	Policies []PolicyStatus    `json:"policies"`
 	Events   []Event           `json:"events"`
 	DNS      *dnsinspect.Stats `json:"dns_inspector,omitempty"`
-	SNI      *sniproxy.Stats   `json:"sni_proxy,omitempty"`
+	// DNSRefused counts the lookups refused by blockdns=1 rules.
+	DNSRefused uint64          `json:"dns_refused,omitempty"`
+	SNI        *sniproxy.Stats `json:"sni_proxy,omitempty"`
 	// DropSink: the connections held for policies whose drop mode is
 	// "pretend" (nil: none has it, or the sink is not running).
 	DropSink *sink.Stats `json:"drop_sink,omitempty"`
@@ -316,6 +356,10 @@ func (e *Engine) Status() Status {
 	cands := map[int][]Candidate{}
 	for k, v := range e.cands {
 		cands[k] = v
+	}
+	overrides := map[int]Override{}
+	for k, v := range e.overrides {
+		overrides[k] = v
 	}
 	asnErr := map[int]string{}
 	for k, v := range e.asnErrors {
@@ -347,6 +391,7 @@ func (e *Engine) Status() Status {
 		ds := e.dns.Stats()
 		st.DNS = &ds
 	}
+	st.DNSRefused = e.dnsBlock.Refused()
 	st.WANIP = system.NVRAM{R: e.R}.Get("wan0_ipaddr")
 	st.Tunnels = e.mon.Snapshot()
 	st.IdleTunnels = e.IdleTunnels()
@@ -366,12 +411,23 @@ func (e *Engine) Status() Status {
 		stByID[s.Policy.ID] = s
 	}
 	for _, p := range cfg.Policies {
+		if p.ChoiceOf != 0 {
+			continue // shown by the policy it belongs to
+		}
 		ps := PolicyStatus{ID: p.ID, Name: p.Name, Enabled: p.Enabled, Scope: p.Scope(), Sets: map[string]int{}}
 		if p.Enabled {
 			ps.Active = active[p.ID]
 			ps.KillEngaged = ps.Active == "" && p.KillSwitch
 			ps.Leaking = ps.Active == "" && !p.KillSwitch
 			ps.Candidates = cands[p.ID]
+			if o, ok := overrides[p.ID]; ok && !o.over(time.Now()) {
+				ps.Override = &o
+			}
+			if _, ok := cfg.SnakeyTunnel(ps.Active); ok && syncs(p) && ps.Override == nil {
+				e.mu.Lock()
+				_, ps.Synced = e.sync[p.ID]
+				e.mu.Unlock()
+			}
 			s := stByID[p.ID]
 			ps.IPv6Mode, ps.WebRTCMode = s.IPv6Mode, s.WebRTCMode
 			for _, kind := range []string{netfilter.KindDomain, netfilter.KindNet, netfilter.KindSession, netfilter.KindServer, netfilter.KindDrop, netfilter.KindDropNet, netfilter.KindHold, netfilter.KindHoldNet} {
@@ -408,8 +464,7 @@ func (e *Engine) Status() Status {
 				fs := fs
 				ps.DNSUpstream = &fs
 			}
-			if p.HasDomains() {
-				rules := e.domainSet(p)
+			if rules := e.domainSet(p); p.HasDomains() || len(rules.Drop) > 0 {
 				switch {
 				case dnsOn && rules.NeedsInspector():
 					ps.DomainMode = "inspector"
@@ -491,6 +546,40 @@ func (e *Engine) TestDomain(name string) DomainTest {
 	cfg := e.runtime()
 	name = match.Normalize(name)
 	res := DomainTest{Domain: name}
+	for _, p := range cfg.Policies {
+		if !p.Enabled || p.TagOnly() {
+			continue
+		}
+		// Not asked here either: nobody is to see the name.
+		if rule, ok := e.domainSet(p).BlocksLookup(name, func(*match.Route) bool { return false }); ok {
+			if q, err := match.Parse(rule); err != nil || !q.Drop {
+				continue // an if: rule: depends on the device
+			}
+			res.Policy, res.PolicyID, res.Matched, res.Via, res.Blocked = p.Name, p.ID, rule, name, true
+			res.Addrs = []AddrResult{}
+			res.Notes = append(res.Notes, "blocked by a drop: rule with blockdns=1: the policy's devices are told that there is no such name, and no resolver is asked (not by this test either)")
+			e.mu.Lock()
+			why, no6 := e.dnsBlockNote, e.dnsBlockNo6
+			e.mu.Unlock()
+			if why != "" {
+				res.Notes = append(res.Notes, "blockdns=1 does not work on this router, so the name is still looked up; connections to it are blocked")
+			} else if no6 {
+				res.Notes = append(res.Notes, "blockdns=1 works for lookups sent over IPv4 only on this router: over IPv6 the name is still looked up")
+			}
+			if len(p.Devices) > 0 {
+				res.Notes = append(res.Notes, "policy is limited to selected devices")
+				for _, o := range cfg.Policies {
+					if r := e.domainSet(o).MatchAny(name); o.ID != p.ID && o.Enabled && !o.TagOnly() && r.Matched && !r.Drop {
+						res.Notes = append(res.Notes, fmt.Sprintf("policy %q has a rule for this name too: %s. What it does for its other devices was not tested", o.Name, r.Rule))
+					}
+				}
+			}
+			return res
+		}
+	}
+	if e.testRedirect(cfg, name, &res) {
+		return res
+	}
 	ans, err := dnsinspect.Query("127.0.0.1:53", name, 4*time.Second)
 	if err != nil {
 		res.Error = err.Error()
@@ -537,12 +626,25 @@ func (e *Engine) TestDomain(name string) DomainTest {
 			res.Notes = append(res.Notes, "this match needs the DNS inspector, which is not running (kernel without NFQUEUE?)")
 		}
 		if mr.Route {
-			steps := e.domainSet(p).StepsFor(mr.Name, name)
+			steps := e.domainSet(p).StepsOf(mr.Names, mr.Name, name)
 			if len(steps) > 1 {
 				res.Notes = append(res.Notes, fmt.Sprintf("%d route/drop rules match: a device's lookup applies them top to bottom, so for an address the last one wins", len(steps)))
 			}
 			for _, st := range steps {
 				res.Notes = append(res.Notes, stepNotes(st, e.sessionTTL(), mr.Name, name)...)
+				if st.Route != nil && st.Route.BlocksDNS(name) {
+					res.Notes = append(res.Notes, "blockdns=1: while that rule blocks the name for a device, the device's lookups of it are refused too")
+				}
+			}
+		}
+		if _, ok := e.domainSet(p).Redirect(name, netip.Addr{}); ok {
+			e.mu.Lock()
+			works := e.leaders[p.ID] != nil && e.dnsBlockNote == ""
+			e.mu.Unlock()
+			if works {
+				res.Notes = append(res.Notes, "a drop: rule for this site comes before its redirect: rule")
+			} else {
+				res.Notes = append(res.Notes, "redirect: does not work on this router, so devices still connect to this site itself")
 			}
 		}
 		if len(mr.Cond) > 0 {
@@ -645,6 +747,7 @@ func (e *Engine) FlushLearned(id int) {
 			e.dns.Forget(set, nil)
 		}
 	}
+	e.decider.Forget(nil)
 	e.event("", "flush", "flushed learned addresses of policy %d", id)
 	go e.PreResolve()
 }
@@ -723,7 +826,7 @@ func (e *Engine) LeakChecks() []LeakCheck {
 	}
 	var out []LeakCheck
 	for _, p := range cfg.Policies {
-		if !p.Enabled {
+		if !p.Enabled || p.ChoiceOf != 0 {
 			continue
 		}
 		ps := byID[p.ID]
@@ -842,12 +945,20 @@ func (e *Engine) LeakChecks() []LeakCheck {
 				warn("WebRTC tracking off: peer-to-peer media of this service uses WAN")
 			}
 		}
-		if p.HasDomains() {
-			rules := e.domainSet(p)
+		if rules := e.domainSet(p); p.HasDomains() || len(rules.Drop) > 0 {
 			if rules.NeedsInspector() && !st.Caps.NFQueue {
 				warn("wildcard/regex/keyword rules and exclusions need NFQUEUE, which this kernel lacks: only plain domain rules are active")
-			} else if st.Caps.NFQueue {
+			} else if st.Caps.NFQueue && p.HasDomains() {
 				ok("domain rules matched by DNS inspection (wildcards, regexes, CNAME chains)")
+			}
+		}
+		if p.AsksExtensions() {
+			if e.decider.Stats() == nil {
+				warn("extension: rules do nothing: they need the experiment \"Let the apps' engine choose the tunnel\"")
+			} else if !e.decidesUDP.Load() {
+				warn("extension: rules are asked for TCP connections only: this router's system lacks what UDP needs, so UDP (QUIC, most calls) goes the way of the other rules")
+			} else {
+				ok("extension: rules are asked for each new connection")
 			}
 		}
 		if ps.Sets[netfilter.SetName(p.ID, netfilter.KindDomain, false)] == 0 && p.HasDomains() && !p.Sniffs() {

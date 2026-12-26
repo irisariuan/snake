@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// system guesses the device's operating system from its User-Agent, to
+// systemOf guesses the device's operating system from its User-Agent, to
 // put its steps first. Every system's steps stay on the page.
-func system(ua string) string {
+func systemOf(ua string) string {
 	u := strings.ToLower(ua)
 	switch {
 	case strings.Contains(u, "iphone"), strings.Contains(u, "ipad"), strings.Contains(u, "ipod"):
@@ -37,11 +37,11 @@ var steps = []step{
 	{"ios", "iPhone, iPad", "/ca.mobileconfig", "Download the profile",
 		"If this window does not offer the download, open the address below in Safari. Then: Settings → Profile Downloaded → Install. Then Settings → General → About → Certificate Trust Settings, and turn on full trust for it."},
 	{"mac", "Mac", "/ca.crt", "Download the certificate",
-		"If this window does not offer the download, open the address below in Safari. Open the file (Keychain Access), add it to the System keychain, open it there and set \"When using this certificate\" to Always Trust. Firefox keeps its own list: Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import."},
+		"If this window does not offer the download, open the address below in Safari. Open the file (Keychain Access), add it to the System keychain, open it there and set \"When using this certificate\" to Always Trust. Firefox reads the system's certificates only when it starts: quit it and open it again."},
 	{"android", "Android", "/ca.crt", "Download the certificate",
-		"Then: Settings → Security → Encryption & credentials → Install a certificate → CA certificate, and pick the downloaded file (the path differs by maker). Chrome then accepts it; most other apps keep to the built-in authorities and are passed through untouched."},
+		"Then: Settings → Security → Encryption & credentials → Install a certificate → CA certificate, and pick the downloaded file (the path differs by maker). Chrome then accepts it; most other apps keep to the built-in authorities and are passed through untouched. For Firefox: in its Settings → About Firefox, tap the logo five times, go back, open Secret Settings, turn on \"Use third party CA certificates\" and restart Firefox."},
 	{"windows", "Windows", "/ca.cer", "Download the certificate",
-		"Open the file → Install Certificate → Local Machine → \"Trusted Root Certification Authorities\"."},
+		"Open the file → Install Certificate → Local Machine → \"Trusted Root Certification Authorities\". Firefox reads the system's certificates only when it starts: quit it and open it again."},
 	{"linux", "Linux", "/ca.crt", "Download the certificate",
 		"Debian/Ubuntu: copy the file to /usr/local/share/ca-certificates/ and run update-ca-certificates. Fedora: copy it to /etc/pki/ca-trust/source/anchors/ and run update-ca-trust. Browsers keep their own lists: import it under their certificate settings (Authorities)."},
 }
@@ -68,7 +68,7 @@ code{word-break:break-all;font-size:.85em}
 <section id="intro">
 <p>The router of this network opens the HTTPS connections to the sites its owner listed, and connects to them again on your behalf. That only works on a device that trusts the router's certificate. Install it only if this is your router: whoever holds the router can read those connections.</p>
 {{if .Required}}<p><b>This network requires the certificate.</b> Until this device trusts it, only this page and local addresses are reachable from here: there is no internet access.</p>{{else}}<p class="small">Without the certificate the internet still works: such a connection fails once and is then left alone.</p>{{end}}
-{{if not .CA}}<p><b>The router has no certificate yet.</b> Turn the experiment on in the router's snake page first.</p>{{end}}
+{{if not .CA}}<p><b>The router has no certificate yet.</b> Turn the experiment on in the router's Snake page first.</p>{{end}}
 </section>
 {{if .CA}}
 {{range .Steps}}<details id="os-{{.ID}}"{{if eq .ID $.System}} open{{end}}>
@@ -119,7 +119,7 @@ type pageData struct {
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request, port int) {
-	d := pageData{System: system(r.UserAgent()), Own: s.origin(r, port), Required: s.strict(clientAddr(r)),
+	d := pageData{System: systemOf(r.UserAgent()), Own: s.origin(r, port), Required: s.strict(clientAddr(r)),
 		Check: net.JoinHostPort(localHost(r), strconv.Itoa(port+1))}
 	if ca := s.ca(); ca != nil {
 		d.CA = true

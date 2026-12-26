@@ -16,7 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snakey-protocol/snakey/pass"
+
+	"github.com/irisariuan/snake-core/shared/extension/worker"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/system"
 )
@@ -25,6 +29,9 @@ import (
 // another network namespace. It is a snakey server the router connects out
 // to, and a device that connects in to the router's own server.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == worker.Arg {
+		os.Exit(worker.Main(os.Args[2:]))
+	}
 	if path := os.Getenv("SNAKEY_FAR_END"); path != "" {
 		os.Exit(snakeyFarEnd(path))
 	}
@@ -99,6 +106,19 @@ func snakeyFarEnd(path string) int {
 				continue
 			}
 			fmt.Println("OK", ips[0])
+		case len(f) == 2 && f[0] == "onward":
+			// As a device of the router's server, ask it (its address is
+			// given) for the way and for a pass further on.
+			c := &pass.Client{Gateway: netip.MustParseAddr(f[1])}
+			_, _, pin, _ := snakey.NewIdentity("phone")
+			path, err := c.Path(context.Background(), pass.MaxHops)
+			var kinds []string
+			for _, h := range path {
+				kinds = append(kinds, fmt.Sprintf("%s/%v/%s", h.Kind, h.Passes, string(h.End)))
+			}
+			is, err2 := c.Issue(context.Background(), pass.Request{Name: "phone", Pin: pin, Hops: pass.MaxHops, NotHere: true})
+			tok, _ := pass.ParseToken(is.Token)
+			fmt.Println("OK", strings.Join(kinds, " "), tok.MambaAddr+tok.QUICAddr, len(tok.Through), err, strings.ReplaceAll(fmt.Sprint(err2), "\n", " "))
 		case len(f) == 1 && f[0] == "passes":
 			var names []string
 			for _, g := range srv.Passes() {
@@ -189,7 +209,9 @@ func TestIntegrationSnakey(t *testing.T) {
 		CIDRs: []string{"203.0.113.80/32"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}},
 		// Offered to snake apps and open to every device: apps may get a
 		// pass to skx1's server.
-		{ID: 2, Name: "direct", Enabled: true, Tunnels: []string{"skx1"}, ClientTag: 3, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
+		{ID: 2, Name: "direct", Enabled: true, Tunnels: []string{"skx1"}, ClientTag: 3, Leak: config.Leak{IPv6: "off", WebRTC: "off"}},
+		// Moves to skx1 while an app holds a pass.
+		{ID: 3, Name: "together", Enabled: true, Tunnels: []string{"wgc1", "skx1"}, KillSwitch: true, ClientTag: 5, ClientSync: true, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 	c.Settings.PreResolve = false
 	// The guest network's bridge is not among the client interfaces.
 	c.Settings.LANInterfaces = "br0"
@@ -201,10 +223,10 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the saved tunnel: %v", err)
 	}
-	if mine.MambaPublic() == "" {
+	if mine.MambaPub() == "" {
 		t.Fatal("the saved tunnel has no Mamba key")
 	}
-	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, MambaKey: mine.MambaPublic(), Address: netip.MustParseAddr("10.98.0.2"), MayIssue: true}}
+	far.Devices = []snakey.ServerDevice{{Name: "router", Pin: mine.Pin, MambaKey: mine.MambaPub(), Address: netip.MustParseAddr("10.98.0.2"), MayIssue: true}}
 	if !strings.Contains(c.Settings.LANInterfaces, config.SnakeyServerIface) {
 		t.Fatalf("the server's interface is not a client interface: %q", c.Settings.LANInterfaces)
 	}
@@ -221,7 +243,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin, MambaKey: phone.MambaPublic()}}
+	c.SnakeyServer.Devices = []config.SnakeyDevice{{Name: "phone", Pin: phone.Pin, MambaKey: phone.MambaPub(), Passes: true}}
 	c.Normalize()
 	if got := c.SnakeyServer.Devices[0].Address; got != "10.99.0.2" {
 		t.Fatalf("device address %q", got)
@@ -374,6 +396,79 @@ func TestIntegrationSnakey(t *testing.T) {
 	if got := ask("passes"); got != "OK " && got != "OK" {
 		t.Fatalf("far end's passes after cancel: %q", got)
 	}
+
+	// 1b'. The app is told what lies behind the policy.
+	way, err := e.ClientPath(context.Background(), 2)
+	if err != nil || way.Tunnel != "skx1" || way.Why != "" || len(way.Servers) != 1 || way.Servers[0].Asker != "router" || !way.Servers[0].Passes {
+		t.Errorf("the way behind policy 2: %+v, %v", way, err)
+	}
+	// This router is a hop in the middle for a device of its own server:
+	// nothing sends that device's traffic on yet, then a policy does.
+	if l := ask("wait"); !strings.HasPrefix(l, "OK") {
+		t.Fatalf("the device did not connect: %s", l)
+	}
+	if l := ask("sh ip route replace 10.99.0.1 dev skf1"); !strings.HasPrefix(l, "OK") {
+		t.Fatal(l)
+	}
+	if got := ask("onward 10.99.0.1"); !strings.HasPrefix(got, "OK router/true/last  0 <nil> pass: server refused") {
+		t.Errorf("no way on: %s", got)
+	}
+	changeRuntime(e, func(rt *config.Config) {
+		rt.Policies = append(rt.Policies, config.Policy{ID: 9, Name: "phone", Enabled: true, Tunnels: []string{"skx1"}, Devices: []string{"10.99.0.2"}})
+	})
+	e.mu.Lock()
+	e.active[9] = "skx1"
+	e.mu.Unlock()
+	if got := ask("onward 10.99.0.1"); !strings.HasPrefix(got, "OK router/true/ router/true/last ") || !strings.HasSuffix(got, " 1 <nil> <nil>") || !strings.Contains(got, "198.18.0.2:") {
+		t.Errorf("the way on: %s", got)
+	}
+	if got := ask("passes"); got != "OK phone@10.98.0.3" {
+		t.Errorf("passes at the last server: %s", got)
+	}
+	changeRuntime(e, func(rt *config.Config) { rt.Policies = rt.Policies[:len(rt.Policies)-1] })
+
+	// 1c. A policy that keeps the router and its devices together: on
+	// another tunnel until an app gets a pass, then on skx1 until the last
+	// pass is gone for a while.
+	wgc1 := health.Status{Tunnel: "wgc1", Exists: true, Healthy: true, HealthySince: time.Now().Add(-time.Hour)}
+	e.mon.Set(wgc1)
+	steady := e.mon.Snapshot()["skx1"]
+	steady.HealthySince = wgc1.HealthySince
+	e.mon.Set(steady)
+	together := func(when, tunnel string, offered bool) {
+		t.Helper()
+		for _, p := range e.ClientInfo().Policies {
+			if p.ID == 3 && (p.Active != tunnel || p.Direct != offered) {
+				t.Fatalf("%s: %+v, want tunnel %s, direct %v", when, p, tunnel, offered)
+			}
+		}
+	}
+	_ = e.choose(map[int]bool{3: true}, "test") // there is no wgc1 device to route to
+	together("no device", "wgc1", true)
+	ans, err = e.ClientPass(context.Background(), 3, snakey.PassRequest{Name: "laptop", Pin: guestPin})
+	if err != nil || ans.Tunnel != "skx1" {
+		t.Fatalf("pass of the policy that moves: %+v, %v", ans, err)
+	}
+	together("a device connected", "skx1", true)
+	if r := sh(t, "ip -4 route show table 1003"); !strings.Contains(r, "default dev skx1") {
+		t.Fatalf("policy table: %s", r)
+	}
+	if !e.passStillOK(3, "skx1") {
+		t.Error("the pass would not be renewed")
+	}
+	e.ClientCancelPass(ans.ID)
+	e.decide()
+	together("just left", "skx1", true)
+	e.mu.Lock()
+	e.sync[3] = time.Now()
+	e.mu.Unlock()
+	defer func(d time.Duration) { syncHold = d }(syncHold)
+	syncHold = 0
+	e.decide()
+	together("left for a while", "wgc1", true)
+	wgc1.Healthy = false
+	e.mon.Set(wgc1)
+	e.decide()
 
 	// 2. In: the far end as a device of the router's server, through a
 	// firewall that drops by default.
