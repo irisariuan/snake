@@ -182,9 +182,9 @@ type Stats struct {
 	// disagreed.
 	Devices       int      `json:"devices"`
 	DevicesDiffer []string `json:"devices_differ,omitempty"`
-	// Order is for how many connections it was compared which policy comes
-	// first, when snake-core also says which count for the device and in
-	// which order. OrderDiffer is for how many it said another one.
+	// Order is for how many connections (those of Same and the different ones)
+	// snake-core also chose among the policies: which count for the device, in
+	// which order. OrderDiffer is how many of them it would treat otherwise.
 	Order       uint64 `json:"order"`
 	OrderDiffer uint64 `json:"order_differ"`
 	Diffs       []Diff `json:"diffs"`
@@ -479,7 +479,7 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 	mac := c.mac(client, macs)
 	c.compareDevice(client, mac)
 	core, rule, blind := c.decide(client, mac, dst, names, sni)
-	if c.cfg.Candidates != nil {
+	if c.cfg.Candidates != nil && !blind {
 		c.stats.Order++
 		if w, _, b := c.decideInOrder(client, mac, dst, names, sni); w != core || b != blind {
 			c.stats.OrderDiffer++

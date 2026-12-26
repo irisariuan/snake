@@ -466,8 +466,10 @@ func TestCompareOrder(t *testing.T) {
 		answer1(&c, phone, "198.51.100.1", "x.example")
 		answer1(&c, phone, "198.51.100.2", "y.example")
 		var tab table
-		c.Scan(strings.NewReader(tab.add(phone, "198.51.100.1", 1).add(phone, "198.51.100.2", 2).b.String()))
-		if s := c.Stats(); s.Same != 2 || s.Order != 2 || s.OrderDiffer != tt.differ {
+		// Of the third no name is known, so nothing can be said.
+		c.cfg.Policies[0].Names = true
+		c.Scan(strings.NewReader(tab.add(phone, "198.51.100.3", 0).add(phone, "198.51.100.1", 1).add(phone, "198.51.100.2", 2).b.String()))
+		if s := c.Stats(); s.Same != 2 || s.NoName != 1 || s.Order != 2 || s.OrderDiffer != tt.differ {
 			t.Errorf("%v: %+v", tt.ids, s)
 		}
 	}

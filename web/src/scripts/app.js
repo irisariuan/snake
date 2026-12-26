@@ -3518,7 +3518,7 @@ function viewCompare(c) {
     c.devices ? el('div', { class: (c.devices_differ || []).length ? 'tw:text-warn' : 'muted', id: 'compare-devices' }, (c.devices_differ || []).length
       ? tx`Both sides disagree about which devices these policies are for: ${c.devices_differ.join(', ')}` : tx`Which policies are for which devices: both agree (device addresses compared: ${c.devices})`) : null,
     c.order ? el('div', { class: c.order_differ ? 'tw:text-warn' : 'muted', id: 'compare-order' }, c.order_differ
-      ? tx`Which policy comes first: both sides disagree for ${c.order_differ} of ${c.order} connections` : tx`Which policy comes first: both agree (connections compared: ${c.order})`) : null,
+      ? tx`Choice among the policies: both sides disagree for ${c.order_differ} of ${c.order} connections` : tx`Choice among the policies: both agree (connections compared: ${c.order})`) : null,
     skipped.length ? el('details', null, el('summary', null, tx`Not compared`), el('div', { class: 'kv' }, skipped.map(function (s) { return row(s[0], s[1]); }))) : null,
     diffs.length ? el('div', { class: 'scroll' }, el('table', null,
       el('tr', null, el('th', null, tx`Site`), el('th', null, tx`Router`), el('th', null, tx`Apps' engine`), el('th', null, tx`Connections`), el('th', null, tx`Last seen`)),

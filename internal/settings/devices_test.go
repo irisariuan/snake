@@ -125,6 +125,18 @@ func TestCandidates(t *testing.T) {
 	}
 }
 
+// A device with the address of another one is not taken for it.
+func TestCandidatesOfNextDevice(t *testing.T) {
+	pols := []config.Policy{{ID: 1, Enabled: true, Devices: []string{"aa:aa:aa:aa:aa:01"}}}
+	list := Candidates(config.Default(), pols, func(int) *ruleset.Rules { return ruleset.Compile("", nil, nil, nil, nil) })
+	a := netip.MustParseAddr("192.168.50.3")
+	for i, mac := range []string{"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02", "aa:aa:aa:aa:aa:01", ""} {
+		if got := len(list(a, mac)); got != []int{1, 0, 1, 0}[i] {
+			t.Errorf("%q: %d policies", mac, got)
+		}
+	}
+}
+
 func within(list []string, client netip.Addr, mac string) bool {
 	return slices.ContainsFunc(list, func(s string) bool {
 		p, err := netip.ParsePrefix(s)

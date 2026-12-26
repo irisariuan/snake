@@ -210,9 +210,9 @@ range or group, and names the policies where the two disagree. A policy whose
 device groups are all empty is left out: the router still takes it as one for
 every device, and the Status page warns of it.
 
-For each connection compared, it also lets the apps' engine say which policies
-count for the device and which of them comes first, and counts where that leads
-to another policy.
+For each connection that can be judged, it also lets the apps' engine choose
+among the policies (which count for the device, in their order), and counts
+where that ends otherwise.
 
 ### Experiment `decide`: let the apps' engine choose the tunnel
 
