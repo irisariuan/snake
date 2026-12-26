@@ -43,6 +43,9 @@ type Server struct {
 	// Restart restarts the daemon after U changed the binary. It must
 	// return before the daemon stops so the response reaches the client.
 	Restart func() error
+	// Move moves snake to the USB drive mounted at path ("" = the router's
+	// own storage) and returns before the daemon stops (drive.go).
+	Move func(path string) error
 	// ClientKey signs the answers to client apps (see client.go). If it
 	// is nil, it is loaded from ClientKeyPath when an app asks (see
 	// clientKey); handlers read it through clientKey only.
@@ -105,6 +108,7 @@ func (s *Server) Handler() http.Handler { return s.routes(false) }
 func (s *Server) routes(authed bool) http.Handler {
 	mux := http.NewServeMux()
 	s.clientRoutes(mux)
+	s.driveRoutes(mux)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.E.Status()) })
 	getConfig := func(w http.ResponseWriter, r *http.Request) {
 		v, err := shown(r, s.E.Config())

@@ -68,7 +68,7 @@ ui-test: web
 # namespace (root, needs iptables + ipset + iproute2, conntrack, python3 and
 # dnsmasq; openvpn + openssl for the client). Runs every package that has
 # `//go:build integration` tests, each in its own namespace.
-INTEGRATION_PKGS := $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:build integration' internal)))
+INTEGRATION_PKGS := $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:build integration' internal cmd)))
 
 # Test binaries are built first, because the namespace has no network to
 # download modules; each runs from its package directory, like `go test`.

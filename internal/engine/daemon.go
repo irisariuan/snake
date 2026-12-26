@@ -33,6 +33,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err := e.Load(); err != nil {
 		return err
 	}
+	if e.Loaded != nil {
+		e.Loaded()
+	}
 	e.Extensions()
 	e.DetectCaps()
 	ips := e.ipset()
@@ -271,6 +274,9 @@ func (e *Engine) saveSets() {
 	}
 	if err := ips.Save(e.P.IPSetSave, names); err != nil {
 		logx.Warnf("save ipsets: %v", err)
+	}
+	if err := e.writeGuardSets(e.runtime(), e.Caps()); err != nil {
+		logx.Warnf("kill switch for a missing USB drive: addresses: %v", err)
 	}
 	e.saveLearnings()
 	e.saveDNSRecords()

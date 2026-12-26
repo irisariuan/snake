@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/learn"
 	"github.com/irisariuan/snake/internal/mitm"
+	"github.com/irisariuan/snake/internal/site"
 	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
@@ -219,6 +221,37 @@ func TestUIHarness(t *testing.T) {
 	}
 	reset()
 	s := &Server{E: e, Token: "testtoken", U: u, ClientKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
+	// Two USB drives, of which one can hold snake. A move takes 3 s.
+	site.Flash, site.RunDir, site.Mounts, site.Root = filepath.Join(dir, "flash"), filepath.Join(dir, "run"), filepath.Join(dir, "mounts"), filepath.Join(dir, "mnt")
+	site.MoveFile, site.MoveLock = filepath.Join(dir, "move.json"), filepath.Join(dir, "move.lock")
+	for _, d := range []string{site.Flash, filepath.Join(site.Root, "SSD"), filepath.Join(site.Root, "STICK")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(site.Flash, "snake"), []byte(site.DriveMark), 0o755)
+	_ = os.WriteFile(site.Mounts, []byte("/dev/sda1 "+site.Root+"/SSD ext4 rw 0 0\n/dev/sdb1 "+site.Root+"/STICK vfat rw 0 0\n"), 0o644)
+	s.Move = func(path string) error {
+		if err := site.Target(path); err != nil {
+			return err
+		}
+		site.NoteMove(site.Move{To: path, Running: true})
+		time.AfterFunc(3*time.Second, func() {
+			at, _ := site.Find()
+			var err error
+			if path == "" {
+				err = errors.Join(site.ToFlash(at), site.Forget(at))
+			} else {
+				err = errors.Join(site.ToDrive(path), site.Switch(path), site.Settle())
+			}
+			m := site.Move{To: path}
+			if err != nil {
+				m.Error = err.Error()
+			}
+			site.NoteMove(m)
+		})
+		return nil
+	}
 	// One device follows the policies and one asks to, for as long as the
 	// harness runs.
 	s.followers.list = []follower{{Device: "Zm9sbG93cw==", Name: "Work laptop"}}

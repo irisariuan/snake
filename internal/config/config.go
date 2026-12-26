@@ -19,6 +19,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake/internal/site"
 	"github.com/irisariuan/snake/internal/system"
 	"github.com/irisariuan/snake/internal/update"
 )
@@ -1830,7 +1831,7 @@ func Save(path string, c *Config) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := site.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	return system.WriteFile(path, b, 0o600)
