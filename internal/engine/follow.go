@@ -296,13 +296,17 @@ func setList[T comparable](at *[]T, old, want []T) {
 	}
 }
 
-// PoliciesRevision names the policies, lists and extensions of c as they are. The
+// PoliciesRevision names the policies, exits, lists and extensions of c as they are. The
 // router's page sends back the one it read, so that saving a page that was
 // open for a while does not undo what a device changed meanwhile. The versions
 // of MITM lists that wait are no part of it: the router finds them by itself
 // (keepWaiting).
 func PoliciesRevision(c *config.Config) string {
-	b, _ := json.Marshal([]any{c.Policies, c.RuleLists, c.Extensions, inUse(c.MITMLists)})
+	all := []any{c.Policies, c.RuleLists, c.Extensions, inUse(c.MITMLists)}
+	if len(c.Exits) > 0 { // without any, as before there were exits: open pages stay valid
+		all = append(all, c.Exits)
+	}
+	b, _ := json.Marshal(all)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
 }

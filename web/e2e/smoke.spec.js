@@ -42,6 +42,7 @@ function tab(page, name) {
 
 // Where each page is: its place and, when the place has several, its button.
 const PAGES = {
+  Exits: ['Exits', 'exits'], Tunnels: ['Exits', 'tunnels'],
   'Rule lists': ['Library', 'lists'], Extensions: ['Library', 'extensions'], Learnings: ['Activity', 'learn'], Diagnostics: ['Activity', 'diag'], 'Live viewer': ['Activity', 'live'],
   'Devices & groups': ['Devices', 'devices'], 'Snake Apps': ['Devices', 'apps'], 'Snakey server': ['Devices', 'server'], Interception: ['Settings', 'overview'], Import: ['Settings', 'import'],
 };
@@ -544,7 +545,7 @@ test('Re-apply and Save show that they work and take one press', async ({ page }
 
 test('Every field and column has a name for screen readers', async ({ page }) => {
   await open(page);
-  for (const name of ['Policies', 'Exits', 'Rule lists', 'Extensions', 'Devices & groups', 'Snake Apps', 'Snakey server', 'Learnings', 'Diagnostics', 'Settings', 'Import']) {
+  for (const name of ['Policies', 'Exits', 'Tunnels', 'Rule lists', 'Extensions', 'Devices & groups', 'Snake Apps', 'Snakey server', 'Learnings', 'Diagnostics', 'Settings', 'Import']) {
     await go(page, name);
     const bare = await page.locator('#snake').evaluate((root) => [
       ...[...root.querySelectorAll('input, textarea, select')].filter((e) => !(e.getAttribute('aria-label') || '').trim() && !e.getAttribute('aria-labelledby')
@@ -578,6 +579,88 @@ test('On a phone the policies fit and the tabs take one line', async ({ page }) 
   await page.locator('#recheck').click();
   await expect(page.locator('#snake .tabs[data-old]')).toHaveCount(0, { timeout: 15_000 });
   expect(await bar.evaluate((e) => e.scrollLeft)).toBe(20);
+});
+
+test('Policies share exits', async ({ page }) => {
+  await open(page);
+  await go(page, 'Exits');
+  const card = (name) => page.locator('#snake [data-exit]').filter({ has: page.locator('b', { hasText: new RegExp('^' + name + '$') }) });
+  const button = (where, name) => where.getByRole('button', { name, exact: true });
+  const root = page.locator('#snake');
+  const stored = async () => (await page.request.get('/api/settings', { headers: { Authorization: 'Bearer ' + TOKEN } })).json();
+  const ways = (c) => c.policies.map((p) => [p.name, p.tunnels, p.kill_switch, p.leak]);
+  const before = ways(await stored());
+  // Exits of what the policies say: nothing goes another way.
+  await button(page.locator('#make-exits'), 'Make exits').click();
+  await expect(page.locator('#make-exits')).toHaveCount(0);
+  await button(root, 'Save & apply').click();
+  await expect(button(root, 'Save & apply')).toHaveCount(0);
+  let c = await stored();
+  expect(ways(c)).toEqual(before);
+  const [first] = c.network.platform.exits, shares = c.policies.filter((p) => p.platform.exit === first.id).map((p) => p.name);
+  expect(shares.length).toBeGreaterThan(0);
+  expect(c.policies.every((p) => p.platform.exit)).toBe(true);
+
+  // One change reaches all policies of the exit; another's name is refused.
+  await button(card(first.name.replace(/[+.]/g, '\\$&')), 'Edit').click();
+  await page.locator('#exit-name').fill('');
+  await button(root, 'Update exit').click();
+  await expect(page.locator('#exit-name')).toBeVisible();
+  await page.locator('#exit-name').fill('Home exit');
+  await page.getByRole('checkbox', { name: 'Kill switch' }).click();
+  // Leaving asks first.
+  await tab(page, 'Policies').click();
+  const dlg = page.locator('#snake dialog.dlg');
+  await expect(dlg).toContainText('Leave the exit you are editing?');
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await button(root, 'Update exit').click();
+  await expect(card('Home exit')).toContainText(shares.join(', '));
+  await button(root, 'Save & apply').click();
+  await expect(button(root, 'Save & apply')).toHaveCount(0);
+  c = await stored();
+  for (const p of c.policies) expect(p.kill_switch, p.name).toBe(shares.includes(p.name) ? !first.kill_switch : before.find((b) => b[0] === p.name)[2]);
+
+  // In a policy the exit takes the place of the tunnels and the leak card.
+  await go(page, 'Policies');
+  await root.locator('table tr').filter({ hasText: shares[0] }).getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(page.locator('#pol-exit')).toHaveText(/Home exit/);
+  await expect(page.locator('[data-group=pol-leak]')).toHaveCount(0);
+  await choose(page.locator('#pol-exit'), '');
+  await expect(page.locator('[data-group=pol-leak]')).toHaveCount(1);
+  // Looking at an exit does not change what the policy said itself.
+  const kill = page.getByRole('checkbox', { name: 'Kill switch' });
+  const was = await kill.isChecked();
+  await kill.click();
+  await choose(page.locator('#pol-exit'), first.id);
+  await choose(page.locator('#pol-exit'), '');
+  await expect(kill).toBeChecked({ checked: !was });
+  await button(root, 'Cancel').click();
+  await dlg.getByRole('button', { name: 'Discard' }).click();
+
+  // Without the exit its policies go on by settings of their own.
+  await go(page, 'Exits');
+  await button(card('Home exit'), 'Delete').click();
+  await dlg.getByRole('button', { name: 'Delete' }).click();
+  await button(root, 'Save & apply').click();
+  await expect(button(root, 'Save & apply')).toHaveCount(0);
+  const after = await stored();
+  expect(ways(after)).toEqual(ways(c));
+  expect(after.policies.filter((p) => shares.includes(p.name)).every((p) => !p.platform.exit)).toBe(true);
+
+  // The tests after this one use the same router: no exits, and the old kill switch.
+  for (const x of after.network.platform.exits || []) {
+    await button(page.locator(`#snake [data-exit="${x.id}"]`), 'Delete').click();
+    await dlg.getByRole('button', { name: 'Delete' }).click();
+  }
+  await go(page, 'Policies');
+  for (const name of shares) {
+    await root.locator('table tr').filter({ hasText: name }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await kill.click();
+    await button(root, 'Update policy').click();
+  }
+  await button(root, 'Save & apply').click();
+  await expect(button(root, 'Save & apply')).toHaveCount(0);
+  expect(ways(await stored())).toEqual(before);
 });
 
 test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
@@ -752,7 +835,7 @@ test('The rule editor suggests rule words, options and their values', async ({ p
 
 test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
   await open(page);
-  await go(page, 'Exits');
+  await go(page, 'Tunnels');
   const body = page.locator('#snake');
   await expect(body).toContainText('Router VPN clients');
   await expect(body).toContainText('Saved tunnels');
@@ -770,7 +853,7 @@ test('Tunnels shows router clients and saved tunnels', async ({ page }) => {
 
 test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await open(page);
-  await go(page, 'Exits');
+  await go(page, 'Tunnels');
   const body = page.locator('#snake');
   await expect(body).toContainText('Snakey (1 of 4)');
   // A saved tunnel shows where it connects to and the router's pin, not
@@ -866,7 +949,7 @@ test('Tunnels has snakey tunnels and the snakey server', async ({ page }) => {
   await expect(card).toContainText('For home.example.net');
 
   // A new tunnel asks for an invite; a new device is added to the list.
-  await go(page, 'Exits');
+  await go(page, 'Tunnels');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click();
   await expect(body).toContainText('Snakey (2 of 4)');
   await expect(page.getByLabel('Snakey configuration of skx2')).toBeVisible();
@@ -1685,7 +1768,7 @@ test('Number, slider, password and address fields', async ({ page }) => {
   await expect(url).not.toHaveAttribute('aria-invalid', 'true');
   await page.getByRole('button', { name: 'Discard' }).click();
   // A password can be shown.
-  await go(page, 'Exits');
+  await go(page, 'Tunnels');
   const pw = page.locator('#snake .pw');
   await expect(pw.locator('input')).toHaveAttribute('type', 'password');
   await pw.getByRole('button', { name: 'Show password' }).click();
@@ -1974,7 +2057,7 @@ async function pairItself(page, address) {
   await expect(icons.locator('svg')).toHaveCount(10); // each with its colour's mark
   const names = (await icons.getAttribute('aria-label')).slice('Icons: '.length).split(', ');
   expect(names).toHaveLength(5);
-  await go(page, 'Exits');
+  await go(page, 'Tunnels');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click();
   await page.getByLabel('Server address for skx2').fill(address);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -2062,7 +2145,7 @@ test('A device that pairs while the page has unsaved changes is kept', async ({ 
   });
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
-  await go(page, 'Exits');
+  await go(page, 'Tunnels');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click(); // an unsaved change
   await go(page, 'Snakey server');
   await page.route('**/api/settings', async (route) => {
@@ -2119,7 +2202,7 @@ test('Saving keeps a device the router adds just now, and brings no other back',
   });
   await page.getByRole('button', { name: 'Pair a device (icons)' }).click();
   await expect(card).toContainText('Enter these icons');
-  await go(page, 'Exits');
+  await go(page, 'Tunnels');
   await page.getByRole('button', { name: '+ Add Snakey tunnel' }).click(); // an unsaved change
   await go(page, 'Snakey server');
   await page.route('**/api/settings', async (route) => {
@@ -2419,7 +2502,7 @@ test('What is changed on the page is what the router has', async ({ page }) => {
   const mac = await page.locator('#snake table tr').nth(1).locator('td').nth(1).textContent();
   await name.fill('My TV');
   await name.press('Tab');
-  await go(page, 'Exits');
+  await go(page, 'Tunnels');
   await page.getByRole('button', { name: '+ Add WireGuard tunnel' }).click();
   await page.locator('#snake textarea[aria-label^="WireGuard configuration"]').last().fill('[Interface]\nPrivateKey = ' + 'A'.repeat(43) + '=\nAddress = 10.9.0.2/32\n\n[Peer]\nPublicKey = ' + 'B'.repeat(42) + 'A=\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n');
   await go(page, 'Settings');

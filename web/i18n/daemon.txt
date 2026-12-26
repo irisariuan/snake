@@ -719,7 +719,7 @@ ttl "{0}": seconds or a duration such as 90s, 10m, 1h; negative: never expires
 ttl must be 0 (default) or 60-{0} seconds
 tunnel
 tunnel "{0}" is not one of this policy's tunnels: add it to the policy first
-tunnel "{0}" is not set up (add it under Exits)
+tunnel "{0}" is not set up (add it under Exits → Tunnels)
 tunnel interface {0} ({1}) uses the same address range as {2} ({3}): replies to that network's devices go into the tunnel, so they have no Internet. {4}.
 tunnel restart
 tunnel state change
@@ -1237,3 +1237,8 @@ Snake {0} cannot run from a USB drive: move Snake back to the router's own stora
 {0}; and Snake did not start again: {1}
 {0}; going back failed: {1}
 the settings on the USB drive cannot be read: {0}
+exit name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
+two exits are called "{0}"
+the exit "{0}": id "{1}" is missing or used twice
+the exit "{0}": {1}
+the settings of the exit "{0}" are not complete: reload the page and try again

@@ -157,6 +157,13 @@ func takeOverInto(c *config.Config, clients []fwvpn.Client) (map[string]string, 
 			into[cl.ID] = id
 		}
 	}
+	for i := range c.Exits {
+		for j, t := range c.Exits[i].Tunnels {
+			if n, ok := into[t]; ok {
+				c.Exits[i].Tunnels[j] = n
+			}
+		}
+	}
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		for j, t := range p.Tunnels {

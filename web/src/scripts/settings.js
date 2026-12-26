@@ -23,15 +23,21 @@ export function fix(c) {
   c.network.groups.forEach((g) => fill(g, ['devices']));
   c.rule_lists.forEach((l) => fill(l, ['domains', 'asns', 'cidrs']));
   c.mitm_lists.forEach((l) => fill(l, ['lines']));
+  const goes = (o) => {
+    fill(o, ['tunnels']);
+    o.leak = o.leak || {};
+    o.platform = o.platform || {};
+    o.platform.leak = o.platform.leak || {};
+  };
   c.policies.forEach((p) => {
-    fill(p, ['tunnels', 'domains', 'asns', 'cidrs', 'apps', 'exclude_apps', 'lists', 'mitm', 'mitm_lists']);
-    p.leak = p.leak || {};
-    p.platform = p.platform || {};
-    p.platform.leak = p.platform.leak || {};
+    goes(p);
+    fill(p, ['domains', 'asns', 'cidrs', 'apps', 'exclude_apps', 'lists', 'mitm', 'mitm_lists']);
     fill(p.platform, ['content']);
   });
   c.mitm = c.mitm || {};
   const own = c.network.platform = c.network.platform || {};
+  fill(own, ['exits']);
+  own.exits.forEach(goes);
   own.settings = own.settings || {};
   own.experiments = own.experiments || {};
   own.mitm = own.mitm || {};

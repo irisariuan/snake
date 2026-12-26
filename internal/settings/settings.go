@@ -112,7 +112,7 @@ func To(c *config.Config) (*shared.Config, error) {
 	out.MITM = shared.MITM{Domains: c.MITM.Domains, SiteRules: c.MITM.SiteRules,
 		ECHAsSent: c.MITM.ECHAsSent, ECHOnly: c.MITM.ECHOnly, BlockRefused: c.MITM.BlockRefused}
 
-	platform, err := rest(c, "extensions", "mitm_lists", "devices", "groups", "rule_lists", "policies", "wireguard", "openvpn", "snakey", "settings", "mitm")
+	platform, err := rest(c, "extensions", "mitm_lists", "devices", "groups", "rule_lists", "policies", "exits", "wireguard", "openvpn", "snakey", "settings", "mitm")
 	if err != nil {
 		return nil, err
 	}
@@ -127,10 +127,57 @@ func To(c *config.Config) (*shared.Config, error) {
 	if err := errors.Join(platform.put("settings", set), platform.put("mitm", mitm)); err != nil {
 		return nil, err
 	}
+	if len(c.Exits) > 0 {
+		exits := make([]exit, len(c.Exits))
+		for i, x := range c.Exits {
+			if exits[i], err = toExit(x); err != nil {
+				return nil, fmt.Errorf("exit %q: %w", x.Name, err)
+			}
+		}
+		if platform["exits"], err = json.Marshal(exits); err != nil {
+			return nil, err
+		}
+	}
 	if n.Platform, err = platform.raw(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// exit is a config.Exit, written as the same settings of a policy are. It is
+// among what only a router has: in the apps an exit can be more than this.
+type exit struct {
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Tunnels    []string        `json:"tunnels"`
+	Selection  string          `json:"selection,omitempty"`
+	KillSwitch *bool           `json:"kill_switch"`
+	Country    string          `json:"expected_country,omitempty"`
+	Leak       shared.Leak     `json:"leak"`
+	Platform   json.RawMessage `json:"platform,omitempty"`
+}
+
+func toExit(x config.Exit) (exit, error) {
+	p, err := toPolicy(x.AsPolicy())
+	if err != nil {
+		return exit{}, err
+	}
+	// Of the policy's own part, what an exit has too.
+	f, way := fields{}, fields{}
+	if err := json.Unmarshal(p.Platform, &f); err != nil {
+		return exit{}, err
+	}
+	for _, k := range []string{"stop_idle", "leak"} {
+		way[k] = f[k]
+	}
+	out := exit{ID: x.ID, Name: x.Name, Tunnels: p.Tunnels, Selection: p.Selection, KillSwitch: p.KillSwitch, Country: p.Country, Leak: p.Leak}
+	out.Platform, err = way.raw()
+	return out, err
+}
+
+func fromExit(x exit) (config.Exit, error) {
+	p, err := fromPolicy(shared.Policy{Tunnels: x.Tunnels, Selection: x.Selection, KillSwitch: x.KillSwitch, Country: x.Country, Leak: x.Leak, Platform: x.Platform})
+	return config.ExitFrom(x.ID, x.Name, p), err
 }
 
 func toPolicy(p config.Policy) (shared.Policy, error) {
@@ -192,7 +239,31 @@ func From(s *shared.Config) (*config.Config, error) {
 		return nil, errors.New("not the settings of a router")
 	}
 	c := &config.Config{}
-	if err := json.Unmarshal(s.Network.Platform, c); err != nil {
+	platform := fields{}
+	if len(s.Network.Platform) > 0 {
+		if err := json.Unmarshal(s.Network.Platform, &platform); err != nil {
+			return nil, err
+		}
+	}
+	var exits []exit
+	if raw, ok := platform["exits"]; ok {
+		if err := json.Unmarshal(raw, &exits); err != nil {
+			return nil, err
+		}
+		delete(platform, "exits")
+	}
+	for _, x := range exits {
+		rx, err := fromExit(x)
+		if err != nil {
+			return nil, fmt.Errorf("exit %q: %w", x.Name, err)
+		}
+		c.Exits = append(c.Exits, rx)
+	}
+	own, err := json.Marshal(platform)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(own, c); err != nil {
 		return nil, err
 	}
 	for _, d := range s.Network.Devices {
@@ -359,8 +430,21 @@ func Take(b []byte, but ...string) (*config.Config, error) {
 	}
 	for _, p := range s.Policies {
 		// Left out they would be off: that is for the person to say.
-		if p.KillSwitch == nil || p.Leak.BlockDoT == nil || p.Leak.BlockDoH == nil || p.Leak.BlockQUIC == nil || p.Leak.WebRTC == nil {
+		if p.KillSwitch == nil || partial(p.Leak) {
 			return nil, fmt.Errorf("the settings of the policy \"%s\" are not complete: reload the page and try again", p.Name)
+		}
+	}
+	if s.Network != nil && len(s.Network.Platform) > 0 {
+		var own struct {
+			Exits []exit `json:"exits"`
+		}
+		if err := json.Unmarshal(s.Network.Platform, &own); err != nil {
+			return nil, err
+		}
+		for _, x := range own.Exits {
+			if x.KillSwitch == nil || partial(x.Leak) {
+				return nil, fmt.Errorf("the settings of the exit \"%s\" are not complete: reload the page and try again", x.Name)
+			}
 		}
 	}
 	c, err := From(s)
@@ -395,6 +479,11 @@ func Take(b []byte, but ...string) (*config.Config, error) {
 		return nil, fmt.Errorf("%w: %s", ErrUnknown, where)
 	}
 	return c, nil
+}
+
+// partial reports whether a switch of l is not said.
+func partial(l shared.Leak) bool {
+	return l.BlockDoT == nil || l.BlockDoH == nil || l.BlockQUIC == nil || l.WebRTC == nil
 }
 
 // typeRank is where To puts a tunnel, parsed from JSON, by its type.
