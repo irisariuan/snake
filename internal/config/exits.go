@@ -102,9 +102,9 @@ func (c *Config) validateExits(add func(string, ...any), way func(pre string, p 
 			add("two exits are called %q", x.Name)
 		}
 		if x.ID == "" || ids[x.ID] {
-			add("exit %s: id %q is missing or used twice", x.Name, x.ID)
+			add("the exit %q: id %q is missing or used twice", x.Name, x.ID)
 		}
 		ids[x.ID], names[key] = true, true
-		way(fmt.Sprintf("exit %s: ", x.Name), x.AsPolicy())
+		way(fmt.Sprintf("the exit %q: ", x.Name), x.AsPolicy())
 	}
 }

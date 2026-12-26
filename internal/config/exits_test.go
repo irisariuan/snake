@@ -94,12 +94,12 @@ func TestExits(t *testing.T) {
 
 func TestValidateExits(t *testing.T) {
 	for want, change := range map[string]func(c *Config){
-		"two exits are called":         func(c *Config) { c.Exits[1].Name = "japan" },
-		"used twice":                   func(c *Config) { c.Exits[1].ID = "e1" },
-		"exit Spare: at least one":     func(c *Config) { c.Exits[1].Tunnels = nil },
-		"exit Spare: tunnel \"wgx1\"":  func(c *Config) { c.Exits[1].Tunnels = []string{"wgx1"} },
-		"exit Spare: ipv6 mode":        func(c *Config) { c.Exits[1].Leak.IPv6 = "maybe" },
-		"exit name \"\" invalid (1-40": func(c *Config) { c.Exits[1].Name = "" },
+		"two exits are called":                func(c *Config) { c.Exits[1].Name = "japan" },
+		"used twice":                          func(c *Config) { c.Exits[1].ID = "e1" },
+		"the exit \"Spare\": at least one":    func(c *Config) { c.Exits[1].Tunnels = nil },
+		"the exit \"Spare\": tunnel \"wgx1\"": func(c *Config) { c.Exits[1].Tunnels = []string{"wgx1"} },
+		"the exit \"Spare\": ipv6 mode":       func(c *Config) { c.Exits[1].Leak.IPv6 = "maybe" },
+		"exit name \"\" invalid (1-40":        func(c *Config) { c.Exits[1].Name = "" },
 	} {
 		c := withExits(t)
 		change(c)
@@ -107,5 +107,17 @@ func TestValidateExits(t *testing.T) {
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("want %q, got %v", want, err)
 		}
+	}
+}
+
+// Exits written by hand need not say everything, as policies need not.
+func TestExitDefaults(t *testing.T) {
+	c := Default()
+	c.Exits = []Exit{{ID: "e1", Name: "X", Tunnels: []string{"wgc1"}}}
+	c.Policies = []Policy{{Name: "A", Exit: "e1", Domains: []string{"a.example"}}}
+	c.ApplyDefaults()
+	c.Normalize()
+	if err := c.Validate(); err != nil || c.Exits[0].Leak.IPv6 != IPv6Tunnel || c.Policies[0].Leak != c.Exits[0].Leak {
+		t.Error(err, c.Exits, c.Policies)
 	}
 }

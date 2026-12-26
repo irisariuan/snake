@@ -11,7 +11,7 @@ import { el, add, unseen } from './dom.js';
 import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
 import { pageAt, placeOf, places } from './places.js';
-import { choose, exitOf, freeID, giveWay, makeExits, taken, usersOf } from './exits.js';
+import { choose, exitOf, freeID, giveWay, makeExits, taken, usersOf, wayOf } from './exits.js';
 import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
 import { adding, askRule, askTry, changesView } from './tryrules.js';
@@ -492,9 +492,8 @@ function nextId(kind) {
   for (var n = 1; n <= k.max; n++) if (!used[k.prefix + n]) return k.prefix + n;
   return '';
 }
-// The exits that are not in use by a policy and have the tunnel: saving would
-// be refused without it.
-function exitsWith(id) { return own().exits.filter(function (x) { return x.tunnels.indexOf(id) >= 0 && !usersOf(state.cfg.policies, x).length; }).map(function (x) { return x.name; }); }
+// The exits that have the tunnel: saving would be refused without it.
+function exitsWith(id) { return own().exits.filter(function (x) { return x.tunnels.indexOf(id) >= 0; }).map(function (x) { return x.name; }); }
 function tunUsers(id, enabledOnly) {
   return state.cfg.policies.filter(function (p) { return p.tunnels.indexOf(id) >= 0 && (!enabledOnly || p.enabled); }).map(function (p) { return p.name; });
 }
@@ -626,7 +625,8 @@ function tunnelSection(b, kind) {
           restartTunnels(w.id);
         }) : null,
         btn(tx`Delete`, function () {
-          if (users.length) { toast(tx`Remove ${w.id} from these policies first: ${users.join(', ')}`); return; }
+          var alone = state.cfg.policies.filter(function (p) { return !exitOf(own().exits, p) && p.tunnels.indexOf(w.id) >= 0; }).map(function (p) { return p.name; });
+          if (alone.length) { toast(tx`Remove ${w.id} from these policies first: ${alone.join(', ')}`); return; }
           var exits = exitsWith(w.id);
           if (exits.length) { toast(tx`Remove ${w.id} from these exits first: ${exits.join(', ')}`); return; }
           ask(tx`Delete ${k.label} tunnel ${tunLabel(w.id)}?`, function () { state.cfg.tunnels.splice(state.cfg.tunnels.indexOf(w), 1); markDirty(); render(); }, { ok: tx`Delete`, danger: true });
@@ -1880,7 +1880,7 @@ function viewPolicies(b) {
   if (state.edit) return viewEditor(b);
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
-    btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: newPolicy() }; choose(state.edit.p, own().exits[0]); render(); }, 'pri')));
+    btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: newPolicy() }; choose(state.edit.p, own().exits.filter(function (x) { return x.kill_switch; })[0]); render(); }, 'pri')));
   // The apps and the daemon send people here for both.
   b.appendChild(copyWindowCtl());
   b.appendChild(followersBox(true));
@@ -2093,7 +2093,7 @@ function wayReady(o, D) {
 function wayText(o) {
   var protection = leakText(o.leak, o.platform.leak, dnsOf(o));
   return el('div', { class: 'small muted' },
-    el('div', null, o.tunnels.map(tunLabel).join(o.selection && o.selection !== 'priority' ? ', ' : ' → ') + (o.kill_switch ? tx`, kill switch` : '') + (o.expected_country ? ' · ' + tx`expects ${o.expected_country}` : '')),
+    el('div', null, o.tunnels.map(tunLabel).join(o.selection && o.selection !== 'priority' ? ', ' : ' → ') + (o.kill_switch ? tx`, kill switch` : tx`, no kill switch`) + (o.expected_country ? ' · ' + tx`expects ${o.expected_country}` : '')),
     protection ? el('div', null, protection) : null);
 }
 // Which exit the policy in the editor has.
@@ -2101,9 +2101,10 @@ function goesTo(ed) {
   var p = ed.p, x = exitOf(own().exits, p);
   return [el('label', { class: 'f' }, tx`Goes to`),
     select({ id: 'pol-exit', 'aria-label': tx`Goes to`, onchange: function (e) {
-      if (!x) setDNS(p, ed.dns);
+      if (!x) { setDNS(p, ed.dns); ed.own = wayOf(p); }
       choose(p, own().exits.filter(function (y) { return y.id === e.target.value; })[0]);
-      ed.dns = null; // it is the exit's now
+      if (!p.platform.exit && ed.own) giveWay(p, ed.own); // what it said before it had an exit
+      ed.dns = null; // read again from the policy
       render();
     } }, el('option', { value: '', selected: !x }, tx`Its own tunnels`), own().exits.map(function (y) { return el('option', { value: y.id, selected: x === y }, y.name); })),
     x ? wayText(x) : own().exits.length ? null : el('div', { class: 'small muted' }, txn`Several policies can share tunnels and protection: make an exit of them under ${pageLink(tx`Exits`, 'exits')}.`)];
@@ -2128,7 +2129,7 @@ function viewExits(b) {
     el('div', { class: 'small muted' }, alone.length === pols.length ? tx`The policies still say themselves where they go. Snake can make exits of that, which policies share. Nothing changes its way.`
       : tx`These policies still say themselves where they go: ${alone.map(function (p) { return p.name; }).join(', ')}. Snake can make exits of that, which policies share. Nothing changes its way.`),
     el('div', { class: 'row tw:mt-1.5' }, btn(tx`Make exits`, function () {
-      makeExits(exits, pols, function (t) { var w = snakeTunnel(t); return (w && w.name) || t; });
+      makeExits(own().exits, state.cfg.policies, function (t) { var w = snakeTunnel(t); return (w && w.name) || t; });
       markDirty(); render();
     }))));
   exits.forEach(function (x) {
@@ -2138,8 +2139,9 @@ function viewExits(b) {
         btn(tx`Edit`, function () { editExit(x); }),
         btn(tx`Delete`, function () {
           ask(users.length ? tx`Delete the exit “${x.name}”?\n\nIt is used by: ${names}. They keep going the same way, each with settings of its own.` : tx`Delete the exit “${x.name}”?`, function () {
-            users.forEach(function (p) { choose(p, null); });
-            exits.splice(exits.indexOf(x), 1); markDirty(); render();
+            // Read again: a save may have ended meanwhile.
+            usersOf(state.cfg.policies, x).forEach(function (p) { choose(p, null); });
+            own().exits = own().exits.filter(function (y) { return y.id !== x.id; }); markDirty(); render();
           }, { ok: tx`Delete`, danger: true });
         }, 'danger'))),
       wayText(x),
@@ -2151,7 +2153,7 @@ function editExit(x) {
   render(); window.scrollTo(0, 0);
 }
 function viewExitEditor(b) {
-  var ed = state.exitEdit, x = ed.x, exits = own().exits;
+  var ed = state.exitEdit, x = ed.x;
   if (ed.was == null) ed.was = exitDraft(ed);
   var way = wayParts(x, ed.dns, 'exit');
   b.appendChild(el('h3', null, ed.id ? tx`Edit exit` : tx`New exit`));
@@ -2163,6 +2165,7 @@ function viewExitEditor(b) {
   b.appendChild(el('div', { class: 'row tw:mt-2.5' },
     btn(tx`Cancel`, function () { leaveExit(function () { state.exitEdit = null; render(); }); }),
     btn(ed.id ? tx`Update exit` : tx`Add exit`, function () {
+      var exits = own().exits; // as they are now: a save may have ended meanwhile
       var old = exits.filter(function (y) { return y.id === ed.id; })[0];
       x.name = x.name.trim();
       if (!x.name) { toast(tx`Give the exit a name.`); return; }

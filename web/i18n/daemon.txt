@@ -1239,6 +1239,6 @@ Snake {0} cannot run from a USB drive: move Snake back to the router's own stora
 the settings on the USB drive cannot be read: {0}
 exit name "{0}" invalid (1-40 chars: letters, digits, space, _.-+)
 two exits are called "{0}"
-exit {0}: id "{1}" is missing or used twice
-exit {0}: {1}
+the exit "{0}": id "{1}" is missing or used twice
+the exit "{0}": {1}
 the settings of the exit "{0}" are not complete: reload the page and try again

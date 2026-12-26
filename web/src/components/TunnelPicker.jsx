@@ -35,7 +35,7 @@ export default function TunnelPicker({ value = [], onChange, options = [], statu
               <div className="tw:flex tw:items-center tw:gap-2">
                 <span className={'tun-role' + (i === 0 ? ' primary' : '')}>{i === 0 ? tx`Primary` : tx`Backup ${i}`}</span>
                 <b className="tw:flex-1 tw:break-words">{o.label}</b>
-                {o.disabled ? <Badge kind="warn" title={tx`Enable it under Exits`}>{tx`disabled`}</Badge> : <TunnelHealth status={status[t]} />}
+                {o.disabled ? <Badge kind="warn" title={tx`Enable it under Exits → Tunnels`}>{tx`disabled`}</Badge> : <TunnelHealth status={status[t]} />}
               </div>
               <div className="tw:flex tw:justify-end tw:gap-1 tw:mt-1">
                 <Button small aria-label={tx`Move ${t} up`} title={tx`Move up`} disabled={i === 0} onClick={() => move(i, i - 1)}>↑</Button>

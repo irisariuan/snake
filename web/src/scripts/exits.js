@@ -16,7 +16,7 @@ export function wayOf(o) {
 /** Gives p, a policy or an exit, the way out w. */
 export function giveWay(p, w) {
   const way = wayOf(w);
-  WAY.forEach((k) => { delete p[k]; if (way[k] !== undefined) p[k] = way[k]; });
+  WAY.forEach((k) => { if (way[k] === undefined) delete p[k]; else p[k] = way[k]; });
   p.platform.stop_idle = way.platform.stop_idle;
   p.platform.leak = way.platform.leak;
 }

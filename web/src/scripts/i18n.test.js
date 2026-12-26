@@ -49,6 +49,8 @@ test("the daemon's answers are found with their values", async () => {
     'policy {0}: {1}': 'ポリシー {0}：{1}', 'policy {0}: no {1}': 'ポリシー {0}：{1} なし',
     'connection refused': '接続が拒否されました', 'line {0}: {1}': '{0} 行目：{1}', missing: '見つかりません', 'bad (a.b)': 'ダメ',
   } });
+  const real = JSON.parse(fs.readFileSync(new URL('../../../internal/webui/lang/ja.json', import.meta.url)));
+  assert.match((await page({ lang: 'ja', ...real })).said('ip rule add: exit status 2: File exists'), /exit status 2/); // not one of Snake's exits
   assert.equal(said('connection refused'), '接続が拒否されました');
   assert.equal(said('policy tv: connection refused'), 'ポリシー tv：接続が拒否されました');
   assert.equal(said('policy tv: no x'), 'ポリシー tv：x なし'); // the most exact text

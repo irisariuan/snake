@@ -1054,14 +1054,19 @@ func (c *Config) ApplyDefaults() {
 	}
 	setInt(&s.DNSForwardPort, d.DNSForwardPort)
 	setInt(&s.SNIProxyPort, d.SNIProxyPort)
+	leak := func(l *Leak) {
+		if l.IPv6 == "" {
+			l.IPv6 = IPv6Tunnel
+		}
+		if l.WebRTC == "" {
+			l.WebRTC = WebRTCOff
+		}
+	}
+	for i := range c.Exits {
+		leak(&c.Exits[i].Leak)
+	}
 	for i := range c.Policies {
-		p := &c.Policies[i]
-		if p.Leak.IPv6 == "" {
-			p.Leak.IPv6 = IPv6Tunnel
-		}
-		if p.Leak.WebRTC == "" {
-			p.Leak.WebRTC = WebRTCOff
-		}
+		leak(&c.Policies[i].Leak)
 	}
 }
 

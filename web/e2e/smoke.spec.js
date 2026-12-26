@@ -627,6 +627,13 @@ test('Policies share exits', async ({ page }) => {
   await expect(page.locator('[data-group=pol-leak]')).toHaveCount(0);
   await choose(page.locator('#pol-exit'), '');
   await expect(page.locator('[data-group=pol-leak]')).toHaveCount(1);
+  // Looking at an exit does not change what the policy said itself.
+  const kill = page.getByRole('checkbox', { name: 'Kill switch' });
+  const was = await kill.isChecked();
+  await kill.click();
+  await choose(page.locator('#pol-exit'), first.id);
+  await choose(page.locator('#pol-exit'), '');
+  await expect(kill).toBeChecked({ checked: !was });
   await button(root, 'Cancel').click();
   await dlg.getByRole('button', { name: 'Discard' }).click();
 

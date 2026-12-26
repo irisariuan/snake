@@ -245,6 +245,22 @@ func TestSetConfigFrom(t *testing.T) {
 	if _, err := e.SetConfigFrom(page, ""); err != nil {
 		t.Errorf("a page that does not say: %v", err)
 	}
+	// An exit that no policy has counts too.
+	c = e.Config()
+	c.Exits = []config.Exit{{ID: "e1", Name: "Spare", Tunnels: []string{"wgc1"}}}
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	page = e.Config()
+	rev = PoliciesRevision(page)
+	c = e.Config()
+	c.Exits[0].KillSwitch = true
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SetConfigFrom(page, rev); !errors.Is(err, ErrPoliciesChanged) || !e.Config().Exits[0].KillSwitch {
+		t.Errorf("an old page and an exit: %v", err)
+	}
 }
 
 // Devices get the code that the rules of their policies name. An older one sees
