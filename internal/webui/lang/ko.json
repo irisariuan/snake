@@ -865,7 +865,7 @@
   "Policies with \"Disconnect when idle\": how long without a connection before their saved WireGuard tunnels disconnect.": "“유휴 시 연결 해제”를 사용하는 정책에서 연결 없이 얼마나 지나면 저장된 WireGuard 터널의 연결을 해제할지 지정합니다.",
   "Policy": "정책",
   "Policy addresses (DNS, WebRTC peers)": "정책 주소(DNS, WebRTC 피어)",
-  "Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Status shows the actual port. Only reachable from the router itself.": "정책 ID가 더해집니다. 사용 중인 포트와 mDNS 포트 5353은 자동으로 건너뛰며, 실제 포트는 상태에 표시됩니다. 라우터 자체에서만 접근할 수 있습니다.",
+  "Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Overview shows the actual port. Only reachable from the router itself.": "정책 ID가 더해집니다. 사용 중인 포트와 mDNS 포트 5353은 자동으로 건너뛰며, 실제 포트는 “개요”에 표시됩니다. 라우터 자체에서만 접근할 수 있습니다.",
   "Policy session": "정책 세션",
   "Policy {0} enabled": "정책 “{0}” 활성화",
   "Port": "포트",

@@ -2720,7 +2720,7 @@ function viewDNSSettings(num) {
     mode('block_dot', tx`Block DNS over TLS (port 853)`, 'DoT'),
     mode('block_doh', tx`Block DNS over HTTPS (known resolvers)`, 'DoH'),
     el('div', { class: 'small muted' }, tx`"Per policy" uses each policy's leak protection toggle. Blocking makes devices fall back to the router's DNS, which Snake needs to see which domains they use. "Never" lets them keep encrypted DNS, but domain rules then miss those devices' lookups.`),
-    num('dns_forward_port', tx`Preferred local port base for DoT/DoH`, tx`Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Status shows the actual port. Only reachable from the router itself.`),
+    num('dns_forward_port', tx`Preferred local port base for DoT/DoH`, tx`Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Overview shows the actual port. Only reachable from the router itself.`),
     num('sni_proxy_port', tx`SNI proxy port`, tx`Used by policies with "Route HTTPS by TLS server name". Only connections redirected by Snake are served.`),
     el('div', { class: 'small muted tw:mt-2' }, tx`Block lists: untick a group, or put # in front of a line, to stop blocking it (e.g. if an app or service stops working). Add your own entries on new lines.`),
     presetList('doh_addresses', tx`DoH resolver addresses`, tx`IPs or CIDRs (IPv4 and IPv6). Port 443 to them is rejected for devices with DoH blocked.`),

@@ -865,7 +865,7 @@
   "Policies with \"Disconnect when idle\": how long without a connection before their saved WireGuard tunnels disconnect.": "開啟「空閒時斷開連線」的策略：沒有連線多久後斷開其已儲存的 WireGuard 通道。",
   "Policy": "策略",
   "Policy addresses (DNS, WebRTC peers)": "策略位址（DNS、WebRTC 對端）",
-  "Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Status shows the actual port. Only reachable from the router itself.": "會加上策略 ID。自動跳過已佔用的連接埠和 mDNS 連接埠 5353；「狀態」中顯示實際連接埠。只能從路由器自身存取。",
+  "Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Overview shows the actual port. Only reachable from the router itself.": "會加上策略 ID。自動跳過已佔用的連接埠和 mDNS 連接埠 5353；「概覽」中顯示實際連接埠。只能從路由器自身存取。",
   "Policy session": "策略工作階段",
   "Policy {0} enabled": "啟用策略「{0}」",
   "Port": "連接埠",

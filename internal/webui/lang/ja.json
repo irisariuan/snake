@@ -865,7 +865,7 @@
   "Policies with \"Disconnect when idle\": how long without a connection before their saved WireGuard tunnels disconnect.": "「アイドル時に切断」を使うポリシーで、接続がなくなってから保存済み WireGuard トンネルを切断するまでの時間です。",
   "Policy": "ポリシー",
   "Policy addresses (DNS, WebRTC peers)": "ポリシーのアドレス（DNS、WebRTC の相手）",
-  "Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Status shows the actual port. Only reachable from the router itself.": "ポリシー ID を足した番号を使います。使用中のポートと mDNS のポート 5353 は自動で避けます。実際のポートは「ステータス」に表示されます。ルーター自身からのみ接続できます。",
+  "Policy id is added. Occupied ports and mDNS port 5353 are skipped automatically; Overview shows the actual port. Only reachable from the router itself.": "ポリシー ID を足した番号を使います。使用中のポートと mDNS のポート 5353 は自動で避けます。実際のポートは「概要」に表示されます。ルーター自身からのみ接続できます。",
   "Policy session": "ポリシーのセッション",
   "Policy {0} enabled": "ポリシー「{0}」を有効にする",
   "Port": "ポート",
