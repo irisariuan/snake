@@ -36,5 +36,7 @@ The same as in the apps (`i18n/README.md` in snake-app):
 | interception | 截取 | 擷取 | 傍受 | 가로채기 |
 | pass | 通行证 | 通行證 | パス | 패스 |
 | invite | 邀请 | 邀請 | 招待 | 초대 |
+| Exits (the place) | 出口 | 出口 | 出口 | 출구 |
+| Library (the place) | 资料库 | 資料庫 | ライブラリ | 보관함 |
 
 The names of the pairing icons stay English: two devices may show different languages.

@@ -10,6 +10,7 @@ import ChecklistPicker from '../components/ChecklistPicker.jsx';
 import { el, add, unseen } from './dom.js';
 import { tx, txn, said, lang } from './i18n.js';
 import { deviceCode, deviceName, isDeviceCode, parseDeviceCode } from './snakeycode.js';
+import { pageAt, placeOf, places } from './places.js';
 import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
 import { adding, askRule, askTry, changesView } from './tryrules.js';
@@ -20,7 +21,7 @@ import { checkbox, toggle, select, slider, textInput, textArea, numberInput, pas
 var CTX = window.SNAKE_CTX || {};
 var TUNNELS = ['wgc1', 'wgc2', 'wgc3', 'wgc4', 'wgc5', 'ovpnc1', 'ovpnc2', 'ovpnc3', 'ovpnc4', 'ovpnc5'];
 var MAX_WG = 20, MAX_OVPN = 20, MAX_SK = 4; // snake's saved tunnels: wgx1-20, ovx1-20, skx1-4
-var state = { sub: { settings: 'general', mitm: 'overview' }, open: {}, tab: 'status', cfg: null, dirty: false, status: null, clients: [], edit: null, error: '' };
+var state = { sub: { settings: 'general', mitm: 'overview' }, last: {}, open: {}, tab: 'status', cfg: null, dirty: false, status: null, clients: [], edit: null, error: '' };
 var root;
 
 // ---------- helpers ----------
@@ -78,7 +79,7 @@ function more(text) {
   } }, tx`more`);
   return el('div', { class: 'small muted' }, body, link);
 }
-// The address remembers the tab and its section (#settings/dns), so a
+// The address remembers the page (#settings/dns), so a
 // reload or a link opens the same place.
 function navHash() { return '#' + state.tab + (state.sub[state.tab] ? '/' + state.sub[state.tab] : ''); }
 function setNav(tab, sub) {
@@ -87,24 +88,41 @@ function setNav(tab, sub) {
   try { history.replaceState(null, '', location.pathname + location.search + navHash()); } catch (e) {}
 }
 function takeNavFromURL() {
-  var m = /^#([a-z]+)(?:\/([a-z]+))?$/.exec(location.hash || '');
-  if (!m) return;
-  var known = { status: 1, policies: 1, tunnels: 1, lists: 1, extensions: 1, devices: 1, learn: 1, diag: 1, settings: 1, import: 1, mitm: 1 };
-  if (!known[m[1]]) return;
-  state.tab = m[1];
-  if (m[2] && state.sub[m[1]]) state.sub[m[1]] = m[2];
+  var at = pageAt(location.hash);
+  if (!at) return;
+  state.tab = at[0];
+  if (at[1]) state.sub[at[0]] = at[1];
 }
-// The sections of one tab: a column beside the content on a wide page, a
-// row of chips above it on a narrow one (the router's own page).
-function sections(tab, items, draw) {
-  var cur = state.sub[tab];
-  if (!items.some(function (i) { return i[0] === cur; })) cur = state.sub[tab] = items[0][0];
-  var nav = el('div', { class: 'subnav', role: 'tablist', 'aria-label': tx`Sections` }, items.map(function (i) {
-    return el('button', { type: 'button', role: 'tab', 'aria-selected': String(i[0] === cur), class: 'subtab' + (i[0] === cur ? ' on' : ''), 'data-sub': i[0],
-      onclick: function () { setNav(tab, i[0]); render(); window.scrollTo(0, 0); } }, i[1]);
-  }));
-  var body = el('div', { class: 'subbody' });
-  draw(cur, body);
+// Opens a page. An editor that is open closes; what was changed in it and is
+// not saved is asked about first.
+function openPage(tab, sub) {
+  function go() {
+    state.edit = null; state.listEdit = null; state.mitmEdit = null; if (state.ext) state.ext.at = null;
+    showPage(tab, sub);
+    if (tab === 'learn') loadLearnings();
+  }
+  if ((state.listEdit && state.listEdit.changed) || (state.mitmEdit && state.mitmEdit.changed)) ask(tx`Discard unsaved changes to the rule list?`, go, { ok: tx`Discard`, danger: true });
+  else if (policyChanged()) leavePolicy(go);
+  else if (state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) ask(tx`Discard unsaved changes to this extension?`, go, { ok: tx`Discard`, danger: true });
+  else go();
+}
+function showPage(tab, sub) { setNav(tab, sub); render(); window.scrollTo(0, 0); }
+// A link to another page, inside a sentence.
+function pageLink(label, tab, sub) {
+  return el('button', { type: 'button', class: 'more', onclick: function () { openPage(tab, sub); } }, label);
+}
+function isOpen(x) { return x[0] === state.tab && (!x[1] || x[1] === state.sub[x[0]]); }
+// The pages of one place: a column beside the content on a wide page, a row
+// of chips above it on a narrow one (the router's own page).
+function withPages(place, body) {
+  if (place.pages.length < 2) return body;
+  var nav = el('div', { class: 'subnav', role: 'navigation', 'aria-label': place.label }), heading = '';
+  place.pages.forEach(function (x) {
+    if ((x[3] || '') !== heading) { heading = x[3] || ''; nav.appendChild(el('div', { class: 'subhead' }, heading)); }
+    nav.appendChild(el('button', { type: 'button', 'aria-current': isOpen(x) ? 'page' : null, class: 'subtab' + (isOpen(x) ? ' on' : ''), 'data-sub': x[1] || x[0],
+      onclick: function () { openPage(x[0], x[1]); } }, x[2]));
+  });
+  body.className = 'subbody';
   return el('div', { class: 'subouter' }, el('div', { class: 'subwrap' }, nav, body));
 }
 function toast(msg) {
@@ -265,7 +283,6 @@ function save() {
 function markDirty() { if (state.dirty) return; state.dirty = true; renderBanner(); }
 
 // ---------- layout ----------
-var TABS = [['status', tx`Status`], ['policies', tx`Policies`], ['tunnels', tx`Tunnels`], ['lists', tx`Rule lists`], ['extensions', tx`Extensions`], ['devices', tx`Devices & groups`], ['learn', tx`Learnings`], ['diag', tx`Diagnostics`], ['settings', tx`Settings`], ['import', tx`Import`]];
 var bannerBox, saveBox;
 // The control with the keyboard focus, as something to find again after a
 // redraw: by its id, else as the nth one of its kind with its name.
@@ -306,22 +323,18 @@ function render() {
     el('h2', { class: 'tw:m-0' }, tx`Snake: split tunnelling `, el('span', { class: 'muted small' }, state.status ? state.status.version : '')),
     el('span', { class: 'row' }, fullPageLink(tx`Open full page ↗`, 'btn'),
       state.status && !off ? btn(tx`Emergency disable`, emergencyDisable, 'danger kill') : null)));
-  var tabs = TABS.slice();
-  // The interception experiment has its own tab in builds that carry it.
-  if (state.expAvail) tabs.splice(tabs.length - 2, 0, ['mitm', tx`Interception`]);
-  else if (state.tab === 'mitm' && state.exp) state.tab = 'settings';
-  var tabBar = el('div', { class: 'tabs', 'data-tab': state.tab, role: 'navigation', 'aria-label': tx`Sections` }, tabs.map(function (t) {
-    return el('button', { type: 'button', class: 'tab' + (state.tab === t[0] ? ' on' : ''), 'aria-current': state.tab === t[0] ? 'page' : null, onclick: function () {
-      function go() {
-        if (state.tab === 'mitm' && t[0] !== 'mitm') liveStop();
-        setNav(t[0]); state.edit = null; state.listEdit = null; state.mitmEdit = null; if (state.ext) state.ext.at = null; render();
-        if (t[0] === 'learn') loadLearnings();
-      }
-      if ((state.listEdit && state.listEdit.changed) || (state.mitmEdit && state.mitmEdit.changed)) ask(tx`Discard unsaved changes to the rule list?`, go, { ok: tx`Discard`, danger: true });
-      else if (policyChanged()) leavePolicy(go);
-      else if (state.ext && state.ext.at && state.ext.at.edit && state.ext.at.edit.changed) ask(tx`Discard unsaved changes to this extension?`, go, { ok: tx`Discard`, danger: true });
-      else go();
-    } }, t[1]);
+  // Interception and its live viewer are only in builds that carry them.
+  if (!state.expAvail && state.exp && (state.tab === 'mitm' || state.tab === 'live')) state.tab = state.tab === 'mitm' ? 'settings' : 'diag';
+  if (state.tab !== 'live') liveStop();
+  var all = places(state.expAvail), place = placeOf(all, state.tab);
+  // A place opens where the person left it.
+  state.last[place.id] = [state.tab, state.sub[state.tab]];
+  var tabBar = el('div', { class: 'tabs', 'data-tab': state.tab, role: 'navigation', 'aria-label': tx`Sections` }, all.map(function (p) {
+    var on = p === place;
+    return el('button', { type: 'button', class: 'tab' + (on ? ' on' : ''), 'aria-current': on ? 'page' : null, 'data-place': p.id, onclick: function () {
+      var at = state.last[p.id] || p.pages[0];
+      openPage(at[0], at[1]);
+    } }, p.label);
   }));
   root.appendChild(tabBar);
   add(root, fullPageHint());
@@ -331,8 +344,8 @@ function render() {
   if (state.error) root.appendChild(el('div', { class: 'err' }, state.error));
   if (!state.cfg) { root.appendChild(el('p', { class: 'muted' }, tx`Loading...`)); return; }
   var body = el('div');
-  root.appendChild(body);
-  ({ status: viewStatus, policies: viewPolicies, tunnels: viewTunnels, lists: viewLists, extensions: viewExt, devices: viewDevices, learn: viewLearnings, diag: viewDiag, settings: viewSettings, import: viewImport, mitm: viewInterception })[state.tab](body);
+  root.appendChild(withPages(place, body));
+  ({ status: viewStatus, policies: viewPolicies, tunnels: viewTunnels, lists: viewLists, extensions: viewExt, devices: viewDevices, learn: viewLearnings, diag: viewDiag, settings: viewSettings, import: viewImport, mitm: viewInterception, live: viewLivePage, apps: viewApps, server: snakeyServerSection })[state.tab](body);
   saveBox = el('div', { class: 'savebar' });
   root.appendChild(saveBox);
   renderBanner();
@@ -493,7 +506,6 @@ function viewTunnels(b) {
   tunnelSection(b, 'wireguard');
   tunnelSection(b, 'openvpn');
   tunnelSection(b, 'snakey');
-  snakeyServerSection(b);
 }
 // Reconnects the running saved tunnels (all, or one).
 function restartTunnels(id) {
@@ -1213,6 +1225,7 @@ function viewStatus(b) {
   if (!s) return;
   if (s.last_error) b.appendChild(el('div', { class: 'err' }, tx`Last apply error: ${s.last_error}`));
   (s.warnings || []).forEach(function (w) { b.appendChild(el('div', { class: 'banner' }, w)); });
+  b.appendChild(followersBox(true));
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
     busyBtn('recheck', tx`Re-check tunnels`, tx`Checking…`, function () { return api('POST', '/api/recheck').then(function () { toast(tx`Health check scheduled`); setTimeout(refreshStatus, 4000); }); }),
     btn(tx`Reconsider tunnels`, function () { reconsider(); }),
@@ -1305,7 +1318,7 @@ var SYNTAX = [
   ['route[ttl=…]:EXPR / drop[ttl=…]:EXPR', tx`actions of then:/else:/finally:: route sessions through the tunnel, or drop sessions blocking the addresses, for that device (options as for session: ttl, onlookup, share). A plain route:EXPR always starts sessions`],
   ['route[matchreversedns=1]:EXPR', tx`also match addresses that no device looked up, by their reverse DNS name. The name is asked for through the policy's tunnel only and must lead back to the address, while the connection's first packets wait up to 2 seconds. Many addresses have no such name or only a general one, and a late answer counts from the next connection on: for addresses you know, cidr: and asn: are more exact`],
   ['not:X  and:(X, Y)  or:(X, Y)  (X, Y)', tx`expressions in if:, in actions and after route: and drop: (nestable; (X, Y) means and:); a rule may span lines: after a line ending in ;, before one starting with ; then: else: finally:, and inside open ( )`],
-  ['extension:NAME / extension:NAME;is:WORD', tx`ask an extension, a script of your own (Extensions tab), when no other rule of the policy decides: a match when it says yes, or this word. extension[onfail=block]:NAME blocks the connection if it gives no answer. Needs the experiment "Let the apps' engine choose the tunnel"; not in rule lists`],
+  ['extension:NAME / extension:NAME;is:WORD', tx`ask an extension, a script of your own (Library → Extensions), when no other rule of the policy decides: a match when it says yes, or this word. extension[onfail=block]:NAME blocks the connection if it gives no answer. Needs the experiment "Let the apps' engine choose the tunnel"; not in rule lists`],
   ['asn:2906', tx`autonomous system (all its announced prefixes)`],
   ['cidr:23.246.0.0/18', tx`address range or single IP (ip: also works)`],
   ['@name / @description / @source', tx`list metadata (rule lists)`],
@@ -1642,7 +1655,7 @@ function listFailed(e) {
 function viewExt(b) {
   viewExtensions(b, { state: state, api: api, btn: btn, ask: ask, toast: toast, render: render, adopt: adoptConfig, failed: listFailed, pickFile: pickFile,
     check: function (label, fn, on) { return el('label', { class: 'chk' }, checkbox({ checked: !!on, onchange: function (e) { fn(e.target.checked); } }), ' ' + label); },
-    goTo: function (tab, sub) { setNav(tab, sub); render(); window.scrollTo(0, 0); },
+    goTo: openPage,
     requests: function () { return live.events; } });
 }
 function viewLists(b) {
@@ -1800,8 +1813,10 @@ function copyWindowCtl() {
 }
 // The devices whose snake app follows these policies, and those that ask
 // to. The box looks again every few seconds while it is on the page, so a
-// device that asks shows up by itself.
-function followersBox() {
+// device that asks shows up by itself. `asking`: only those that ask, for the
+// pages where the person is likely to be then.
+var followersNow = null; // the last answer, so that a redraw shows it at once
+function followersBox(asking) {
   var box = el('div', { id: 'followers' }), last = '';
   function send(device, what) {
     api('POST', '/api/followers', { device: device, do: what }).then(show).catch(function (e) { toast(e.message); last = ''; look(); });
@@ -1810,6 +1825,7 @@ function followersBox() {
     var now = JSON.stringify(v);
     if (now === last) return;
     last = now;
+    followersNow = v;
     box.textContent = '';
     v.waiting.forEach(function (d) {
       box.appendChild(el('div', { class: 'card tw:mb-2.5', 'data-asks': d.device },
@@ -1820,7 +1836,8 @@ function followersBox() {
           btn(tx`Refuse`, function () { send(d.device, 'refuse'); }),
           el('span', { class: 'small muted' }, tx`Address: ${d.ip}`))));
     });
-    if (!v.followers.length) return;
+    if (asking) return;
+    if (!v.followers.length) { box.appendChild(el('p', { class: 'muted' }, tx`No device follows these policies yet. Start it in the Snake App: the device then shows up here, and you allow it.`)); return; }
     box.appendChild(el('div', { class: 'card tw:mb-2.5' }, el('b', null, tx`Devices that follow these policies`),
       v.followers.map(function (d) {
         var name = d.name || d.code;
@@ -1839,17 +1856,24 @@ function followersBox() {
   function look() {
     return document.hidden ? Promise.resolve() : api('GET', '/api/followers').then(show).catch(function () {});
   }
+  if (followersNow) show(followersNow);
   look();
   var timer = setInterval(function () { if (box.isConnected) look(); else clearInterval(timer); }, 4000);
   return box;
+}
+// The devices with the Snake App that use this router's policies.
+function viewApps(b) {
+  b.appendChild(el('h3', null, tx`Snake Apps`));
+  b.appendChild(el('p', { class: 'muted small' }, tx`Devices with the Snake App can follow this router's policies: they use them away from home too and get later changes. Or they copy them once.`));
+  b.appendChild(copyWindowCtl());
+  b.appendChild(followersBox());
 }
 function viewPolicies(b) {
   if (state.edit) return viewEditor(b);
   var pols = state.cfg.policies || [];
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
     btn(tx`+ New policy`, function () { state.edit = { idx: -1, p: newPolicy() }; render(); }, 'pri')));
-  b.appendChild(copyWindowCtl());
-  b.appendChild(followersBox());
+  b.appendChild(followersBox(true));
   if (!pols.length) b.appendChild(el('p', { class: 'muted' }, tx`No policies yet.`));
   else policyTable(b, pols);
   if (state.expAvail || mitmList(state.cfg.mitm).length) b.appendChild(restSites());
@@ -1943,7 +1967,7 @@ function clientTunnels(p) {
         if (e.target.checked) p.platform.client_sync = true; else delete p.platform.client_sync;
         redraw();
       } }), el('span', null, tx`Keep the router and all devices on one Snakey tunnel`, el('div', { class: 'small muted' },
-        tx`When a device's app connects straight to the server of one of this policy's Snakey tunnels, the policy switches to that tunnel for everybody, and goes back to its normal order 5 minutes after the last device has left. A tunnel you choose by hand on the Status tab comes first. Any device on the network can cause the switch. Has no effect while the policy lists devices.`))));
+        tx`When a device's app connects straight to the server of one of this policy's Snakey tunnels, the policy switches to that tunnel for everybody, and goes back to its normal order 5 minutes after the last device has left. A tunnel you choose by hand under Overview comes first. Any device on the network can cause the switch. Has no effect while the policy lists devices.`))));
     }
     if (p.platform.client_sync) return;
     add(box, [el('label', { class: 'f' }, tx`Tunnels devices may pick`),
@@ -2034,7 +2058,7 @@ function viewEditor(b) {
     onChange: function (v) { p.lists = v; },
     props: {
       label: tx`rule lists`,
-      empty: tx`No rule lists yet: create or import them in the Rule lists tab.`,
+      empty: tx`No rule lists yet: create or import them under Library → Rule lists.`,
       items: state.cfg.rule_lists.map(function (l) { return { id: l.name, label: l.name, detail: tx`${ruleCount(l)} rules, ${l.asns.length} ASNs, ${l.cidrs.length} CIDRs${l.description ? ' · ' + l.description : ''}` }; }),
     },
   });
@@ -2064,7 +2088,7 @@ function viewEditor(b) {
       chk(p, 'enabled', tx`Enabled`),
       el('label', { class: 'f' }, tx`Tunnels (failover order)`), tunBox,
       selectionMode(p),
-      el('div', { class: 'small muted' }, tx`Need more than the router's ten VPN clients? Save WireGuard or OpenVPN configurations in the Tunnels tab; they run only while a policy uses them, unless "Always start saved tunnels" is on there.`),
+      el('div', { class: 'small muted' }, tx`Need more than the router's ten VPN clients? Save WireGuard or OpenVPN configurations under Exits; they run only while a policy uses them, unless "Always start saved tunnels" is on there.`),
       chk(p, 'kill_switch', tx`Kill switch`, tx`When no tunnel is healthy, block this traffic instead of sending it via WAN.`),
       chk(p.platform, 'stop_idle', tx`Disconnect when idle`, tx`After ${own().settings.idle_stop_after || 300} seconds without a connection of this policy (Settings → Idle disconnect), its saved WireGuard tunnels disconnect: no keepalive, no health checks, so the VPN server sees no client. The first packet reconnects them, with no extra delay beyond the handshake. A tunnel shared with other policies disconnects only if they all have this on. Saved OpenVPN tunnels and the firmware's clients stay connected.`),
       clientTagRow(p, picks.redraw), picks.el,
@@ -2103,15 +2127,15 @@ function viewEditor(b) {
   mountState(siteLists, ChecklistPicker, {
     initial: p.mitm_lists.slice(),
     onChange: function (v) { p.mitm_lists = v; needs.look(); },
-    props: { label: tx`MITM rule lists`, empty: tx`No MITM rule lists yet: create or import them in the Rule lists tab.`, items: choices(state.cfg) },
+    props: { label: tx`MITM rule lists`, empty: tx`No MITM rule lists yet: create or import them under Library → Rule lists.`, items: choices(state.cfg) },
   });
   var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return policySites(p); }, [
     needs.el,
-    el('div', { class: 'small muted tw:my-1.5' }, tx`The router opens the HTTPS traffic of the sites below, of the connections that this policy takes. Of the sites in the policy's other rules, only those above can be opened by themselves. The experiment has to be on for the devices (Interception tab), and they have to trust the router's certificate.`),
+    el('div', { class: 'small muted tw:my-1.5' }, tx`The router opens the HTTPS traffic of the sites below, of the connections that this policy takes. Of the sites in the policy's other rules, only those above can be opened by themselves. The experiment has to be on for the devices (Settings → Interception), and they have to trust the router's certificate.`),
     more(tx`With a site here, all HTTPS connections of this policy pass through the router's processor, which reads the site's name. Those to other sites are passed on unread. QUIC (HTTP/3) of this policy is refused, so that programs use the connections the router can open. Both can slow fast downloads down.`),
     sitesEd.el,
     el('label', { class: 'f' }, tx`Include MITM rule lists`), siteLists,
-    more(tx`Their rules count here like the ones above, and a line with ! in one of them leaves a site alone in all. Edit them in the Rule lists tab.`),
+    more(tx`Their rules count here like the ones above, and a line with ! in one of them leaves a site alone in all. Edit them under Library → Rule lists.`),
     tryRow(function () { return { id: p.id, lines: siteLines(state.cfg, p), content: p.platform.content }; })]);
   sitesCard.id = 'mitm-card';
   b.appendChild(sitesCard);
@@ -2167,7 +2191,7 @@ function contentRulesCard(p) {
   }
   draw();
   var g = group('pol-content', tx`Content rules (experimental)`, function () { return p.platform.content.length ? (p.platform.content.length === 1 ? tx`1 rule` : tx`${p.platform.content.length} rules`) : tx`none`; }, [
-    el('div', { class: 'small muted tw:mb-1.5' }, tx`For HTTPS the mitm experiment intercepts (Interception tab) from this policy's devices. The policies that apply to a device are tried in order, as for domain rules: the first one with a rule for the site takes the connection, and its rules apply top to bottom. A rule can be limited to sites and to paths on them: example.com/shop is that path and everything below it (not /shopping), example.com/shop* every path that starts so, */api the path on every site, and ! in front leaves a site or path out. Paths are case-sensitive and compared without the query. Upload is what the device sends, download what the site answers. Plain text is matched without regard to case; bodies are matched as text only (pages, JSON, scripts, forms), decompressed, up to the first 1 MB. Block cuts the message at the match (earlier bytes of a download have already arrived). Replace rewrites it, which breaks anything that verifies its content: scripts with integrity hashes, signed downloads, app updates. "Route" adds the site's address to this policy's learned addresses, so later connections take its tunnel.`),
+    el('div', { class: 'small muted tw:mb-1.5' }, tx`For HTTPS the mitm experiment intercepts (Settings → Interception) from this policy's devices. The policies that apply to a device are tried in order, as for domain rules: the first one with a rule for the site takes the connection, and its rules apply top to bottom. A rule can be limited to sites and to paths on them: example.com/shop is that path and everything below it (not /shopping), example.com/shop* every path that starts so, */api the path on every site, and ! in front leaves a site or path out. Paths are case-sensitive and compared without the query. Upload is what the device sends, download what the site answers. Plain text is matched without regard to case; bodies are matched as text only (pages, JSON, scripts, forms), decompressed, up to the first 1 MB. Block cuts the message at the match (earlier bytes of a download have already arrived). Replace rewrites it, which breaks anything that verifies its content: scripts with integrity hashes, signed downloads, app updates. "Route" adds the site's address to this policy's learned addresses, so later connections take its tunnel.`),
     list,
     el('div', { class: 'row' }, btn(tx`Add content rule`, function () { p.platform.content.push({ direction: 'download', where: 'body', pattern: '', action: 'record' }); draw(); }, 'btn-sm'))]);
   g.id = 'content-card';
@@ -2378,7 +2402,7 @@ function viewDiag(b) {
     });
   }).catch(function (e) { audit.textContent = e.message; });
 
-  b.appendChild(el('p', { class: 'small muted' }, tx`Learned addresses (DNS answers, WebRTC peers, STUN/TURN servers) are in the Learnings tab.`));
+  b.appendChild(el('p', { class: 'small muted' }, tx`Learned addresses (DNS answers, WebRTC peers, STUN/TURN servers) are under Activity → Learnings.`));
 
   // logs + plan
   var logOut = el('pre', null, '');
@@ -2565,7 +2589,7 @@ function viewSettings(b) {
     group('set-rtc', tx`WebRTC & sets`, function () { return tx`session TTL ${s.session_ttl} s, domain entries ${s.domain_set_timeout ? tx`kept ${s.domain_set_timeout} s` : tx`never expire`}`; }, [
       num('session_timeout', tx`WebRTC session window (s)`, tx`How long after the last policy connection a device's STUN is still attributed to the policy.`),
       num('session_ttl', tx`Session TTL (s)`, tx`How long a device session (session: rules, WebRTC peers) lasts after the device's last connection to the address. A new connection renews it; after it ends, the next lookup starts a new one.`),
-      num('stun_server_ttl', tx`Learning group default idle TTL (s)`, tx`How long a learned STUN/TURN server stays in its group (see the Learnings tab) after its last connection. Groups can override it or be pinned.`),
+      num('stun_server_ttl', tx`Learning group default idle TTL (s)`, tx`How long a learned STUN/TURN server stays in its group (see Activity → Learnings) after its last connection. Groups can override it or be pinned.`),
       txt('stun_ports', tx`STUN/TURN ports (fallback mode)`),
       num('domain_set_timeout', tx`Domain set entry timeout (s, 0 = never)`),
       num('save_interval', tx`Persist learned sets every (s)`),
@@ -2585,12 +2609,8 @@ function viewSettings(b) {
       hexInput({ id: 'set-conn-mark-mask', value: '0x' + (s.conn_mark_mask >>> 0).toString(16), onchange: function (e) { s.conn_mark_mask = parseInt(e.target.value, 16) >>> 0; markDirty(); } }),
       el('div', { class: 'small muted' }, tx`Where Snake keeps the policy of each connection in conntrack. Default 0x3fc00000 is clear of Adaptive QoS (0xc03fffff), which stores its categories in conntrack marks.`)])];
   }
-  b.appendChild(sections('settings', [['general', tx`General`], ['dns', 'DNS'], ['updates', tx`Updates`], ['experiments', tx`Experiments`]], function (cur, body) {
-    if (cur === 'dns') add(body, viewDNSSettings(num));
-    else if (cur === 'updates') add(body, viewUpdates(bool, txt));
-    else if (cur === 'experiments') add(body, viewExperiments());
-    else add(body, general());
-  }));
+  var cur = state.sub.settings;
+  add(b, cur === 'dns' ? viewDNSSettings(num) : cur === 'updates' ? viewUpdates(bool, txt) : cur === 'experiments' ? viewExperiments() : general());
 }
 
 // ---------- DNS ----------
@@ -2804,7 +2824,7 @@ function updTick() {
       // the running version, or the new one did not start and the router
       // put the previous one back.
       if (s.version !== run.from || (run.away && run.version === run.from)) { updFinish(s.version); return; }
-      if (run.away || late) { updFail(run.version ? tx`Snake ${s.version} is still running: Snake ${run.version} did not start. See the log on the Status tab.` : tx`Snake ${s.version} is still running: the new version did not start. See the log on the Status tab.`); return; }
+      if (run.away || late) { updFail(run.version ? tx`Snake ${s.version} is still running: Snake ${run.version} did not start. See the log under Overview.` : tx`Snake ${s.version} is still running: the new version did not start. See the log under Overview.`); return; }
       drawUpd(); next(1000);
     }, function () {
       if (state.updRun !== run) return;
@@ -3142,7 +3162,7 @@ function viewUpdates(bool, txt) {
 function loadExperiments() {
   state.expLoading = true;
   // The networks are kept apart (state.nets): a save drops state.exp, and
-  // the Tunnels tab lists them too.
+  // the Snakey server's page lists them too.
   var firstNets = !state.nets;
   api('GET', '/api/experiments').then(function (r) { state.exp = r; state.nets = r.networks || []; })
     .catch(function (e) { state.exp = { error: e.message, flags: [], networks: [] }; })
@@ -3151,11 +3171,11 @@ function loadExperiments() {
       var had = !!state.expAvail;
       if (!state.exp.error) state.expAvail = !!state.exp.available;
       // Elsewhere the page is left alone (a redraw would take a field
-      // being typed in), unless the Interception tab just appeared.
-      // The Tunnels tab gets its list of home networks with the first
+      // being typed in), unless interception just became known.
+      // The Snakey server's page gets its list of home networks with the first
       // answer after the page opened, unless a field has the focus.
       var typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-      if (state.tab === 'settings' || state.tab === 'mitm' || had !== !!state.expAvail || (firstNets && state.nets && state.tab === 'tunnels' && !typing)) render();
+      if (state.tab === 'settings' || state.tab === 'mitm' || state.tab === 'live' || had !== !!state.expAvail || (firstNets && state.nets && state.tab === 'server' && !typing)) render();
     });
 }
 function flagScope(name) {
@@ -3289,7 +3309,7 @@ function neededSites(ed) {
     return { listed: tx`Intercepted: a MITM rule names it`, auto: tx`Intercepted by itself`,
       needed: tx`Not intercepted: the browser will warn that the page is not secure`, left_out: tx`Not intercepted: a MITM rule leaves it out`,
       address: tx`Not intercepted: this is an address, and Snake intercepts sites by name`,
-      off: tx`Not intercepted: interception is off for this policy (Interception tab)` }[s] || s;
+      off: tx`Not intercepted: interception is off for this policy (Settings → Interception)` }[s] || s;
   }
   function draw() {
     list.textContent = '';
@@ -3545,19 +3565,23 @@ function mitmNetworks(x) {
   }
   return [scope, join, box];
 }
-function viewInterception(b) {
+// What the router says about interception, once it is here.
+function interceptionNow(b) {
   var x = state.exp;
   if (!x && !state.expLoading) loadExperiments();
-  if (!x) { b.appendChild(el('p', { class: 'muted' }, tx`Loading…`)); return; }
-  if (x.error) { b.appendChild(el('div', { class: 'small tw:text-warn' }, x.error, ' ', btn(tx`Retry`, loadExperiments))); return; }
-  b.appendChild(sections('mitm', [['overview', tx`Overview`], ['networks', tx`Networks and certificate`], ['sites', tx`Sites`], ['helper', tx`Helper`], ['live', tx`Live viewer`]], function (cur, body) {
-    if (cur !== 'live') liveStop();
-    if (cur === 'networks') add(body, mitmNetworks(x));
-    else if (cur === 'sites') add(body, mitmSites(x));
-    else if (cur === 'helper') add(body, mitmHelper(x));
-    else if (cur === 'live') add(body, x.mitm && x.mitm.ca ? viewLive(x) : el('div', { class: 'card', id: 'live' }, el('b', null, tx`Live viewer`), el('div', { class: 'small muted' }, tx`Nothing to watch yet: turn interception on under Networks and certificate and save, so the router creates its certificate authority.`)));
-    else add(body, mitmOverview(x));
-  }));
+  if (!x) b.appendChild(el('p', { class: 'muted' }, tx`Loading…`));
+  else if (x.error) b.appendChild(el('div', { class: 'small tw:text-warn' }, x.error, ' ', btn(tx`Retry`, loadExperiments)));
+  else return x;
+  return null;
+}
+function viewInterception(b) {
+  var x = interceptionNow(b), cur = state.sub.mitm;
+  if (x) add(b, cur === 'networks' ? mitmNetworks(x) : cur === 'sites' ? mitmSites(x) : cur === 'helper' ? mitmHelper(x) : mitmOverview(x));
+}
+function viewLivePage(b) {
+  var x = interceptionNow(b);
+  if (x) add(b, x.mitm && x.mitm.ca ? viewLive(x) : el('div', { class: 'card', id: 'live' }, el('b', null, tx`Live viewer`),
+    el('div', { class: 'small muted' }, txn`Nothing to watch yet: turn interception on under ${pageLink(tx`Networks and certificate`, 'mitm', 'networks')} and save, so the router creates its certificate authority.`)));
 }
 // The compare experiment: how often the apps' engine agrees with the router,
 // and where it does not.
@@ -3720,8 +3744,7 @@ function viewExperiments() {
     if (f.name === 'decide' && x.can_decide === false) box.appendChild(el('div', { class: 'small tw:text-warn' }, tx`This router's system lacks what this needs, so turning it on changes nothing.`));
     card.appendChild(box);
   });
-  card.appendChild(el('div', { class: 'small', id: 'exp-to-mitm' }, txn`The sites, networks, certificate and live viewer of TLS interception are on the ${
-    el('button', { type: 'button', class: 'more', onclick: function () { setNav('mitm', 'overview'); render(); window.scrollTo(0, 0); } }, tx`Interception tab`)}.`));
+  card.appendChild(el('div', { class: 'small', id: 'exp-to-mitm' }, txn`The sites, networks and certificate of TLS interception are under ${pageLink(tx`Interception`, 'mitm', 'overview')}, its live viewer is under ${pageLink(tx`Activity → Live viewer`, 'live')}.`));
   card.appendChild(el('div', { class: 'row' }, btn(tx`Refresh`, loadExperiments, 'btn-sm')));
   return card;
 }

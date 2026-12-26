@@ -164,7 +164,7 @@ the page; add `--purge` to delete the config too.
 
 TLS interception (below) was developed as an experiment and is part of
 releases since 2.0.0. It is off until you turn it on in Settings →
-Experiments or on the Interception tab, and a release behaves as before
+Experiments or under Settings → Interception, and a release behaves as before
 without it.
 
 `compare`, `decide`, `manage` and `settings` (below) are part of releases
@@ -194,9 +194,9 @@ release the experiments are heading for, from the file
   pick a release under "Install another version"; picking the latest
   release keeps automatic updates on.
 
-Settings has an **Experiments** section, and there is an
-**Interception** tab for the TLS interception experiment (Overview,
-Networks and certificate, Sites, Live viewer). Every
+Settings has an **Experiments** page, and pages for the TLS interception
+experiment under **Interception** (Overview, Networks and certificate, Sites,
+Helper). Its live viewer is under **Activity**. Every
 experiment is off until it is switched on, and can be on for
 
 - the whole router,
@@ -253,7 +253,7 @@ For the devices that open connections (up to 4096 addresses), the router also as
 (`shared/decide`) which policies are for it, by hardware address, address,
 range or group, and names the policies where the two disagree. A policy whose
 device groups are all empty is left out: the router still takes it as one for
-every device, and the Status page warns of it.
+every device, and the Overview page warns of it.
 
 For each connection that can be judged, it also lets the apps' engine choose
 among the policies (which count for the device, in their order), and counts
@@ -316,7 +316,7 @@ they mean without it:
 ### Extensions: scripts of your own
 
 An extension is a small script in JavaScript that a rule asks. It never picks
-a tunnel itself. Write, allow and try them in the **Extensions** tab.
+a tunnel itself. Write, allow and try them under **Library → Extensions**.
 
 ```
 rule in a policy              extension:NAME        connection(c) ──► yes / no / a word / "block"
@@ -342,7 +342,7 @@ function connection(c) {
   (`extensions-allowed.json`) and is not a part of the configuration.
 * **Limits.** 10 ms for a connection, 250 ms for a request or answer, bodies up
   to 256 KB, 4 MB of memory. No files. It runs in a process of its own without
-  rights. What it writes with `log("text")` is shown in the tab and never saved.
+  rights. What it writes with `log("text")` is shown on that page and never saved.
 * **Storage, network, messages.** A script that needs them asks in lines at the
   top of its code, and each line gets a switch of its own, off at first:
 
@@ -569,7 +569,7 @@ The window stops for a device once its browser completed an HTTPS request
 to the router with a certificate of the authority (the page tries by
 itself; `api_port` + 3), or the proxy saw it use an intercepted
 connection; "Not now" silences it for 24 hours. Devices are remembered by
-MAC address in `/jffs/addons/snake/portal.json`; the Interception tab can forget them.
+MAC address in `/jffs/addons/snake/portal.json`; Settings → Interception can forget them.
 Limits: no system lets a page install an authority by itself, so the
 window only hands over the file and the steps; the iPhone's sign-in
 window may not offer the profile download, so the page shows its address
@@ -577,7 +577,7 @@ to open in Safari; a system that tests over IPv6 on a router without IPv6
 NAT is not shown the window; TVs show none. `mitm.portal_off` turns the
 page off.
 
-**Requiring the certificate.** The Interception tab (Networks and
+**Requiring the certificate.** Settings → Interception (Networks and
 certificate) has a tick per network of the
 experiment, "Require the certificate on these networks"
 (`mitm.strict_networks`, bridge names). On such a network a device has no
@@ -842,7 +842,7 @@ device reports that Private Relay is unavailable on the network. dnsmasq
 serves every network, so this reaches every Apple device behind the
 router. `mitm.keep_private_relay` leaves the relay alone.
 
-**Live viewer.** The Interception tab shows the intercepted requests as
+**Live viewer.** Activity → Live viewer shows the intercepted requests as
 they happen (device, site, request, status, sizes, matching rules), with
 filters. "Show content" also keeps headers, the first 64 KB of text and Protobuf
 bodies, and the messages of a WebSocket both ways: the newest 100 of a
@@ -946,13 +946,13 @@ through, and sites open as soon as it knows the authority.
 
 Interception is the heaviest work snake does, and a router's processor is
 small. A second machine on the LAN (a Raspberry Pi 4 or 5, a mini PC) can
-do it in the router's place. Interception tab → Helper:
+do it in the router's place. Settings → Interception → Helper:
 
 1. Enter the helper's address (a fixed private IPv4 address), press
    "Generate" for a pairing token, and "Save & apply".
 2. On the helper, load and start the image that every experimental
    release carries (`snake-helper-arm64.tar.gz` for a 64-bit Raspberry Pi
-   OS, `snake-helper-amd64.tar.gz` for a PC); the tab shows the commands
+   OS, `snake-helper-amd64.tar.gz` for a PC); the page shows the commands
    with your values filled in:
 
    ```sh
@@ -982,7 +982,7 @@ were open on the helper when it failed are lost, and for up to about a
 second after it falls silent new HTTPS connections of those networks
 fail. The helper has to send steady beats for 3 s again before it gets
 the traffic back, so a shaky Wi-Fi link does not flip the networks back
-and forth every moment; if the tab shows the state changing often, the
+and forth every moment; if the page shows the state changing often, the
 link is too weak for a helper. A helper of an older version without the
 beat stream is asked every 3 s instead and dropped after two misses.
 
@@ -997,13 +997,13 @@ the pairing token, 10 minutes of clock tolerance): keep both clocks set.
 Whoever controls the helper, or learns the token, can read everything
 that is intercepted.
 
-The speed test on the same tab measures three numbers: interception
+The speed test on the same page measures three numbers: interception
 throughput of one core on the router and on the helper, and the link
 between them (16 MB download). **Every intercepted byte crosses that link
 twice**, router to helper and back out through the router, so a helper
 on Wi-Fi carries at most about half of its Wi-Fi speed in total, however
 fast its processor is. If that is less than the router manages alone, the
-tab says so; a cable to the helper is the fix.
+page says so; a cable to the helper is the fix.
 
 Limits:
 
@@ -1131,7 +1131,7 @@ policy. To limit that, list devices in the policy: then only they can.
 
 The Snake App can take over the policies as a profile of its own, use them
 away from home too, and keep up with later changes. The device asks, and shows
-up on the **Policies** tab with a code; allow it if the app shows the same one.
+up on the **Overview**, **Policies** and **Devices → Snake Apps** pages with a code; allow it if the app shows the same one.
 
 - It gets the policies that apply to it: their sites, lists and options, the
   names of their tunnels, and the code of the extensions that their rules
@@ -1164,7 +1164,7 @@ instant and their health is known). Saved tunnels no enabled policy lists
 stay stopped. snake never starts the firmware's own clients, and stops
 them only when it [takes them over](#taking-over-the-firmwares-vpn-clients).
 
-Turn on **Always start saved tunnels** (Tunnels tab, setting
+Turn on **Always start saved tunnels** (**Exits**, setting
 `always_start_tunnels`) to keep every enabled saved tunnel connected, also
 those no enabled policy uses. Those carry no traffic and are not
 health-checked until a policy uses them.
@@ -1183,13 +1183,13 @@ are not covered: they hold a session for as long as they run. With a
 [`matchReverseDNS`](#reverse-dns-names) rule, a connection to an address
 nobody looked up counts too, because its name is asked for through the tunnel.
 
-**Restart saved tunnels** (Tunnels tab; **Restart** on one tunnel;
-**Restart tunnels** on the Status tab; `POST /api/tunnels/restart?ids=wgx1,ovx2`)
+**Restart saved tunnels** (**Exits**; **Restart** on one tunnel;
+**Restart tunnels** on **Overview**; `POST /api/tunnels/restart?ids=wgx1,ovx2`)
 reconnects the running saved tunnels: WireGuard interfaces are created
 again and OpenVPN clients are started again. Connections through them drop
 for a few seconds. The firmware's own clients are not restarted.
 
-1. Web UI → **Tunnels** → **+ Add WireGuard tunnel** or **+ Add OpenVPN
+1. Web UI → **Exits** → **+ Add WireGuard tunnel** or **+ Add OpenVPN
    tunnel**.
 2. Paste the file (or **Load .conf/.ovpn file…**), give it a name, and
    **Save & apply**.
@@ -1299,7 +1299,7 @@ first. A client taken over twice is not copied twice.
 
 [Snakey](https://github.com/irisariuan/snakey-protocol) is a family of
 five tunnel protocols, named after snakes. snake carries it inside the
-daemon, in both directions, on the Tunnels tab.
+daemon, in both directions: tunnels under **Exits**, the server under **Devices → Snakey server**.
 
 | Protocol | Underneath | Good for |
 | --- | --- | --- |
@@ -1623,7 +1623,7 @@ ip:198.38.96.1
 | `@name`, `@description`, `@source` | list metadata; `@source` enables *Refresh* |
 | `# ...` | comment (kept) |
 
-**Import** from a file or a URL, in the web UI (*Rule lists* tab, or *Import
+**Import** from a file or a URL, in the web UI (*Library → Rule lists*, or *Import
 file* in a policy's rules editor) or with `snake rules import`. Lines from
 other list formats are converted:
 
@@ -1638,7 +1638,7 @@ Invalid lines are skipped and reported.
 **Export** a list or a policy (with or without its lists inlined) as a
 `.rules` file.
 
-**Editor.** Both the *Rule lists* tab and the policy editor use a built-in
+**Editor.** Both *Library → Rule lists* and the policy editor use a built-in
 editor for the format:
 * syntax highlighting (wildcards, regexes, exclusions, ASNs/CIDRs, directives, comments)
 * line numbers, with errors and warnings marked in the gutter and listed below (click to jump)
@@ -1771,7 +1771,7 @@ For VPN server clients:
   replies for the VPN server's clients into the tunnel: those clients get
   no Internet at all, while LAN devices and the other VPN server keep
   working. snake cannot renumber either side; it shows a warning on the
-  Status page and in `snake status` naming the two interfaces. Change the
+  Overview page and in `snake status` naming the two interfaces. Change the
   VPN server's subnet (*VPN → VPN Server*), for example to 10.9.0.0.
 
 ### Encrypted DNS through the tunnel
@@ -1800,7 +1800,7 @@ the policy's active tunnel, so no bootstrap lookup is needed. Multiple policies
 may use the same resolver IP through different tunnels; ordinary router DNS
 traffic to that resolver is not diverted. The certificate is checked against *Certificate name*, which is filled
 in for well-known resolvers (Quad9, Cloudflare, Google, AdGuard, OpenDNS,
-Mullvad). Connections are reused, and the Status tab shows queries, latency
+Mullvad). Connections are reused, and the Overview page shows queries, latency
 and errors per policy.
 
 If the resolver can't be reached, lookups for those domains fail with
@@ -1892,7 +1892,7 @@ What it costs and where it stops:
   rules); Relay takes it only when its rules match the public name, and
   otherwise passes it on to the next policy. With no taker, it goes via
   WAN. So a Drop policy only resets ECH connections that no earlier policy
-  took: put it first if its `drop:` rules must not be bypassed. The Status tab
+  took: put it first if its `drop:` rules must not be bypassed. The Overview page
   counts ECH connections, and how many were dropped, routed or passed
   through.
 
@@ -1916,7 +1916,7 @@ What it costs and where it stops:
   after a minute. Until then Drop refuses the connection and Route sends it
   through the tunnel, while Passthrough follows the rules for the name, if
   there are any; a `drop:` rule for it always applies. The counter in the
-  Status tab includes made-up ECH.
+  Overview page includes made-up ECH.
 
   Older configs convert by themselves: `refuse_ech: true` becomes Drop,
   anything else Relay (`refuse_ech` is kept in step for older versions).
@@ -1971,7 +1971,7 @@ renews it. After it ends, the device's next lookup starts a new one.
   would also send other sites on those addresses through the tunnel, for
   everyone.
 * `session:` rules need the DNS inspector (NFQUEUE). Sessions follow the
-  policy's devices and excluded devices, and appear in **Learnings →
+  policy's devices and excluded devices, and appear in **Activity → Learnings →
   Policy addresses** (kinds *Sessions* and *WebRTC peers*), where they can
   be ended. **Flush learned** ends a policy's sessions.
 * Each policy has a session chain `SNAKE_Q<id>` with one rule per device +
@@ -2194,7 +2194,7 @@ except UDP to STUN/TURN servers of learning groups routed via the policy.
 
 ## Learnings
 
-The **Learnings** tab lists the learning groups. A group is created when a
+**Activity → Learnings** lists the learning groups. A group is created when a
 device in a policy session contacts a STUN/TURN server that no group knows
 yet. Every other new server the same device discovers during that session
 window (kept open while the device has live policy connections) joins the
@@ -2220,7 +2220,7 @@ one group at most.
 
 ### Policy addresses
 
-The tab's second view lists the addresses each policy has learned:
+The page's second view lists the addresses each policy has learned:
 
 * **DNS answers** (`SNK_<id>_d4/6`): for each address, the name that was
   resolved (and the CNAME that matched), the rule that matched and whether
@@ -2290,7 +2290,7 @@ tunnel once that tunnel has been healthy for `failback_hold` seconds.
 
 ### Choosing again, and choosing by hand
 
-The Status tab has two ways to step in:
+The Overview page has two ways to step in:
 
 * **Reconsider tunnels** (one policy: **Reconsider**) checks the tunnels now
   and chooses again without the waits that normally keep a policy on a
@@ -2444,6 +2444,21 @@ disabled across restarts and reboots until you press **Enable snake** or run
 
 ## Web UI and API
 
+The page has the same places as the Snake Apps:
+
+| Place | What is there |
+|---|---|
+| Overview | tunnel health, what each policy does now, events |
+| Activity | live viewer, learnings, diagnostics |
+| Policies | what is caught, and where it goes |
+| Exits | the tunnels |
+| Library | rule lists, extensions |
+| Devices | devices and groups, Snake Apps, Snakey server |
+| Settings | general, DNS, updates, experiments, import, interception |
+
+Its address names the page (`#settings/dns`), also with the names from before
+2.3 (`#tunnels`, `#mitm/live`).
+
 The Addons page is served by the router (behind its login). It talks to the
 daemon's API on `http://<lan-ip>:8444`, or `https://...:8445` using the
 router's certificate when the WebUI is on HTTPS. The API needs a bearer token
@@ -2460,7 +2475,7 @@ address. The Addons page holds a copy of the UI: snake rewrites it on
 install, at boot and after every update or rollback (`snake webui-mount`
 does it by hand).
 
-Diagnostics tab:
+Activity → Diagnostics:
 * **Test a domain**: which policy matches, resolved addresses, and whether each
   one is in a set.
 * **DNS lookup**: any record type (A, AAAA, MX, TXT, PTR for an IP, ...)
@@ -2477,7 +2492,7 @@ Diagnostics tab:
 * **Browser leak test**: HTTP exit IP and WebRTC (STUN) public IPs of the
   device you're browsing from, labelled as WAN / tunnel.
 * Daemon logs and the generated firewall rules. Learned addresses are in the
-  Learnings tab.
+  Learnings page.
 
 ## Importing from Domain VPN Routing
 

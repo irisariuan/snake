@@ -719,7 +719,7 @@ ttl "{0}": seconds or a duration such as 90s, 10m, 1h; negative: never expires
 ttl must be 0 (default) or 60-{0} seconds
 tunnel
 tunnel "{0}" is not one of this policy's tunnels: add it to the policy first
-tunnel "{0}" is not set up (add it under Tunnels)
+tunnel "{0}" is not set up (add it under Exits)
 tunnel interface {0} ({1}) uses the same address range as {2} ({3}): replies to that network's devices go into the tunnel, so they have no Internet. {4}.
 tunnel restart
 tunnel state change

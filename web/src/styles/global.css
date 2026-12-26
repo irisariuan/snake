@@ -51,16 +51,18 @@
 #snake .tab { @apply tw:bg-transparent tw:border-0 tw:border-b-2 tw:border-transparent tw:text-muted tw:px-3 tw:py-1.75 tw:cursor-pointer; font: inherit; }
 #snake .tab.on { @apply tw:text-accent tw:border-accent; }
 
-/* sections of a tab: chips above the content, or a column beside it when
+/* the pages of a place: chips above the content, or a column beside it when
    there is room (not on the router's own narrow page) */
 #snake .subouter { container-type: inline-size; }
 #snake .subnav { @apply tw:flex tw:flex-wrap tw:gap-1.5 tw:mb-3; }
 #snake .subtab { @apply tw:bg-panel tw:border tw:border-line tw:rounded tw:text-muted tw:px-2.5 tw:py-1 tw:cursor-pointer tw:text-left; font: inherit; }
 #snake .subtab.on { @apply tw:text-accent tw:border-accent; }
+#snake .subhead { @apply tw:text-muted tw:basis-full tw:mt-1; font-size: 12px; }
 #snake .subbody { @apply tw:min-w-0; }
 @container (min-width: 900px) {
   #snake .subwrap { @apply tw:grid tw:gap-4 tw:items-start; grid-template-columns: 190px minmax(0, 1fr); }
   #snake .subnav { @apply tw:flex-col tw:flex-nowrap tw:sticky tw:mb-0; top: 8px; }
+  #snake .subhead { @apply tw:basis-auto tw:mt-2; }
 }
 
 /* collapsible cards */
