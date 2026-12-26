@@ -97,6 +97,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		pols[i] = states[i].Policy
 	}
 	covers := settings.Covers(cfg, pols)
+	rulesOf := map[int]*ruleset.Rules{} // of those that decide by rules
 	for i, st := range states {
 		p := st.Policy
 		cp := compare.Policy{ID: p.ID, Name: p.Name, Whole: len(st.Clients) > 0, QuestionOnly: p.IgnoreCNAME,
@@ -110,6 +111,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 		// Without a usable device entry the policy applies to no one here.
 		if !p.TagOnly() && (len(st.Clients) == 0 || len(d.MACs)+len(d.Nets) > 0) {
 			cp.Rules = e.comparedRules(was, p)
+			rulesOf[p.ID] = cp.Rules
 			cp.Covers = covers[i]
 		}
 		ordered := cp.Remembers
@@ -130,6 +132,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 			QuestionOnly: p.IgnoreCNAME, NoIPv6: cp.NoIPv6, Remembers: ordered || st.ReverseDNS || e.sharesSessions(p.ID), Mark: cfg.Settings.PolicyMark(p.ID), Holds: e.holds(st), Guard: guardOf(st)})
 	}
 	if compares && ok {
+		c.Candidates = settings.Candidates(cfg, pols, func(id int) *ruleset.Rules { return rulesOf[id] })
 		e.compare.Configure(c)
 	}
 	if decides && (setsOK || asks) {

@@ -211,6 +211,8 @@
   "Checking the tunnels of {0} and choosing again": "{0}의 터널을 확인하고 다시 선택하는 중",
   "Checking…": "확인 중…",
   "Checks what this browser exposes: HTTP exit IP and WebRTC (STUN) public IPs, compared with the WAN and tunnel exits.": "이 브라우저가 노출하는 정보를 확인합니다. HTTP 출구 IP와 WebRTC(STUN) 공인 IP를 WAN 및 터널 출구와 비교합니다.",
+  "Choice among the policies: both agree (connections compared: {0})": "정책 선택: 양쪽이 일치합니다(비교한 연결 수: {0})",
+  "Choice among the policies: both sides disagree for {0} of {1} connections": "정책 선택: 연결 {1}개 중 {0}개에서 양쪽의 판단이 다릅니다",
   "Choose a policy": "정책 선택",
   "Choose one Snake file, for this router's processor.": "이 라우터의 프로세서에 맞는 Snake 파일을 하나만 선택하십시오.",
   "Choose the Snake file too, not only SHA256SUMS.": "SHA256SUMS뿐 아니라 Snake 파일도 선택하십시오.",

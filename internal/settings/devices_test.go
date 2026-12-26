@@ -1,9 +1,13 @@
 package settings
 
 import (
+	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"testing"
 
+	"github.com/irisariuan/snake-core/shared/decide"
+	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/config"
 )
 
@@ -61,4 +65,81 @@ func BenchmarkCovers(b *testing.B) {
 	for b.Loop() {
 		covers(netip.MustParseAddr("192.168.50.9"), "aa:aa:aa:aa:aa:01")
 	}
+}
+
+// At random: the policies for a device, their order and what each does are those
+// of the router's own walk.
+func TestCandidates(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	pick := func(from ...string) (out []string) {
+		for _, s := range from {
+			if r.IntN(4) == 0 {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	devs := []string{"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02", "192.168.50.3", "192.168.50.0/29", "2001:db8::/64", "group:Kids", "group:None"}
+	names := []string{"a.example", "b.example", "ads.a.example", "c.example"}
+	for range 3000 {
+		c := config.Default()
+		c.Groups = []config.Group{{Name: "Kids", MACs: pick("aa:aa:aa:aa:aa:01", "10.8.0.0/24", "192.168.50.3")}, {Name: "None"}}
+		var pols []config.Policy
+		rules := map[int]*ruleset.Rules{}
+		for id := range 1 + r.IntN(4) {
+			p := config.Policy{ID: 9 - id, Enabled: true, Devices: pick(devs...), ExcludeDevices: pick(devs...),
+				Domains: pick("a.example", "b.example", "!ads.a.example", "drop:ads.a.example", "drop:b.example"), CIDRs: pick("203.0.113.0/24")}
+			pols = append(pols, p)
+			if r.IntN(6) > 0 {
+				rules[p.ID] = ruleset.Compile("", p.Domains, nil, p.CIDRs, nil)
+			}
+		}
+		list := Candidates(c, pols, func(id int) *ruleset.Rules { return rules[id] })
+		for _, d := range [][2]string{{"192.168.50.1", "aa:aa:aa:aa:aa:01"}, {"192.168.50.20", "aa:aa:aa:aa:aa:02"}, {"192.168.50.3", ""}, {"10.8.0.6", ""}, {"2001:db8::9", ""}, {"10.9.0.1", ""}} {
+			client, mac := netip.MustParseAddr(d[0]), d[1]
+			got := list(client, mac)
+			for _, p := range pols {
+				to, but := c.ResolveDevices(p), c.ResolveExcluded(p)
+				if rules[p.ID] == nil || within(but, client, mac) || len(to) > 0 && !within(to, client, mac) {
+					continue
+				}
+				if len(got) == 0 || got[0].ID != p.ID {
+					t.Fatalf("%v of %+v: %v, want policy %d next", d, pols, got, p.ID)
+				}
+				for _, n := range names {
+					f := decide.Flow{Names: []string{n}, Dst: netip.MustParseAddr([]string{"203.0.113.1", "198.51.100.1"}[r.IntN(2)]), NoSteps: true}
+					want := ruleset.Match(p.ID, []*ruleset.Rules{rules[p.ID]}, ruleset.Flow{Names: f.Names, Dst: f.Dst, NoSteps: true})
+					if want.What == ruleset.None && len(to) > 0 && !rules[p.ID].Routes() {
+						want.What, want.Rule = ruleset.Route, "app"
+					}
+					if a := got[0].Takes(f); a.What != want.What || a.Rule != want.Rule {
+						t.Fatalf("%s for %+v: %+v, want %+v", n, p, a, want)
+					}
+				}
+				got = got[1:]
+			}
+			if len(got) > 0 {
+				t.Fatalf("%v of %+v: also %v", d, pols, got)
+			}
+		}
+	}
+}
+
+// A device with the address of another one is not taken for it.
+func TestCandidatesOfNextDevice(t *testing.T) {
+	pols := []config.Policy{{ID: 1, Enabled: true, Devices: []string{"aa:aa:aa:aa:aa:01"}}}
+	list := Candidates(config.Default(), pols, func(int) *ruleset.Rules { return ruleset.Compile("", nil, nil, nil, nil) })
+	a := netip.MustParseAddr("192.168.50.3")
+	for i, mac := range []string{"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02", "aa:aa:aa:aa:aa:01", ""} {
+		if got := len(list(a, mac)); got != []int{1, 0, 1, 0}[i] {
+			t.Errorf("%q: %d policies", mac, got)
+		}
+	}
+}
+
+func within(list []string, client netip.Addr, mac string) bool {
+	return slices.ContainsFunc(list, func(s string) bool {
+		p, err := netip.ParsePrefix(s)
+		return s == mac || s == client.String() || err == nil && p.Contains(client)
+	})
 }

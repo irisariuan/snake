@@ -211,6 +211,8 @@
   "Checking the tunnels of {0} and choosing again": "正在检查 {0} 的隧道并重新选择",
   "Checking…": "正在检查…",
   "Checks what this browser exposes: HTTP exit IP and WebRTC (STUN) public IPs, compared with the WAN and tunnel exits.": "检查此浏览器暴露的信息：HTTP 出口 IP 和 WebRTC（STUN）公网 IP，并与 WAN 和隧道出口比较。",
+  "Choice among the policies: both agree (connections compared: {0})": "在策略之间的选择：双方一致（已比较的连接数：{0}）",
+  "Choice among the policies: both sides disagree for {0} of {1} connections": "在策略之间的选择：双方对 {1} 个连接中的 {0} 个判断不一致",
   "Choose a policy": "选择策略",
   "Choose one Snake file, for this router's processor.": "请只选择一个 Snake 文件，要与此路由器的处理器相符。",
   "Choose the Snake file too, not only SHA256SUMS.": "请同时选择 Snake 文件，不要只选 SHA256SUMS。",

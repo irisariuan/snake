@@ -211,6 +211,8 @@
   "Checking the tunnels of {0} and choosing again": "{0} のトンネルを確認して選び直しています",
   "Checking…": "確認中…",
   "Checks what this browser exposes: HTTP exit IP and WebRTC (STUN) public IPs, compared with the WAN and tunnel exits.": "このブラウザが外部に見せている情報を確認します。HTTP の出口 IP と WebRTC（STUN）の公開 IP を、WAN とトンネルの出口と比べます。",
+  "Choice among the policies: both agree (connections compared: {0})": "ポリシーの選択：両者が一致しています（比較した接続数：{0}）",
+  "Choice among the policies: both sides disagree for {0} of {1} connections": "ポリシーの選択：{1} 件の接続のうち {0} 件で両者の判断が異なります",
   "Choose a policy": "ポリシーを選択",
   "Choose one Snake file, for this router's processor.": "Snake のファイルは、このルーターのプロセッサー用のものを 1 つだけ選んでください。",
   "Choose the Snake file too, not only SHA256SUMS.": "SHA256SUMS だけでなく、Snake のファイルも選んでください。",

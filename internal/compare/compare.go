@@ -13,6 +13,7 @@ import (
 	"cmp"
 	"hash/maphash"
 	"io"
+	"iter"
 	"net"
 	"net/netip"
 	"reflect"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -68,6 +70,9 @@ type Policy struct {
 // Config is what the router goes by now.
 type Config struct {
 	Policies []Policy // in order, enabled ones only
+	// Candidates are the policies for a device by snake-core, in its order;
+	// nil: not compared.
+	Candidates func(client netip.Addr, mac string) []decide.Candidate
 	// Clients are the networks of the devices, Own the router's addresses,
 	// WAN those of them connections leave from without a tunnel.
 	Clients  []netip.Prefix
@@ -177,7 +182,12 @@ type Stats struct {
 	// disagreed.
 	Devices       int      `json:"devices"`
 	DevicesDiffer []string `json:"devices_differ,omitempty"`
-	Diffs         []Diff   `json:"diffs"`
+	// Order is for how many connections (those of Same and the different ones)
+	// snake-core also chose among the policies: which count for the device, in
+	// which order. OrderDiffer is how many of them it would treat otherwise.
+	Order       uint64 `json:"order"`
+	OrderDiffer uint64 `json:"order_differ"`
+	Diffs       []Diff `json:"diffs"`
 }
 
 // Comparer compares. The zero Comparer is off.
@@ -469,6 +479,12 @@ func (c *Comparer) compare(client, dst netip.Addr, sni string, router way, f flo
 	mac := c.mac(client, macs)
 	c.compareDevice(client, mac)
 	core, rule, blind := c.decide(client, mac, dst, names, sni)
+	if c.cfg.Candidates != nil && !blind {
+		c.stats.Order++
+		if w, _, b := c.decideInOrder(client, mac, dst, names, sni); w != core || b != blind {
+			c.stats.OrderDiffer++
+		}
+	}
 	// before: a policy of the device up to the one that decided is so. With
 	// none (or none of the list) that is all of them.
 	before := func(w way, is func(p *Policy) bool) bool {
@@ -590,11 +606,41 @@ func (c *Comparer) dropOldest() {
 // have decided otherwise, but no name is known. (Excludes also tells of
 // excluded addresses, so a little less is compared than could be.)
 func (c *Comparer) decide(client netip.Addr, mac string, dst netip.Addr, looked []string, sni string) (w way, rule string, blind bool) {
-	for i := range c.cfg.Policies {
-		p := &c.cfg.Policies[i]
-		if p.Rules == nil || !p.Devices.Covers(client, mac) {
-			continue
+	return walk(func(yield func(*Policy, func(decide.Flow) ruleset.Answer) bool) {
+		for i := range c.cfg.Policies {
+			p := &c.cfg.Policies[i]
+			if p.Rules == nil || !p.Devices.Covers(client, mac) {
+				continue
+			}
+			if !yield(p, func(f decide.Flow) ruleset.Answer {
+				a := ruleset.Match(p.ID, []*ruleset.Rules{p.Rules}, ruleset.Flow{Names: f.Names, Dst: f.Dst, NoSteps: f.NoSteps})
+				if a.What == ruleset.None && p.Whole && !p.Rules.Routes() {
+					a.What = ruleset.Route
+				}
+				return a
+			}) {
+				return
+			}
 		}
+	}, dst, looked, sni)
+}
+
+// decideInOrder is decide, with snake-core's word for which policies count and
+// which is first.
+func (c *Comparer) decideInOrder(client netip.Addr, mac string, dst netip.Addr, looked []string, sni string) (w way, rule string, blind bool) {
+	return walk(func(yield func(*Policy, func(decide.Flow) ruleset.Answer) bool) {
+		for _, x := range c.cfg.Candidates(client, mac) {
+			if i := c.index(x.ID); i >= 0 && !yield(&c.cfg.Policies[i], x.Takes) {
+				return
+			}
+		}
+	}, dst, looked, sni)
+}
+
+// walk asks the policies of a device one after another what they do with a
+// connection.
+func walk(policies iter.Seq2[*Policy, func(decide.Flow) ruleset.Answer], dst netip.Addr, looked []string, sni string) (w way, rule string, blind bool) {
+	for p, takes := range policies {
 		names := looked
 		if sni != "" && p.Sniffs {
 			names = []string{sni}
@@ -602,11 +648,11 @@ func (c *Comparer) decide(client netip.Addr, mac string, dst netip.Addr, looked 
 		if p.QuestionOnly && len(names) > 1 {
 			names = names[:1]
 		}
-		a := ruleset.Match(p.ID, []*ruleset.Rules{p.Rules}, ruleset.Flow{Names: names, Dst: dst, NoSteps: true})
+		a := takes(decide.Flow{Names: names, Dst: dst, NoSteps: true})
 		switch {
 		case a.What == ruleset.Drop:
 			return way{p.ID, true}, a.Rule, blind || len(names) == 0 && p.Rules.Excludes()
-		case a.What == ruleset.Route, a.What == ruleset.None && p.Whole && !p.Rules.Routes():
+		case a.What == ruleset.Route:
 			if !dst.Is6() || !p.NoIPv6 {
 				return way{policy: p.ID}, a.Rule, blind || len(names) == 0 && (p.DropNames || p.Rules.Excludes())
 			}
