@@ -477,20 +477,35 @@ func (x IPSet) RestoreFile(path string) error {
 	return err
 }
 
-// SplitFamilies separates CIDRs/IPs into IPv4 and IPv6 lists.
+// SplitFamilies separates CIDRs/IPs into IPv4 and IPv6 lists, written so that
+// a hash:net set takes them: it refuses a prefix of length 0, which becomes
+// its two halves, and an IPv4 address in IPv6 form.
 func SplitFamilies(entries []string) (v4, v6 []string) {
 	for _, e := range entries {
-		ipStr := e
-		if i := strings.IndexByte(e, '/'); i >= 0 {
-			ipStr = e[:i]
-		}
+		ipStr, bits, hasBits := strings.Cut(e, "/")
 		ip := net.ParseIP(ipStr)
 		if ip == nil {
 			continue
 		}
-		if ip.To4() != nil {
+		if ip4 := ip.To4(); ip4 != nil && strings.Contains(ipStr, ":") {
+			n, err := strconv.Atoi(bits)
+			if !hasBits {
+				e = ip4.String()
+			} else if err != nil || n < 96 {
+				continue // not only IPv4 addresses, and no real network
+			} else {
+				bits = strconv.Itoa(n - 96)
+				e = ip4.String() + "/" + bits
+			}
+		}
+		switch {
+		case ip.To4() != nil && hasBits && bits == "0":
+			v4 = append(v4, "0.0.0.0/1", "128.0.0.0/1")
+		case ip.To4() != nil:
 			v4 = append(v4, e)
-		} else {
+		case hasBits && bits == "0":
+			v6 = append(v6, "::/1", "8000::/1")
+		default:
 			v6 = append(v6, e)
 		}
 	}

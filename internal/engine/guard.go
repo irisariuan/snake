@@ -185,7 +185,9 @@ func (e *Engine) writeSets(g *config.Config, states []netfilter.PolicyState, cap
 			}
 		}
 	}
-	var b strings.Builder
+	// All sets come first: the rules name them, and one entry that the
+	// kernel refuses must not keep the other sets away.
+	var b, adds strings.Builder
 	for _, sp := range append(setSpecs(g, states, caps.IPv6), clientFlowSpecs(states, caps.IPv6)...) {
 		entries, ok := fixed[sp.Name]
 		if !ok && !passing(sp.Name) {
@@ -198,10 +200,10 @@ func (e *Engine) writeSets(g *config.Config, states []netfilter.PolicyState, cap
 		}
 		b.WriteString(sp.Create() + "\n")
 		for _, m := range entries {
-			b.WriteString("add " + sp.Name + " " + m + "\n")
+			adds.WriteString("add " + sp.Name + " " + m + "\n")
 		}
 	}
-	_, err := system.WriteIfChanged(path, []byte(b.String()), 0o600)
+	_, err := system.WriteIfChanged(path, []byte(b.String()+adds.String()), 0o600)
 	return err
 }
 

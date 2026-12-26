@@ -133,7 +133,7 @@ type Engine struct {
 	P         Paths
 	R         system.Runner
 	DryRun    bool
-	// Loaded, when set, is called by Run once the settings are read, before
+	// Loaded, when set, is called by Run and ApplyOnce once the settings are read, before
 	// the first apply.
 	Loaded func()
 
@@ -2117,6 +2117,9 @@ func (e *Engine) SeedHealth() {
 func (e *Engine) ApplyOnce(reason string) error {
 	if err := e.Load(); err != nil {
 		return err
+	}
+	if e.Loaded != nil {
+		e.Loaded()
 	}
 	e.DetectCaps()
 	e.SeedHealth()

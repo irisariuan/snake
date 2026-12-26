@@ -75,6 +75,8 @@ while True:
 		{Name: "killed", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, Domains: []string{"site.example"},
 			CIDRs: []string{"203.0.113.80/32"}, ExcludeDevices: []string{"192.168.77.3"}, Leak: noLeak},
 		{Name: "open", Enabled: true, Tunnels: []string{"wgc1"}, CIDRs: []string{"203.0.113.82/32"}, Leak: noLeak},
+		// An address range that a set does not take as it is.
+		{Name: "all", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, CIDRs: []string{"0.0.0.0/0"}, Devices: []string{"192.168.77.9"}, Leak: noLeak},
 		{Name: "device", Enabled: true, Tunnels: []string{"wgc1"}, KillSwitch: true, Devices: []string{"192.168.77.3"}, Leak: noLeak},
 	}
 	c.Settings.PreResolve = false
@@ -158,6 +160,25 @@ while True:
 	if again := sh(t, "iptables-save | grep -v '^[#:]'; ip rule show"); again != rules {
 		t.Errorf("applied twice, the rules differ:\n%s\n---\n%s", rules, again)
 	}
+	sh(t, "iptables -F FORWARD") // the firewall is restarted in part
+	run(0, "start")
+	if again := sh(t, "iptables -S FORWARD"); !strings.Contains(again, "SNAKE") {
+		t.Errorf("not put back:\n%s", again)
+	}
+	// A saved entry that is refused costs nothing but itself.
+	saved, _ := os.ReadFile(filepath.Join(p.Guard, "sets"))
+	broken := strings.Replace(string(saved), "\nadd ", "\nadd "+netfilter.DoHSet4+" 0.0.0.0/0\nadd ", 1)
+	if err := os.WriteFile(filepath.Join(p.Guard, "sets"), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boot()
+	run(0, "hook", "firewall")
+	check("with a refused entry", killed)
+	if err := os.WriteFile(filepath.Join(p.Guard, "sets"), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boot()
+	run(0, "hook", "firewall")
 	if out := run(1, "status"); !strings.Contains(out, "SSD") {
 		t.Errorf("status without the drive: %s", out)
 	}

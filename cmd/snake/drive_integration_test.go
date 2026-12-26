@@ -137,6 +137,7 @@ plug SSD
 $S drive move SSD --yes >/dev/null || fail "second move"
 $S stop --flush >/dev/null
 umount /tmp/mnt/SSD
+mount -o "remount,size=$(( $(stat -c %s "$W/snake") / 1024 * 3 / 2 ))k" /jffs || fail remount # no room for two programs
 "$W/snake" install --internal >/dev/null || fail "install --internal"
 wait_for 'api http://s/api/status >/dev/null 2>&1' 60
 [ -f /jffs/addons/snake/drive ] && fail "still on the drive"

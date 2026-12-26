@@ -129,7 +129,14 @@ clear() {
 }
 
 sets() {
-  [ -f "$G/sets" ] && ipset -exist restore <"$G/sets"
+  [ -f "$G/sets" ] || return 1
+  ipset -exist restore <"$G/sets" && return 0
+  # It stops at the first line that is refused: one set at a time then.
+  ok=0
+  for s in $(sed -n 's/^create \([^ ]*\) .*/\1/p' "$G/sets"); do
+    grep "^[a-z]* $s " "$G/sets" | ipset -exist restore || ok=1
+  done
+  return $ok
 }
 
 # conf puts dnsmasq's part where it is read: in memory, because dnsmasq does
@@ -172,12 +179,20 @@ guard_on() {
   fi
 }
 
-# guarded: the rules are there already.
+# guarded: the rules are there already, all of them: a restart of the firewall
+# can take only some.
+hooked() {
+  t=$(tables "$1"); a=$2; c=$3
+  shift 3
+  $t -t "$a" -C "$c" "$@" 2>/dev/null || gone=1
+}
 guarded() {
   [ -f "$H/disabled" ] && return 0
   [ -f "$G/hooks" ] || return 0
   [ -f "$R/guarded" ] && [ -z "$(cat "$R/guarded")" ] || return 1
-  iptables -t mangle -S SNAKE >/dev/null 2>&1 && iptables -t mangle -S PREROUTING 2>/dev/null | grep -q -- '-j SNAKE$'
+  gone=
+  each hooked "$G/hooks"
+  [ -z "$gone" ]
 }
 
 guard_off() {
@@ -194,7 +209,7 @@ one_at_a_time() {
 # The drive can come up while the kill switch is being applied: the daemon's
 # own rules go on top then.
 overtaken() {
-  alive && "$R/snake" apply >/dev/null 2>&1 9>&-
+  alive && "$R/snake" apply >/dev/null 2>&1 9>&- && rm -f "$R/guarded"
 }
 
 missing() {
@@ -275,7 +290,10 @@ protect() {
 if find_drive && fresh; then
   case "$cmd $sub" in
   "start " | "hook firewall" | "hook mount" | "hook services-start")
+    # What an interrupted guard_on left, not what a running one needs.
+    one_at_a_time
     release
+    exec 9>&-
     "$R/snake" "$@"
     code=$?
     protect "$sub" "$code"

@@ -623,7 +623,7 @@ func applyLocal(reason string) error {
 	logx.Init("snake", true, false)
 	e := engine.New(paths(), system.Exec{})
 	if at.OnDrive {
-		site.ForgetGuarded()
+		e.Loaded = site.ForgetGuarded
 	}
 	return e.ApplyOnce(reason)
 }
@@ -1037,6 +1037,7 @@ func install(internal bool) error {
 	if atErr != nil && !internal {
 		return fmt.Errorf("%w. Connect it, or install in the router's own storage with new settings: install --internal", atErr)
 	}
+	placed := false
 	if at.OnDrive && atErr == nil {
 		if _, err := os.Stat(paths().Config); err != nil {
 			return fmt.Errorf("the settings on the USB drive are missing (%s). Put them back, or start anew: snake uninstall --purge, then install", paths().Config)
@@ -1049,6 +1050,7 @@ func install(internal bool) error {
 		if err := abandonDrive(); err != nil {
 			return err
 		}
+		placed = true // a second copy may not fit
 	}
 	if err := site.MkdirAll(at.Base, 0o755); err != nil {
 		return err
@@ -1060,7 +1062,7 @@ func install(internal bool) error {
 	if err != nil {
 		return err
 	}
-	if self, _ = filepath.EvalSymlinks(self); self != at.Program && !(at.OnDrive && self == site.RunPath()) {
+	if self, _ = filepath.EvalSymlinks(self); !placed && self != at.Program && !(at.OnDrive && self == site.RunPath()) {
 		b, err := os.ReadFile(self)
 		if err != nil {
 			return err
