@@ -294,9 +294,6 @@ func (p candidate) takes(dst netip.Addr, known []lookup, since time.Time) (route
 	}
 	ask(nil)
 	for _, l := range known {
-		if stop {
-			break
-		}
 		if l.at.Before(since) {
 			continue
 		}
@@ -401,6 +398,7 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 		return nil
 	}
 	remembers := false  // a policy up to this one does
+	stopped := false    // one of them leaves it to the firewall
 	var perhaps *Policy // the best that would take it if an extension had not failed
 	list := c.candidates(f)
 	for i, x := range list {
@@ -412,16 +410,12 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 			}
 		}
 		routed, stop := x.takes(f.dst, known, since)
-		if stop {
-			// The firewall may only refuse it from the next lookup on.
-			g := Open
-			if b := held(); b != nil {
-				g = b.Guard
-			} else if routed {
-				g = p.Guard
-			}
-			return perhaps.or(nil, g)
+		if stop && perhaps == nil {
+			return way{}
 		}
+		// The firewall may only refuse it from the next lookup on: what would
+		// it do until then?
+		stopped = stopped || stop
 		if p.Remembers && !p.Whole {
 			// Its rules may name what it does not remember for this device:
 			// only the firewall's own sets and sessions say what it takes.
@@ -434,7 +428,7 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 			switch b := held(); {
 			case b != nil:
 				return perhaps.or(nil, b.Guard)
-			case remembers:
+			case remembers || stopped:
 				return perhaps.or(nil, p.Guard)
 			}
 			return perhaps.or(p, p.Guard)
@@ -442,7 +436,7 @@ func (d *Decider) policy(c *Config, f flow, ask says) way {
 		if !p.Remembers {
 			before = append(before, p)
 		}
-		if !x.asks() {
+		if stopped || !x.asks() {
 			continue
 		}
 		if ask == nil {

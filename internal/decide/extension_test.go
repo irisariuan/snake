@@ -126,6 +126,41 @@ func TestExtensionFailsBeforeDrop(t *testing.T) {
 			t.Errorf("%s: policy %d, want %d", c.what, got, c.want)
 		}
 	}
+	// What the firewall would do until then, as without the drop: rule.
+	holds := func(yes bool) func(netip.Addr, string, netip.Addr, bool) bool {
+		return func(netip.Addr, string, netip.Addr, bool) bool { return yes }
+	}
+	drop := []string{"drop:example.com"}
+	both := append(drop, "example.org")
+	for _, c := range []struct {
+		what string
+		then Policy
+		want int
+	}{
+		{"one that remembers and does not hold it", Policy{Rules: pol(2, both, nil).Rules, Remembers: true, Holds: holds(false)}, 1},
+		{"one that remembers and holds it", Policy{Rules: pol(2, drop, nil).Rules, Remembers: true, Holds: holds(true)}, 0},
+		{"another site there is routed", Policy{Rules: pol(2, both, nil).Rules}, 0},
+	} {
+		for _, names := range [][]string{{"example.com", "example.org"}, {"example.org", "example.com"}} {
+			first := pol(1, []string{"extension:gone"}, nil)
+			first.Guard, c.then.ID, c.then.Guard = Tunnel, 2, KeptBack
+			d, _ := asked(nil, first, c.then)
+			for _, n := range names {
+				d.lookedUp("203.0.113.1", n)
+			}
+			if got := d.goes(t, "203.0.113.1"); got != c.want {
+				t.Errorf("%s, %v: policy %d, want %d", c.what, names, got, c.want)
+			}
+		}
+	}
+	// A third policy takes it, and nobody is asked any more.
+	first, last := pol(1, []string{"extension:gone"}, nil), pol(4, nil, []string{"0.0.0.0/0"})
+	first.Guard, last.Guard = Tunnel, KeptBack
+	d, got := asked(nil, first, pol(2, drop, nil), pol(3, []string{"extension:other"}, nil), last)
+	d.lookedUp("203.0.113.1", "example.com")
+	if g := d.goes(t, "203.0.113.1"); g != 0 || len(*got) != 1 {
+		t.Errorf("a later policy protects better: policy %d, asked %d times", g, len(*got))
+	}
 }
 
 // Waiting for a script holds up nothing else, and new settings count.
