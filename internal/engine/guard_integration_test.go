@@ -194,6 +194,26 @@ while True:
 		}
 	}
 
+	// Networks added later are in the guard at once, not at the next save.
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	c = e.Config()
+	c.Policies[0].CIDRs = append(c.Policies[0].CIDRs, "203.0.113.83/32")
+	if err := config.Save(p.Config, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("a new network"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(p.Guard, "sets")); !strings.Contains(string(b), "203.0.113.83") || !strings.Contains(string(b), "203.0.113.81") {
+		t.Errorf("sets after a change:\n%s", b)
+	}
+	killed["a83"] = false
+
 	// The daemon ended without the drive: its rules are still there. They
 	// are replaced, and the router starts from the drive's rules later.
 	if err := e.Apply("the drive is back"); err != nil {
@@ -203,10 +223,11 @@ while True:
 		t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(dir, "run", "guarded"))
+	sh(t, "iptables -N SNAKE_HOLD; iptables -A SNAKE_HOLD -j DROP; iptables -I FORWARD 1 -j SNAKE_HOLD") // cut short before
 	run(0, "start")
 	time.Sleep(100 * time.Millisecond)
 	check("after a crash without the drive", killed)
-	if out := sh(t, "iptables -S FORWARD"); strings.Contains(out, "-A FORWARD -j DROP") {
+	if out := sh(t, "iptables -S FORWARD"); strings.Contains(out, "HOLD") {
 		t.Errorf("forwarding stays off:\n%s", out)
 	}
 }

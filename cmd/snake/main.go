@@ -134,6 +134,9 @@ func main() {
 	case "stop":
 		err = stop(hasFlag(args, "--flush"))
 	case "restart":
+		if err = atErr; err != nil {
+			break // it could not start again
+		}
 		if err = stop(false); err == nil {
 			time.Sleep(time.Second)
 			err = start()
@@ -334,6 +337,9 @@ func runDaemon() error {
 	cfg, err := config.Load(p.Config)
 	if err != nil {
 		return err
+	}
+	if at.OnDrive {
+		e.Loaded = site.ForgetGuarded
 	}
 	lanIP := system.NVRAM{R: system.Exec{}}.Get("lan_ipaddr")
 	u := newUpdater(func() string { return e.Settings().UpdateRepo })
@@ -606,6 +612,9 @@ func callOrLocal(method, path, reason string) error {
 func applyCmd(reason string) error { return callOrLocal("POST", "/api/apply", reason) }
 
 func applyLocal(reason string) error {
+	if atErr != nil {
+		return atErr
+	}
 	unlock, err := lock()
 	if err != nil {
 		return err
@@ -613,6 +622,9 @@ func applyLocal(reason string) error {
 	defer unlock()
 	logx.Init("snake", true, false)
 	e := engine.New(paths(), system.Exec{})
+	if at.OnDrive {
+		site.ForgetGuarded()
+	}
 	return e.ApplyOnce(reason)
 }
 
@@ -1024,6 +1036,11 @@ func install(internal bool) error {
 	}
 	if atErr != nil && !internal {
 		return fmt.Errorf("%w. Connect it, or install in the router's own storage with new settings: install --internal", atErr)
+	}
+	if at.OnDrive && atErr == nil {
+		if _, err := os.Stat(paths().Config); err != nil {
+			return fmt.Errorf("the settings on the USB drive are missing (%s). Put them back, or start anew: snake uninstall --purge, then install", paths().Config)
+		}
 	}
 	if internal && at.OnDrive {
 		if atErr == nil {

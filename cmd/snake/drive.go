@@ -196,8 +196,10 @@ func moveToFlash() error {
 		if s, e := site.Find(); e == nil {
 			goTo(s) // where the pointer says
 		}
-		_ = site.Heal(at)
-		_ = site.Settle()
+		if at.OnDrive {
+			_ = site.Heal(at)
+			_ = site.Settle()
+		}
 		_ = launch()
 		return err
 	}
@@ -299,8 +301,23 @@ func settleOnDrive(ctx context.Context) {
 // abandonDrive goes back to flash without the drive: its settings are lost.
 func abandonDrive() error {
 	fmt.Println("warning: the settings on the USB drive are not used any more. Until you set Snake up again there are no policies and no kill switches.")
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(self)
+	if err != nil {
+		return err
+	}
+	// The program first: there may be no room for it, and until it is in
+	// place the launcher must know what to block.
+	next := at.Launch + ".new"
+	if err := system.WriteFile(next, b, 0o755); err != nil {
+		_ = os.Remove(next)
+		return err
+	}
 	_ = stop(true)
-	if err := site.Abandon(); err != nil {
+	if err := site.Abandon(next); err != nil {
 		return err
 	}
 	goTo(site.In())

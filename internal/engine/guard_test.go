@@ -3,9 +3,11 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/asn"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 // A policy keeps the networks of its AS numbers when the USB drive with the
@@ -25,13 +27,27 @@ func TestNetworksOutliveTheDrive(t *testing.T) {
 	}
 }
 
-func TestSavedSet(t *testing.T) {
+func TestSetEntries(t *testing.T) {
 	in := "create SNK_1_d4 hash:ip family inet hashsize 1024 maxelem 65536 timeout 60\nadd SNK_1_d4 203.0.113.9 timeout 33\nadd SNK_1_d4 203.0.113.1 timeout 5\n"
-	want := "create SNK_1_d4 hash:ip family inet hashsize 1024 maxelem 65536 timeout 60\nadd SNK_1_d4 203.0.113.1\nadd SNK_1_d4 203.0.113.9\n"
-	if got := savedSet("SNK_1_d4", in); got != want {
+	if got := strings.Join(setEntries(in), " "); got != "203.0.113.1 203.0.113.9" {
 		t.Errorf("%q", got)
 	}
-	if got := savedSet("SNK_1_c4", "create SNK_1_c4 hash:ip,port,ip timeout 60\nadd SNK_1_c4 1.2.3.4,5,6.7.8.9 timeout 3\n"); got != "create SNK_1_c4 hash:ip,port,ip timeout 60\n" {
-		t.Errorf("connections are kept: %q", got)
+	if !passing("SNK_1_c4") || !passing("SNK_12_s6") || passing("SNK_1_d4") {
+		t.Error("passing")
+	}
+}
+
+// Without its settings on the drive the daemon must not run with none: that
+// would be without the kill switches, and write that to flash as well.
+func TestNoSettingsOnTheDrive(t *testing.T) {
+	dir := t.TempDir()
+	p := DefaultPaths(filepath.Join(dir, "base"))
+	e := New(p, &system.Recorder{})
+	if err := e.Load(); err != nil {
+		t.Errorf("in flash: %v", err)
+	}
+	p.Guard = filepath.Join(dir, "guard")
+	if err := New(p, &system.Recorder{}).Load(); err == nil {
+		t.Error("loaded")
 	}
 }

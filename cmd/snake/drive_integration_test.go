@@ -63,6 +63,10 @@ echo "== the drive is pulled out while snake runs"
 umount /tmp/mnt/SSD || fail "the drive is busy"
 rmdir /tmp/mnt/SSD
 $S apply >/dev/null || fail "apply from memory"
+$S reload >/dev/null 2>&1 && fail "reloaded settings that are not there"
+$S restart >/dev/null 2>&1 && fail "restarted without the drive"
+up || fail "restart stopped it"
+grep -q 203.0.113.80 /jffs/addons/snake/guard/sets || fail "the guard is empty"
 api http://s/api/status | grep -q 'changes cannot be saved' || fail "no warning"
 api -X PUT -H 'Content-Type: application/json' -d "$(api http://s/api/config)" http://s/api/config | grep -q 'not connected' || fail "saved without the drive"
 [ -e /tmp/mnt/SSD ] && fail "made a folder for the missing drive"
@@ -92,6 +96,23 @@ plug SSD
 $S hook mount /tmp/mnt/SSD >/dev/null
 wait_for 'api http://s/api/status >/dev/null 2>&1' 60
 grep -q 203.0.113.80 $F/config.json || fail "another configuration"
+
+echo "== damaged and missing settings"
+$S stop --flush >/dev/null
+cp $F/config.json "$W/config.json"
+for damage in 'head -c 20 "$W/config.json" >$F/config.json' 'rm $F/config.json'; do
+  eval "$damage"
+  $S start >/dev/null 2>&1 || true
+  up && fail "runs with: $damage"
+  iptables -t mangle -S PREROUTING | grep -q -- '-j SNAKE$' || fail "no kill switch with: $damage"
+  iptables -t mangle -F PREROUTING
+  $S hook firewall >/dev/null 2>&1 || true
+  iptables -t mangle -S PREROUTING | grep -q -- '-j SNAKE$' || fail "no kill switch after a firewall restart with: $damage"
+  ipset list SNK_1_n4 | grep -q 203.0.113.80 || fail "no networks with: $damage"
+done
+cp "$W/config.json" $F/config.json
+$S start >/dev/null
+wait_for 'api http://s/api/status >/dev/null 2>&1' 60
 
 echo "== an older version is refused, a new one installed"
 cp $F/snake $F/snake.prev

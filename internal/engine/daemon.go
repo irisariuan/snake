@@ -33,6 +33,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err := e.Load(); err != nil {
 		return err
 	}
+	if e.Loaded != nil {
+		e.Loaded()
+	}
 	e.Extensions()
 	e.DetectCaps()
 	ips := e.ipset()

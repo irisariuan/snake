@@ -9,6 +9,7 @@ R=${SNAKE_RUN:-/var/run/snake.d}
 M=${SNAKE_MOUNTS:-/proc/mounts}
 D=${SNAKE_DRIVES:-/tmp/mnt}
 P=${SNAKE_PIDFILE:-/var/run/snake.pid}
+L=${SNAKE_MOVELOCK:-/var/lock/snake-move.lock}
 C=${SNAKE_DNSMASQ:-/var/run/snake-dnsmasq.conf}
 G=$H/guard
 F=.__snake.txt
@@ -16,12 +17,18 @@ export PATH="$PATH:/usr/sbin:/sbin:/usr/bin:/bin"
 umask 077
 cmd=$1
 sub=$2
+why="the USB drive is missing"
 
 say() { logger -t snake "$1" 2>/dev/null; }
 
 alive() {
   p=$(cat "$P" 2>/dev/null) || return 1
-  [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && kill -0 "$p" 2>/dev/null && grep -q snake "/proc/$p/cmdline" 2>/dev/null
+  [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && kill -0 "$p" 2>/dev/null || return 1
+  # The program itself: another one may have got the number.
+  case "$(readlink "/proc/$p/exe" 2>/dev/null)" in
+  */snake | "$R/snake "* | */snake" (deleted)") return 0 ;;
+  esac
+  return 1
 }
 
 # find sets B to snake's folder on the drive.
@@ -86,7 +93,7 @@ hook() {
 unhook_all() {
   for t in iptables ip6tables; do
     for a in raw mangle nat filter; do
-      $t -t $a -S 2>/dev/null | sed -n '/^-A SNAKE/d; s/^-A \(.* -j SNAKE.*\)$/\1/p' | while read -r l; do
+      $t -t $a -S 2>/dev/null | sed -n '/^-A SNAKE/d; /SNAKE_HOLD/d; s/^-A \(.* -j SNAKE.*\)$/\1/p' | while read -r l; do
         set -f
         $t -t $a -D $l </dev/null
       done
@@ -94,22 +101,56 @@ unhook_all() {
   done
 }
 
+# hold lets nothing be forwarded, release ends that.
+hold() {
+  for t in iptables ip6tables; do
+    $t -N SNAKE_HOLD 2>/dev/null
+    $t -F SNAKE_HOLD 2>/dev/null && $t -A SNAKE_HOLD -j DROP && $t -I FORWARD 1 -j SNAKE_HOLD
+  done 2>/dev/null
+}
+release() {
+  for t in iptables ip6tables; do
+    while $t -D FORWARD -j SNAKE_HOLD 2>/dev/null; do :; done
+    $t -F SNAKE_HOLD 2>/dev/null && $t -X SNAKE_HOLD 2>/dev/null
+  done
+}
+
+# clear takes all of snake's rules and sets away.
+clear() {
+  unhook_all
+  for t in iptables ip6tables; do
+    for a in raw mangle nat filter; do
+      all=$($t -t $a -S 2>/dev/null | sed -n '/SNAKE_HOLD/d; s/^-N \(SNAKE.*\)$/\1/p')
+      for c in $all; do $t -t $a -F "$c"; done
+      for c in $all; do $t -t $a -X "$c"; done
+    done
+  done
+  for s in $(ipset list -n 2>/dev/null | grep '^SNK_'); do ipset destroy "$s" 2>/dev/null; done
+}
+
 sets() {
   [ -f "$G/sets" ] && ipset -exist restore <"$G/sets"
+}
+
+# conf puts dnsmasq's part where it is read: in memory, because dnsmasq does
+# not start when it is missing.
+conf() {
+  cp "$G/dnsmasq.conf" "$C" && chmod 644 "$C"
 }
 
 guard_on() {
   [ -f "$H/disabled" ] && return 0
   [ -d "$G" ] || return 0
   bad=
-  # A daemon that ended while the drive was gone left rules that lead to it,
-  # such as those for DNS. Nothing is forwarded while they are replaced.
-  left=
+  dns=
+  # A daemon that ended left rules that lead to it, such as those for DNS.
+  # Nothing is forwarded while they are replaced.
   if [ -f "$R/base" ] && ! [ -f "$R/guarded" ]; then
-    left=1
-    iptables -I FORWARD 1 -j DROP
-    ip6tables -I FORWARD 1 -j DROP 2>/dev/null
-    unhook_all
+    trap release EXIT
+    trap 'exit 1' HUP INT TERM
+    hold
+    clear
+    [ -f "$G/dnsmasq.conf" ] && conf && dns=1
   fi
   sets || bad="$bad sets"
   each rule "$G/rules"
@@ -120,16 +161,14 @@ guard_on() {
     [ -f "$G/$f" ] && { ip6tables-restore --noflush <"$G/$f" || bad="$bad $f"; }
   done
   each hook "$G/hooks"
-  if [ -n "$left" ]; then
-    iptables -D FORWARD -j DROP
-    ip6tables -D FORWARD -j DROP 2>/dev/null
-  fi
-  mkdir -p "$R" && chmod 700 "$R"
+  release
+  [ -n "$dns" ] && service restart_dnsmasq >/dev/null 2>&1
+  # What failed is tried again in a minute (see guarded).
+  mkdir -p "$R" && chmod 700 "$R" && echo "$bad" >"$R/guarded"
   if [ -n "$bad" ]; then
-    say "the USB drive is missing, and the kill switch could not be fully applied:$bad"
+    say "$why, and the kill switch could not be fully applied:$bad"
   else
-    : >"$R/guarded" # tried again in a minute otherwise
-    say "the USB drive is missing: policies with a kill switch are blocked until it is back"
+    say "$why: policies with a kill switch are blocked until it runs again"
   fi
 }
 
@@ -137,11 +176,12 @@ guard_on() {
 guarded() {
   [ -f "$H/disabled" ] && return 0
   [ -f "$G/hooks" ] || return 0
-  [ -f "$R/guarded" ] || return 1
+  [ -f "$R/guarded" ] && [ -z "$(cat "$R/guarded")" ] || return 1
   iptables -t mangle -S SNAKE >/dev/null 2>&1 && iptables -t mangle -S PREROUTING 2>/dev/null | grep -q -- '-j SNAKE$'
 }
 
 guard_off() {
+  release
   unhook_all
   each unrule "$G/rules"
 }
@@ -171,12 +211,12 @@ missing() {
     [ "$cmd" = start ] && echo "snake: the USB drive that Snake is on is not connected"
     ;;
   "hook dnsmasq")
-    # dnsmasq fills the sets that the kill switch blocks. It does not start
-    # when a file it is told to read is missing, so that one is in memory.
+    # dnsmasq fills the sets that the kill switch blocks.
     [ -f "$H/disabled" ] && exit 0
     [ -f "$G/dnsmasq.conf" ] && [ -n "$3" ] || exit 0
     sets
-    cp "$G/dnsmasq.conf" "$C" && chmod 644 "$C" || exit 1
+    # A daemon that is only stopped comes back to its own.
+    if [ -f "$R/guarded" ] || ! [ -f "$C" ]; then conf || exit 1; fi
     grep -qxF "conf-file=$C" "$3" || printf '\nconf-file=%s\n' "$C" >>"$3"
     ;;
   "hook "*) ;;
@@ -192,7 +232,12 @@ missing() {
     one_at_a_time
     rm -f "$H/disabled"
     guard_on
+    rm -f "$C"
     service restart_dnsmasq >/dev/null 2>&1
+    if [ -n "$bad" ]; then
+      echo "snake enabled, but the kill switch could not be fully applied:$bad. The USB drive is not connected." >&2
+      exit 1
+    fi
     echo "snake enabled; the USB drive is not connected, so policies with a kill switch are blocked"
     ;;
   *)
@@ -209,8 +254,37 @@ if [ "$cmd" = start ] && alive; then
   echo "snake daemon already running"
   exit 0
 fi
+# moving: snake is being moved; whoever does that starts it again.
+moving() {
+  [ -f "$L" ] && ! flock -s -n "$L" true
+}
+
+# protect applies the kill switch when the program is there but does not run,
+# for example because its settings are damaged.
+protect() {
+  [ "$cmd $1" != "hook firewall" ] || [ "$2" != 0 ] || return 0
+  sleep 4
+  if alive || moving; then return 0; fi
+  one_at_a_time
+  guarded && return 0
+  why="Snake does not start"
+  guard_on
+  overtaken
+}
+
 if find_drive && fresh; then
-  rm -f "$R/guarded"
+  case "$cmd $sub" in
+  "start " | "hook firewall" | "hook mount" | "hook services-start")
+    release
+    "$R/snake" "$@"
+    code=$?
+    protect "$sub" "$code"
+    exit $code
+    ;;
+  "hook dnsmasq")
+    alive || missing "$@"
+    ;;
+  esac
   exec "$R/snake" "$@"
 fi
 # The drive was pulled out while snake runs: the daemon goes on from memory

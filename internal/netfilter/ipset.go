@@ -48,6 +48,9 @@ func (s SetSpec) createArgs(name string) []string {
 	return args
 }
 
+// Create is the line of "ipset restore" that makes the set.
+func (s SetSpec) Create() string { return strings.Join(s.createArgs(s.Name), " ") }
+
 // Ensure creates the set if missing. If a set with the same name but
 // different parameters exists, it is recreated when unreferenced.
 func (x IPSet) Ensure(s SetSpec) error {

@@ -171,7 +171,8 @@ func TestMissingDrive(t *testing.T) {
 	if err := Target(""); !errors.Is(err, ErrMissing) {
 		t.Errorf("move back without the drive: %v", err)
 	}
-	do(t, Abandon())
+	put(t, filepath.Join(Flash, "snake.new"), "x", 0o755)
+	do(t, Abandon(filepath.Join(Flash, "snake.new")))
 	if at, err := Find(); err != nil || at.OnDrive {
 		t.Errorf("%+v %v", at, err)
 	}

@@ -366,15 +366,22 @@ func syncDir(path string) error {
 	return nil
 }
 
-// Abandon makes flash the place again although the drive is missing. The
-// launcher there is replaced by whoever calls.
-func Abandon() error {
+// Abandon makes flash the place again although the drive is missing. program
+// is the binary that takes the launcher's place.
+func Abandon(program string) error {
+	if err := os.Rename(program, filepath.Join(Flash, "snake")); err != nil {
+		return err
+	}
 	if err := os.Remove(PointerPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	_ = os.Remove(DNSMasq)
 	return os.RemoveAll(GuardDir())
 }
+
+// ForgetGuarded tells the launcher that the rules in the kernel are not the
+// guard's any more.
+func ForgetGuarded() { _ = os.Remove(filepath.Join(RunDir, "guarded")) }
 
 // Move is how the last move went. It is kept in memory, for the page.
 type Move struct {

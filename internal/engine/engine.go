@@ -133,6 +133,9 @@ type Engine struct {
 	P         Paths
 	R         system.Runner
 	DryRun    bool
+	// Loaded, when set, is called by Run once the settings are read, before
+	// the first apply.
+	Loaded func()
 
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates
@@ -319,6 +322,16 @@ func New(p Paths, r system.Runner) *Engine {
 
 // Load reads configuration from disk.
 func (e *Engine) Load() error {
+	if e.P.Guard != "" {
+		// On a USB drive they were copied there, so a missing file is not a
+		// new installation. Default settings would be without policies.
+		if site.Lost(e.P.Base) {
+			return site.ErrMissing
+		}
+		if _, err := os.Stat(e.P.Config); err != nil {
+			return fmt.Errorf("the settings on the USB drive cannot be read: %w", err)
+		}
+	}
 	c, err := config.Load(e.P.Config)
 	if err != nil {
 		return err

@@ -4,14 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsmasq"
-	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
 )
@@ -147,9 +145,7 @@ func (e *Engine) writeGuard(cfg *config.Config, caps Caps) error {
 			}
 		}
 	}
-	if e.guardLacks(g, states) {
-		errs = append(errs, e.writeGuardSetsLocked(g, states, caps))
-	}
+	errs = append(errs, e.writeSets(g, states, caps, false))
 	return joinErrs(errs...)
 }
 
@@ -160,25 +156,8 @@ func famName(v6 bool) string {
 	return "4"
 }
 
-// guardLacks reports whether a set that the rules name is not in the saved
-// ones: iptables refuses a whole table that names a set that does not exist.
-func (e *Engine) guardLacks(g *config.Config, states []netfilter.PolicyState) bool {
-	b, err := os.ReadFile(filepath.Join(e.P.Guard, "sets"))
-	if err != nil {
-		return true
-	}
-	have := string(b)
-	return slices.ContainsFunc(guardSpecs(g, states, e.Caps()), func(sp netfilter.SetSpec) bool {
-		return !strings.Contains(have, "create "+sp.Name+" ")
-	})
-}
-
-func guardSpecs(g *config.Config, states []netfilter.PolicyState, caps Caps) []netfilter.SetSpec {
-	return append(setSpecs(g, states, caps.IPv6), clientFlowSpecs(states, caps.IPv6)...)
-}
-
-// writeGuardSets writes the sets as they are now: as often as snake saves
-// the learned addresses, to spare the flash.
+// writeGuardSets writes the addresses learned until now: as often as snake
+// saves them elsewhere, to spare the flash.
 func (e *Engine) writeGuardSets(cfg *config.Config, caps Caps) error {
 	if e.DryRun || e.P.Guard == "" || e.Disabled() {
 		return nil
@@ -189,48 +168,76 @@ func (e *Engine) writeGuardSets(cfg *config.Config, caps Caps) error {
 		return err
 	}
 	g := guardConfig(cfg)
-	return e.writeGuardSetsLocked(g, e.guardStates(g, caps), caps)
+	return e.writeSets(g, e.guardStates(g, caps), caps, true)
 }
 
-func (e *Engine) writeGuardSetsLocked(g *config.Config, states []netfilter.PolicyState, caps Caps) error {
-	var b strings.Builder
-	for _, sp := range guardSpecs(g, states, caps) {
-		out, err := e.R.Run("ipset", "save", sp.Name)
-		if err != nil {
-			logx.Warnf("kill switch for a missing USB drive: set %s: %v", sp.Name, err)
-			continue
+// writeSets writes the sets. What the settings say is always as they are now.
+// The learned addresses are read from the kernel when learned is set, and
+// otherwise, or when they are not there, stay as they were saved.
+func (e *Engine) writeSets(g *config.Config, states []netfilter.PolicyState, caps Caps, learned bool) error {
+	path := filepath.Join(e.P.Guard, "sets")
+	fixed := e.fixedEntries(g, states)
+	saved := map[string][]string{}
+	if b, err := os.ReadFile(path); err == nil {
+		for _, l := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(l); len(f) == 3 && f[0] == "add" {
+				saved[f[1]] = append(saved[f[1]], f[2])
+			}
 		}
-		b.WriteString(savedSet(sp.Name, out))
 	}
-	_, err := system.WriteIfChanged(filepath.Join(e.P.Guard, "sets"), []byte(b.String()), 0o600)
+	var b strings.Builder
+	for _, sp := range append(setSpecs(g, states, caps.IPv6), clientFlowSpecs(states, caps.IPv6)...) {
+		entries, ok := fixed[sp.Name]
+		if !ok && !passing(sp.Name) {
+			entries = saved[sp.Name]
+			if learned {
+				if out, err := e.R.Run("ipset", "save", sp.Name); err == nil {
+					entries = setEntries(out)
+				}
+			}
+		}
+		b.WriteString(sp.Create() + "\n")
+		for _, m := range entries {
+			b.WriteString("add " + sp.Name + " " + m + "\n")
+		}
+	}
+	_, err := system.WriteIfChanged(path, []byte(b.String()), 0o600)
 	return err
 }
 
-// savedSet is the output of "ipset save" in an order that does not change,
-// without the time each entry has left: it gets the set's whole time again.
-// Sets that hold devices or connections are kept empty.
-func savedSet(name, out string) string {
-	var create string
-	var adds []string
-	learned := true
-	for _, k := range []string{netfilter.KindSession, netfilter.KindFlow} {
-		learned = learned && !strings.HasSuffix(name[:len(name)-1], "_"+k)
+// fixedEntries are the members of the sets that only the settings and the
+// lists of AS numbers decide, as Apply fills them.
+func (e *Engine) fixedEntries(g *config.Config, states []netfilter.PolicyState) map[string][]string {
+	out := map[string][]string{}
+	put := func(name4, name6 string, entries []string) {
+		out[name4], out[name6] = netfilter.SplitFamilies(entries)
 	}
+	put(netfilter.DoHSet4, netfilter.DoHSet6, config.Active(g.Settings.DoHAddresses))
+	for _, st := range states {
+		p := st.Policy
+		for _, k := range dropKinds(st) {
+			asns, cidrs := e.domainSet(p).DropNets(k[1] == netfilter.KindHoldNet, p.Pretends())
+			put(netfilter.SetName(p.ID, k[1], false), netfilter.SetName(p.ID, k[1], true), e.netEntriesOf(asns, cidrs))
+		}
+		put(netfilter.SetName(p.ID, netfilter.KindNet, false), netfilter.SetName(p.ID, netfilter.KindNet, true), e.netEntries(p))
+	}
+	return out
+}
+
+// passing: the set holds sessions or connections, which do not outlive a boot.
+func passing(name string) bool {
+	return strings.HasSuffix(name[:len(name)-1], "_"+netfilter.KindSession) || strings.HasSuffix(name[:len(name)-1], "_"+netfilter.KindFlow)
+}
+
+// setEntries are the members in the output of "ipset save", sorted, without
+// the time each has left: it gets the set's whole time again.
+func setEntries(out string) []string {
+	var entries []string
 	for _, l := range strings.Split(out, "\n") {
-		switch l = strings.TrimSpace(l); {
-		case strings.HasPrefix(l, "create "):
-			create = l
-		case strings.HasPrefix(l, "add ") && learned:
-			f := strings.Fields(l)
-			if i := slices.Index(f, "timeout"); i >= 0 && i+1 < len(f) {
-				f = slices.Delete(f, i, i+2)
-			}
-			adds = append(adds, strings.Join(f, " "))
+		if f := strings.Fields(l); len(f) >= 3 && f[0] == "add" {
+			entries = append(entries, f[2])
 		}
 	}
-	if create == "" {
-		return ""
-	}
-	sort.Strings(adds)
-	return strings.Join(append([]string{create}, adds...), "\n") + "\n"
+	sort.Strings(entries)
+	return entries
 }

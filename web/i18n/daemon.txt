@@ -1234,3 +1234,6 @@ Snake did not start from the router's own storage, so it stays on the USB drive
 copy {0}: {1}
 what was written reads back differently: the drive may be damaged
 Snake {0} cannot run from a USB drive: move Snake back to the router's own storage first
+{0}; and Snake did not start again: {1}
+{0}; going back failed: {1}
+the settings on the USB drive cannot be read: {0}
