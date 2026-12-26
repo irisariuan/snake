@@ -1054,6 +1054,7 @@ test('A policy without any device left is turned off with its last group', async
     c.policies[1].apps = ['group:kids', 'device:aa:bb:cc:00:00:02'];
     c.policies[0].enabled = c.policies[1].enabled = true;
     if (bare) Object.assign(c.policies[0], { domains: ['# none'], lists: ['bare'], asns: [], cidrs: [] });
+    if (bare) c.policies[0].platform.client_tag = 0;
     if (bare) c.rule_lists = [...(c.rule_lists || []), { name: 'bare', domains: ['# none'], asns: [], cidrs: [] }];
     if (empty) c.network.groups.find((g) => g.name === 'kids').devices = [];
     return route.fulfill({ response: answer, json: c });
