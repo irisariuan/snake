@@ -555,6 +555,7 @@ func readConfig(w http.ResponseWriter, r *http.Request) (savedConfig, error) {
 	if c.Config, err = settings.Take(b, "revision"); err != nil {
 		return c, err
 	}
+	c.MITM.PerPolicy = true // a page that knows this format knows lists per policy
 	return c, nil
 }
 

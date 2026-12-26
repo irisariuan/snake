@@ -61,8 +61,9 @@ var Flags = []Flag{
 			"Devices must trust the router's certificate authority. Apps that pin certificates stop working for listed domains until the router notices and lets them through.",
 	},
 	{
-		Name:  FlagCompare,
-		Title: "Compare decisions with the apps' engine",
+		Name:   FlagCompare,
+		Stable: "2.2.0",
+		Title:  "Compare decisions with the apps' engine",
 		Description: "For each new connection, the router also asks the engine of the Snake Apps what your rules say, and counts where the two disagree. " +
 			"The connection always goes the router's way. This prepares one engine for the router and the apps.",
 		Risk: "It uses more memory and a little processor time, most with long rule lists. " +
@@ -70,8 +71,9 @@ var Flags = []Flag{
 		RouterOnly: true,
 	},
 	{
-		Name:  FlagDecide,
-		Title: "Let the apps' engine choose the tunnel",
+		Name:   FlagDecide,
+		Stable: "2.2.0",
+		Title:  "Let the apps' engine choose the tunnel",
 		Description: "For each new connection, the engine of the Snake Apps goes through your rules and picks the policy. " +
 			"The router still carries the traffic. What the engine routes nowhere goes by the router's own rules, and so does everything when Snake is not running. " +
 			"Blocking and rules that remember (session:, if:, route:, drop[...]:) stay with the router.",
@@ -80,8 +82,9 @@ var Flags = []Flag{
 		RouterOnly: true,
 	},
 	{
-		Name:  FlagManage,
-		Title: "Manage the router from the Snake Apps",
+		Name:   FlagManage,
+		Stable: "2.2.0",
+		Title:  "Manage the router from the Snake Apps",
 		Description: "Devices you pair here find the router on the Computers page of the Snake App: they see its policies and tunnels and turn policies on and off. " +
 			"It works on the main home network only. Everything else is still set on this page.",
 		Risk: "Every paired device can turn policies off, also those that block, for the whole home. " +
@@ -89,8 +92,9 @@ var Flags = []Flag{
 		RouterOnly: true,
 	},
 	{
-		Name:  FlagSettings,
-		Title: "Use the settings file of the Snake Apps",
+		Name:   FlagSettings,
+		Stable: "2.2.0",
+		Title:  "Use the settings file of the Snake Apps",
 		Description: "The router keeps its settings twice: in its own format and in the format of the Snake Apps. " +
 			"With this on, it starts from the second file, as long as both hold the same settings. " +
 			"This prepares one kind of settings for the router and the apps.",
@@ -194,9 +198,9 @@ type MITM struct {
 	// quotation marks where they need them. A file without it is from
 	// before: Load writes its lines the new way.
 	QuotedSites bool `json:"quoted_sites,omitempty"`
-	// PerPolicy tells a version of before that Domains and SiteRules are not
-	// for every connection: without it that one copies them into the policies
-	// that have no list. This version does not read it.
+	// PerPolicy is true once the policies have lists of their own
+	// (Policy.MITM). A file without it is from when Domains and SiteRules
+	// were for every connection: see shareSites.
 	PerPolicy bool `json:"per_policy,omitempty"`
 	// MaxConns caps the connections intercepted at once; further ones
 	// pass through untouched. 0 = DefaultMITMMaxConns.
@@ -303,10 +307,10 @@ func (c *Config) normalizeExperiments() {
 		}
 	}
 	c.MITM.QuotedSites = len(c.MITM.SiteRules) > 0
+	c.shareSites()
 	for i := range c.Policies {
 		c.Policies[i].MITM = trimLines(c.Policies[i].MITM)
 	}
-	c.MITM.PerPolicy = len(c.MITM.Domains)+len(c.MITM.SiteRules) > 0 || slices.ContainsFunc(c.Policies, func(p Policy) bool { return len(p.MITM)+len(p.MITMLists) > 0 })
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
 	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
 	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)

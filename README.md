@@ -126,6 +126,10 @@ releases since 2.0.0. It is off until you turn it on in Settings →
 Experiments or on the Interception tab, and a release behaves as before
 without it.
 
+`compare`, `decide`, `manage` and `settings` (below) are part of releases
+since 2.2.0. They too are off until you turn them on in Settings →
+Experiments, and few routers have run them.
+
 Unfinished features are developed on the `experiment` branch. Every push
 there is published as an experimental build, `v<version>-exp.<n>` (for
 example `v2.0.0-exp.1`), as a GitHub pre-release. `<version>` is the
@@ -663,6 +667,34 @@ of Snake such a site opens again once the device has looked it up anew.
 |---|---|
 | a policy takes it | that policy's `mitm` |
 | no policy takes it (it goes out via WAN) | *Intercepted sites, no policy* under Policies: `mitm.domains` and `mitm.site_rules` |
+
+Before there were lists per policy, that last list was for every connection.
+When such settings are loaded, each policy whose connections could be
+intercepted until then (it sorts HTTPS by server name) gets the lines for
+the sites it can take, those with `!` and the commands. The list itself
+stays as it is.
+
+Connections that a policy takes by address were never intercepted until
+then. So a policy that has AS numbers, IP ranges, `session:` rules or rules
+with conditions, or that apps can choose, gets lines for its own domain
+rules only: `*` becomes one line for each of them, and `!` for each it
+leaves out. Domains you add to it later need a line of their own in its
+**MITM** tab. A site that the old list names stays when the policy has rules
+with words, patterns or conditions, as it may take that site by them (with a
+pattern such as `*.example.com` only sites below `example.com`), and is then
+opened there also when only its address belongs to the policy. The same goes
+for lines with words and for commands, which only test builds could save.
+
+A policy with only domain rules keeps the lines as they are. They then also
+count where it takes a connection by an address that was looked up before.
+If the lines are too many for a list (10,000, or 1,000 with patterns), it
+too gets lines for its own domain rules only. A policy gets no list if those
+are too many as well, or if what it leaves out cannot be written as a line.
+
+`mitm.per_policy` in the file says that this is done; a file edited by hand
+needs it next to a list, or the lines are shared again with the policies
+that have none. An older version ignores the lists of the policies, uses the
+last one for every connection, and drops the others at its next save.
 
 Several policies can share lines: *Rule lists → MITM rule lists* holds named
 lists (`mitm_lists` in the settings file), and a policy names those it uses
