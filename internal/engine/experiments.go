@@ -227,7 +227,7 @@ func (e *Engine) Portal() *portal.Server { return e.portal }
 
 func (e *Engine) portalInfo() *PortalInfo {
 	in := &PortalInfo{Stats: e.portal.Stats()}
-	cfg := e.Config()
+	cfg := e.runtime()
 	port := cfg.Settings.PortalPort()
 	live := e.liveIfaces()
 	for _, n := range mitmIfaces(cfg, live) {

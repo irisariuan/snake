@@ -1045,6 +1045,7 @@ test('Devices & groups shows groups and LAN clients', async ({ page }) => {
 });
 
 test('A policy without any device left is turned off with its last group', async ({ page }) => {
+  let bare = true, empty = true;
   await page.route('**/api/settings', async (route) => {
     if (route.request().method() === 'PUT') return route.fulfill({ json: {} });
     const answer = await route.fetch();
@@ -1052,6 +1053,8 @@ test('A policy without any device left is turned off with its last group', async
     c.policies[0].apps = ['group:kids'];
     c.policies[1].apps = ['group:kids', 'device:aa:bb:cc:00:00:02'];
     c.policies[0].enabled = c.policies[1].enabled = true;
+    if (bare) Object.assign(c.policies[0], { domains: [], lists: [], asns: [], cidrs: [] });
+    if (empty) c.network.groups.find((g) => g.name === 'kids').devices = [];
     return route.fulfill({ response: answer, json: c });
   });
   await page.route('**/api/status', async (route) => {
@@ -1062,6 +1065,17 @@ test('A policy without any device left is turned off with its last group', async
   });
   await open(page);
   await expect(page.locator('#snake tr', { has: page.locator('b', { hasText: 'Netflix US' }) }).locator('.badge').first()).toHaveText('no devices');
+  await go(page, 'Policies');
+  await expect(page.locator('#snake table.stack tr', { hasText: 'no devices' })).toHaveCount(1);
+  // One without rules would have nothing left: the router refuses that.
+  await go(page, 'Devices & groups');
+  await page.getByRole('button', { name: 'Delete group' }).last().click();
+  await expect(page.locator('#snake')).toContainText('only for this group: Netflix US.');
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  bare = empty = false;
+  await page.reload();
+  await go(page, 'Policies');
+  await expect(page.locator('#snake table.stack')).not.toContainText('no devices');
   await go(page, 'Devices & groups');
   await page.getByRole('button', { name: 'Delete group' }).last().click();
   const dlg = page.getByRole('alertdialog');
