@@ -646,6 +646,21 @@ test('Policies share exits', async ({ page }) => {
   const after = await stored();
   expect(ways(after)).toEqual(ways(c));
   expect(after.policies.filter((p) => shares.includes(p.name)).every((p) => !p.platform.exit)).toBe(true);
+
+  // The tests after this one use the same router: no exits, and the old kill switch.
+  for (const x of after.network.platform.exits || []) {
+    await button(page.locator(`#snake [data-exit="${x.id}"]`), 'Delete').click();
+    await dlg.getByRole('button', { name: 'Delete' }).click();
+  }
+  await go(page, 'Policies');
+  for (const name of shares) {
+    await root.locator('table tr').filter({ hasText: name }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await kill.click();
+    await button(root, 'Update policy').click();
+  }
+  await button(root, 'Save & apply').click();
+  await expect(button(root, 'Save & apply')).toHaveCount(0);
+  expect(ways(await stored())).toEqual(before);
 });
 
 test('Leaving the policy editor asks only when something was changed', async ({ page }) => {
