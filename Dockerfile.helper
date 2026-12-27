@@ -1,4 +1,4 @@
-# The interception helper (README: "A helper device for interception"):
+# The interception helper (docs/HELPER.md):
 # the snake binary in its helper mode, and the certificate authorities it
 # checks sites against. Built by `make helper-images`, which puts both
 # files into the build directory; nothing is run inside the image, so an
