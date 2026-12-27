@@ -58,9 +58,16 @@ const (
 	// before its entry was taken out.
 	ledGrace = 2 * time.Second
 	// ledMax is how many pairs there are at most (a device can make up
-	// addresses). A set has two entries for each, TCP and UDP.
-	ledMax = 32768
+	// addresses). A set has three entries for each (ledPorts), and room for
+	// 65536.
+	ledMax = 21845
 )
+
+// ledPorts are what goes to the proxy, or is refused for it (QUIC).
+var ledPorts = []struct {
+	proto string
+	port  int
+}{{"tcp", 443}, {"udp", 443}, {"tcp", 80}}
 
 // sync replaces the policies. The pairs of one that is gone, or whose devices or
 // rules changed, end: first in the kernel, whose rules may stay for longer
@@ -346,8 +353,8 @@ func (l *leader) noteLed(srcs, addrs []netip.Addr) {
 			if src.Is6() != a.Is6() || e.dropsFor(k) || !e.led.add(id, l.ledKey, k, time.Now()) {
 				continue
 			}
-			for _, proto := range []string{"tcp", "udp"} {
-				if err := e.ipset().AddFlow(set, src, proto, 443, a, 0); err != nil {
+			for _, p := range ledPorts {
+				if err := e.ipset().AddFlow(set, src, p.proto, p.port, a, 0); err != nil {
 					logx.Debugf("policy %d: %s to %s: %v", id, src, a, err)
 				}
 			}
@@ -435,8 +442,9 @@ func (e *Engine) unlead() {
 		}
 		l.mu.Unlock()
 		if len(sets) > 0 {
-			e.ipset().DelFlow(sets, k.client, "tcp", 443, k.dst)
-			e.ipset().DelFlow(sets, k.client, "udp", 443, k.dst)
+			for _, p := range ledPorts {
+				e.ipset().DelFlow(sets, k.client, p.proto, p.port, k.dst)
+			}
 		}
 	}
 }

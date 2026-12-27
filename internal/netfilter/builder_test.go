@@ -744,6 +744,10 @@ func TestSNIIfaces(t *testing.T) {
 		"-A SNAKE_SNI -p tcp -j REDIRECT --to-ports 5340",
 	)
 	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_DNS -i br52 -p tcp --dport 443 -j SNAKE_SNI")
+	rest := Build(c.Settings, st, Options{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br52"}, PlainRest: true, PlainSniffed: true}).Restore["4/nat"]
+	if const80 := "-p tcp --dport 80 -j SNAKE_SNI"; strings.Contains(n4, const80) || !strings.Contains(rest, "-A SNAKE_DNS -i br52 "+const80) {
+		t.Errorf("http:// pages: %s", rest)
+	}
 	mustContain(t, plan.Restore["4/filter"], "--dport 5340 -m conntrack --ctstate DNAT -j ACCEPT")
 	mustContain(t, plan.Restore["4/raw"], "-A SNAKE_RAW -i br52 -p udp --dport 443 -m set ! --match-set")
 	for key, text := range plan.Restore {
@@ -1365,6 +1369,8 @@ func TestLedToProxy(t *testing.T) {
 			"-A SNAKE_LED -m set --match-set SNK_DOH" + f + " dst -j RETURN\n",
 			"-A SNAKE_LED -m set ! --match-set SNK_UP" + f + " dst -j RETURN\n",
 			"-A SNAKE_LED -p tcp -j REDIRECT --to-ports 5340\n",
+			"-A SNAKE_DNS -i br5 -p tcp --dport 80 -j SNAKE_PORTAL\n",
+			"-A SNAKE_DNS -i br0 -p tcp --dport 80 -m connmark --mark " + conn + " -m set --match-set SNK_3_m" + f + " src,dst,dst -j SNAKE_LED\n",
 		} {
 			i := strings.Index(s, want)
 			if i <= at {
@@ -1421,6 +1427,8 @@ func TestTakenToProxy(t *testing.T) {
 			kept,
 			"-A SNAKE_I3 -m set ! --match-set SNK_UP" + f + " dst -j RETURN\n",
 			"-A SNAKE_I3 -p tcp -j REDIRECT --to-ports 5553\n",
+			"-A SNAKE_DNS -i br5 -p tcp --dport 80 -j SNAKE_PORTAL\n",
+			"-A SNAKE_DNS -i br+ -p tcp --dport 80 " + conn + " -j SNAKE_I3\n",
 		} {
 			i := strings.Index(nat, want)
 			if want != "" && i <= at {

@@ -18,7 +18,7 @@ const (
 	KindDropNet = "z" // drop:asn: and drop:cidr: ranges (connections rejected)
 	KindHold    = "h" // like KindDrop, for drop: rules that pretend (connections opened and left unanswered)
 	KindHoldNet = "k" // like KindDropNet, for drop: rules that pretend
-	KindLed     = "m" // HTTPS that a redirect: rule leads to another site and that is intercepted (hash:ip,port,ip: device, port 443, address)
+	KindLed     = "m" // HTTPS that a redirect: rule leads to another site and that is intercepted (hash:ip,port,ip: device, port 443 or 80, address)
 )
 
 // SetPrefix is shared by every ipset snake owns.

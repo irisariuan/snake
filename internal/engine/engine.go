@@ -1014,6 +1014,7 @@ func (e *Engine) Apply(reason string) error {
 	portalPort, portalIfaces := e.configurePortal(cfg, sniPort, sniIfaces)
 	strictIfaces := e.configureStrict(cfg, portalIfaces, caps)
 	sniIfaces = wholeIfaces(cfg, sniIfaces)
+	rest, restSniffed := plainRest(cfg)
 	helperAddr, helperPort, helperIfaces := e.configureHelper(cfg, sniPort, sniIfaces, states)
 	sinkPort := e.configureSink(cfg, states, caps, &errs)
 	if dnsOn && !e.DryRun && e.isDaemon() {
@@ -1041,7 +1042,7 @@ func (e *Engine) Apply(reason string) error {
 		}
 		if st.DropSessions {
 			ch.Drop = [2]bool{true, caps.IPv6}
-			ch.Kept = [2]bool{netfilter.Takes(states, false, false), caps.IPv6 && netfilter.Takes(states, true, caps.IPv6NAT)}
+			ch.Kept = [2]bool{netfilter.NeedsKept(states, rest, false, false), caps.IPv6 && netfilter.NeedsKept(states, rest, true, caps.IPv6NAT)}
 			if st.HoldSessions && sinkPort > 0 {
 				ch.Sink[0] = sinkPort
 				if caps.IPv6 && caps.IPv6NAT {
@@ -1067,7 +1068,7 @@ func (e *Engine) Apply(reason string) error {
 	}
 	wan := e.noteWAN(e.wanAddrs())
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
-		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
+		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PlainRest: rest, PlainSniffed: restSniffed, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP, DecideQueue: decideQueue, DecideUDP: decideUDP,
 		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	applied := true

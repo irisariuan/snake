@@ -538,6 +538,7 @@ site on its list, and the experiment is on for it (or for the device's network):
 |---|---|
 | HTTPS (TCP port 443) | all of it passes the proxy, which opens the listed sites and relays the rest untouched, through the policy's tunnel. This takes the router's processor, and counts against the proxy's limit of 4096 connections |
 | QUIC (UDP port 443) | refused, so that programs use HTTPS over TCP. A VPN app that uses this port needs another one |
+| `http://` pages (TCP port 80) | pass the proxy too, in the same way |
 | anything else | as before |
 
 Rules that block an address, the kill switch and the join page hold as before
@@ -828,7 +829,15 @@ name, and with `mitm.ech_only` sites without ECH. The option breaks every pinnin
 services) and every device without the authority; exclude what you still
 need with `!name`. "Try them again" on the Overview lifts the block until
 the next refusal. Connections in which the device itself hides the name with ECH, and
-anything not on TCP port 443, are not covered.
+anything not on TCP port 443 or 80, are not covered.
+
+**`http://` pages** (TCP port 80) of the same sites go through the same lists
+and rules. They need no certificate, so no device can refuse one, and nothing
+proves who the site is. With `redirect:` to a name, the new server is asked for
+the new name; `rewrite:` to another site asks that one over HTTPS. Nothing is
+routed or blocked by the name in an `http://` request: the policies go by the
+lookup and the address, as before. `fake:` rules answer there while the site can
+be reached.
 
 **iCloud Private Relay.** With the relay on, Safari sends its traffic
 through Apple's relay in one tunnel the router cannot open, so none of it
@@ -1544,7 +1553,8 @@ One rule per line:
     cookies are changed on the way. It gets what the browser keeps for the old
     name (cookies, sign-ins), so lead only to servers you trust. The policy need
     not have `sniff_sni`. This is done on the router, also with a helper device,
-    for port 443 and internet addresses. A device may have to look the name up
+    for ports 443 and 80 (`http://`, where the new server is asked for the new
+    name at once and cannot prove who it is) and internet addresses. A device may have to look the name up
     again first (up to a minute). When the rule changes, the open connections to
     the site end. Devices get only the IPv4 addresses of the new site, if it has
     any: the router tells devices apart by their address, and those for IPv6

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -177,7 +178,11 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, 
 		return 0, errMoved
 	}
 	name := strings.ToLower(strings.TrimSuffix(from.Host, "."))
-	if u.Hostname() != name || u.Port() != "" && u.Port() != "443" {
+	port := uint16(443)
+	if u.Scheme == "http" {
+		port = 80
+	}
+	if u.Hostname() != name || u.Port() != "" && u.Port() != strconv.Itoa(int(port)) {
 		return 0, errOtherSite
 	}
 	client, cerr := netip.ParseAddr(from.Client)
@@ -186,7 +191,7 @@ func (m *Proxy) Send(d inspect.Draft, route func(client netip.Addr, mac string, 
 		return 0, errNoAddress
 	}
 	mac, _ := from.App.(string)
-	way := &again{route: func() (Route, error) { return route(client, mac, netip.AddrPortFrom(dst, 443), name) }}
+	way := &again{route: func() (Route, error) { return route(client, mac, netip.AddrPortFrom(dst, port), name) }}
 	return m.engine.Send(d, way, func(o *inspect.Options) { (*inspect.Set)(nil).Describe(o, client, mac, dst) })
 }
 

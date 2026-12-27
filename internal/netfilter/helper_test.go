@@ -18,7 +18,7 @@ func TestHelperRules(t *testing.T) {
 	}
 	mustContain(t, n4,
 		"-A SNAKE_SNI -s 192.168.50.9 -j RETURN",
-		"-A SNAKE_SNI -i br52 -m set --match-set SNK_HP4 dst -p tcp -j DNAT --to-destination 192.168.50.9:5350",
+		"-A SNAKE_SNI -i br52 -m set --match-set SNK_HP4 dst -p tcp --dport 443 -j DNAT --to-destination 192.168.50.9:5350",
 	)
 	mustContain(t, f4,
 		"-A SNAKE_FWD -i br52 -d 192.168.50.9 -p tcp --dport 5350 -m conntrack --ctstate DNAT -j ACCEPT",

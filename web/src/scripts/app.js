@@ -4049,7 +4049,7 @@ function liveRow(id) {
 }
 function liveCells(tr, e) {
   var m = liveMatches(e);
-  [[new Date(e.time).toLocaleTimeString()], [e.client], [e.host, e.host], [(e.again ? '↻ ' : '') + e.method + ' ' + e.path, e.method + ' https://' + e.host + e.path],
+  [[new Date(e.time).toLocaleTimeString()], [e.client], [e.host, e.host], [(e.again ? '↻ ' : '') + e.method + ' ' + e.path, e.method + ' ' + (e.scheme || 'https') + '://' + e.host + e.path],
     [liveWaits(e) ? tx`waits for you` : e.held === 'stopped' || e.held_answer === 'stopped' ? tx`stopped by you` : e.blocked ? tx`blocked (${e.blocked})` : e.error ? tx`failed` : liveStreams(e) ? tx`${e.status}, streaming` : e.status ? String(e.status) : '…'],
     ['↑' + fmtBytes(e.sent || 0) + ' ↓' + fmtBytes(e.received || 0), tx`sent ${e.sent || 0} bytes, received ${e.received || 0} bytes`], [m, m],
   ].forEach(function (c, i) {
@@ -4076,7 +4076,7 @@ function liveMore(w, e) {
   if (was && (liveSelected(w.pre) || liveSelected(w.diff))) { liveSoon(); return; } // what is being copied stays
   w.shown = e;
   liveChanges(w, e);
-  var parts = [e.method + ' https://' + e.host + e.path];
+  var parts = [e.method + ' ' + (e.scheme || 'https') + '://' + e.host + e.path];
   if (e.again) parts.push(tx`You sent this request.`);
   if (e.held === 'changed') parts.push(tx`You changed this request before it was sent.`);
   if (e.held_answer === 'changed') parts.push(tx`You changed this answer before the app got it.`);
