@@ -83,6 +83,13 @@ func TestIntegrationTakenMITM(t *testing.T) {
 	if s := e.mitm.Stats(); s.Intercepted != 1 {
 		t.Errorf("intercepted: %+v", s)
 	}
+	set("rewrite", func(c *config.Config) { c.Policies[0].MITM = []string{"rewrite:" + name + "/v1;to:/v2"} })
+	if got := openPlain(name, "/v1/x"); got != "tunnel "+name+"/v2/x" {
+		t.Errorf("http, rewrite: %q", got)
+	}
+	if got := openPlain("other.example", "/v1/x"); got != "tunnel other.example/v1/x" {
+		t.Errorf("http, another site: %q", got)
+	}
 	set("another site", func(c *config.Config) { c.Policies[0].MITM = []string{"other.example"} })
 	if got := openSite(name, pemFile); got != site {
 		t.Errorf("not on the list: %q", got)
@@ -107,6 +114,9 @@ func TestIntegrationTakenMITM(t *testing.T) {
 	set("blocked", func(c *config.Config) { c.Policies[0].Domains = []string{"drop:cidr:203.0.113.80"} })
 	if got := openSite(name, caFile); got != "ConnectionRefusedError" {
 		t.Errorf("a blocked address: %q", got)
+	}
+	if got := openPlain(name, "/"); got != "ConnectionRefusedError" {
+		t.Errorf("a blocked address, http: %q", got)
 	}
 	set("not blocked", func(c *config.Config) { c.Policies[0].Domains = nil })
 	opened("not blocked", true)
@@ -142,6 +152,9 @@ func TestIntegrationTakenMITM(t *testing.T) {
 	// The daemon is gone: the kernel's way, not opened.
 	e.stopSNI()
 	opened("without the daemon", false)
+	if got := openPlain(name, "/v1/x"); got != "tunnel "+name+"/v1/x" {
+		t.Errorf("without the daemon, http: %q", got)
+	}
 	if err := e.Apply("the daemon again"); err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +162,10 @@ func TestIntegrationTakenMITM(t *testing.T) {
 
 	// The kill switch holds.
 	sh(t, "ip link set wgc1 down")
-	if got := openSite(name, caFile); strings.HasPrefix(got, "tunnel") {
-		t.Errorf("without the tunnel: %q", got)
+	for _, got := range []string{openSite(name, caFile), openPlain(name, "/")} {
+		if strings.HasPrefix(got, "tunnel") {
+			t.Errorf("without the tunnel: %q", got)
+		}
 	}
 	if t.Failed() {
 		t.Log(sh(t, "iptables-save -c | grep -v '^#'; ip rule"))

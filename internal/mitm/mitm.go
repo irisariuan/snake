@@ -327,9 +327,34 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if isFirefox(r.Prefix) || m.isFire != nil && m.isFire(r.Prefix) {
 		id = firefox
 	}
+	q := r.shared(id)
+	q.Client = &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)}
+	if r.Up == nil {
+		q.Began = func() uint64 { m.alone.Add(1); return 0 }
+	}
+	if up, done, err = m.engine.Intercept(q); done {
+		err = nil // it is in Stats
+	}
+	return up, done, err
+}
+
+// WantsPlain is Wants for a connection without TLS (http://).
+func (m *Proxy) WantsPlain(client netip.Addr, policies []int, taker int, name string) bool {
+	return m.onFor(client, policies) && m.engine.WantsPlain(taker, name)
+}
+
+// InterceptPlain is Intercept for a connection without TLS, for the site that
+// its first request names, which Client gives again. The site is asked for as
+// To if that is a name: r.Up leads there. With an error Client is still open;
+// without done both are.
+func (m *Proxy) InterceptPlain(r Request) (done bool, err error) {
+	return m.engine.InterceptPlain(r.shared(""))
+}
+
+// shared is the request as the shared engine takes it. id is the program's.
+func (r Request) shared(id string) intercept.Request {
 	q := intercept.Request{App: who(r.ClientAddr, id), Policy: r.Policy, Name: r.Name, ALPN: r.ALPN,
-		Client: &prefixConn{Conn: r.Client, r: io.MultiReader(bytes.NewReader(r.Prefix), r.Client)},
-		Ended:  r.Ended, Ours: r.Ours, Up: r.Up, Redial: r.Redial,
+		Client: r.Client, Ended: r.Ended, Ours: r.Ours, Up: r.Up, Redial: r.Redial,
 		Exchange: func(o *inspect.Options) {
 			r.Content.Describe(o, r.ClientAddr, r.MAC, r.Dst)
 			w := went{policy: max(r.Policy, -r.Policy), elsewhere: r.Elsewhere}
@@ -347,9 +372,6 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if r.Other != nil {
 		q.Elsewhere = otherWay(r.Other)
 	}
-	if r.Up == nil {
-		q.Began = func() uint64 { m.alone.Add(1); return 0 }
-	}
 	if r.DNS.Dial != nil {
 		q.Ask = r.DNS.ask
 	}
@@ -359,10 +381,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if r.Content != nil {
 		q.Rules = &rules.Set{Rules: r.Content.Rules}
 	}
-	if up, done, err = m.engine.Intercept(q); done {
-		err = nil // it is in Stats
-	}
-	return up, done, err
+	return q
 }
 
 // isFirefox reports whether a ClientHello is one of Firefox, by the order

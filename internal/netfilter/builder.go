@@ -116,6 +116,9 @@ type Options struct {
 	// policy sniffs for it: the networks the mitm experiment is on for.
 	// No other interface's traffic is touched by them.
 	SNIIfaces []string
+	// PlainRest: the list for no policy has sites, whose http:// pages count
+	// too. TCP 80 goes to the SNI proxy where TCP 443 does.
+	PlainRest bool
 	// PortalPort is the mitm experiment's join page (HTTP; its trust
 	// check is on the next port). Plain HTTP (TCP 80) from PortalIfaces
 	// whose source is not in the join page set is redirected there while
@@ -1292,7 +1295,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// passed on a strict network) applies to it as well.
 		if helper {
 			for _, ifc := range helperIfs {
-				nat.add(ChainSNI, "-i", ifc, "-m set --match-set", HelperAliveSet, "dst -p tcp -j DNAT --to-destination",
+				nat.add(ChainSNI, "-i", ifc, "-m set --match-set", HelperAliveSet, "dst -p tcp --dport 443 -j DNAT --to-destination",
 					net.JoinHostPort(opt.HelperAddr, fmt.Sprint(opt.HelperPort)))
 				// Between the network and the helper, whatever the
 				// firmware's rules say about that network reaching the LAN.
@@ -1344,6 +1347,33 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		nat.add(ChainPortal, "-m set --match-set", PortalSet(v6), "src -j RETURN")
 		nat.add(ChainPortal, "-m set ! --match-set", SNIAliveSet(v6), "dst -j RETURN")
 		nat.add(ChainPortal, "-p tcp -j REDIRECT --to-ports", fmt.Sprint(opt.PortalPort))
+	}
+	// http:// pages of the sites to intercept go where their HTTPS goes. After
+	// the join page, which has those of a device that has not passed it.
+	for _, st := range led {
+		for _, mark := range []string{hex(s.ConnMark(st.Policy.ID)), "0"} {
+			for _, w := range who(st.Clients) {
+				nat.add(ChainDNS, append(w, "-p tcp --dport 80 -m connmark --mark", mark+"/"+cmask, "-m set --match-set", SetName(st.Policy.ID, KindLed, v6), "src,dst,dst -j", ChainLed)...)
+			}
+		}
+	}
+	for _, st := range states {
+		if !st.taken(v6, opt.IPv6NAT) {
+			continue
+		}
+		ifs := st.TakenIfaces
+		if ifs == nil {
+			ifs = lans
+		}
+		for _, ifc := range ifs {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 80 -m connmark --mark", hex(s.ConnMark(st.Policy.ID))+"/"+cmask, "-j", TakenChain(st.Policy.ID))
+		}
+	}
+	if sniffs && opt.PlainRest {
+		emit(nat, ChainDNS, "sni", "snih", rules(nat, []string{"-p tcp --dport 80 -j", ChainSNI}))
+		for _, ifc := range sniIfaces {
+			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 80 -j", ChainSNI)
+		}
 	}
 	// QUIC: the first packets of new UDP 443 flows go to the SNI proxy,
 	// which reads the server name from the Initial packets and releases

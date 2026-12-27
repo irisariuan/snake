@@ -123,6 +123,12 @@ func wholeIfaces(cfg *config.Config, ifaces []string) []string {
 	return ifaces
 }
 
+// plainRest reports whether the list for no policy counts for http:// pages.
+func plainRest(cfg *config.Config) bool {
+	_, on := mitmScope(cfg)
+	return on && len(cfg.MITM.Domains)+len(cfg.MITM.SiteRules) > 0
+}
+
 // takenScope reports whether the HTTPS connections that a policy claims go to the
 // SNI proxy: the experiment is on for it or for some networks, and its list has
 // sites. A policy that an app's pick of a tunnel makes has no list.

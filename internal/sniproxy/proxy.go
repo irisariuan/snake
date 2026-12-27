@@ -215,6 +215,9 @@ type Interceptor interface {
 	// of it is to get there.
 	Blocks(client netip.Addr, name string) bool
 	Intercept(r mitm.Request) (up net.Conn, done bool, err error)
+	// WantsPlain and InterceptPlain are for connections without TLS.
+	WantsPlain(client netip.Addr, policies []int, taker int, name string) bool
+	InterceptPlain(r mitm.Request) (done bool, err error)
 	NoteQUICDrop()
 	// Plain: sites without ECH are intercepted too.
 	Plain() bool
@@ -1077,6 +1080,11 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		d.routed = claimed
 	}
 
+	if dst.Port() == 80 && !late {
+		p.handlePlain(c, client, dst, d, claimed, taken != 0, ended)
+		return
+	}
+
 	buf := make([]byte, 0, 4096)
 	var hello sni.Hello
 	_ = c.SetReadDeadline(time.Now().Add(helloTimeout))
@@ -1302,7 +1310,7 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 			return
 		}
 	}
-	relay(c, up)
+	relay(c, c, up)
 }
 
 // wantsMITM reports whether a connection is a candidate for the mitm
@@ -1648,12 +1656,12 @@ func (p *Proxy) aliasesV4(pol Policy, name string) []string {
 // relay copies both ways until both directions finish. Between two TCP
 // connections io.Copy uses splice(2), so data does not pass through user
 // space buffers.
-func relay(a *net.TCPConn, b net.Conn) {
+func relay(a *net.TCPConn, said io.Reader, b net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(b, a)
+		_, _ = io.Copy(b, said)
 		closeWrite(b)
 	}()
 	_, _ = io.Copy(a, b)

@@ -59,6 +59,13 @@ func (f *fakeMITM) Wants(client netip.Addr, policies []int, taker int, name stri
 	}
 	return f.want[name]
 }
+func (f *fakeMITM) WantsPlain(client netip.Addr, policies []int, taker int, name string) bool {
+	return f.Wants(client, policies, taker, name)
+}
+func (f *fakeMITM) InterceptPlain(r mitm.Request) (bool, error) {
+	_, done, err := f.Intercept(r)
+	return done, err
+}
 func (f *fakeMITM) Fakes(_ netip.Addr, _ []int, taker int, _ string) (bool, bool) {
 	yes := f.fakes && max(taker, -taker) == 2
 	return yes, yes

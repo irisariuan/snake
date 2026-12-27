@@ -1,0 +1,93 @@
+package sniproxy
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"slices"
+
+	shared "github.com/irisariuan/snake-core/shared/mitm"
+
+	"github.com/irisariuan/snake/internal/mitm"
+)
+
+// handlePlain takes over a connection to port 80, whose first request says the
+// site (http://). Nothing is decided or learned from that name: the kernel has
+// chosen the way, d (taken: by the port it came to, claimed: by where a
+// redirect: rule leads the device). What none of the two holds for goes out by
+// WAN, as without the proxy. The request only tells whether the site is on the
+// list that counts.
+func (p *Proxy) handlePlain(c *net.TCPConn, client netip.Addr, dst netip.AddrPort, d decision, claimed, taken bool, ended uint64) {
+	if d.routed && !(dst.Addr().Is6() && d.pol.V6Off) {
+		p.open(d.pol.ID, 1)
+		defer p.open(d.pol.ID, -1)
+	}
+	// Before anything is read: the site may be the one that speaks first.
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	up, err := p.dialSite(ctx, d, "", dst)
+	cancel()
+	if err != nil {
+		p.fail("%s: %v", dst, err)
+		reset(c)
+		return
+	}
+	if p.MITM == nil {
+		relay(c, c, up)
+		return
+	}
+	req, ok, in, out := shared.SniffPlain(c, up)
+	name := req.Host
+	if !ok || name == "" {
+		relay(c, in, out)
+		return
+	}
+	mac := p.neigh.mac(client)
+	if !claimed && !taken && slices.ContainsFunc(p.applicableTo(p.kernel.Load(), client, mac), func(pol Policy) bool { return pol.Set != nil && pol.Set.MatchAny(name).Matched }) {
+		relay(c, in, out) // the list for no policy is not for a policy's sites
+		return
+	}
+	to, led := "", false
+	if claimed && p.Leads != nil {
+		d.leader, to, _, led = p.Leads(client, mac, name)
+		d.to = to
+	}
+	ids := p.policiesFor(client, d)
+	list, want := 0, false
+	for _, l := range d.lists() {
+		if want = p.MITM.WantsPlain(client, ids, l, name); want {
+			list = l
+			break
+		}
+	}
+	if !want || req.Absolute && !led { // that one asks a proxy
+		relay(c, in, out)
+		return
+	}
+	r := mitm.Request{Client: in, ClientAddr: client, MAC: mac, Name: name, Policy: list, Ended: ended, Up: out,
+		Content: p.contentFor(client, name), Dst: dst.Addr(), Elsewhere: d.leader != 0, To: to, Other: p.otherWay(client, mac, dst, name, d),
+		Later: func() (mitm.Route, error) { return p.Again(client, mac, dst, name) }}
+	if d.routed {
+		r.Taker = d.taker()
+	}
+	if led {
+		l := &ledConn{lead: lead{client, mac, name, to}, sites: []net.Conn{up}}
+		p.track(c, l)
+		defer func() { p.track(c, nil); l.end() }()
+		r.Ours = l.ended
+		r.Later = func() (mitm.Route, error) { return p.ledAgain(l, dst, true) }
+		// See handle: RecheckLeads did not know this connection yet.
+		if _, now, _, still := p.Leads(client, mac, name); !still || now != to {
+			_ = up.Close()
+			reset(c)
+			return
+		}
+	}
+	done, err := p.MITM.InterceptPlain(r)
+	switch {
+	case err != nil:
+		p.fail("%s (%s): %v", dst, name, err)
+		reset(c)
+	case !done:
+		relay(c, in, out)
+	}
+}

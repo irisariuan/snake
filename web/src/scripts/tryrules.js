@@ -211,7 +211,7 @@ export function askRule(api, e, lists) {
       if (now()) result.replaceChildren(el('div', { class: 'small tw:text-warn' }, shown(x.message)));
     }
   }
-  const kids = [wrong, block(kind, about), el('div', { class: 'mono tw:block tw:break-all tw:mt-2' }, shown((e.method + ' https://' + e.host + e.path).slice(0, 500))),
+  const kids = [wrong, block(kind, about), el('div', { class: 'mono tw:block tw:break-all tw:mt-2' }, shown((e.method + ' ' + (e.scheme || 'https') + '://' + e.host + e.path).slice(0, 500))),
     block(whole, wide), el('label', { class: 'chk tw:mt-1.5' }, only, ' ' + tx`Only ${method} requests`), change, answer, intoBox, result];
   pickInto();
   changed();

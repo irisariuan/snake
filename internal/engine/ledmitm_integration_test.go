@@ -89,13 +89,15 @@ import http.server, socket, ssl, sys, threading
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def do_GET(self):
-        b = ("tunnel " + self.headers["Host"]).encode()
+        b = ("tunnel " + self.headers["Host"] + (self.path if len(self.path) > 1 else "")).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("203.0.113.80", 443))
 def udp():
     while True:
         _, a = u.recvfrom(2000); u.sendto(b"udp", a)
 threading.Thread(target=udp, daemon=True).start()
+h = http.server.ThreadingHTTPServer(("203.0.113.80", 80), H)
+threading.Thread(target=h.serve_forever, daemon=True).start()
 s = http.server.ThreadingHTTPServer(("203.0.113.80", 443), H)
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(sys.argv[1])
 s.socket = c.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False)
@@ -126,6 +128,19 @@ try:
 except ssl.SSLCertVerificationError: print("bad certificate")
 except Exception as x: print(type(x).__name__)
 `, name, trust).CombinedOutput()
+	return strings.TrimSpace(string(out))
+}
+
+// openPlain is openSite for http://.
+func openPlain(name, path string) string {
+	out, _ := exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", `
+import http.client, sys
+try:
+    c = http.client.HTTPConnection("203.0.113.80", timeout=5)
+    c.request("GET", sys.argv[2], headers={"Host": sys.argv[1]})
+    print(c.getresponse().read().decode())
+except Exception as x: print(type(x).__name__)
+`, name, path).CombinedOutput()
 	return strings.TrimSpace(string(out))
 }
 
@@ -245,6 +260,9 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 	if s := e.mitm.Stats(); s.Intercepted != 2 {
 		t.Errorf("intercepted: %+v", s)
 	}
+	check("http, the old name", openPlain("old.example.org", "/a"), "tunnel new.example.org/a")
+	check("http, the new site itself", openPlain("new.example.org", "/a"), "tunnel new.example.org/a")
+	check("http, any other", openPlain("other.example.org", "/a"), "tunnel other.example.org/a")
 
 	// A new daemon does not know the pairs of the one before it: they are gone,
 	// and come back with the next lookup. (The policy has the address, so its list
@@ -269,6 +287,7 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 	})
 	lookup("old.example.org")
 	check("a drop session on the new site", get("old.example.org", caFile), "ConnectionRefusedError")
+	check("the same, http", openPlain("old.example.org", "/"), "ConnectionRefusedError")
 	e.clearSessions(1)
 	set("no drop session", func(c *config.Config) { c.Policies[0].Domains = domains })
 	lookup("old.example.org")
@@ -288,6 +307,7 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 	}
 	apply("off the list")
 	check("off the list", get("old.example.org", caFile), "bad certificate")
+	check("off the list, http", openPlain("old.example.org", "/"), "tunnel old.example.org")
 	check("off the list, the new site", get("new.example.org", pemFile), "tunnel new.example.org")
 
 	// Not on the list, but the policy opens what its rules lead elsewhere.
@@ -299,6 +319,7 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 	check("by itself", get("old.example.org", caFile), "tunnel new.example.org")
 	check("by itself, the new site", get("new.example.org", pemFile), "tunnel new.example.org")
 	check("by itself, QUIC", udp(), "refused")
+	check("by itself, http", openPlain("old.example.org", "/"), "tunnel new.example.org")
 	if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[0].MITM = []string{"!old.example.org"}; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +334,9 @@ func TestIntegrationRedirectMITM(t *testing.T) {
 	sh(t, "ip link set wgc1 down")
 	if got := get("old.example.org", caFile); strings.HasPrefix(got, "tunnel") || got == "bad certificate" {
 		t.Errorf("without the tunnel: %q", got)
+	}
+	if got := openPlain("old.example.org", "/"); strings.HasPrefix(got, "tunnel") {
+		t.Errorf("without the tunnel, http: %q", got)
 	}
 	if t.Failed() {
 		t.Log(sh(t, "iptables-save -c | grep -v '^#'; ipset list; ip rule; ip route show table 1001"))
