@@ -31,11 +31,14 @@ out before you go back.
 
 1. `!` leaves a name out. A later policy can still take it.
 2. `drop:` without `ttl=`, `onlookup=`, `share=` or `set=` blocks.
-3. `redirect:` leads elsewhere.
-4. `session:`
-5. `if:`, `route:` and `drop:` with those options, from top to bottom.
-6. Plain rules, such as `example.com`.
-7. `extension:` is asked only when nothing above decides.
+3. `drop:` with one of those options. If `route:` or `if:` rules have the same name, all of them
+   apply from top to bottom, and the last one wins.
+4. `redirect:` leads elsewhere, unless a `drop:` in an `if:` rule blocks the site at that
+   moment.
+5. `session:`
+6. `if:` and `route:`, from top to bottom.
+7. Plain rules, such as `example.com`.
+8. `extension:` is asked only when nothing above decides.
 
 ## How each rule works
 
@@ -160,11 +163,12 @@ connection takes the policy's tunnel, or stops at its kill switch
   the new one, and the names in requests, redirects and cookies are changed on the way. It gets
   what the browser keeps for the old name (cookies, sign-ins), so lead only to servers you
   trust. The policy need not have `sniff_sni`. This is done on the router, also with a helper
-  device, for port 443 and internet addresses, and in the test builds of 2.3.0 also for port 80 (`http://`,
-  where the new server is asked for the new name at once and cannot prove who it is). A device may have to look the name up
-  again first (up to a minute). When the rule changes, the open connections to the site end.
-  Devices get only the IPv4 addresses of the new site, if it has any: the router tells devices
-  apart by their address, and those for IPv6 change.
+  device, for port 443 and internet addresses, and in the test builds of 2.3.0 also for port 80
+  (`http://`, where the new server is asked for the new name at once and cannot prove who it
+  is). A device may have to look the name up again first (up to a minute). When the rule
+  changes, the open connections to the site end. Devices get only the IPv4 addresses of the new
+  site, if it has any: the router tells devices apart by their address, and those for IPv6
+  change.
 
 - Nobody is asked for the old name, so it need not exist. IPv6 addresses are given only while
   the policy carries IPv6. On a router without a raw table for IPv6, lookups sent over IPv6 are
@@ -200,9 +204,10 @@ caught by `**.nflxvideo.net`, and `**.akamaized.net` catches services that CNAME
 
 ### Which names are resolved through the tunnel
 
-*Resolve policy domains through the tunnel* applies to each rule's literal suffix: `nflxvideo.net` for
-`**.nflxvideo.net`, `oca.nflxvideo.net` for `/^ipv4-.*\.oca\.nflxvideo\.net$/`. Keywords and
-unanchored regexes have no suffix, so their DNS is resolved normally.
+*Resolve policy domains through the tunnel* applies to each rule's literal suffix:
+`nflxvideo.net` for `**.nflxvideo.net`, `oca.nflxvideo.net` for
+`/^ipv4-.*\.oca\.nflxvideo\.net$/`. Keywords and unanchored regexes have no suffix, so their DNS
+is resolved normally.
 
 The policy editor has a live checker that flags bad lines and tests a name against the rules.
 *Diagnostics → Test a domain* shows the real CNAME chain and which rule matched.

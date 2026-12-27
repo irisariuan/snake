@@ -31,7 +31,8 @@ scp snake-arm64 admin@router:/tmp/snake      # from the latest release
 ssh admin@router 'chmod +x /tmp/snake && /tmp/snake install'
 ```
 
-Write your own login and router address. [docs/INSTALL.md](docs/INSTALL.md) has every step, and leads to a first policy.
+Write your own login and router address. [docs/INSTALL.md](docs/INSTALL.md) has every step, and
+leads to a first policy.
 
 ## Documents
 
@@ -92,7 +93,7 @@ The page looks different in the two. These documents use the names of 2.3.0:
 | `stat.ripe.net` | the addresses of a network, for `asn:` rules | no such rules |
 | `api.github.com`, `github.com` | new versions | |
 | `ntfy.sh` | to hear of a new version at once | **Release notices**: `off` |
-| The addresses you enter for rule lists and extensions | to load them | remove them |
+| The addresses you enter for rule lists, MITM lists and extensions | to load them | remove them |
 | `api.ipify.org`, STUN servers of Google and Cloudflare | asked by your browser, when you start its leak test | do not start it |
 
 Snake has no server of its own and sends no statistics.

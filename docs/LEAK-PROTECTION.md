@@ -2,7 +2,8 @@
 
 A site can leave the tunnel in more ways than its own connection: its name is looked up, its
 IPv6 address is used, or the browser hides the name. Each policy has switches against that. A
-new policy has all of them on, except blocking QUIC, routing HTTPS by server name and encrypted DNS to the policy's resolver.
+new policy has all of them on, except blocking QUIC, routing HTTPS by server name and encrypted
+DNS to the policy's resolver.
 
 ```
  device ──▶ "where is netflix.com?" ──▶ router ──▶ through the tunnel ──▶ DNS server
@@ -21,7 +22,7 @@ The short names in brackets are used in these documents.
 | **Redirect hardcoded DNS (port 53) to the router** (*Hijack DNS*) | Redirects port 53 from scoped clients to the router, so devices with hardcoded DNS (e.g. `8.8.8.8`) are still seen by dnsmasq. |
 | **Block DNS-over-HTTPS resolvers** (*Block DoH*) | Rejects TCP/UDP 443 to the dedicated addresses of known DoH resolvers (8.8.8.8, 1.1.1.1, Quad9, AdGuard, NextDNS, ...). When DoH is blocked for the whole LAN (a destination-only policy, or Settings → *Always*), DoH hostnames such as `dns.google` also get NXDOMAIN from dnsmasq, so browsers fall back to normal DNS. Addresses are never learned from DNS answers: names like `dns.google.com` share addresses with ordinary Google sites, and blocking those cut Google downloads. Also answers the Firefox and iCloud Private Relay canary domains with NXDOMAIN (network-wide, Settings → *DoH canary*). All three lists are editable, below. |
 | **Block DNS-over-TLS / QUIC (port 853)** (*Block DoT*) | Rejects port 853 (DoT/DoQ), so Android "Private DNS" falls back to normal DNS. |
-| Block QUIC | Rejects UDP 443 (optional). |
+| **Block QUIC (UDP 443)** (*Block QUIC*) | Rejects UDP 443 (optional). |
 | **Route HTTPS by TLS server name (SNI proxy)** (*Route HTTPS by server name*) | HTTPS connections no set matched go through Snake's transparent SNI proxy, which routes them by the name in the TLS ClientHello. Lets devices keep DoH/DoT. [More](#routing-https-by-server-name) |
 | IPv6 | *tunnel*: route IPv6 through the tunnel if it has IPv6, else reject IPv6 policy traffic so clients fall back to IPv4. A tunnel "has IPv6" when its interface has an IPv6 address **and** IPv6 works through it: the health check also completes a TLS handshake over IPv6 (a browser-sized hello out, certificates back, so paths that only pass small packets fail too), so an IPv6 address or `::/0` in the config of a provider that carries IPv4 only is detected (Overview shows *IPv6 not working*) and treated as no IPv6. *block*: always reject. *off*: untouched. |
 | WebRTC | Keeps calls in the tunnel. [More](WEBRTC.md) |

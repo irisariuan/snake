@@ -444,9 +444,9 @@ connection through the router's proxy has found that it publishes none.
 
 An ECDSA P-256 certificate authority is created on the router the first time the experiment is
 switched on: `/jffs/addons/snake/mitm-ca.key` (mode 0600, never served by the API in the clear;
-with a helper device it is [sent there, sealed](HELPER.md)) and `mitm-ca.crt`.
-Certificates for sites are issued in memory, valid 14 days. Devices download the authority's
-certificate without a token from
+with a helper device it is [sent there, sealed](HELPER.md)) and `mitm-ca.crt`. Certificates for
+sites are issued in memory, valid 14 days. Devices download the authority's certificate without
+a token from
 
 - `http://<router>:<api port>/mitm/ca.crt` (PEM),
 - `.../mitm/ca.cer` (DER),

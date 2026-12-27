@@ -40,8 +40,9 @@ A release keeps the switch of an experiment that it does not have, and ignores i
 2. **Roll back** brings you to the version before.
 
 - A release never installs a test build by itself.
-- A router with a test build follows newer test builds, by itself if **Install updates automatically** is on. When the release that they lead to is
-  out, it moves on to that, and follows releases from then on.
+- A router with a test build follows newer test builds, by itself if **Install updates
+  automatically** is on. When the release that they lead to is out, it moves on to that, and
+  follows releases from then on.
 - To leave earlier, choose a release under **Install another version…**.
 
 ## Compare decisions with the apps' engine

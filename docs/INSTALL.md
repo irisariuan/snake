@@ -42,7 +42,8 @@ in `/jffs/scripts`, and starts it. A check every minute starts it again if it st
    over](TUNNELS.md#taking-over-the-firmwares-vpn-clients). Or keep them, set "Redirect Internet
    traffic through tunnel" to **VPN Director** in each, and add no VPN Director rules.
 
-2. **Add a policy:** **Policies → + New policy**. Give it a name, choose the tunnel, and write the sites:
+2. **Add a policy:** **Policies → + New policy**. Give it a name, choose the tunnel, and write
+   the sites:
 
    ```
    netflix.com
@@ -57,7 +58,8 @@ A site that is open already keeps its way. Close and open it again.
 
 ## Update
 
-**Settings → Updates** shows the newest version. From a terminal (without Entware on the router, write `/jffs/addons/snake/snake` in place of `snake`):
+**Settings → Updates** shows the newest version. From a terminal (without Entware on the router,
+write `/jffs/addons/snake/snake` in place of `snake`):
 
 | | |
 |---|---|
@@ -142,8 +144,8 @@ router's flash (well under 1 MB)      USB drive, folder .__snake.txt
 
 ## Coming from Domain VPN Routing
 
-Use **Import** in the UI, or `snake import-dvr --yes` (without `--yes` it only shows what it would import). It reads `domain_vpn_routing.conf`, each
-policy's domain list and `asn.conf`:
+Use **Import** in the UI, or `snake import-dvr --yes` (without `--yes` it only shows what it
+would import). It reads `domain_vpn_routing.conf`, each policy's domain list and `asn.conf`:
 
 - Policies on `wan` are skipped.
 - Imported policies get full leak protection with the kill switch **off**. Review them.

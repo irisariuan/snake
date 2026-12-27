@@ -24,9 +24,9 @@ snake-core](https://github.com/irisariuan/snake-core/blob/main/RULES.md#extensio
 ## Rules in policies need an experiment
 
 Without [`decide`](EXPERIMENTS.md#let-the-apps-engine-choose-the-tunnel) they do nothing, and
-the *Router-side leak audit* says so. An extension is asked last, when no other rule of the policy decides. Rule
-lists cannot ask one. The script learns names, address, port, device and time; a router does not
-know the app.
+the *Router-side leak audit* says so. An extension is asked last, when no other rule of the
+policy decides. Rule lists cannot ask one. The script learns names, address, port, device and
+time; a router does not know the app.
 
 ## Permission
 

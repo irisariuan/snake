@@ -11,7 +11,8 @@ make web           # only the web page
 make helper-images # the Docker images for a helper device; needs Docker
 ```
 
-`go build ./cmd/snake` works too. If `make web` never ran, the page only says that it was not built.
+`go build ./cmd/snake` works too. If `make web` never ran, the page only says that it was not
+built.
 
 ## Where things are
 
@@ -53,7 +54,9 @@ make ui-dev        # the page with made-up data, at http://127.0.0.1:18444 (toke
 ```
 
 `make ui-test` needs Chromium: `cd web && npx playwright install chromium`, or set `PW_CHROMIUM`
-to one you have. CI does not run it, so run it by hand after a change to the page. CI runs `make test` and `make integration` for each push, and fails when an integration test skipped itself.
+to one you have. CI does not run it, so run it by hand after a change to the page. CI runs
+`make test` and `make integration` for each push, and fails when an integration test skipped
+itself.
 
 ## Release
 

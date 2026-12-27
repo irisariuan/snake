@@ -35,7 +35,8 @@ mangle OUTPUT SNAKE_DNSO: dnsmasq's UDP and TCP answers → NFQUEUE → DNS insp
   connection masks are rejected even when QoS is off, so enabling it later does not invalidate
   the configuration. Other addons must not claim Snake's documented masks, tables or priorities.
 - ip rule priorities 4980–5499, routing tables 1000–1354 (probe tables 1301–1310 for the
-  firmware clients, 1311–1330 for `wgx1`–`wgx20` 1331–1350 for `ovx1`–`ovx20` and 1351–1354 for `skx1`–`skx4`, whose probe rules use priorities 5401–5444).
+  firmware clients, 1311–1330 for `wgx1`–`wgx20`, 1331–1350 for `ovx1`–`ovx20` and 1351–1354 for
+  `skx1`–`skx4`; the probe rules of the last three use priorities 5401–5444).
 - All chains are loaded with `iptables-restore --noflush`, so each table is updated atomically.
   Chains of removed policies are deleted in the same transaction.
 - Learned DNS sets are saved to `/jffs/addons/snake/ipsets.save` every 30 minutes and on
