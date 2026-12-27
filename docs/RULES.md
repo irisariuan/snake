@@ -1,0 +1,511 @@
+# Rules on the router
+
+A policy has one rule on each line. The words are the same as in the Snake Apps, and [RULES.md
+of snake-core](https://github.com/irisariuan/snake-core/blob/main/RULES.md) explains every one.
+This page says how they work on a router.
+
+```
+netflix.com                       # the site, with everything below it
+**.nflxvideo.net                  # every name below it
+asn:2906                          # all addresses of a network
+!=ads.netflix.com                 # but not this name
+drop:~tracker                     # block every name with "tracker" in it
+```
+
+The editor colors the rules, marks mistakes and suggests how to go on. **Activity → Diagnostics
+→ Test a domain** shows which rule takes a site.
+
+## What is special on a router
+
+| Rule | On a router |
+|---|---|
+| `app:` | not possible: a router does not see which app asks |
+| `session:` | works here only: the site goes through the tunnel just for the device that looked it up. [More](#device-sessions) |
+| `share=` with a group | works here only |
+| `extension:` in a policy | needs the experiment [Let the apps' engine choose the tunnel](EXPERIMENTS.md#let-the-apps-engine-choose-the-tunnel) |
+
+**An older version does not start** with a rule that it does not know. Take new kinds of rules
+out before you go back.
+
+## In which order rules count
+
+1. `!` leaves a name out. A later policy can still take it.
+2. `drop:` without `ttl=`, `onlookup=`, `share=` or `set=` blocks.
+3. `drop:` with one of those options. If `route:` or `if:` rules have the same name, all of them
+   apply from top to bottom, and the last one wins.
+4. `redirect:` leads elsewhere, unless a `drop:` in an `if:` rule blocks the site at that
+   moment.
+5. `session:`
+6. `if:` and `route:`, from top to bottom.
+7. Plain rules, such as `example.com`.
+8. `extension:` is asked only when nothing above decides.
+
+## How each rule works
+
+### Exclusions
+
+A rule with `!` keeps a name out of this policy, whatever its other rules say. A later policy
+can still take it.
+
+### Blocking (`drop:`)
+
+Drop rules block instead of route. DNS still answers, but the answered addresses go into the
+policy's drop set (`SNK_<id>_x4/6`; `drop:asn:` and `drop:cidr:` ranges go into
+`SNK_<id>_z4/6`), and the router rejects connections to them from the policy's devices, or from
+the whole LAN for a destination-only policy. TCP gets a reset and other traffic an ICMP error,
+so apps fail at once instead of timing out. This applies on IPv6 too, even when the policy
+leaves IPv6 alone.
+
+- Within a policy, `!` exclusions come first, then drop rules, then include rules:
+  `drop:ads.example.com` blocks `ads.example.com` even if `example.com` routes the rest, and
+  `!=ok.ads.example.com` still exempts that one name. `!drop:...` is an error; write the plain
+  `!` rule.
+- `drop:or:(...)`, `drop:and:(...)` and `drop:not:...` take the expressions of [conditional
+  rules](#conditional-rules-if-then-else-finally) and are drop rules like any other: for every
+  device, with the same options. They are for names: `asn:` and `cidr:` go on lines of their
+  own. What `not:` excepts is excepted for the whole answer, as with `!`:
+  `drop:and:(~ads, not:ok.com)` does not block `ok.com` when that is an alias (CNAME) of
+  `ads.cdn.net`. Such a rule may span lines while its parentheses are open. An older Snake does
+  not start with a configuration that has such a rule: remove it before you go back to an older
+  version.
+- Drop rules do not change what a policy routes: a whole-device policy with only `drop:` lines
+  still routes the whole device.
+- Blocking is by address. A CDN address shared by a dropped name and an allowed one is blocked
+  for both.
+- Plain `drop:` domains are also handled by dnsmasq; wildcards, keywords, regexes and CNAME
+  matches need the DNS inspector.
+
+#### Lookups of blocked names
+
+A plain `drop:` rule does not stop the DNS lookup, so the router's DNS server still sees the
+name. `drop[blockDNS=true]:ads.example.com` (saved as `blockdns=1`) refuses the lookup as well.
+The daemon reads the DNS queries (port 53, whichever server is asked) of the policy's devices
+from an NFQUEUE in the raw table, drops those for the name and answers "no such name" itself;
+over TCP it resets the connection, also when it cannot read what is sent there. Other devices
+are not affected.
+
+- For domain rules and for `drop` actions of conditional rules, where it holds while the rule
+  blocks the name for the device. Not for `asn:` and `cidr:` (which names lead to an address is
+  only known after the lookup) and not with `ttl`, `onlookup`, `share` or `set`.
+- The router learns a name's addresses from its lookups. When it refuses them all, it does not
+  know them: a device that has an address from before, or from an encrypted lookup, can still
+  connect. To block those too, turn on reading of server names (SNI) and block encrypted DNS in
+  the policy's leak protection.
+- It goes by the name that is asked. A name that is an *alias* of a blocked one is still looked
+  up; the connection is blocked.
+- Lookups over DoT or DoH are not seen: block those in the policy's leak protection. While the
+  daemon is not running, names are looked up as if the option were not set.
+- It needs NFQUEUE and the raw table in the kernel. *Test a domain* says when a router cannot do
+  it.
+
+#### What a blocked device sees
+
+A blocked connection can be refused, or left without an answer. Each rule can choose with the
+`type=` option, `drop[type=pretend]:ads.example.com` or `drop[type=reject]:...` (domain rules,
+`asn:` and `cidr:`; also with the drop session options, `drop[ttl=10m;type=pretend]:...`, and on
+drop actions of conditional rules). A rule without `type=` follows the policy's "Blocked
+connections" setting under Rules (`drop_mode` in the configuration). `type=` alone does not make
+a rule a drop session: it still blocks for every device.
+
+- `reject` (the default): refused at once, as described above.
+- `pretend`: the connection is **created and then stays silent**. The addresses of rules that
+  pretend go into the policy's hold sets (`SNK_<id>_h4/6`, ranges `SNK_<id>_k4/6`) instead of
+  its drop sets. New TCP connections to them and to drop sessions that pretend are redirected
+  (nat `SNAKE_K<id>`) to the daemon's drop sink, a listener on the port after `sni_proxy_port`
+  (5341). It completes the handshake, reads and discards what the device sends, and never
+  answers, so the app waits for its own timeout instead of learning that it is blocked. A
+  connection the SNI proxy blocks by server name is held the same way. Everything else (UDP,
+  QUIC, ICMP) is discarded without an ICMP error.
+- The sink holds at most 512 connections, each for at most 10 minutes; beyond 512 the oldest is
+  closed. The Overview page shows how many are held.
+- The block never depends on the sink: without the daemon the port is closed and the router
+  refuses the connection itself; on IPv6 without NAT, and during one-shot applies (firewall
+  restarts, until the daemon applies again within 30 seconds), blocked connections are discarded
+  without any answer.
+- Blocking is by address: an address that one rule refuses and another pretends for is in both
+  sets, and pretending wins for TCP.
+
+### Another server (`redirect:`)
+
+Redirect rules connect to another server in place of a site's own:
+`redirect:old.example.com;to:new.example.com` (or `;to:192.0.2.10`). The long form is
+`redirect[mode=connect]:`.
+
+```
+device looks up old.example.com
+          │  read before anybody is asked, as with blockDNS
+          ▼
+snake looks up new.example.com  the way the policy asks for its names,
+          │                     not at all while names go through a tunnel
+          │                     that is down
+          ▼
+device gets new.example.com's address, which first joins the policy's set
+          │
+          ▼
+connection takes the policy's tunnel, or stops at its kill switch
+```
+
+- In front stands a site with its subdomains, or any other domain rule; behind `to:` one name or
+  one address. `!` and `drop:` rules come first (one in an `if:` rule while its condition
+  holds), and a `drop:` rule about the new site blocks it too.
+- The device still says the old name, so a secure site needs a certificate for the old name on
+  the new server, unless the old name is on the policy's list of intercepted sites and
+  interception is on for the device or the policy. The device then gets the router's own
+  certificate, with nothing more to set up:
+
+  ```
+  device ── old.example.com ──► router ── new.example.com ──► new server
+            router's certificate          its own certificate, always checked,
+                                          through the policy's tunnel
+  ```
+
+  The new server is first asked as the old name; if it cannot prove to be that, it is asked as
+  the new one, and the names in requests, redirects and cookies are changed on the way. It gets
+  what the browser keeps for the old name (cookies, sign-ins), so lead only to servers you
+  trust. The policy need not have `sniff_sni`. This is done on the router, also with a helper
+  device, for port 443 and internet addresses, and in the test builds of 2.3.0 also for port 80
+  (`http://`, where the new server is asked for the new name at once and cannot prove who it
+  is). A device may have to look the name up again first (up to a minute). When the rule
+  changes, the open connections to the site end. Devices get only the IPv4 addresses of the new
+  site, if it has any: the router tells devices apart by their address, and those for IPv6
+  change.
+
+- Nobody is asked for the old name, so it need not exist. IPv6 addresses are given only while
+  the policy carries IPv6. On a router without a raw table for IPv6, lookups sent over IPv6 are
+  not redirected.
+- `redirect[mode=connect]:` is the same rule. `mode=browser`, which sent the browser itself to
+  the other site, is gone. A rule that still has it is kept and blocks its site, but not the one
+  it led to, like a `drop[blockDNS=true]:` rule (so before other `redirect:` rules); the editor
+  says so.
+- `redirect:203.0.113.7;to:192.0.2.10` starts from an address or a range (`203.0.113.0/24`) and
+  leads to an address or a site. The policy takes the connections to it as if they were in its
+  IP ranges, and the firewall then changes where they go (DNAT), so they still take the tunnel
+  or stop at its kill switch. A site behind `to:` is looked up again about every minute (only
+  every 15 minutes, or not at all once its address is known, while the policy's tunnel is
+  disconnected because nothing uses it); while its address is not known, the connections are
+  refused. Both must be internet addresses, of the same kind (IPv4 or IPv6), and IPv6 needs a
+  policy that carries it: while IPv6 is *off* there, or no tunnel is up and the kill switch is
+  off, IPv6 connections go to the old address directly. The firewall sees no names, so `!` rules
+  and other redirects for a site do not help it at such an address. The policy's own `drop:`
+  rules for names and addresses do; drop sessions (`drop[...]:`) do not. A changed rule restarts
+  the policy's open connections.
+- Not in rule lists, which may come from elsewhere.
+- It works on lookups that Snake can read: block DoT and DoH in the policy's leak protection. A
+  lookup over TCP is reset. While the daemon is not running, or without NFQUEUE and the raw
+  table, devices reach the old site itself, by the policy's way. *Test a domain* says so.
+- A device gets an address only once it is in the policy's set; until then the lookup fails.
+- An older Snake does not start with a configuration that has such a rule.
+
+### Aliases (CNAME)
+
+With *CNAME chains* on (the default, a switch in each policy), a rule also matches when any name
+in the answer's CNAME chain matches. For example, `play.partner.tv → x1.cdn.nflxvideo.net` is
+caught by `**.nflxvideo.net`, and `**.akamaized.net` catches services that CNAME into Akamai.
+
+### Which names are resolved through the tunnel
+
+*Resolve policy domains through the tunnel* applies to each rule's literal suffix:
+`nflxvideo.net` for `**.nflxvideo.net`, `oca.nflxvideo.net` for
+`/^ipv4-.*\.oca\.nflxvideo\.net$/`. Keywords and unanchored regexes have no suffix, so their DNS
+is resolved normally.
+
+The policy editor has a live checker that flags bad lines and tests a name against the rules.
+*Diagnostics → Test a domain* shows the real CNAME chain and which rule matched.
+
+## Rule files and rule lists
+
+A **rule list** has a name, and any number of policies can use it. A policy's own rules and
+those of its lists count together. An exclusion in one of them counts for the whole policy.
+
+A `.rules` file is a rule list as text:
+
+```
+# snake rules v1
+@name Netflix
+@description Netflix streaming
+@source https://example.com/netflix.rules
+
+netflix.com
+**.nflxvideo.net
+asn:2906
+cidr:23.246.0.0/18
+```
+
+`@source` is where **Refresh** gets a newer version.
+
+**Import** from a file or a URL, in the web UI (*Library → Rule lists*, or *Import file* in a
+policy's rules editor) or with `snake rules import`. Lines from other list formats are
+converted:
+
+| Format | Example | Becomes |
+|---|---|---|
+| AdGuard / AdBlock | `\|\|example.com^` | `example.com` |
+| hosts | `0.0.0.0 example.com` | `=example.com` |
+| dnsmasq | `server=/a.com/b.com/1.1.1.1`, `ipset=/a.com/SET` | `a.com`, `b.com` |
+
+Invalid lines are skipped and reported.
+
+**Export** a list or a policy (with or without its lists inlined) as a `.rules` file.
+
+### Editor
+
+Both *Library → Rule lists* and the policy editor use a built-in editor for the format:
+
+- syntax highlighting (wildcards, regexes, exclusions, ASNs/CIDRs, directives, comments)
+- line numbers, with errors and warnings marked in the gutter and listed below (click to jump)
+- live validation as you type, with a summary of rule kinds and counts
+- suggestions while you type, as in the apps: rule words, options in brackets with their values,
+  your device groups (arrow keys, then Enter or Tab; Ctrl+Space asks for them)
+- a *test a name* box showing which rule matches or which exclusion vetoes
+- *Tidy* (canonical formatting and de-duplication), import/append file, export
+- Ctrl/Cmd+S to save, Tab inserts spaces
+
+### On the command line
+
+```
+snake rules list
+snake rules check netflix.rules                  # file:line: error ... (exit 1 on errors)
+snake rules import netflix.rules [--name NAME]   # or a URL; --no-convert to disable conversion
+snake rules export Netflix -o netflix.rules
+snake rules export --policy "Netflix US" --expand
+```
+
+## How names are matched
+
+### Plain names
+
+Plain domain rules (`example.com`) are also written as dnsmasq `ipset=` lines. They keep working
+even if the daemon is down.
+
+### Everything else
+
+The DNS inspector handles everything else (and CNAME chains). It reads dnsmasq's answers to LAN
+clients (UDP and TCP) from an NFQUEUE on the router's OUTPUT path, matches every name in the
+answer, and adds the A/AAAA addresses to the set of every policy whose rules match (each
+policy's set applies to its own devices). Only then does it release the answer, so the client's
+first connection is already routed.
+
+### Latency
+
+Every DNS answer to the LAN passes through the inspector, so it is built to stay out of the way
+of names no policy routes:
+
+- Plain domain rules (`example.com`, `.example.com`, `=example.com`) are looked up in a hash
+  index by the name and its parent domains. Only wildcards, keywords and regexes are tested one
+  by one. 20,000 rules cost microseconds per answer.
+- Answers that need no set change are released immediately. Answers with new addresses are
+  handled by a pool of workers, so a slow update never holds up other lookups.
+- Set entries are added over netlink (tens of microseconds) instead of by running the `ipset`
+  tool (milliseconds). If the kernel rejects that, Snake falls back to the tool; Overview shows
+  *ipset netlink yes/no*.
+
+### If Snake stops
+
+If the daemon stops, answers pass straight through.
+
+### With exclusions
+
+Exclusions disable the dnsmasq fast path for a policy, because dnsmasq cannot honour them.
+
+### Without NFQUEUE
+
+Without NFQUEUE in the kernel, only plain domain rules work (exclusions are ignored). Overview
+and the leak audit say so.
+
+### Answers over TCP
+
+TCP DNS answers (used when a UDP answer is truncated, or by clients set to always use TCP) are
+reassembled from the connection's segments: the segment that completes an answer is held until
+its addresses are in the set. A connection that was already open when the daemon started, or
+that loses a segment, is passed through uninspected.
+
+## Device sessions
+
+A **session** is one device + one address that a policy routes for that device only. Two things
+start sessions:
+
+- **`session:` rules**: when a device looks up a name a `session:` rule matches (e.g.
+  `session:**.akamaized.net`), the answered addresses are routed through the tunnel **for that
+  device only**. They are not added to the policy's sets, not saved, and not handed to dnsmasq.
+  The DNS inspector holds the answer until the route is in place, so the device's first
+  connection already uses the tunnel. The SNI proxy does the same when it sees a connection
+  matching a `session:` rule by its TLS server name.
+- **WebRTC peers** revealed by a device's STUN during its session window ([WebRTC](WEBRTC.md)).
+
+A session lasts **`session_ttl`** (Settings, default 600 s) **after the device's last
+connection** to the address: the daemon renews every session that still has a live connection
+(it scans `/proc/net/nf_conntrack` every 20 s, which also sees hardware-accelerated flows), so
+the countdown only starts once the last connection closed, and a new connection within the TTL
+renews it. After it ends, the device's next lookup starts a new one.
+
+- Precedence within a policy: `!` exclusions, then `drop:`, then `session:`, then plain rules.
+  So `session:` narrows routing: `example.com` plus `session:cdn.example.com` routes
+  `cdn.example.com` only per device.
+- Use it for shared CDN names: routing a CDN's addresses for every device would also send other
+  sites on those addresses through the tunnel, for everyone.
+- `session:` rules need the DNS inspector (NFQUEUE). Sessions follow the policy's devices and
+  excluded devices, and appear in **Activity → Learnings → Policy addresses** (kinds *Sessions*
+  and *WebRTC peers*), where they can be ended. **Flush learned** ends a policy's sessions.
+- Each policy has a session chain `SNAKE_Q<id>` with one rule per device + address (at most 4096
+  per policy), rewritten as sessions start and end.
+
+### Session options
+
+`CMD[SETTING=VALUE;SETTING=VALUE;...]:` sets options on `session:`, `route:` and `drop:` rules
+and actions:
+
+| Option | Meaning |
+|---|---|
+| `ttl=TIME` | this rule's session lifetime instead of `session_ttl`: seconds, or `90s`, `10m`, `1h` (10 s to 7 days). **Negative** (`ttl=-1`, `route` and `drop` only): the session never expires, see `set` |
+| `set=1\|0\|toggle` | with a negative `ttl`, what a lookup does to the device's session for each answered address: `1` (default) turns it **on**, `0` turns it **off** (ends a route session for `route`, a drop session for `drop`), `toggle` flips it. Without a negative `ttl` it is rejected |
+| `onlookup=0\|1` | `0` (default): the TTL counts from the device's last connection to the address. `1`: it counts from the lookup that started the session; a new lookup renews it, open connections do not |
+| `blockdns=0\|1` | `drop` only: `1` also refuses the lookup of the name, see "Lookups of blocked names" above. Does not go with the other options of this table |
+| `matchreversedns=0\|1` | `route` only: `1` also matches addresses that no device looked up, by their reverse DNS name, see [Reverse DNS names](#reverse-dns-names). Not with `onlookup=1`, `set=0` or `set=toggle` |
+| `share=VALUE` | also route the session for other devices; repeat it for a list (`share=A,share=B`). `global`: every device the policy covers; a **device group** name (`kids`, or `group:kids`); or a **device**: IP address, subnet or MAC. The shared copies start, renew and end with the session, and a live connection from a shared device (one given by address; `global` counts any device) keeps it alive |
+
+Options are separated by `;` or `,`.
+
+#### Permanent sessions (`ttl=-1`)
+
+They stay until a `set=0` or `set=toggle` lookup ends them (or *Flush learned*), whatever the
+connections do, and are saved in `sessions.json` so they survive restarts. `toggle` flips at
+**every** matching lookup, and devices look names up again on their own, so it suits names a
+device looks up on purpose (a "switch" name) rather than busy sites. A timed rule never shortens
+a permanent session.
+
+#### Several rules, one address
+
+When one lookup matches several `route` / `drop` rules (`route:`, `if:` rules and `drop[...]:`
+rules), all of them apply **top to bottom**, so for an address the last one wins: a route
+replaces a drop session for the device and address and vice versa, and a `set=0` below a `set=1`
+turns it off again. Plain `drop:` (no options) still blocks before any of them.
+
+#### Drop sessions
+
+A `drop:` rule with options (`drop[...]:`, domain rules only) blocks per device instead of for
+everyone: when a device looks up a matching name, the answered addresses are rejected for **that
+device** (and the `share=` devices), and other devices still reach them, e.g. another site on
+the same CDN address. A blocked device cannot keep a connection open, so its TTL counts from its
+**last blocked attempt** (read from the rule's packet counters) or, with `onlookup=1`, from the
+lookup. Plain `drop:` without options keeps blocking for all the policy's devices. Drop sessions
+use a filter chain per policy (`SNAKE_D<id>`) and are listed with the sessions.
+
+```
+session[ttl=2m;onlookup=1]:**.example.org
+if:netflix.com;then:route[ttl=30m]:**.akamaized.net
+# the whole living room gets the CDN once one device starts Netflix
+if:netflix.com;then:route[share=living-room,share=10.6.0.2]:**.nflxvideo.net
+# example.tv: a lookup while the device is on netflix.com routes it with no
+# expiry; a lookup while it is not ends that
+if:netflix.com;then:route[ttl=-1;set=1]:example.tv;else:route[ttl=-1;set=0]:example.tv
+# all of ads.example blocked for good, except one name (top to bottom)
+drop[ttl=-1]:ads.example
+drop[ttl=-1;set=0]:=ok.ads.example
+```
+
+### Reverse DNS names
+
+Some programs connect to an address they never looked up, so no name is known for it.
+`route[matchReverseDNS=true]:RULE` (saved as `matchreversedns=1`, off by default, also for
+`route` actions of conditional rules) asks DNS for the name of such an address and matches the
+rule against it:
+
+```
+ device ──▶ 203.0.113.80          no lookup seen, no server name read
+              │  first packets are held (2 s at most)
+              ▼
+   "which name has 203.0.113.80?"          ┐ asked only through the
+   host.example.net                        │ policy's own tunnel
+   "which addresses has host.example.net?" │
+   203.0.113.80  ✓ leads back              ┘
+              ▼
+   the rule matches: device session for the address, into the tunnel
+```
+
+- **Only a confirmed name counts.** Whoever owns an address can give it any reverse name, so the
+  name must lead back to the same address.
+- **Many addresses have no such name, or only a general one** of the hosting company
+  (`ec2-203-0-113-80.compute-1.amazonaws.com`), not the name of the site. Where you know the
+  addresses, `cidr:` and `asn:` are more exact.
+- **Best effort.** An address is asked about for 2 seconds while its first packets wait. When
+  the answer comes later, that connection goes on as if the option were not set, and only the
+  next one can match. The same holds while the policy has no tunnel up, while the daemon is not
+  running, and on a kernel without NFQUEUE or the raw table. So do not rely on it as the only
+  thing that keeps traffic in a tunnel.
+- **Who sees the questions:** the policy's DNS server, through the policy's active tunnel,
+  encrypted if the policy's DNS is. They never go out by WAN. Private addresses and the networks
+  on the router are never asked about. A question also wakes a tunnel that is disconnected for
+  being idle. Answers are kept for an hour, failures for a minute.
+- **When an address counts as looked up:** for 24 hours after any device was answered with it,
+  as long as the daemon runs. After a restart of the daemon every address is unknown until the
+  next lookup. With reading of server names (SNI) on, port 443 is left to that.
+- `!` rules veto here too: `!=host.example.net` keeps that address out. Plain rules, `drop:` and
+  `session:` rules do not use reverse names.
+- An older version of Snake does not load a configuration with this option: remove it before you
+  go back.
+
+### Conditional rules (`if:`, `then:`, `else:`, `finally:`)
+
+```
+if:COND;then:ACTION;else:ACTION;finally:ACTION
+```
+
+`else:` and `finally:` are optional. Each **ACTION** is `route[options]:EXPR` (the names'
+answers start [sessions](#device-sessions) through the tunnel for the device) or
+`drop[options]:EXPR` (they start [drop sessions](#session-options): blocked for that device).
+Options are those of `session[...]`: `ttl`, `onlookup`, `share`.
+
+- Names matching the **`if:`** condition are routed like plain rules, for every device, and
+  Snake remembers which addresses they resolved to.
+- When a device looks up a name of a branch, the condition is evaluated **for that device, at
+  that moment**: an `if:` name counts when the device has a **live connection** to one of its
+  addresses (from the kernel's connection table).
+  - Condition holds: `then:` names get `then:`'s action.
+  - Condition does not hold: `else:` names get `else:`'s action.
+  - Either way, `finally:` names get `finally:`'s action, checked after the branch: a name in
+    both uses the branch.
+  - A name no applicable part has is not routed by this rule.
+- The latest decision for a device and address wins: a route session replaces a drop session for
+  the same address and vice versa (e.g. when the device opens the `if:` site after a blocked
+  lookup).
+- A plain `route[options]:EXPR` (no `if:`) always starts sessions: `session:` with expressions.
+
+Expressions combine domain rules (`example.com`, `.sub`, `=exact`, globs, `~keyword`, `/regex/`)
+with modifiers, nested freely:
+
+| Modifier | Meaning |
+|---|---|
+| `not:X` | X does not hold |
+| `and:(X, Y, ...)` | all hold |
+| `or:(X, Y, ...)` | any holds |
+| `(X, Y, ...)` | same as `and:` (`(X)` just groups) |
+
+In an action an expression tests the looked-up name; in `if:` each domain rule stands for "the
+device has a live connection to an address of a name it matches". Only the non-negated `if:`
+rules are routed; negated ones are still watched. A rule may span lines: it continues after a
+line ending in `;`, before a line starting with `;`, `then:`, `else:` or `finally:`, and while
+parentheses are open.
+
+```
+# Netflix video through the tunnel while the device is on netflix.com,
+# blocked otherwise; the help site is routed either way.
+if:netflix.com;
+then:route[ttl=10m]:or:(**.akamaized.net, **.nflxvideo.net);
+else:drop:**.nflxvideo.net;
+finally:route:=help.netflix.com
+
+# Akamai addresses, per device, while it is on Disney+ or Hulu
+if:or:(disneyplus.com, and:(hulu.com, not:=help.hulu.com))
+then:route[ttl=5m]:(**.akamaized.net, not:=ads.akamaized.net, and:(not:~ads, ~cdn))
+```
+
+- Precedence within a policy: `!` exclusions, `drop:`, `session:`, `if:` names, branch names,
+  then plain rules.
+- The condition is checked when the branch name is looked up. If a page looks it up at the same
+  moment as the `if:` site, before any connection to that site exists, that lookup gets the
+  `else:` branch; the next one after the connection opened gets `then:`.
+- Addresses count for an `if:` rule for 24 h after the last answer that gave them. Conditional
+  rules need the DNS inspector; the SNI proxy applies them to connections by server name too.
+- **Older form.** `route[options]:EXPR;if:COND` was replaced. Saved configurations and imported
+  rule files are rewritten on load to `if:COND;then:route[options]:EXPR` (same behaviour);
+  typing the old form in a new rule is rejected with the new form in the message.
