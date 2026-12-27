@@ -123,10 +123,12 @@ func wholeIfaces(cfg *config.Config, ifaces []string) []string {
 	return ifaces
 }
 
-// plainRest reports whether the list for no policy counts for http:// pages.
-func plainRest(cfg *config.Config) bool {
-	_, on := mitmScope(cfg)
-	return on && len(cfg.MITM.Domains)+len(cfg.MITM.SiteRules) > 0
+// plainRest reports whether the list for no policy counts for http:// pages,
+// and whether for more than whole networks.
+func plainRest(cfg *config.Config) (on, sniffed bool) {
+	sc, on := mitmScope(cfg)
+	on = on && len(cfg.MITM.Domains)+len(cfg.MITM.SiteRules) > 0
+	return on, on && (sc.Router || len(sc.Policies) > 0)
 }
 
 // takenScope reports whether the HTTPS connections that a policy claims go to the

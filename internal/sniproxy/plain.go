@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	shared "github.com/irisariuan/snake-core/shared/mitm"
+	"github.com/irisariuan/snake-core/shared/sni"
 
 	"github.com/irisariuan/snake/internal/mitm"
 )
@@ -18,24 +19,45 @@ import (
 // WAN, as without the proxy. The request only tells whether the site is on the
 // list that counts.
 func (p *Proxy) handlePlain(c *net.TCPConn, client netip.Addr, dst netip.AddrPort, d decision, claimed, taken bool, ended uint64) {
+	if dst.Addr().Is6() && p.MayReach != nil && p.MayReach(dst.Addr()) != nil {
+		// Of the router or another of its networks, which the firewall's rules
+		// tell by address only for IPv4. The device may be kept away from it.
+		p.refused.Add(1)
+		reset(c)
+		return
+	}
 	if d.routed && !(dst.Addr().Is6() && d.pol.V6Off) {
 		p.open(d.pol.ID, 1)
 		defer p.open(d.pol.ID, -1)
 	}
 	// Before anything is read: the site may be the one that speaks first.
-	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	var from net.Conn = c
+	v4 := taken && dst.Addr().Is6() // possible, see dialSite
+	wait := dialTimeout
+	if v4 {
+		wait /= 3
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	up, err := p.dialSite(ctx, d, "", dst)
 	cancel()
+	if err != nil && v4 {
+		var req sni.Request
+		if req, _, from, _ = shared.SniffPlain(c, nil); req.Host != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+			up, err = p.dialV4(ctx, p.dialer(), d, req.Host, dst.Port())
+			cancel()
+		}
+	}
 	if err != nil {
 		p.fail("%s: %v", dst, err)
 		reset(c)
 		return
 	}
 	if p.MITM == nil {
-		relay(c, c, up)
+		relay(c, from, up)
 		return
 	}
-	req, ok, in, out := shared.SniffPlain(c, up)
+	req, ok, in, out := shared.SniffPlain(from, up)
 	name := req.Host
 	if !ok || name == "" {
 		relay(c, in, out)

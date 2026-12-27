@@ -149,6 +149,40 @@ func TestIntegrationTakenMITM(t *testing.T) {
 	e.clearSessions(2)
 	set("no drop sessions", func(c *config.Config) { c.Policies[0].Domains, c.Policies[1].Domains = nil, nil })
 
+	// The list for no policy sends http:// pages that no policy claimed to the
+	// proxy too: not what a drop session blocks, whichever was there first.
+	set("the list for no policy", func(c *config.Config) {
+		c.MITM.Domains = []string{"free.example"}
+		c.Policies[0].MITM, c.Policies[0].Devices = nil, []string{"192.168.77.9"}
+		c.Policies[1].Domains, c.Policies[1].Devices = []string{"y.example", "drop[ttl=10m;share=global]:x.example"}, nil
+		c.Policies[1].Leak.SniffSNI = true
+	})
+	sh(t, "ip route add 203.0.113.80 via 10.9.1.1 dev wgc1") // WAN, for this
+	check := func(what, host, path, want string) {
+		t.Helper()
+		if got := openPlain(host, path); got != want {
+			t.Errorf("%s: got %q, want %q", what, got, want)
+		}
+	}
+	was := e.mitm.Stats().Intercepted
+	check("no policy, http", "free.example", "/", "tunnel free.example")
+	check("no policy, another site", "other.example", "/", "tunnel other.example")
+	if n := e.mitm.Stats().Intercepted - was; n != 1 {
+		t.Errorf("no policy, http: %d intercepted", n)
+	}
+	block(2, "192.168.77.2")
+	check("no policy, a drop session", "free.example", "/", "ConnectionRefusedError")
+	if err := e.Apply("again"); err != nil {
+		t.Fatal(err)
+	}
+	check("no policy, a drop session from before", "free.example", "/", "ConnectionRefusedError")
+	e.clearSessions(2)
+	sh(t, "ip route del 203.0.113.80")
+	set("as before", func(c *config.Config) {
+		c.MITM.Domains, c.Policies[0].MITM, c.Policies[0].Devices = nil, []string{name}, []string{"192.168.77.2"}
+		c.Policies[1].Domains, c.Policies[1].Devices, c.Policies[1].Leak.SniffSNI = nil, []string{"192.168.77.9"}, false
+	})
+
 	// The daemon is gone: the kernel's way, not opened.
 	e.stopSNI()
 	opened("without the daemon", false)

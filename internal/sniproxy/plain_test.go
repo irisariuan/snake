@@ -1,7 +1,10 @@
 package sniproxy
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -64,5 +67,59 @@ func TestPlain(t *testing.T) {
 	start := time.Now()
 	if got := sendTo(t, p, []byte("\x00\x01hello")); string(got) != "\x00\x01hello" || time.Since(start) > 3*time.Second {
 		t.Errorf("%q after %v", got, time.Since(start))
+	}
+}
+
+// Over IPv6: a tunnel that does not carry it is given the name's IPv4 address,
+// and what is at home is not connected to.
+func TestPlainIPv6(t *testing.T) {
+	p, _ := mitmHarness(t, &fakeMITM{})
+	inner := p.dial
+	p.dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[") {
+			return nil, errors.New("no IPv6")
+		}
+		if addr != "192.0.2.7:80" || mark != 0x70000 {
+			t.Errorf("%s, mark %x", addr, mark)
+		}
+		return inner(ctx, mark, addr)
+	}
+	p.lookupV4 = func(_ context.Context, _ Policy, name string) ([]netip.Addr, error) {
+		if name != "a.test" {
+			t.Errorf("asked for %q", name)
+		}
+		return []netip.Addr{netip.MustParseAddr("192.0.2.7")}, nil
+	}
+	home := netip.MustParseAddr("2001:db8::1")
+	p.MayReach = func(a netip.Addr) error {
+		if a == home {
+			return errors.New("at home")
+		}
+		return nil
+	}
+	const said = "GET / HTTP/1.1\r\nHost: a.test\r\n\r\n"
+	for to, want := range map[netip.Addr]string{netip.MustParseAddr("2001:db8:1::9"): said, home: ""} {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			c, err := ln.Accept()
+			if err == nil {
+				p.handlePlain(c.(*net.TCPConn), netip.MustParseAddr("2001:db8::5"), netip.AddrPortFrom(to, 80), decision{pol: Policy{ID: 7, Mark: 0x70000}, routed: true}, false, true, 0)
+			}
+		}()
+		c, err := net.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = c.Write([]byte(said))
+		_ = c.(*net.TCPConn).CloseWrite()
+		if b, _ := io.ReadAll(c); string(b) != want {
+			t.Errorf("%s: %q", to, b)
+		}
+		c.Close()
+		ln.Close()
 	}
 }

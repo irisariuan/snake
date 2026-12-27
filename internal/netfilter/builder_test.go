@@ -744,7 +744,7 @@ func TestSNIIfaces(t *testing.T) {
 		"-A SNAKE_SNI -p tcp -j REDIRECT --to-ports 5340",
 	)
 	mustContain(t, plan.Restore["6/nat"], "-A SNAKE_DNS -i br52 -p tcp --dport 443 -j SNAKE_SNI")
-	rest := Build(c.Settings, st, Options{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br52"}, PlainRest: true}).Restore["4/nat"]
+	rest := Build(c.Settings, st, Options{IPv6: true, SNIPort: 5340, SNIIfaces: []string{"br52"}, PlainRest: true, PlainSniffed: true}).Restore["4/nat"]
 	if const80 := "-p tcp --dport 80 -j SNAKE_SNI"; strings.Contains(n4, const80) || !strings.Contains(rest, "-A SNAKE_DNS -i br52 "+const80) {
 		t.Errorf("http:// pages: %s", rest)
 	}

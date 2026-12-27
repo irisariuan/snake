@@ -117,8 +117,9 @@ type Options struct {
 	// No other interface's traffic is touched by them.
 	SNIIfaces []string
 	// PlainRest: the list for no policy has sites, whose http:// pages count
-	// too. TCP 80 goes to the SNI proxy where TCP 443 does.
-	PlainRest bool
+	// too. TCP 80 goes to the SNI proxy where TCP 443 of SNIIfaces does, and with
+	// PlainSniffed also where that of sniffing policies' clients does.
+	PlainRest, PlainSniffed bool
 	// PortalPort is the mitm experiment's join page (HTTP; its trust
 	// check is on the next port). Plain HTTP (TCP 80) from PortalIfaces
 	// whose source is not in the join page set is redirected there while
@@ -1219,7 +1220,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 	// the connection, so all of them go to the proxy, which relays those to
 	// other sites as they are. The port tells it the policy. On IPv6 only what
 	// the tunnel carries: the rest is refused or not the policy's.
-	if Takes(states, v6, opt.IPv6NAT) {
+	if NeedsKept(states, opt.PlainRest, v6, opt.IPv6NAT) {
 		for _, st := range states {
 			if !st.Policy.Enabled || !st.DropSessions {
 				continue
@@ -1290,6 +1291,17 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		nat.add(ChainSNI, "-m connmark ! --mark 0/"+cmask, "-j RETURN")
 		exempt(nat, ChainSNI)
 		refused(ChainSNI)
+		if opt.PlainRest {
+			// The proxy refuses nothing by the name in a request, so what a
+			// drop session blocks stays with the kernel.
+			for _, o := range states {
+				if o.Policy.Enabled && o.DropSessions {
+					for _, w := range who(o.Clients) {
+						nat.add(ChainSNI, append(w, "-p tcp --dport 80 -j", KeptChain(o.Policy.ID))...)
+					}
+				}
+			}
+		}
 		// To the helper while it answers; everything above (local
 		// destinations, policies' own traffic, devices that have not
 		// passed on a strict network) applies to it as well.
@@ -1370,7 +1382,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 	if sniffs && opt.PlainRest {
-		emit(nat, ChainDNS, "sni", "snih", rules(nat, []string{"-p tcp --dport 80 -j", ChainSNI}))
+		if opt.PlainSniffed {
+			emit(nat, ChainDNS, "sni", "snih", rules(nat, []string{"-p tcp --dport 80 -j", ChainSNI}))
+		}
 		for _, ifc := range sniIfaces {
 			nat.add(ChainDNS, "-i", ifc, "-p tcp --dport 80 -j", ChainSNI)
 		}
@@ -1704,6 +1718,11 @@ func (st PolicyState) taken(v6, nat6 bool) bool {
 // Takes reports whether there are such policies, and so KeptChains.
 func Takes(states []PolicyState, v6, nat6 bool) bool {
 	return slices.ContainsFunc(states, func(st PolicyState) bool { return st.taken(v6, nat6) })
+}
+
+// NeedsKept reports whether the KeptChains are used: plainRest is Options.PlainRest.
+func NeedsKept(states []PolicyState, plainRest, v6, nat6 bool) bool {
+	return Takes(states, v6, nat6) || plainRest && (!v6 || nat6)
 }
 
 // SinkSessionRules is the content of a drop session chain in the nat
