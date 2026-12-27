@@ -1550,10 +1550,21 @@ func (p *Proxy) dialV4(ctx context.Context, dial func(context.Context, uint32, s
 	if err != nil {
 		return nil, err
 	}
+	var lastErr error
+	if p.MayReach != nil {
+		// The device named the site, not the address: a name must not lead it
+		// to the router or a network it is kept away from.
+		addrs = slices.DeleteFunc(slices.Clone(addrs), func(a netip.Addr) bool {
+			err := p.MayReach(a)
+			if err != nil {
+				lastErr = err
+			}
+			return err != nil
+		})
+	}
 	if len(addrs) > 3 {
 		addrs = addrs[:3]
 	}
-	var lastErr error
 	for i, a := range addrs {
 		actx := ctx
 		var cancel context.CancelFunc

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"time"
 
 	shared "github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
@@ -42,6 +43,8 @@ func (p *Proxy) handlePlain(c *net.TCPConn, client netip.Addr, dst netip.AddrPor
 	cancel()
 	if err != nil && v4 {
 		var req sni.Request
+		// A client that says nothing is not kept.
+		_ = c.SetReadDeadline(time.Now().Add(dialTimeout))
 		if req, _, from, _ = shared.SniffPlain(c, nil); req.Host != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 			up, err = p.dialV4(ctx, p.dialer(), d, req.Host, dst.Port())

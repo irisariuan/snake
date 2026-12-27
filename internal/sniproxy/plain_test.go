@@ -71,7 +71,7 @@ func TestPlain(t *testing.T) {
 }
 
 // Over IPv6: a tunnel that does not carry it is given the name's IPv4 address,
-// and what is at home is not connected to.
+// and what is at home is not connected to, by neither address.
 func TestPlainIPv6(t *testing.T) {
 	p, _ := mitmHarness(t, &fakeMITM{})
 	inner := p.dial
@@ -84,42 +84,54 @@ func TestPlainIPv6(t *testing.T) {
 		}
 		return inner(ctx, mark, addr)
 	}
+	home4, home6 := netip.MustParseAddr("192.168.50.1"), netip.MustParseAddr("2001:db8::1")
 	p.lookupV4 = func(_ context.Context, _ Policy, name string) ([]netip.Addr, error) {
-		if name != "a.test" {
-			t.Errorf("asked for %q", name)
+		switch name {
+		case "a.test":
+			return []netip.Addr{home4, netip.MustParseAddr("192.0.2.7")}, nil
+		case "home.test":
+			return []netip.Addr{home4}, nil
 		}
-		return []netip.Addr{netip.MustParseAddr("192.0.2.7")}, nil
+		t.Errorf("asked for %q", name)
+		return nil, errors.New("unknown")
 	}
-	home := netip.MustParseAddr("2001:db8::1")
 	p.MayReach = func(a netip.Addr) error {
-		if a == home {
+		if a == home4 || a == home6 {
 			return errors.New("at home")
 		}
 		return nil
 	}
-	const said = "GET / HTTP/1.1\r\nHost: a.test\r\n\r\n"
-	for to, want := range map[netip.Addr]string{netip.MustParseAddr("2001:db8:1::9"): said, home: ""} {
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	away := netip.MustParseAddr("2001:db8:1::9")
+	for _, c := range []struct {
+		to     netip.Addr
+		host   string
+		passed bool
+	}{{away, "a.test", true}, {away, "home.test", false}, {home6, "a.test", false}} {
+		said := "GET / HTTP/1.1\r\nHost: " + c.host + "\r\n\r\n"
+		app, err := net.Dial("tcp4", ln.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		go func() {
-			c, err := ln.Accept()
-			if err == nil {
-				p.handlePlain(c.(*net.TCPConn), netip.MustParseAddr("2001:db8::5"), netip.AddrPortFrom(to, 80), decision{pol: Policy{ID: 7, Mark: 0x70000}, routed: true}, false, true, 0)
-			}
-		}()
-		c, err := net.Dial("tcp4", ln.Addr().String())
+		in, err := ln.Accept()
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.SetDeadline(time.Now().Add(3 * time.Second))
-		_, _ = c.Write([]byte(said))
-		_ = c.(*net.TCPConn).CloseWrite()
-		if b, _ := io.ReadAll(c); string(b) != want {
-			t.Errorf("%s: %q", to, b)
+		_ = app.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = app.Write([]byte(said))
+		_ = app.(*net.TCPConn).CloseWrite()
+		go p.handlePlain(in.(*net.TCPConn), netip.MustParseAddr("2001:db8::5"), netip.AddrPortFrom(c.to, 80), decision{pol: Policy{ID: 7, Mark: 0x70000}, routed: true}, false, true, 0)
+		want := ""
+		if c.passed {
+			want = said
 		}
-		c.Close()
-		ln.Close()
+		if b, err := io.ReadAll(app); string(b) != want || isTimeout(err) {
+			t.Errorf("%+v: %q, %v", c, b, err)
+		}
+		app.Close()
 	}
 }
