@@ -1,0 +1,107 @@
+# Extensions: scripts of your own
+
+An extension is a small script in JavaScript that a rule asks. It never picks a tunnel itself.
+Write, allow and try them under **Library → Extensions**.
+
+```
+rule in a policy              extension:NAME        connection(c) ──► yes / no / a word / "block"
+                              extension:NAME;is:WORD
+rule in a list of             extension:SITE;run:NAME
+intercepted sites                                   request(r), answer(a) ──► changed, "block"
+                                                                              or reply({...})
+```
+
+```js
+// extension:work-hours in a policy: takes a site only from 9 to 17.
+function connection(c) {
+  return c.names.some(n => n.endsWith("example.com")) && c.hour >= 9 && c.hour < 17;
+}
+```
+
+Everything a script can ask for is in [RULES.md of
+snake-core](https://github.com/irisariuan/snake-core/blob/main/RULES.md#extensions).
+
+## Rules in policies need an experiment
+
+Without [`decide`](EXPERIMENTS.md#let-the-apps-engine-choose-the-tunnel) they do nothing, and
+*Leak check* says so. An extension is asked last, when no other rule of the policy decides. Rule
+lists cannot ask one. The script learns names, address, port, device and time; a router does not
+know the app.
+
+## Permission
+
+Code runs only after you allowed it on this page, and is asked about again when it changes. The
+permission stays on the router (`extensions-allowed.json`) and is not a part of the
+configuration.
+
+## Limits
+
+10 ms for a connection, 250 ms for a request or answer, bodies up to 256 KB, 4 MB of memory. No
+files. It runs in a process of its own without rights. What it writes with `log("text")` is
+shown on that page and never saved.
+
+## Storage, network, messages
+
+A script that needs them asks in lines at the top of its code, and each line gets a switch of
+its own, off at first:
+
+```js
+// @storage                    keeps values of its own
+// @shared ads                 a storage that extensions share
+// @download list https://example.com/list.txt every 6h
+// @network example.com        requests, to the sites of this rule only
+// @network !my.example.com    but never to these
+// @message to sorter          and "from sorter": messages to and from another
+```
+
+The question also says what the script could send out by then: the sites you visit, the contents
+of pages. When that grows later, as when another extension shares more with it, its requests
+stop until you look at it again. The functions are listed in *RULES.md* of snake-core. Values
+are kept in `extensions-storage` on the router, are not a part of the configuration or a backup,
+and can be read and emptied under **Storage**. With `icloud` in the line they stay on the router
+all the same.
+
+## Where its requests go
+
+Only `https://`, never to your own network, and only by IPv4. A policy that names the site
+decides, whichever devices it is for: its tunnel is taken, and with a kill switch the request
+waits for no other way out. A site that any policy blocks for some device, or redirects, is not
+reached. That a policy takes all of a device does not count, as no device asks here. No
+extension is asked about another's requests: where the answer would depend on one, the more
+protected way is taken.
+
+## No answer
+
+When a script gives no answer (an error, too slow, not allowed), the connection takes the more
+protected of the two ways it could go: a policy that takes it with a tunnel up or a kill switch
+wins over the way without a tunnel. A change of a request is left out.
+`extension[onfail=block]:NAME` blocks instead. After three failures in a row a script rests for
+a minute.
+
+## Nothing goes around a script
+
+While settings are applied, connections of the devices it is asked for wait (3 seconds at most,
+then the program tries again). QUIC and connections to addresses whose names are looked up are
+asked about too. A TCP connection that the kernel forgot, as when a policy's tunnel changes, is
+reset for these devices, so the program connects again; of such a UDP flow, or one that paused,
+a packet is lost before the script is asked. Nobody asks while Snake is stopped or starting, or
+when thousands of packets wait.
+
+## Snake Apps that follow the router
+
+They get the code of the scripts that its policies' rules name. Each device asks its own person
+before it runs one, and again when the code changes. Apps older than extensions get the policies
+without these rules, and so does every app while `decide` is off here: the router does not ask
+the scripts then either. There a script runs on the device itself: `c.device` is empty, and
+`c.app` is known where the system tells it. A script that goes by the device's name answers
+differently there.
+
+## Blocked
+
+When a policy's script blocks a connection, its packets are dropped: the program gets no answer,
+where a refusal would tell it at once.
+
+## With a helper device
+
+A list of intercepted sites with an `extension:` line is not handed to a helper device: the
+router intercepts these connections itself.
