@@ -13,7 +13,7 @@ These are two things:
 
 | Name | What it does | In releases since |
 |---|---|---|
-| `mitm` | [HTTPS interception](HTTPS.md) | 2.0.0 |
+| `mitm` | [HTTPS interception](HTTPS.md). On the page: *TLS interception with Encrypted Client Hello upstream* | 2.0.0 |
 | `manage` | [Manage the router from an app](APPS.md#manage-the-router-from-an-app) | 2.2.0 |
 | `decide` | [Let the apps' engine choose the tunnel](#let-the-apps-engine-choose-the-tunnel). `extension:` rules in policies need it | 2.2.0 |
 | `compare` | [Compare the router's decisions with the apps' engine](#compare-decisions-with-the-apps-engine) | 2.2.0 |
@@ -40,7 +40,7 @@ A release keeps the switch of an experiment that it does not have, and ignores i
 2. **Roll back** brings you to the version before.
 
 - A release never installs a test build by itself.
-- A router with a test build follows newer test builds. When the release that they lead to is
+- A router with a test build follows newer test builds, by itself if **Install updates automatically** is on. When the release that they lead to is
   out, it moves on to that, and follows releases from then on.
 - To leave earlier, choose a release under **Install another version…**.
 

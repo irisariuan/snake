@@ -148,7 +148,7 @@ so they connect again when Snake restarts or updates.
 
 ### Out: this router connects to a Snakey server
 
-1. **Exits → Tunnels → Snakey tunnels → Pair with a server (icons)**. The server shows five
+1. **Exits → Tunnels → + Add Snakey tunnel**, then **Pair with a server (icons)** in its card. The server shows five
    icons (`snakey device pair`, or **Pair a device** on another router). Enter them here.
 2. **Save & apply**, then add the tunnel to a policy.
 
@@ -157,7 +157,9 @@ Without icons: paste the server's invite (`snakey-invite:…`) and save. The rou
 device** on another Snake router.
 
 **Protocol** is **Automatic** by default: it tries what the server offers, in the order of the
-table. While the tunnel is not connected, the policy uses its next one.
+table. While the tunnel is not connected, the policy uses its next one. `"congestion": "bbr"` in
+the tunnel's configuration turns on BBR for what the router sends. `snake apply` alone does not start
+these tunnels: the daemon does.
 
 ### In: devices connect to this router
 
@@ -176,7 +178,7 @@ table. While the tunnel is not connected, the policy uses its next one.
 | **UDP offload** | the kernel joins and splits Mamba's packets, about 20% faster. Snakey does without where the kernel cannot |
 | **Regenerate the invite** | the old invite stops working, and every device that joined with it must be set up again |
 
-Connected devices get addresses in `10.99.0.0/24` and stand in the device picker, so policies
+Connected devices get addresses in `10.99.0.0/24` and stand in the device picker as `snakey: NAME`, so policies
 can be about them. Adding or removing one leaves the others connected. Any other change restarts
 the server for some seconds. Inside the tunnel the server is IPv4 only.
 

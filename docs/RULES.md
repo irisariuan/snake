@@ -30,11 +30,12 @@ out before you go back.
 ## In which order rules count
 
 1. `!` leaves a name out. A later policy can still take it.
-2. `drop:` blocks.
+2. `drop:` without `ttl=`, `onlookup=`, `share=` or `set=` blocks.
 3. `redirect:` leads elsewhere.
 4. `session:`
-5. `if:` and `route:`
+5. `if:`, `route:` and `drop:` with those options, from top to bottom.
 6. Plain rules, such as `example.com`.
+7. `extension:` is asked only when nothing above decides.
 
 ## How each rule works
 
@@ -159,8 +160,8 @@ connection takes the policy's tunnel, or stops at its kill switch
   the new one, and the names in requests, redirects and cookies are changed on the way. It gets
   what the browser keeps for the old name (cookies, sign-ins), so lead only to servers you
   trust. The policy need not have `sniff_sni`. This is done on the router, also with a helper
-  device, for ports 443 and 80 (`http://`, where the new server is asked for the new name at
-  once and cannot prove who it is) and internet addresses. A device may have to look the name up
+  device, for port 443 and internet addresses, and in the test builds of 2.3.0 also for port 80 (`http://`,
+  where the new server is asked for the new name at once and cannot prove who it is). A device may have to look the name up
   again first (up to a minute). When the rule changes, the open connections to the site end.
   Devices get only the IPv4 addresses of the new site, if it has any: the router tells devices
   apart by their address, and those for IPv6 change.
@@ -199,7 +200,7 @@ caught by `**.nflxvideo.net`, and `**.akamaized.net` catches services that CNAME
 
 ### Which names are resolved through the tunnel
 
-*Resolve via tunnel* applies to each rule's literal suffix: `nflxvideo.net` for
+*Resolve policy domains through the tunnel* applies to each rule's literal suffix: `nflxvideo.net` for
 `**.nflxvideo.net`, `oca.nflxvideo.net` for `/^ipv4-.*\.oca\.nflxvideo\.net$/`. Keywords and
 unanchored regexes have no suffix, so their DNS is resolved normally.
 

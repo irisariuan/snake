@@ -20,7 +20,8 @@ A **policy** says what is meant, and where it goes.
   [rule list](RULES.md#rule-files-and-rule-lists).
 - **Devices** are chosen from a list, or given as MAC address, IP address or subnet. Groups of
   devices are made under **Devices → Devices & groups**. A policy whose groups are all empty
-  does nothing until one has a device (in the test builds of 2.3.0 only).
+  does nothing until one has a device. In 2.2 it counts for **every** device. Deleting its last
+  group turns the policy off (test builds of 2.3.0 only).
 - **Excluded devices** are left out, also when their group or subnet is in. The policy does not
   route them, block for them or protect them. Other policies still can. Only the DNS lookups of
   the policy's sites go the same way for every device, because the router does not know which
@@ -52,8 +53,8 @@ counts.
 
 Only new connections are matched. One that began directly stays direct, also when its address
 belongs to a policy later: moving it would break it. The next connection follows the policy.
-When a policy changes to another tunnel, its connections are ended, so that programs open them
-again in the new one. [How this is done](HOW-IT-WORKS.md#connections-keep-their-route).
+When a policy changes to another tunnel, its connections are ended, so that programs open them again in the new one
+(unless `flush_conntrack` is off). [How this is done](HOW-IT-WORKS.md#connections-keep-their-route).
 
 ## Limits
 

@@ -4,6 +4,8 @@
 
 Log in to the router over SSH. `snake` without anything lists all commands.
 
+**Without Entware on the router, write the full path:** `/jffs/addons/snake/snake status`.
+
 **See and test**
 
 | Command | What it does |
@@ -38,9 +40,9 @@ Log in to the router over SSH. `snake` without anything lists all commands.
 |---|---|
 | `snake rules …` | rule lists |
 | `snake learn …` | learned addresses |
-| `snake takeover [--yes] [client …]` | [the firmware's VPN clients become saved tunnels](TUNNELS.md#taking-over-the-firmwares-vpn-clients) |
-| `snake import-dvr [--yes]` | [policies of Domain VPN Routing](INSTALL.md#coming-from-domain-vpn-routing) |
-| `snake token [--rotate]` | the token of the API and the full page |
+| `snake takeover [--yes] [client …]`. Without `--yes` it only shows what it would do | [the firmware's VPN clients become saved tunnels](TUNNELS.md#taking-over-the-firmwares-vpn-clients) |
+| `snake import-dvr [--yes]`. Without `--yes` it only shows what it would do | [policies of Domain VPN Routing](INSTALL.md#coming-from-domain-vpn-routing) |
+| `snake token [--rotate]` | the token of the API and the full page. After `--rotate`, restart Snake |
 | `snake helper …` | [on another machine](HELPER.md) |
 
 The commands for rule lists are in [Rules](RULES.md#rule-files-and-rule-lists), those for

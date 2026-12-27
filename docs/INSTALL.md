@@ -24,6 +24,9 @@
    ssh admin@router 'chmod +x /tmp/snake && /tmp/snake install'
    ```
 
+   In place of `admin` and `router`, write your login and the router's address, such as
+   `192.168.50.1`. If `scp` is refused, try `scp -O`.
+
 3. Open the router's page, then **Addons → snake** (**Tools → snake** if no other addon has made
    an Addons menu).
 
@@ -39,14 +42,14 @@ in `/jffs/scripts`, and starts it. A check every minute starts it again if it st
    over](TUNNELS.md#taking-over-the-firmwares-vpn-clients). Or keep them, set "Redirect Internet
    traffic through tunnel" to **VPN Director** in each, and add no VPN Director rules.
 
-2. **Add a policy:** **Policies → + New policy**. Choose the tunnel, and write the sites:
+2. **Add a policy:** **Policies → + New policy**. Give it a name, choose the tunnel, and write the sites:
 
    ```
    netflix.com
    nflxvideo.net
    ```
 
-3. Press **Save & apply**.
+3. Press **Add policy**, then **Save & apply**.
 4. **Test it:** **Activity → Diagnostics → Test a domain** says which policy takes a site, and
    whether its addresses are known.
 
@@ -54,7 +57,7 @@ A site that is open already keeps its way. Close and open it again.
 
 ## Update
 
-**Settings → Updates** shows the newest version. From a terminal:
+**Settings → Updates** shows the newest version. From a terminal (without Entware on the router, write `/jffs/addons/snake/snake` in place of `snake`):
 
 | | |
 |---|---|
@@ -139,7 +142,7 @@ router's flash (well under 1 MB)      USB drive, folder .__snake.txt
 
 ## Coming from Domain VPN Routing
 
-Use **Import** in the UI, or `snake import-dvr`. It reads `domain_vpn_routing.conf`, each
+Use **Import** in the UI, or `snake import-dvr --yes` (without `--yes` it only shows what it would import). It reads `domain_vpn_routing.conf`, each
 policy's domain list and `asn.conf`:
 
 - Policies on `wan` are skipped.

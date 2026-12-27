@@ -6,7 +6,7 @@ machine on the LAN (a Raspberry Pi 4 or 5, a mini PC) can do it in the router's 
 
 1. Enter the helper's address (a fixed private IPv4 address), press "Generate" for a pairing
    token, and "Save & apply".
-2. On the helper, load and start the image that every experimental release carries
+2. On the helper, load and start the image that every release carries
    (`snake-helper-arm64.tar.gz` for a 64-bit Raspberry Pi OS, `snake-helper-amd64.tar.gz` for a
    PC); the page shows the commands with your values filled in:
 

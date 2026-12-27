@@ -31,7 +31,7 @@ scp snake-arm64 admin@router:/tmp/snake      # from the latest release
 ssh admin@router 'chmod +x /tmp/snake && /tmp/snake install'
 ```
 
-[docs/INSTALL.md](docs/INSTALL.md) has every step, and leads to a first policy.
+Write your own login and router address. [docs/INSTALL.md](docs/INSTALL.md) has every step, and leads to a first policy.
 
 ## Documents
 
@@ -86,11 +86,14 @@ The page looks different in the two. These documents use the names of 2.3.0:
 |---|---|---|
 | Your VPN servers and DNS servers | the tunnels | |
 | `1.1.1.1`, `8.8.8.8`, `9.9.9.9` (port 443) | to check each tunnel, through that tunnel | another list in `probe_targets` |
+| `2606:4700:4700::1111`, `2001:4860:4860::8888`, `2620:fe::fe` | to check IPv6 in each tunnel, through that tunnel | |
 | `ipinfo.io` | the address and country of each tunnel, through that tunnel | another address in `geo_url` |
-| `speed.cloudflare.com` | speed tests, only for policies that choose by speed | choose by order or latency |
+| `speed.cloudflare.com` | speed tests, only for policies that choose by speed or "balanced" | choose by order or latency |
 | `stat.ripe.net` | the addresses of a network, for `asn:` rules | no such rules |
 | `api.github.com`, `github.com` | new versions | |
 | `ntfy.sh` | to hear of a new version at once | **Release notices**: `off` |
+| The addresses you enter for rule lists and extensions | to load them | remove them |
+| `api.ipify.org`, STUN servers of Google and Cloudflare | asked by your browser, when you start its leak test | do not start it |
 
 Snake has no server of its own and sends no statistics.
 

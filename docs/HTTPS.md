@@ -138,7 +138,7 @@ device's network):
 |---|---|
 | HTTPS (TCP port 443) | all of it passes the proxy, which opens the listed sites and relays the rest untouched, through the policy's tunnel. This takes the router's processor, and counts against the proxy's limit of 4096 connections |
 | QUIC (UDP port 443) | refused, so that programs use HTTPS over TCP. A VPN app that uses this port needs another one |
-| `http://` pages (TCP port 80) | pass the proxy too, in the same way |
+| `http://` pages (TCP port 80) | in the test builds of 2.3.0 they pass the proxy too. In 2.2: as before |
 | anything else | as before |
 
 Rules that block an address, the kill switch and the join page hold as before for new
@@ -368,7 +368,7 @@ those of which the router could not find out whether they hide the site's name, 
 system updates, much of Apple's and Google's own services) and every device without the
 authority; exclude what you still need with `!name`. "Try them again" on the Overview lifts the
 block until the next refusal. Connections in which the device itself hides the name with ECH,
-and anything not on TCP port 443 or 80, are not covered.
+and anything not on TCP port 443 (or 80, in the test builds of 2.3.0), are not covered.
 
 ## Pages without HTTPS
 
