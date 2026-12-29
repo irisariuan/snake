@@ -155,8 +155,15 @@ This is not finished: the page does not offer it, and neither do the apps yet. F
 
 ```
 Windows, Android ── each paired by 5 icons ──► router, TCP 7447 ──► /jffs or the USB drive
-                    policies, encrypted        main network only    at most every 5 minutes
+  at home             policies, encrypted      main network         at most every 5 minutes
+  away from home      by a tunnel to the       only the devices of
+                      router                   those two servers
 ```
+
+Away from home a paired device syncs through a tunnel it has to the router's own snakey server or
+to the firmware's WireGuard server (`wgs1`, or `wgs2` where that one is off): at the address it
+has at home or, where the tunnel does not carry that, at the tunnel's DNS address. It hears at home which tunnel that is, so it must have synced there once.
+Pairing stays on the main network. The firmware's OpenVPN server is not a way.
 
 The router only keeps what the devices leave: the newest version and up to 5 earlier ones, each
 of 1 MB at most. The key stays with the devices, so the router cannot read it. Its own policies

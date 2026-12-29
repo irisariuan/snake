@@ -33,6 +33,7 @@ type syncHome struct {
 	on   atomic.Bool
 	home *synchome.Home // nil while it is off (Engine.mu)
 	err  error          // why the flag could not be followed (Engine.mu)
+	away syncAway
 }
 
 func (e *Engine) syncHome() *synchome.Home {
@@ -52,6 +53,7 @@ func (e *Engine) configureSync(cfg *config.Config) {
 	if e.DryRun || !e.isDaemon() {
 		return
 	}
+	defer e.followSyncAway()
 	on, h := cfg.Experiment(config.FlagSync, Experimental()).Router, e.syncHome()
 	e.devSync.on.Store(on)
 	if !on {
@@ -72,7 +74,8 @@ func (e *Engine) configureSync(cfg *config.Config) {
 			return
 		}
 		e.setSyncHome(h, nil)
-		e.followMainNet() // before it listens
+		e.followMainNet()  // before it listens
+		e.followSyncAway() // the first answer names the servers
 		h.Start()
 	}
 	var err error
@@ -94,11 +97,12 @@ func (e *Engine) newSyncHome() *synchome.Home {
 		return nil
 	}
 	return synchome.NewHome(synchome.HomeOptions{
-		Dir: dir, Path: settings,
+		Dir: dir, Path: settings, Tunnels: e.syncTunnels,
 		SaveEvery: syncSaveEvery, Most: syncMost,
 		Manager: control.ManagerOptions{
 			Options: control.Options{
-				// The main network only, whatever the firewall lets in.
+				// The main network only, whatever the firewall lets in. The
+				// tunnels to this router have sockets of their own (syncaway.go).
 				Control: system.BindTo(func() string { return e.manage.net.Load().iface }),
 				Allow:   e.maySync,
 				Logf:    logx.Warnf,
@@ -116,6 +120,7 @@ func (e *Engine) newSyncHome() *synchome.Home {
 func (e *Engine) stopSync() {
 	if h := e.syncHome(); h != nil {
 		h.Close()
+		e.followSyncAway()
 	}
 }
 
