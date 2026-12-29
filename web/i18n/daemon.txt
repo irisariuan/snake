@@ -1247,7 +1247,6 @@ Sync Windows and Android devices through the router
 The policies of your Windows and Android devices stay the same: each device you pair here leaves its changes on the router, and the others get them. They are encrypted with a key that only the devices have. The router's own policies are not part of it. It works on the main home network only.
 Every paired device can change the policies of the others. The router listens on TCP port 7447 of the main network while this is on. If the power fails, the changes of the last minutes come back only from the devices that have them.
 port {0} is in use by the experiment "{1}": choose another
-the drive with Snake's files is not there
 let devices sync through this router first
 syncing through this router was switched off
 the file with the devices that sync through this router could not be read ({0}): fix or remove it and restart Snake

@@ -18,6 +18,7 @@ import (
 	"github.com/irisariuan/snake/internal/fwnet"
 	"github.com/irisariuan/snake/internal/snakey"
 	"github.com/irisariuan/snake/internal/system"
+	"github.com/irisariuan/snake/internal/testport"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
@@ -44,12 +45,7 @@ func sealedDoc(text string) json.RawMessage {
 // Two devices share a document through the router, which saves it as it stops.
 func TestSyncHome(t *testing.T) {
 	dir := t.TempDir()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	port := testport.Free(t, 1)
 	file := filepath.Join(dir, "sync-home.json")
 	os.WriteFile(file, fmt.Appendf(nil, `{"port":%d}`, port), 0o600)
 	e, cfg := homeEngine(t, dir)

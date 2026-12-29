@@ -2588,7 +2588,6 @@
   "the device sent a bad pin": "设备发送了无效的指纹",
   "the device went away before it got the invite: nothing was added": "设备在收到邀请之前离开了：未添加任何设备",
   "the download {0} failed: {1}": "下载“{0}”失败：{1}",
-  "the drive with Snake's files is not there": "存放 Snake 文件的 U 盘不在",
   "the encrypted DNS server refused the lookup": "加密 DNS 服务器拒绝了查询",
   "the encrypted DNS server refused the lookup (HTTP {0})": "加密 DNS 服务器拒绝了查询（HTTP {0}）",
   "the engine stopped": "脚本引擎已停止",

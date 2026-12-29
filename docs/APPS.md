@@ -146,8 +146,7 @@ from then on, also on an open connection. The list is in `control.json` beside t
 configuration, with the router's key.
 
 The port is bound to the main network's bridge, so guest networks, VPN clients and the internet
-do not reach it. Pairing uses the port of the snakey server's pairing (TCP 7445), so only one of
-the two waits at a time. Turning the experiment off closes the port and keeps the list.
+do not reach it. All pairing on the router uses TCP 7445, so it waits for one device at a time. Turning the experiment off closes the port and keeps the list.
 
 ## Sync Windows and Android devices through the router
 

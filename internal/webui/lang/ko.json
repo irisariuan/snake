@@ -2588,7 +2588,6 @@
   "the device sent a bad pin": "기기가 잘못된 핀을 보냄",
   "the device went away before it got the invite: nothing was added": "기기가 초대를 받기 전에 떠남: 아무것도 추가되지 않음",
   "the download {0} failed: {1}": "다운로드 ‘{0}’ 실패: {1}",
-  "the drive with Snake's files is not there": "Snake 파일이 있는 드라이브가 없습니다",
   "the encrypted DNS server refused the lookup": "암호화된 DNS 서버가 조회를 거부함",
   "the encrypted DNS server refused the lookup (HTTP {0})": "암호화된 DNS 서버가 조회를 거부함(HTTP {0})",
   "the engine stopped": "스크립트 엔진이 멈췄습니다",

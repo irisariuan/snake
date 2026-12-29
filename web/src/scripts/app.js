@@ -3879,8 +3879,9 @@ function viewPaired(u, box, m, devices) {
 // keep there.
 function viewSync(m) {
   var box = el('div', { class: 'small tw:my-1.5', id: 'sync' }, el('b', null, tx`Devices that sync through this router`));
-  function change(path, body) {
-    return function () { api('POST', path, body).catch(function (e) { toast(e.message); }).then(loadExperiments); };
+  // show changes m as it will be, at once; loadExperiments has the truth.
+  function change(path, body, show) {
+    return function () { show(); render(); api('POST', path, body).catch(function (e) { toast(e.message); }).then(loadExperiments); };
   }
   viewPaired(syncUI, box, m, m.devices);
   if (m.file_error) return box;
@@ -3891,11 +3892,14 @@ function viewSync(m) {
   copies.forEach(function (c) {
     box.appendChild(el('div', { class: 'row' }, el('span', { class: 'muted' }, tx`Copy: the version of ${c.by || '?'}, ${ago(c.at)} (${fmtBytes(c.size)})`),
       btn(tx`Put back`, function () {
-        ask(tx`Put back this copy? All devices get its policies. What was added since then stays on the devices that have it.`, change('/api/sync/restore', { tag: c.tag }), { danger: true });
+        ask(tx`Put back this copy? All devices get its policies. What was added since then stays on the devices that have it.`, change('/api/sync/restore', { tag: c.tag }, function () {
+          m.copies = (doc.tag && !m.damaged ? [doc] : []).concat(copies.filter(function (x) { return x !== c; }));
+          m.doc = c; m.trouble = ''; m.damaged = false;
+        }), { danger: true });
       }, 'btn-sm')));
   });
   if (doc.tag || m.damaged || copies.length) box.appendChild(el('div', { class: 'row' }, btn(tx`Begin anew`, function () {
-    ask(tx`Forget what is kept here, with its copies? The devices keep their policies, and the next one that syncs leaves them here again.`, change('/api/sync/clear'), { danger: true });
+    ask(tx`Forget what is kept here, with its copies? The devices keep their policies, and the next one that syncs leaves them here again.`, change('/api/sync/clear', null, function () { m.doc = {}; m.copies = []; m.trouble = ''; m.damaged = false; m.link = ''; }), { danger: true });
   }, 'btn-sm danger')));
   return box;
 }

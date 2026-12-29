@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"errors"
 	"net/netip"
 	"path/filepath"
 	"sync/atomic"
@@ -138,6 +137,9 @@ func (e *Engine) Sync() *SyncInfo {
 	in := &SyncInfo{}
 	if h != nil {
 		in.HomeView = h.View()
+		if in.Trouble != "" && site.Lost(e.P.Base) {
+			in.Trouble, in.Damaged = site.ErrMissing.Error(), false
+		}
 		if st, err := h.PairStatus(""); err == nil {
 			s := snakey.ShownPairing(st)
 			in.Pairing = &s
@@ -166,7 +168,7 @@ func (e *Engine) SyncClear() error {
 		return errManageOff
 	}
 	if site.Lost(e.P.Base) { // it would make the folder in memory
-		return errors.New("the drive with Snake's files is not there")
+		return site.ErrMissing
 	}
 	return h.Store.Clear()
 }

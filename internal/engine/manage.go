@@ -112,7 +112,7 @@ func (e *Engine) followMainNet() {
 	now.nets = fwnet.Prefixes([]string{now.iface}, e.liveIfaces())
 	e.manage.net.Store(now)
 	if was != nil && now.index != 0 && (was.index != now.index || was.iface != now.iface) {
-		logx.Infof("manage: the main network changed, listening again")
+		logx.Infof("the main network changed: listening again for the devices that manage the router or sync through it")
 		if m != nil {
 			m.Rebind()
 		}
@@ -256,9 +256,12 @@ func (e *Engine) otherPort(other string) func(int) error {
 // managed runs do on the devices paired for what and returns the pairing it
 // answers.
 func (e *Engine) managed(what string, do func(*control.Manager) (snakeypair.Status, error)) (snakey.PairStatus, error) {
-	m, _ := e.devicesOf(what)
+	m, err := e.devicesOf(what)
 	if m == nil {
-		return snakey.PairStatus{}, errManageOff
+		if err == nil {
+			err = errManageOff
+		}
+		return snakey.PairStatus{}, err
 	}
 	st, err := do(m)
 	return snakey.ShownPairing(st), err
