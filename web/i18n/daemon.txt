@@ -173,7 +173,7 @@ settings read from the file in the format of the Snake Apps
 settings read from the router's own file: the one in the format of the Snake Apps is missing or not the same
 turn the experiment on and save first
 the snakey server is waiting for a device: stop that first
-the router is waiting for a device that will manage it: stop that first
+the router is waiting for another device: stop that first
 a device that manages the router turned the policy on
 a device that manages the router turned the policy off
 managing this router was switched off
@@ -1243,3 +1243,15 @@ two exits are called "{0}"
 the exit "{0}": id "{1}" is missing or used twice
 the exit "{0}": {1}
 the settings of the exit "{0}" are not complete: reload the page and try again
+Sync Windows and Android devices through the router
+The policies of your Windows and Android devices stay the same: each device you pair here leaves its changes on the router, and the others get them. They are encrypted with a key that only the devices have. The router's own policies are not part of it. It works on the main home network only.
+Every paired device can change the policies of the others. The router listens on TCP port 7447 of the main network while this is on. If the power fails, the changes of the last minutes come back only from the devices that have them.
+port {0} is in use by the experiment "{1}": choose another
+the drive with Snake's files is not there
+let devices sync through this router first
+syncing through this router was switched off
+the file with the devices that sync through this router could not be read ({0}): fix or remove it and restart Snake
+there is no such copy
+what is kept here is damaged
+what is kept here is damaged: {0}
+the files of what is synced were replaced, so the newest version was not saved

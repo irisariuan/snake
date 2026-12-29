@@ -3759,59 +3759,61 @@ function viewDecide(d) {
     el('div', { class: 'muted' }, tx`The others went by the router's own rules, most of them without a tunnel.`),
     d.blocked ? el('div', { class: 'muted' }, tx`Blocked by an extension: ${d.blocked}`) : null);
 }
-// The manage experiment: the devices that manage the router, and pairing one
-// (the icons of the snakey server's pairing, see pairUI).
-var manageUI = { wait: null, box: null, timer: 0 };
-function manageRuns() { return !!manageUI.wait && ['waiting', 'icons', 'other'].indexOf(manageUI.wait.state) >= 0; }
-function manageStop() { if (manageUI.timer) { clearInterval(manageUI.timer); manageUI.timer = 0; } }
-function manageShow(w) { manageUI.wait = w; fillManage(); }
-function managePoll() {
-  manageStop();
-  manageUI.timer = setInterval(function () {
-    if (!manageRuns()) { manageStop(); return; }
-    var id = manageUI.wait.id;
-    api('GET', '/api/manage/pair/' + id).then(function (s) {
-      if (!manageRuns() || manageUI.wait.id !== id) return; // stopped here meanwhile
-      if (manageUI.wait.state === 'other' && s.state === 'waiting') return; // answered here just now
-      if (JSON.stringify(manageUI.wait) !== JSON.stringify(s)) manageShow(s);
-      if (!manageRuns()) { manageStop(); loadExperiments(); }
+// The devices that manage the router (the experiment manage) or sync through it
+// (sync), and pairing one (the icons of the snakey server's pairing, see
+// pairUI). u is one of these two.
+var manageUI = { kind: 'manage', wait: null, box: null, timer: 0 };
+var syncUI = { kind: 'sync', wait: null, box: null, timer: 0 };
+function deviceRuns(u) { return !!u.wait && ['waiting', 'icons', 'other'].indexOf(u.wait.state) >= 0; }
+function deviceStop(u) { if (u.timer) { clearInterval(u.timer); u.timer = 0; } }
+function deviceShow(u, w) { u.wait = w; fillDevice(u); }
+function devicePoll(u) {
+  deviceStop(u);
+  u.timer = setInterval(function () {
+    if (!deviceRuns(u)) { deviceStop(u); return; }
+    var id = u.wait.id;
+    api('GET', '/api/' + u.kind + '/pair/' + id).then(function (s) {
+      if (!deviceRuns(u) || u.wait.id !== id) return; // stopped here meanwhile
+      if (u.wait.state === 'other' && s.state === 'waiting') return; // answered here just now
+      if (JSON.stringify(u.wait) !== JSON.stringify(s)) deviceShow(u, s);
+      if (!deviceRuns(u)) { deviceStop(u); loadExperiments(); }
     }).catch(function (e) {
-      if (e.status !== 404 || !manageRuns() || manageUI.wait.id !== id) return;
-      manageShow({ id: id, state: 'failed', error: tx`this wait is over (it was started again elsewhere, or Snake restarted). Start again.` });
+      if (e.status !== 404 || !deviceRuns(u) || u.wait.id !== id) return;
+      deviceShow(u, { id: id, state: 'failed', error: tx`this wait is over (it was started again elsewhere, or Snake restarted). Start again.` });
     });
   }, 1000);
 }
-function manageStart() {
+function deviceStart(u) {
   var first = { id: '', state: 'waiting', addresses: [], until: Date.now() + 600000, nearby: true };
-  manageStop(); manageShow(first); // at once
-  api('POST', '/api/manage/pair').then(function (s) {
-    if (manageUI.wait !== first) { manageEnd(s.id); return; } // stopped meanwhile
-    manageShow(s); managePoll();
-  }).catch(function (e) { if (manageUI.wait === first) manageShow({ state: 'failed', error: e.message }); });
+  deviceStop(u); deviceShow(u, first); // at once
+  api('POST', '/api/' + u.kind + '/pair').then(function (s) {
+    if (u.wait !== first) { deviceEnd(u, s.id); return; } // stopped meanwhile
+    deviceShow(u, s); devicePoll(u);
+  }).catch(function (e) { if (u.wait === first) deviceShow(u, { state: 'failed', error: e.message }); });
 }
 // Stops wait id. A device that is being added just now stays on the list.
-function manageEnd(id, tries) {
-  api('POST', '/api/manage/pair/' + id + '/cancel').then(loadExperiments, function (e) {
+function deviceEnd(u, id, tries) {
+  api('POST', '/api/' + u.kind + '/pair/' + id + '/cancel').then(loadExperiments, function (e) {
     if (e.status === 404) loadExperiments(); // over already
-    else if ((tries || 0) < 10) setTimeout(function () { manageEnd(id, (tries || 0) + 1); }, 2000);
+    else if ((tries || 0) < 10) setTimeout(function () { deviceEnd(u, id, (tries || 0) + 1); }, 2000);
     else toast(e.message);
   });
 }
-function manageAnswer(w, match) {
-  manageShow(match ? Object.assign({}, w, { state: 'other', icons: w.older.icons })
+function deviceSay(u, w, match) {
+  deviceShow(u, match ? Object.assign({}, w, { state: 'other', icons: w.older.icons })
     : { id: w.id, state: 'failed', error: tx`You said the icons differ: nothing was added. ${PAIR_DIFFER}` });
-  api('POST', '/api/manage/pair/' + w.id + '/answer', { match: match }).catch(function (e) {
-    if (match && manageUI.wait && manageUI.wait.id === w.id && manageUI.wait.state === 'other') manageShow(w);
+  api('POST', '/api/' + u.kind + '/pair/' + w.id + '/answer', { match: match }).catch(function (e) {
+    if (match && u.wait && u.wait.id === w.id && u.wait.state === 'other') deviceShow(u, w);
     toast(e.message);
-  }).then(function () { if (!match) manageEnd(w.id); }); // also when the no was not heard
+  }).then(function () { if (!match) deviceEnd(u, w.id); }); // also when the no was not heard
 }
-function fillManage() {
-  var box = manageUI.box, w = manageUI.wait;
+function fillDevice(u) {
+  var box = u.box, w = u.wait;
   if (!box) return;
   box.innerHTML = '';
-  if (!manageRuns()) box.appendChild(el('div', { class: 'row tw:my-1.5' }, btn(tx`Pair a device`, manageStart, 'pri')));
+  if (!deviceRuns(u)) box.appendChild(el('div', { class: 'row tw:my-1.5' }, btn(tx`Pair a device`, function () { deviceStart(u); }, 'pri')));
   if (!w) return;
-  var stop = btn(tx`Stop`, function () { manageStop(); manageShow(null); if (w.id) manageEnd(w.id); });
+  var stop = btn(tx`Stop`, function () { deviceStop(u); deviceShow(u, null); if (w.id) deviceEnd(u, w.id); });
   if (w.state === 'waiting') {
     var svg = null;
     if (w.qr) {
@@ -3824,25 +3826,32 @@ function fillManage() {
       w.enter ? pairIcons(w.enter, true) : el('p', { class: 'small muted' }, tx`Getting ready…`),
       el('div', { class: 'small muted' }, tx`Only a device with the right icons is added. Wrong ones end the wait, and new icons are needed.`),
       w.older ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version connected. Does it show these icons, in this order?`, pairIcons(w.older.icons),
-        el('div', { class: 'row' }, btn(tx`They match`, function () { manageAnswer(w, true); }), btn(tx`They differ`, function () { manageAnswer(w, false); }, 'danger'))) : null,
+        el('div', { class: 'row' }, btn(tx`They match`, function () { deviceSay(u, w, true); }), btn(tx`They differ`, function () { deviceSay(u, w, false); }, 'danger'))) : null,
       !w.older && w.older_again ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version connected, which asks for 7 icons. Update it, or stop there and connect again: then you can compare icons with it.`) : null,
-      !w.older && w.older_refused ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version tried to connect. To compare icons with it, start again. `, btn(tx`Start again`, manageStart)) : null,
-      el('p', { class: 'small muted' }, tx`On the device: open the Snake App on the main home network, go to Computers and add a computer. Stops ${new Date(w.until).toLocaleTimeString()}.`),
+      !w.older && w.older_refused ? el('div', { class: 'banner tw:my-1.5' }, tx`A device with an older version tried to connect. To compare icons with it, start again. `, btn(tx`Start again`, function () { deviceStart(u); })) : null,
+      el('p', { class: 'small muted' }, u.kind === 'sync' ? tx`On the device: open the Snake App on the main home network, go to Settings, Sync, and choose this router. Stops ${new Date(w.until).toLocaleTimeString()}.`
+        : tx`On the device: open the Snake App on the main home network, go to Computers and add a computer. Stops ${new Date(w.until).toLocaleTimeString()}.`),
       (w.addresses || []).length ? el('div', { class: 'small' }, tx`Address: `, el('code', null, w.addresses.join(', '))) : null,
       svg,
       el('div', { class: 'row tw:mt-1.5' }, stop)));
   } else if (w.state === 'other') {
     box.appendChild(el('div', { class: 'card' }, el('b', null, tx`Confirmed here. Waiting for the device to confirm too…`), pairIcons(w.icons || []), el('div', { class: 'row' }, stop)));
   } else if (w.state === 'done') {
-    box.appendChild(el('div', { class: 'card' }, el('b', null, tx`Paired: ${w.device} can manage this router now.`)));
+    box.appendChild(el('div', { class: 'card' }, el('b', null, u.kind === 'sync' ? tx`Paired: ${w.device} can sync through this router now.` : tx`Paired: ${w.device} can manage this router now.`)));
   } else if (w.state === 'failed') {
     box.appendChild(el('div', { class: 'err' }, tx`Pairing stopped: ${w.error || tx`unknown error`}`));
   }
 }
 function viewManage(m) {
-  var devices = m.controllers || [], seen = (m.status || {}).seen || [];
   var box = el('div', { class: 'small tw:my-1.5', id: 'manage' }, el('b', null, tx`Devices that manage this router`));
-  if (m.file_error) { box.appendChild(el('div', { class: 'err' }, tx`The list of these devices could not be read, so none gets in: ${m.file_error}`)); return box; }
+  viewPaired(manageUI, box, m, m.controllers);
+  return box;
+}
+// The devices of u with their button, and pairing another one.
+function viewPaired(u, box, m, devices) {
+  var seen = (m.status || {}).seen || [];
+  devices = devices || [];
+  if (m.file_error) { box.appendChild(el('div', { class: 'err' }, tx`The list of these devices could not be read, so none gets in: ${m.file_error}`)); return; }
   if (m.status && m.status.error) box.appendChild(el('div', { class: 'tw:text-warn' }, tx`Devices cannot connect now: ${m.status.error}`));
   if (!devices.length) box.appendChild(el('div', { class: 'muted' }, tx`None yet.`));
   devices.forEach(function (d) {
@@ -3850,20 +3859,44 @@ function viewManage(m) {
     box.appendChild(el('div', { class: 'row' }, el('span', null, d.name),
       el('span', { class: 'muted' }, last ? tx`last here ${ago(last.at)}` : tx`paired ${new Date(d.added).toLocaleDateString()}`),
       btn(tx`Remove`, function () {
-        ask(tx`Remove ${d.name}? It cannot manage this router until you pair it again.`, function () {
-          m.controllers = devices.filter(function (x) { return x !== d; });
-          if (!manageRuns()) manageUI.wait = null; // "Paired" would no longer be true
+        ask(u.kind === 'sync' ? tx`Remove ${d.name}? It keeps its policies, but does not sync through this router until you pair it again.`
+          : tx`Remove ${d.name}? It cannot manage this router until you pair it again.`, function () {
+          devices.splice(devices.indexOf(d), 1);
+          if (!deviceRuns(u)) u.wait = null; // "Paired" would no longer be true
           render(); // at once
-          api('DELETE', '/api/manage/devices/' + encodeURIComponent(d.name)).catch(function (e) { toast(e.message); }).then(loadExperiments);
+          api('DELETE', '/api/' + u.kind + '/devices/' + encodeURIComponent(d.name)).catch(function (e) { toast(e.message); }).then(loadExperiments);
         }, { danger: true });
       }, 'btn-sm')));
   });
   // A wait begun before the page was opened again.
-  if (!manageRuns() && m.pairing && m.pairing.state === 'waiting' && !(manageUI.wait && manageUI.wait.id === m.pairing.id)) manageUI.wait = m.pairing;
-  manageUI.box = el('div', { class: 'tw:mt-2' });
-  box.appendChild(manageUI.box);
-  fillManage();
-  if (manageRuns() && manageUI.wait.id && !manageUI.timer) managePoll();
+  if (!deviceRuns(u) && m.pairing && m.pairing.state === 'waiting' && !(u.wait && u.wait.id === m.pairing.id)) u.wait = m.pairing;
+  u.box = el('div', { class: 'tw:mt-2' });
+  box.appendChild(u.box);
+  fillDevice(u);
+  if (deviceRuns(u) && u.wait.id && !u.timer) devicePoll(u);
+}
+// The sync experiment: the devices that sync through the router, and what they
+// keep there.
+function viewSync(m) {
+  var box = el('div', { class: 'small tw:my-1.5', id: 'sync' }, el('b', null, tx`Devices that sync through this router`));
+  function change(path, body) {
+    return function () { api('POST', path, body).catch(function (e) { toast(e.message); }).then(loadExperiments); };
+  }
+  viewPaired(syncUI, box, m, m.devices);
+  if (m.file_error) return box;
+  var doc = m.doc || {}, copies = m.copies || [];
+  if (m.trouble) box.appendChild(el('div', { class: 'err' }, tx`What the devices keep here has a problem: ${said(m.trouble)}`));
+  if (doc.tag) box.appendChild(el('div', { class: 'tw:mt-2' }, tx`Kept here, encrypted: the version of ${doc.by || '?'}, ${ago(doc.at)} (${fmtBytes(doc.size)})`));
+  if (m.link) box.appendChild(el('div', { class: 'muted' }, tx`${m.link} keeps these devices and iCloud the same.`));
+  copies.forEach(function (c) {
+    box.appendChild(el('div', { class: 'row' }, el('span', { class: 'muted' }, tx`Copy: the version of ${c.by || '?'}, ${ago(c.at)} (${fmtBytes(c.size)})`),
+      btn(tx`Put back`, function () {
+        ask(tx`Put back this copy? All devices get its policies. What was added since then stays on the devices that have it.`, change('/api/sync/restore', { tag: c.tag }), { danger: true });
+      }, 'btn-sm')));
+  });
+  if (doc.tag || m.damaged || copies.length) box.appendChild(el('div', { class: 'row' }, btn(tx`Begin anew`, function () {
+    ask(tx`Forget what is kept here, with its copies? The devices keep their policies, and the next one that syncs leaves them here again.`, change('/api/sync/clear'), { danger: true });
+  }, 'btn-sm danger')));
   return box;
 }
 function viewExperiments() {
@@ -3882,6 +3915,7 @@ function viewExperiments() {
     if (f.name === 'compare' && x.compare) box.appendChild(viewCompare(x.compare));
     if (f.name === 'decide' && x.decide) box.appendChild(viewDecide(x.decide));
     if (f.name === 'manage' && x.manage) box.appendChild(viewManage(x.manage));
+    if (f.name === 'sync' && x.sync) box.appendChild(viewSync(x.sync));
     if (f.name === 'decide' && x.can_decide === false) box.appendChild(el('div', { class: 'small tw:text-warn' }, tx`This router's system lacks what this needs, so turning it on changes nothing.`));
     card.appendChild(box);
   });

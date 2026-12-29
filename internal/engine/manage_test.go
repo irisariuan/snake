@@ -60,7 +60,7 @@ func TestManage(t *testing.T) {
 	if e.Manage() != nil {
 		t.Fatal("on without its flag")
 	}
-	if _, err := e.ManagePair(); err != errManageOff {
+	if _, err := e.DevicePair(ForManage); err != errManageOff {
 		t.Fatalf("pairs while off: %v", err)
 	}
 	cfg.Experiments = map[string]config.FlagScope{config.FlagManage: {Router: true}}
@@ -82,7 +82,7 @@ func TestManage(t *testing.T) {
 		t.Errorf("after a new bridge: %+v", in)
 	}
 
-	w, err := e.ManagePair()
+	w, err := e.DevicePair(ForManage)
 	if err != nil || len(w.Enter) != 5 || w.QR == "" || len(w.Addresses) != 1 {
 		t.Fatalf("waiting: %+v %v", w, err)
 	}
@@ -105,7 +105,7 @@ func TestManage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if st, _ := e.ManagePairStatus(w.ID); st.State == snakey.PairDone && st.Device == "Phone" {
+		if st, _ := e.DevicePairStatus(ForManage, w.ID); st.State == snakey.PairDone && st.Device == "Phone" {
 			break
 		} else if time.Now().After(end) {
 			t.Fatalf("pairing: %+v", st)
@@ -157,7 +157,7 @@ func TestManage(t *testing.T) {
 	}
 	e.manage.on.Store(true)
 
-	if err := e.ManageRemove("Phone"); err != nil {
+	if err := e.DeviceRemove(ForManage, "Phone"); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := call("GET", "/v1/status", ""); code == 200 {
@@ -194,16 +194,16 @@ func TestManagePairsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.pair.wait = w
-	if _, err := e.ManagePair(); err == nil || !strings.Contains(err.Error(), "stop that first") {
+	if _, err := e.DevicePair(ForManage); err == nil || !strings.Contains(err.Error(), "stop that first") {
 		t.Errorf("beside the snakey server's: %v", err)
 	}
 	w.Cancel()
 	w.Wait()
-	st, err := e.ManagePair()
-	if err != nil || !e.managePairs() {
+	st, err := e.DevicePair(ForManage)
+	if err != nil || !e.devicePairs() {
 		t.Fatalf("after it: %v", err)
 	}
-	if st, err := e.ManagePairCancel(st.ID); err != nil || st.State != snakey.PairCanceled || e.managePairs() {
+	if st, err := e.DevicePairCancel(ForManage, st.ID); err != nil || st.State != snakey.PairCanceled || e.devicePairs() {
 		t.Errorf("stopped: %+v %v", st, err)
 	}
 }
@@ -225,7 +225,7 @@ func TestManageSaysWhy(t *testing.T) {
 		if in == nil || in.On || want != "" && !strings.Contains(in.Status.Error, want) || want == "" && in.FileError == "" {
 			t.Errorf("%s: %+v", file, in)
 		}
-		if _, err := e.ManagePair(); err == nil || err == errManageOff {
+		if _, err := e.DevicePair(ForManage); err == nil || err == errManageOff {
 			t.Errorf("%s: pairing: %v", file, err)
 		}
 		cfg.Experiments = nil
@@ -249,7 +249,7 @@ func TestManageOffEndsPairing(t *testing.T) {
 	file := filepath.Join(e.P.Base, "control.json")
 	os.WriteFile(file, []byte(`{"port":1}`), 0o600)
 	e.configureManage(cfg)
-	if _, err := e.ManagePair(); err != nil || !e.managePairs() {
+	if _, err := e.DevicePair(ForManage); err != nil || !e.devicePairs() {
 		t.Fatal(err)
 	}
 	os.Remove(file)
@@ -259,7 +259,7 @@ func TestManageOffEndsPairing(t *testing.T) {
 	if !e.manager().Config().On {
 		t.Fatal("it could be saved")
 	}
-	if e.managePairs() || e.Manage() != nil || e.onMainNetwork(netip.MustParseAddr("127.0.0.1")) {
+	if e.devicePairs() || e.Manage() != nil || e.onMainNetwork(netip.MustParseAddr("127.0.0.1")) {
 		t.Error("still on")
 	}
 }

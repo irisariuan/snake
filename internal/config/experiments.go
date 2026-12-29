@@ -30,6 +30,8 @@ type Flag struct {
 	Stable string `json:"stable,omitempty"`
 	// RouterOnly: it is on for the whole router or off.
 	RouterOnly bool `json:"router_only,omitempty"`
+	// Hidden: the page does not offer it yet, as other parts of it are missing.
+	Hidden bool `json:"-"`
 }
 
 // Flag names.
@@ -46,6 +48,9 @@ const (
 	// FlagSettings reads the settings from the file in the apps' format
 	// (engine/newsettings.go).
 	FlagSettings = "settings"
+	// FlagSync lets devices sync their policies through the router
+	// (engine/synchome.go).
+	FlagSync = "sync"
 )
 
 // Flags is the registry of experiments this build knows.
@@ -100,6 +105,16 @@ var Flags = []Flag{
 			"This prepares one kind of settings for the router and the apps.",
 		Risk: "It has not been tried on many routers. The router's own file is always kept up to date: it is used again as soon as you turn this off, " +
 			"and also when the two files do not match, for example after you edited one or went back to an older version.",
+		RouterOnly: true,
+	},
+	{
+		Name:   FlagSync,
+		Hidden: true, // the apps' part is hidden too
+		Title:  "Sync Windows and Android devices through the router",
+		Description: "The policies of your Windows and Android devices stay the same: each device you pair here leaves its changes on the router, and the others get them. " +
+			"They are encrypted with a key that only the devices have. The router's own policies are not part of it. It works on the main home network only.",
+		Risk: "Every paired device can change the policies of the others. " +
+			"The router listens on TCP port 7447 of the main network while this is on. If the power fails, the changes of the last minutes come back only from the devices that have them.",
 		RouterOnly: true,
 	},
 }

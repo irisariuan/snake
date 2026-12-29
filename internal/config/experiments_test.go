@@ -63,7 +63,7 @@ func TestExperimentsConfig(t *testing.T) {
 		t.Fatal("a stable build does not run a released experiment")
 	}
 	for _, f := range Flags {
-		if !FlagAvailable(f.Name, false) {
+		if !f.Hidden && !FlagAvailable(f.Name, false) {
 			t.Errorf("a release shows %s and does not run it", f.Name)
 		}
 	}

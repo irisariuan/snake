@@ -104,7 +104,7 @@ func (e *Engine) Run(ctx context.Context) error {
 				e.checkHealth(true)
 			case <-hookT.C:
 				e.checkRules(time.Now())
-				if e.manager() != nil {
+				if e.manager() != nil || e.syncHome() != nil {
 					e.followMainNet()
 				}
 			case <-asnT.C:
@@ -132,6 +132,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.stopping.Store(true)
 	e.endErrands()
 	e.stopManage()
+	e.stopSync()
 	e.stopSNI()
 	e.sink.Stop()
 	e.rtc.Stop()

@@ -1245,6 +1245,38 @@ test('Settings pairs a device that manages the router, and removes it', async ({
   await expect(box).not.toContainText('Paired:');
 });
 
+test('Settings shows what devices sync through the router, and pairs one', async ({ page }) => {
+  const now = new Date().toISOString();
+  const sync = { on: true, port: 7447, devices: [{ name: 'PC', pin: 'x', added: now }], status: { on: true, running: true },
+    doc: { tag: 't2', at: now, by: 'PC', size: 2048 }, copies: [{ tag: 't1', at: now, by: 'Phone', size: 1024 }], link: 'MacBook' };
+  let rest = null, back = '', wait = null;
+  await page.route('**/api/experiments', async (route) => {
+    rest = rest || await (await route.fetch()).json();
+    await route.fulfill({ json: { ...rest, flags: [{ name: 'sync', title: 'Sync', description: 'd', risk: 'r', router_only: true }], sync } });
+  });
+  await page.route('**/api/sync/restore', (route) => { back = route.request().postDataJSON().tag; sync.copies = []; return route.fulfill({ json: { ok: true } }); });
+  await page.route('**/api/sync/clear', (route) => { sync.doc = {}; return route.fulfill({ json: { ok: true } }); });
+  await page.route('**/api/sync/pair', (route) => { wait = { id: 'w1', state: 'waiting', addresses: [], until: Date.now() + 600000 }; return route.fulfill({ json: wait }); });
+  await page.route('**/api/sync/pair/*', (route) => route.fulfill({ json: wait }));
+  await open(page);
+  await go(page, 'Settings');
+  await section(page, 'experiments');
+  const box = page.locator('[data-flag=sync] #sync');
+  await expect(box).toContainText('the version of PC');
+  await expect(box).toContainText('MacBook keeps these devices and iCloud the same.');
+  await box.getByRole('button', { name: 'Put back' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click();
+  await expect(box.getByRole('button', { name: 'Put back' })).toHaveCount(0);
+  expect(back).toBe('t1');
+  await box.getByRole('button', { name: 'Begin anew' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click();
+  await expect(box).not.toContainText('the version of PC');
+  await box.getByRole('button', { name: 'Pair a device' }).click();
+  await expect(box).toContainText('Settings, Sync');
+  wait = { id: 'w1', state: 'done', device: 'Tablet' };
+  await expect(box).toContainText('Paired: Tablet can sync through this router now.');
+});
+
 test('Settings shows the experiments, their scopes and the certificate authority', async ({ page, request }) => {
   await open(page);
   await go(page, 'Settings');

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ type ExperimentsInfo struct {
 	// CanDecide: this router's kernel has what the decide experiment needs.
 	CanDecide bool        `json:"can_decide"`
 	Manage    *ManageInfo `json:"manage,omitempty"` // while it is on
+	Sync      *SyncInfo   `json:"sync,omitempty"`   // while it is on
 }
 
 // Networks lists the router's client networks.
@@ -62,7 +64,7 @@ func (e *Engine) Networks() []fwnet.Network {
 
 // Experiments returns the experiments' state.
 func (e *Engine) Experiments() ExperimentsInfo {
-	in := ExperimentsInfo{Available: Available(config.FlagMITM), Experimental: Experimental(), Version: Version, Flags: config.Flags, Networks: e.Networks()}
+	in := ExperimentsInfo{Available: Available(config.FlagMITM), Experimental: Experimental(), Version: Version, Flags: e.shownFlags(), Networks: e.Networks()}
 	if in.Available {
 		e.mitm.LoadExisting()
 		st := e.mitm.Stats()
@@ -75,6 +77,7 @@ func (e *Engine) Experiments() ExperimentsInfo {
 	in.Compare = e.compare.Stats()
 	in.Decide = e.decider.Stats()
 	in.Manage = e.Manage()
+	in.Sync = e.Sync()
 	e.mu.Lock()
 	in.CanDecide = e.caps.canDecide()
 	e.mu.Unlock()
@@ -505,4 +508,13 @@ func (e *Engine) contentPolicies(cfg *config.Config, states []netfilter.PolicySt
 		out = append(out, sp)
 	}
 	return out
+}
+
+// shownFlags are the flags for the page: one that is not ready only where it
+// was turned on in the settings file.
+func (e *Engine) shownFlags() []config.Flag {
+	cfg := e.runtime()
+	return slices.DeleteFunc(slices.Clone(config.Flags), func(f config.Flag) bool {
+		return f.Hidden && (cfg == nil || !cfg.Experiment(f.Name, Experimental()).Any())
+	})
 }

@@ -45,8 +45,8 @@ func (e *Engine) SnakeyPairWait() (snakey.PairStatus, error) {
 	if _, _, err := e.SnakeyInvite(); err != nil {
 		return snakey.PairStatus{}, err
 	}
-	if e.managePairs() {
-		return snakey.PairStatus{}, errors.New("the router is waiting for a device that will manage it: stop that first")
+	if e.devicePairs() {
+		return snakey.PairStatus{}, errors.New("the router is waiting for another device: stop that first")
 	}
 	var addrs []string
 	if ip := e.lanAddr(); ip != "" {

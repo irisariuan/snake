@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -32,8 +33,9 @@ import (
 // manageBody is the longest request of a managing device: a switch.
 const manageBody = 1 << 16
 
-// manage lets the devices in. waits is only for them; the snakey server's
-// wait (pairing) uses the same port, so one runs at a time.
+// manage lets the devices in. waits is for them and for those that sync
+// (synchome.go); the snakey server's wait (pairing) uses the same port, so one
+// runs at a time.
 type manage struct {
 	m     *control.Manager
 	waits snakeypair.Waits
@@ -99,8 +101,8 @@ func (e *Engine) followMainNet() {
 	e.manage.netMu.Lock()
 	defer e.manage.netMu.Unlock()
 	was := e.manage.net.Load()
-	m := e.manager()
-	if was != nil && (m == nil || !m.Config().On) {
+	m, h := e.manager(), e.syncHome()
+	if was != nil && h == nil && (m == nil || !m.Config().On) {
 		return
 	}
 	now := &mainNet{iface: e.mainIface()}
@@ -111,7 +113,12 @@ func (e *Engine) followMainNet() {
 	e.manage.net.Store(now)
 	if was != nil && now.index != 0 && (was.index != now.index || was.iface != now.iface) {
 		logx.Infof("manage: the main network changed, listening again")
-		m.Rebind()
+		if m != nil {
+			m.Rebind()
+		}
+		if h != nil {
+			h.Rebind()
+		}
 		e.manage.waits.NetworkChanged()
 	}
 }
@@ -149,23 +156,29 @@ func (e *Engine) newManager() *control.Manager {
 		Path:  control.Path(e.P.Config),
 		Name:  func() string { return e.shownName(e.runtime()) },
 		Waits: &e.manage.waits,
-		Pair: func() snakeypair.WaitOptions {
-			o := snakeypair.WaitOptions{Listen: pairListen, Self: "router"}
-			if pairListen == pairAll { // not in tests: no mDNS
-				o.Name = e.shownName(e.runtime())
-			}
-			if ip := e.lanAddr(); ip != "" {
-				o.Addrs = []string{ip}
-			}
-			return o
-		},
-		This: "this router", Restart: "restart Snake",
+		Pair:  e.devicePair,
+		Taken: e.otherPort(ForSync),
+		This:  "this router", Restart: "restart Snake",
 	})
 }
 
+// devicePair is where the router waits for a device, and what it shows.
+func (e *Engine) devicePair() snakeypair.WaitOptions {
+	o := snakeypair.WaitOptions{Listen: pairListen, Self: "router"}
+	if pairListen == pairAll { // not in tests: no mDNS
+		o.Name = e.shownName(e.runtime())
+	}
+	if ip := e.lanAddr(); ip != "" {
+		o.Addrs = []string{ip}
+	}
+	return o
+}
+
 // onMainNetwork: a may connect, as an address of the main network.
-func (e *Engine) onMainNetwork(a netip.Addr) bool {
-	return e.manage.on.Load() && slices.ContainsFunc(e.manage.net.Load().nets, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
+func (e *Engine) onMainNetwork(a netip.Addr) bool { return e.manage.on.Load() && e.inMainNetwork(a) }
+
+func (e *Engine) inMainNetwork(a netip.Addr) bool {
+	return slices.ContainsFunc(e.manage.net.Load().nets, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
 }
 
 // stopManage ends it with the daemon.
@@ -202,9 +215,48 @@ func (e *Engine) Manage() *ManageInfo {
 	return in
 }
 
-// managed runs do on the manager and returns the pairing it answers.
-func (e *Engine) managed(do func(*control.Manager) (snakeypair.Status, error)) (snakey.PairStatus, error) {
-	m := e.manager()
+// What a device pairs for: to manage the router, or to sync through it.
+const (
+	ForManage = "manage"
+	ForSync   = "sync"
+)
+
+// devicesOf has the devices paired for that: nil while it is off. err is why it
+// could not be switched on.
+func (e *Engine) devicesOf(what string) (m *control.Manager, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case what == ForSync && e.devSync.home != nil:
+		return e.devSync.home.Manager, e.devSync.err
+	case what == ForManage:
+		return e.manage.m, e.manage.err
+	}
+	return nil, e.devSync.err
+}
+
+// isOn: the flag of that experiment, as last applied.
+func (e *Engine) isOn(what string) bool {
+	if what == ForSync {
+		return e.devSync.on.Load()
+	}
+	return e.manage.on.Load()
+}
+
+// otherPort refuses the port that the devices use which pair for the other.
+func (e *Engine) otherPort(other string) func(int) error {
+	return func(port int) error {
+		if m, _ := e.devicesOf(other); m != nil && e.isOn(other) && m.Config().TCPPort() == port {
+			return fmt.Errorf("port %d is in use by the experiment %q: choose another", port, other)
+		}
+		return nil
+	}
+}
+
+// managed runs do on the devices paired for what and returns the pairing it
+// answers.
+func (e *Engine) managed(what string, do func(*control.Manager) (snakeypair.Status, error)) (snakey.PairStatus, error) {
+	m, _ := e.devicesOf(what)
 	if m == nil {
 		return snakey.PairStatus{}, errManageOff
 	}
@@ -212,16 +264,14 @@ func (e *Engine) managed(do func(*control.Manager) (snakeypair.Status, error)) (
 	return snakey.ShownPairing(st), err
 }
 
-// ManagePair starts waiting for a device that may manage the router.
-func (e *Engine) ManagePair() (snakey.PairStatus, error) {
-	return e.managed(func(m *control.Manager) (snakeypair.Status, error) {
-		if !e.manage.on.Load() {
+// DevicePair starts waiting for a device that may manage the router, or sync
+// through it.
+func (e *Engine) DevicePair(what string) (snakey.PairStatus, error) {
+	return e.managed(what, func(m *control.Manager) (snakeypair.Status, error) {
+		if !e.isOn(what) {
 			return snakeypair.Status{}, errManageOff
 		}
-		e.mu.Lock()
-		err := e.manage.err
-		e.mu.Unlock()
-		if err != nil {
+		if _, err := e.devicesOf(what); err != nil {
 			return snakeypair.Status{}, err
 		}
 		e.pair.mu.Lock()
@@ -231,7 +281,7 @@ func (e *Engine) ManagePair() (snakey.PairStatus, error) {
 			return snakeypair.Status{}, errors.New("the snakey server is waiting for a device: stop that first")
 		}
 		st, err := m.PairWait("", true)
-		if err == nil && !e.manage.on.Load() { // switched off just now
+		if err == nil && !e.isOn(what) { // switched off just now
 			m.PairCancel(st.ID)
 			return snakeypair.Status{}, errManageOff
 		}
@@ -239,30 +289,32 @@ func (e *Engine) ManagePair() (snakey.PairStatus, error) {
 	})
 }
 
-// ManagePairStatus is the state of that wait.
-func (e *Engine) ManagePairStatus(id string) (snakey.PairStatus, error) {
-	return e.managed(func(m *control.Manager) (snakeypair.Status, error) { return m.PairStatus(id) })
+// DevicePairStatus is the state of that wait.
+func (e *Engine) DevicePairStatus(what, id string) (snakey.PairStatus, error) {
+	return e.managed(what, func(m *control.Manager) (snakeypair.Status, error) { return m.PairStatus(id) })
 }
 
-// ManagePairAnswer passes the person's verdict on an older device's icons.
-func (e *Engine) ManagePairAnswer(id string, match bool) (snakey.PairStatus, error) {
-	return e.managed(func(m *control.Manager) (snakeypair.Status, error) { return m.PairAnswer(id, match) })
+// DevicePairAnswer passes the person's verdict on an older device's icons.
+func (e *Engine) DevicePairAnswer(what, id string, match bool) (snakey.PairStatus, error) {
+	return e.managed(what, func(m *control.Manager) (snakeypair.Status, error) { return m.PairAnswer(id, match) })
 }
 
-// ManagePairCancel stops waiting.
-func (e *Engine) ManagePairCancel(id string) (snakey.PairStatus, error) {
-	return e.managed(func(m *control.Manager) (snakeypair.Status, error) { return m.PairCancel(id) })
+// DevicePairCancel stops waiting.
+func (e *Engine) DevicePairCancel(what, id string) (snakey.PairStatus, error) {
+	return e.managed(what, func(m *control.Manager) (snakeypair.Status, error) { return m.PairCancel(id) })
 }
 
-// managePairs: a wait for a managing device has the port.
-func (e *Engine) managePairs() bool {
-	st, err := e.ManagePairStatus("")
-	return err == nil && (st.State == snakey.PairWaiting || st.State == snakey.PairIcons || st.State == snakey.PairOther)
+// devicePairs: a wait for one of these devices has the port.
+func (e *Engine) devicePairs() bool {
+	return slices.ContainsFunc([]string{ForManage, ForSync}, func(what string) bool {
+		st, err := e.DevicePairStatus(what, "")
+		return err == nil && (st.State == snakey.PairWaiting || st.State == snakey.PairIcons || st.State == snakey.PairOther)
+	})
 }
 
-// ManageRemove takes a device off the list.
-func (e *Engine) ManageRemove(name string) error {
-	m := e.manager()
+// DeviceRemove takes a device off the list.
+func (e *Engine) DeviceRemove(what, name string) error {
+	m, _ := e.devicesOf(what)
 	if m == nil {
 		return errManageOff
 	}
