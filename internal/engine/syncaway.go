@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -30,10 +29,15 @@ import (
 // settings begin with the same name.
 const wgServer = "wgs"
 
+// wgServers is how many of them the firmware has at most.
+const wgServers = 2
+
 type syncAway struct {
 	mu    sync.Mutex // one followSyncAway at a time
 	doors map[string]*syncDoor
-	// tunnels is how the devices know their tunnels to those servers.
+	// tunnels is how the devices know their tunnels to those servers, also to
+	// one that does not run at the moment: a device forgets what it does not
+	// hear any more.
 	tunnels atomic.Pointer[synchome.Tunnels]
 }
 
@@ -70,7 +74,7 @@ func (e *Engine) followSyncAway() {
 			delete(a.doors, name)
 		}
 	}
-	t := &synchome.Tunnels{}
+	a.tunnels.Store(e.serverKeys())
 	for _, name := range slices.Sorted(maps.Keys(at)) {
 		d := a.doors[name]
 		if d == nil || d.ln == nil {
@@ -92,16 +96,26 @@ func (e *Engine) followSyncAway() {
 			}
 			a.doors[name] = d
 		}
-		switch {
-		case d.ln == nil:
-		case name == config.SnakeyServerIface:
-			sv := e.runtime().SnakeyServer
-			t.ServerPin, _ = snakey.PinOf(sv.Cert, sv.Key)
-		default: // the first one's: a device hears of one
-			t.WireGuardKey = cmp.Or(t.WireGuardKey, system.NVRAM{R: e.R}.Get(name+"_pub"))
+	}
+}
+
+// serverKeys are the public keys of the router's servers that are switched on:
+// of the WireGuard servers the first one's, as a device hears of one.
+func (e *Engine) serverKeys() *synchome.Tunnels {
+	t := &synchome.Tunnels{}
+	if !e.devSync.on.Load() {
+		return t
+	}
+	if sv := e.runtime().SnakeyServer; sv.Enabled && sv.Cert != "" {
+		t.ServerPin, _ = snakey.PinOf(sv.Cert, sv.Key)
+	}
+	nv := system.NVRAM{R: e.R}
+	for n := 1; n <= wgServers && t.WireGuardKey == ""; n++ {
+		if name := wgServer + strconv.Itoa(n); nv.Get(name+"_enable") == "1" {
+			t.WireGuardKey = nv.Get(name + "_pub")
 		}
 	}
-	a.tunnels.Store(t)
+	return t
 }
 
 // serverIfaces are the interfaces of the router's servers that run, each with

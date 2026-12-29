@@ -74,7 +74,8 @@ func (e *Engine) configureSync(cfg *config.Config) {
 			return
 		}
 		e.setSyncHome(h, nil)
-		e.followMainNet() // before it listens
+		e.followMainNet()  // before it listens
+		e.followSyncAway() // the first answer names the servers
 		h.Start()
 	}
 	var err error

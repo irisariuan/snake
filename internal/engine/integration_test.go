@@ -51,6 +51,9 @@ func (f fakeMerlin) RunInput(in, name string, args ...string) (string, error) {
 		if len(args) == 2 && args[1] == "wgs1_pub" {
 			return "WGPUB=", nil
 		}
+		if len(args) == 2 && args[1] == "wgs1_enable" {
+			return "1", nil
+		}
 		return "", nil
 	case "conntrack":
 		if len(args) > 0 && args[0] == "-L" {

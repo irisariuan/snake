@@ -161,8 +161,8 @@ Windows, Android ── each paired by 5 icons ──► router, TCP 7447 ──
 ```
 
 Away from home a paired device syncs through a tunnel it has to the router's own snakey server or
-to the firmware's WireGuard server (`wgs1`, or `wgs2` where that one does not run), at the same
-address as at home. It hears at home which tunnel that is, so it must have synced there once.
+to the firmware's WireGuard server (`wgs1`, or `wgs2` where that one is off): at the address it
+has at home or, where the tunnel does not carry that, at the tunnel's DNS address. It hears at home which tunnel that is, so it must have synced there once.
 Pairing stays on the main network. The firmware's OpenVPN server is not a way.
 
 The router only keeps what the devices leave: the newest version and up to 5 earlier ones, each

@@ -740,7 +740,7 @@ func checkSyncAway(t *testing.T, e *Engine, ask func(string) string) {
 	sv := e.Config().SnakeyServer
 	mine, _ := snakey.PinOf(sv.Cert, sv.Key)
 	for _, at := range []string{"192.168.77.1:7447", "10.99.0.1:7447"} {
-		if got := ask("sync " + at + " " + pc); mine == "" || got != "OK "+mine+" " {
+		if got := ask("sync " + at + " " + pc); mine == "" || got != "OK "+mine+" WGPUB=" {
 			t.Errorf("sync away from home at %s: %s\n%s", at, got, sh(t, "ss -ltnp"))
 		}
 	}
@@ -776,9 +776,6 @@ func checkSyncAway(t *testing.T, e *Engine, ask func(string) string) {
 	}
 	if open("snakeg", "192.168.52.1") {
 		t.Error("the port is open to the guest network")
-	}
-	if got := ask("sync 10.99.0.1:7447 " + pc); got != "OK "+mine+" WGPUB=" {
-		t.Errorf("servers named: %s", got)
 	}
 	sync(false, 1300)
 	if open("snakeg", "10.6.0.1") || strings.HasPrefix(ask("sync 10.99.0.1:7447 "+pc), "OK") {
