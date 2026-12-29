@@ -102,11 +102,11 @@ func TestSyncHome(t *testing.T) {
 	}
 	pc, phone := join("PC"), join("Phone")
 	ctx := context.Background()
-	one, err := pc.Put(ctx, "", sealedDoc("one"), false)
+	one, err := pc.Put(ctx, "", sealedDoc("one"), synchome.AsDevice)
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := phone.Put(ctx, one.Tag, sealedDoc("two"), false)
+	two, err := phone.Put(ctx, one.Tag, sealedDoc("two"), synchome.AsDevice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestSyncHome(t *testing.T) {
 	}
 
 	// The router starts anew: nothing is lost, and the devices are still known.
-	last, err := pc.Put(ctx, e.Sync().Doc.Tag, sealedDoc("last"), false)
+	last, err := pc.Put(ctx, e.Sync().Doc.Tag, sealedDoc("last"), synchome.AsDevice)
 	if err != nil {
 		t.Fatal(err)
 	}
