@@ -106,6 +106,7 @@ func (e *Engine) Run(ctx context.Context) error {
 				e.checkRules(time.Now())
 				if e.manager() != nil || e.syncHome() != nil {
 					e.followMainNet()
+					e.followSyncAway()
 				}
 			case <-asnT.C:
 				go e.refreshASNs(false)

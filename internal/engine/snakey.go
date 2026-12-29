@@ -146,6 +146,7 @@ func (e *Engine) syncSnakey(c *config.Config) []string {
 	if started {
 		e.event("", "tunnel", "snakey server listening on port %d", conf.Port)
 	}
+	e.followSyncAway() // the server may have made its interface anew
 	return errs
 }
 

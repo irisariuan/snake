@@ -5,6 +5,7 @@ package engine
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -16,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snakey-protocol/snakey/pair"
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
 
+	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/extension/worker"
+	"github.com/irisariuan/snake-core/shared/synchome"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/health"
 	"github.com/irisariuan/snake/internal/snakey"
@@ -125,6 +129,30 @@ func snakeyFarEnd(path string) int {
 				names = append(names, g.Name+"@"+g.Addresses[0].Addr().String())
 			}
 			fmt.Println("OK", strings.Join(names, ","))
+		case len(f) == 3 && f[0] == "sync":
+			// sync <address> <control.Computer>: the servers that the router
+			// names to a device which syncs through it at that address.
+			var c control.Computer
+			raw, _ := base64.StdEncoding.DecodeString(f[2])
+			if err := json.Unmarshal(raw, &c); err != nil {
+				fmt.Println("FAIL", err)
+				continue
+			}
+			conf, err := c.TLS()
+			if err != nil {
+				fmt.Println("FAIL", err)
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			a, err := synchome.NewClient(conf, func(ctx context.Context) (net.Conn, error) {
+				return new(net.Dialer).DialContext(ctx, "tcp", f[1])
+			}).Get(ctx, "", 0)
+			cancel()
+			if err != nil {
+				fmt.Println("FAIL", strings.ReplaceAll(err.Error(), "\n", " "))
+				continue
+			}
+			fmt.Println("OK", a.ServerPin, a.WireGuardKey)
 		case len(f) == 1 && f[0] == "sessions":
 			var names []string
 			for _, s := range srv.Status().Sessions {
@@ -492,6 +520,7 @@ func TestIntegrationSnakey(t *testing.T) {
 	if got := ask("sh ping -c 1 -W 2 10.99.0.1"); !strings.HasPrefix(got, "OK") {
 		t.Errorf("the connected device did not reach the router: %s", got)
 	}
+	checkSyncAway(t, e, ask)
 	// From home to the device.
 	if !ping("snakea", "10.99.0.2") {
 		t.Error("the home device did not reach the connected device")
@@ -668,5 +697,99 @@ func TestIntegrationSnakey(t *testing.T) {
 	}
 	if out, _ := exec.Command("ip", "link", "show", "dev", "sks1").CombinedOutput(); !strings.Contains(string(out), "does not exist") {
 		t.Errorf("sks1 after the server was switched off: %s", out)
+	}
+}
+
+// checkSyncAway: a device that syncs through the router reaches it by its tunnel
+// to the router's snakey server, and by the firmware's WireGuard server, and
+// nobody reaches the port from the guest network.
+func checkSyncAway(t *testing.T, e *Engine, ask func(string) string) {
+	t.Helper()
+	defer func(v string) { Version = v }(Version)
+	Version = "v2.3.0-exp.1"
+	defer e.stopSync()
+	sync := func(on bool, mtu int) {
+		t.Helper()
+		if _, err := e.UpdateConfig(func(c *config.Config) error {
+			c.Experiments = map[string]config.FlagScope{config.FlagSync: {Router: on}}
+			c.SnakeyServer.MTU = mtu
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Apply("sync test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	was := e.Config().SnakeyServer.MTU
+	sync(true, was)
+	cert, key, pin, err := snakey.NewIdentity("pc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ticket, _, err := e.syncHome().Add(pair.Device{Name: "PC", Pin: pin}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := control.ParseTicket(ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(control.NewComputer(tk, "192.168.77.1", string(cert), string(key)))
+	pc := base64.StdEncoding.EncodeToString(raw)
+	sv := e.Config().SnakeyServer
+	mine, _ := snakey.PinOf(sv.Cert, sv.Key)
+	for _, at := range []string{"192.168.77.1:7447", "10.99.0.1:7447"} {
+		if got := ask("sync " + at + " " + pc); mine == "" || got != "OK "+mine+" " {
+			t.Errorf("sync away from home at %s: %s\n%s", at, got, sh(t, "ss -ltnp"))
+		}
+	}
+
+	// The server's interface is made anew: the port has to follow it.
+	sync(true, 1300)
+	if got := ask("wait"); !strings.HasPrefix(got, "OK") {
+		t.Fatal(got)
+	}
+	ask("sh ip route replace 10.99.0.1 dev skf1")
+	ok := ""
+	for i := 0; i < 20 && !strings.HasPrefix(ok, "OK"); i++ {
+		if ok = ask("sync 10.99.0.1:7447 " + pc); !strings.HasPrefix(ok, "OK") {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if !strings.HasPrefix(ok, "OK") {
+		t.Errorf("after the server started anew: %s\n%s", ok, sh(t, "ss -ltnp; ip addr"))
+	}
+
+	// A WireGuard server's interface, as far as the port sees it, and the
+	// firmware's rule for it (chain WGSI). The guest network is let in here, so
+	// that only the port's own binding is in the way.
+	sh(t, "ip link add wgs1 type veth peer name wgsp; ip link set wgsp netns snakeg; ip addr add 10.6.0.1/24 dev wgs1; ip link set wgs1 up")
+	sh(t, "ip netns exec snakeg sh -c 'ip addr add 10.6.0.2/24 dev wgsp; ip link set wgsp up'")
+	sh(t, "iptables -A INPUT -i wgs1 -j ACCEPT; iptables -A INPUT -i br52 -j ACCEPT")
+	e.followSyncAway() // as every 30 s
+	open := func(ns, addr string) bool {
+		return exec.Command("ip", "netns", "exec", ns, "timeout", "2", "bash", "-c", "</dev/tcp/"+addr+"/7447").Run() == nil
+	}
+	if !open("snakeg", "10.6.0.1") {
+		t.Errorf("the port is not open to devices of the WireGuard server\n%s", sh(t, "ss -ltnp"))
+	}
+	if open("snakeg", "192.168.52.1") {
+		t.Error("the port is open to the guest network")
+	}
+	if got := ask("sync 10.99.0.1:7447 " + pc); got != "OK "+mine+" WGPUB=" {
+		t.Errorf("servers named: %s", got)
+	}
+	sync(false, 1300)
+	if open("snakeg", "10.6.0.1") || strings.HasPrefix(ask("sync 10.99.0.1:7447 "+pc), "OK") {
+		t.Error("the port is open while it is off")
+	}
+	sh(t, "ip link del wgs1; iptables -D INPUT -i wgs1 -j ACCEPT; iptables -D INPUT -i br52 -j ACCEPT")
+	sync(false, was)
+	if got := ask("wait"); !strings.HasPrefix(got, "OK") {
+		t.Fatal(got)
+	}
+	if got := ask("sh ip route replace 192.168.77.0/24 dev skf1 && ip route replace 192.168.52.0/24 dev skf1 && ip route replace 10.99.0.0/24 dev skf1"); !strings.HasPrefix(got, "OK") {
+		t.Fatal(got)
 	}
 }

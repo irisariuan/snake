@@ -112,9 +112,9 @@ var Flags = []Flag{
 		Hidden: true, // the apps' part is hidden too
 		Title:  "Sync Windows and Android devices through the router",
 		Description: "The policies of your Windows and Android devices stay the same: each device you pair here leaves its changes on the router, and the others get them. " +
-			"They are encrypted with a key that only the devices have. The router's own policies are not part of it. It works on the main home network only.",
+			"They are encrypted with a key that only the devices have. The router's own policies are not part of it. Devices are paired on the main home network; away from home they sync through the router's snakey or WireGuard server.",
 		Risk: "Every paired device can change the policies of the others. " +
-			"The router listens on TCP port 7447 of the main network while this is on. If the power fails, the changes of the last minutes come back only from the devices that have them.",
+			"The router listens on TCP port 7447 of the main network, and for the devices of its snakey and WireGuard servers, while this is on. If the power fails, the changes of the last minutes come back only from the devices that have them.",
 		RouterOnly: true,
 	},
 }
