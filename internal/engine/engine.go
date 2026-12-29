@@ -143,6 +143,7 @@ type Engine struct {
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates
 	manage      manage         // devices that manage the router (manage.go)
+	devSync     syncHome       // devices that sync through it (synchome.go)
 	cfgMu       sync.Mutex     // serialises read-modify-write config updates
 	pair        pairing        // pairing by matching icons (snakey_pair.go)
 	cfg         *config.Config // as stored (rule lists referenced by name)
@@ -853,6 +854,7 @@ func (e *Engine) Apply(reason string) error {
 	defer e.applyMu.Unlock()
 	if cfg := e.runtime(); cfg != nil {
 		e.configureManage(cfg) // also while snake is disabled
+		e.configureSync(cfg)
 	}
 	if e.Disabled() {
 		logx.Infof("apply (%s) skipped: snake is disabled", reason)

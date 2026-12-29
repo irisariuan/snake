@@ -146,5 +146,25 @@ from then on, also on an open connection. The list is in `control.json` beside t
 configuration, with the router's key.
 
 The port is bound to the main network's bridge, so guest networks, VPN clients and the internet
-do not reach it. Pairing uses the port of the snakey server's pairing (TCP 7445), so only one of
-the two waits at a time. Turning the experiment off closes the port and keeps the list.
+do not reach it. All pairing on the router uses TCP 7445, so it waits for one device at a time. Turning the experiment off closes the port and keeps the list.
+
+## Sync Windows and Android devices through the router
+
+This is not finished: the page does not offer it, and neither do the apps yet. For a test,
+`"experiments": {"sync": {"router": true}}` in the settings file turns it on in a test build.
+
+```
+Windows, Android ── each paired by 5 icons ──► router, TCP 7447 ──► /jffs or the USB drive
+                    policies, encrypted        main network only    at most every 5 minutes
+```
+
+The router only keeps what the devices leave: the newest version and up to 5 earlier ones, each
+of 1 MB at most. The key stays with the devices, so the router cannot read it. Its own policies
+are not part of it (`shared/synchome` in snake-core).
+
+- To spare the flash, a version that comes within 5 minutes of the last one is first kept in
+  memory. If the power fails then, the devices that have it bring it back.
+- **Put back** gives all devices an earlier version. **Begin anew** forgets everything here, and
+  the next device leaves its policies again.
+- Who syncs is in `sync-home.json` with the router's key, what is kept in the folder `sync-home`,
+  both beside the configuration. Turning it off keeps both.
