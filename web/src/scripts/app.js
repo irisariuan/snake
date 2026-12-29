@@ -3893,8 +3893,8 @@ function viewSync(m) {
     box.appendChild(el('div', { class: 'row' }, el('span', { class: 'muted' }, tx`Copy: the version of ${c.by || '?'}, ${ago(c.at)} (${fmtBytes(c.size)})`),
       btn(tx`Put back`, function () {
         ask(tx`Put back this copy? All devices get its policies. What was added since then stays on the devices that have it.`, change('/api/sync/restore', { tag: c.tag }, function () {
-          m.copies = (doc.tag && !m.damaged ? [doc] : []).concat(copies.filter(function (x) { return x !== c; }));
-          m.doc = c; m.trouble = ''; m.damaged = false;
+          m.copies = (doc.tag && !m.damaged ? [doc] : []).concat(copies);
+          m.doc = Object.assign({}, c, { at: new Date().toISOString() }); m.trouble = ''; m.damaged = false;
         }), { danger: true });
       }, 'btn-sm')));
   });
