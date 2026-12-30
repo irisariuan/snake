@@ -37,6 +37,7 @@ Leave banks and other sensitive sites out, above all when you use `*` for all si
 | Block requests | `drop:example.com/ads` |
 | Change a text | `replace:example.com;text:old;to:new` |
 | Change a field in JSON | `replace:example.com;field:user.name;to:Bob` |
+| Change a field in Protobuf or gRPC, by its number | `replace:example.com;field:1.2;to:Bob` |
 | Change a header | `header:example.com;set:"User-Agent: Test"` |
 | Answer in the site's place | `fake[status=404]:example.com/api;body:"not here"` |
 | Ask for another path | `rewrite:example.com/v1;to:/v2` |

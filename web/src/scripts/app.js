@@ -4189,11 +4189,12 @@ function liveAnswer(id, what, answer) {
   live.busy[id] = what; liveSay(id, '');
   api('POST', '/api/mitm/live/' + id + (what === 'answer' ? '/answer' : '/go'), answer).catch(function (e) { if (live.busy[id] === what) live.busy[id] = was; liveSay(id, e.message, true); });
 }
-function liveBodyNote(state) {
+function liveBodyNote(state, format) {
   return { cut: tx`Only the start of the body was kept. What you send is what is written here.`,
     missing: tx`The body is not text, or was not kept. What you send is what is written here.`,
     other: tx`The body is not plain text, so some of it may not be as it was.`,
-    fixed: tx`The body goes as it is. It cannot be changed because it is long, compressed or not plain text.` }[state] || '';
+    fixed: tx`The body goes as it is. It cannot be changed because it is long, compressed or not plain text.` }[state] ||
+    (!state && format === 'protobuf' ? tx`This is Protobuf, written with the numbers of its fields. Snake turns it back into bytes.` : '');
 }
 // Shows a request to be changed and sent: a paused one (held), or a copy of
 // one that went before.
@@ -4206,7 +4207,7 @@ function liveEdit(id, held) {
     var headers = textArea({ rows: 6, 'aria-label': tx`Headers`, class: wide, spellcheck: 'false' }, (d.headers || []).join('\n'));
     var body = textArea({ rows: 6, 'aria-label': tx`Body`, class: wide, spellcheck: 'false' }, d.body);
     var shown = body.value; // the browser may have changed how its lines end
-    var fixed = d.body_state === 'fixed', note = liveBodyNote(d.body_state);
+    var fixed = d.body_state === 'fixed', note = liveBodyNote(d.body_state, d.body_format);
     var wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
     var kids = [wrong,
       el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Method`, method), el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Address`, url),
@@ -4220,7 +4221,7 @@ function liveEdit(id, held) {
       formBox(text, kids, { ok: tx`Send` }).then(function (ok) {
         if (!ok) return;
         var out = { method: method.value.trim(), url: url.value.trim(), headers: headers.value.split('\n').filter(function (l) { return l.trim(); }),
-          body: body.value === shown ? d.body : body.value, body_state: d.body_state, from: d.from };
+          body: body.value === shown ? d.body : body.value, body_state: d.body_state, body_format: d.body_format, from: d.from };
         api('POST', held ? '/api/mitm/live/' + id + '/go' : '/api/mitm/send', held ? { draft: out } : out).then(function () {
           if (held) { live.busy[id] = 'request'; liveSay(id, ''); }
           else liveSay(id, tx`It was sent. The answer is at the top of the list.`);
@@ -4238,18 +4239,19 @@ function liveEditAnswer(id) {
     var headers = textArea({ rows: 6, 'aria-label': tx`Headers`, class: wide, spellcheck: 'false' }, (d.headers || []).join('\n'));
     var body = textArea({ rows: 8, 'aria-label': tx`Body`, class: wide, spellcheck: 'false' }, d.body);
     var shown = body.value; // the browser may have changed how its lines end
-    var fixed = d.body_state === 'fixed', wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
+    var fixed = d.body_state === 'fixed', note = fixed ? '' : liveBodyNote(d.body_state, d.body_format), wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
     var kids = [wrong, el('label', { class: label }, tx`Status`, status), el('label', { class: label }, tx`Headers`, headers),
       el('div', { class: 'small muted' }, tx`One per line, as Name: value. Snake adds the length of the body.`),
       fixed ? el('div', { class: 'small muted' }, tx`The body goes as it is. It cannot be changed because it is long, still on its way or not plain text. Such an answer waits for 2 minutes at most.`)
-        : el('label', { class: label }, tx`Body`, body)];
+        : el('label', { class: label }, tx`Body`, body),
+      note ? el('div', { class: 'small muted' }, note) : null];
     (function ask() {
       formBox(tx`Change the answer\n\nThe app gets what is written here, not what the site sent.`, kids, { ok: tx`Pass on` }).then(function (ok) {
         if (!ok) return;
         var code = status.value.trim();
         if (!/^\d{1,3}$/.test(code)) { wrong.textContent = tx`The status has to be a number, such as 200.`; ask(); return; }
         api('POST', '/api/mitm/live/' + id + '/answer', { answer: { status: Number(code), headers: headers.value.split('\n').filter(function (l) { return l.trim(); }),
-          body: body.value === shown ? d.body : body.value, body_state: d.body_state } })
+          body: body.value === shown ? d.body : body.value, body_state: d.body_state, body_format: d.body_format } })
           .then(function () { live.busy[id] = 'answer'; liveSay(id, ''); }, function (e) { wrong.textContent = e.message; ask(); }); // with what was typed
       });
     })();
