@@ -1429,7 +1429,7 @@ test('requests in the live viewer are paused, changed, sent again and saved', as
 
   const event = (more) => page.evaluate((e) => window.dispatchEvent(new CustomEvent('snake-live-test', { detail: e })), {
     id: 7, time: new Date().toISOString(), client: '192.168.1.20', host: 'example.com', method: 'POST', path: '/login', proto: 'h2', req_headers: ['accept: */*'], held: 'waiting', ...more });
-  const draft = { method: 'POST', url: 'https://example.com/login', headers: ['accept: */*', 'x-a: 1'], body: '\n{"a":1}', from: 7 };
+  const draft = { method: 'POST', url: 'https://example.com/login', headers: ['accept: */*', 'x-a: 1'], body: '\n1: "Ann"\n', body_format: 'protobuf', from: 7 };
   const calls = [];
   await page.route(/\/api\/mitm\/(live\/7\/|send|har)/, async (route) => {
     const u = new URL(route.request().url());
@@ -1453,6 +1453,7 @@ test('requests in the live viewer are paused, changed, sent again and saved', as
   await live.getByRole('button', { name: 'Change and send' }).click();
   const box = page.locator('dialog');
   await expect(box.getByLabel('Address')).toHaveValue('https://example.com/login');
+  await expect(box).toContainText('This is Protobuf, written with');
   await box.getByLabel('Headers').fill('accept: */*\n\nx-a: 2');
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/edit.png' });
   await box.getByRole('button', { name: 'Send' }).click();
@@ -1479,7 +1480,7 @@ test('requests in the live viewer are paused, changed, sent again and saved', as
   await choose(live.getByLabel('What to pause'), 'both');
   await live.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect(live.locator('#live-pause')).toContainText('and their answers are paused');
-  const answer = { status: 200, headers: ['content-type: application/json'], body: '\n{"price":20}', body_state: '' };
+  const answer = { status: 200, headers: ['content-type: application/json'], body: '\n1: 20\n', body_state: '', body_format: 'protobuf' };
   await page.route('**/api/mitm/live/7/answer', async (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: answer });
     calls.push(['answer', route.request().postDataJSON()]);
@@ -1493,6 +1494,7 @@ test('requests in the live viewer are paused, changed, sent again and saved', as
   await expect(live.locator('#live-pause')).toContainText('1 answer waits for you.');
   if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/answer.png' });
   await live.getByRole('button', { name: 'Change and pass on' }).click();
+  await expect(box).toContainText('This is Protobuf, written with');
   await box.getByLabel('Status').fill('abc');
   await box.getByRole('button', { name: 'Pass on' }).click();
   await expect(box).toContainText('The status has to be a number');
