@@ -2476,6 +2476,12 @@ test('Extensions: write one, allow its code, try it, change it, delete it', asyn
   await expect(card).toContainText('Allowed');
   await card.getByRole('button', { name: 'Permissions…' }).click();
   await page.getByLabel('Only watch: it runs, but changes nothing.').check();
+  // A failure does not take the choice back, as the next click would allow more.
+  await page.route('**/api/extensions/work-hours/allow*', (r) => r.fulfill({ status: 409, json: { error: 'it changed' } }), { times: 1 });
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(body).toContainText('it changed');
+  await expect(page.getByLabel('Only watch: it runs, but changes nothing.')).toBeChecked();
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('409'))); // made here
   await shot('watch');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(card).toContainText('Only watches: its log says what it would do');

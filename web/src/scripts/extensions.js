@@ -29,11 +29,10 @@ function websocket(m) {
 }
 `;
 const START_TIMER = `// Runs by itself: no rule is needed.
-// @storage
 // @timer tidy every 10m
 function timer(t) {
   // t.name, t.hour, t.minute, t.weekday
-  storage.set("last", t.hour + ":" + t.minute);
+  log(t.name + " at " + t.hour + ":" + t.minute);
 }
 `;
 const STARTS = [START, START_MESSAGES, START_SOCKET, START_TIMER];
@@ -256,7 +255,7 @@ function permission(b, h, x) {
   b.appendChild(foot);
   b.appendChild(box);
   const back = h.btn(again ? tx`Back` : tx`Not now`, () => open(h, null));
-  let turn = 0;
+  let turn = 0, watch = null; // null: as the router has it. It outlives a failure
   function read(why) {
     const mine = ++turn;
     // Allow counts for what is shown, so it is there only with that.
@@ -267,12 +266,11 @@ function permission(b, h, x) {
       const changed = s.lines.some((l) => l.kind), check = el('div');
       const code = el('div', null, codeLines(s.lines, 420));
       const asks = wishes(h, s);
-      let watch = Boolean(info && info.watch);
-      const watches = h.check(tx`Only watch: it runs, but changes nothing. Its log says what it would have done.`, (on) => { watch = on; }, watch);
+      const watches = h.check(tx`Only watch: it runs, but changes nothing. Its log says what it would have done.`, (on) => { watch = on; }, watch ?? s.watch);
       const allow = h.btn(again ? tx`Save` : tx`Allow`, () => {
         allow.disabled = true;
         x.turn++;
-        h.api('POST', path(name) + '/allow', { code: s.code, open: asks.doors(), told: s.knows || [], watch }).then((r) => { x.turn++; x.infos = r; open(h, null); }, (e) => { x.turn++; read(e.message); });
+        h.api('POST', path(name) + '/allow', { code: s.code, open: asks.doors(), told: s.knows || [], watch: watch ?? Boolean(s.watch) }).then((r) => { x.turn++; x.infos = r; open(h, null); }, (e) => { x.turn++; read(e.message); });
       }, 'pri');
       box.replaceChildren(
         el('p', null, changed ? tx`Its code changed since you allowed it on this router. Read what is new before you allow it again.` : tx`Read the code before you allow it. It runs on this router only, and Snake asks again when the code changes.`),

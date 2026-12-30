@@ -52,8 +52,9 @@ would have done:
 ```
 
 It still keeps its own values, and its downloads and timers go on. What would reach others is
-only in the log. A page can come a moment later, as Snake waits for the script. A router with an
-older version runs none of the scripts that only watch.
+only in the log. A page can come a moment later, as Snake waits for the script. An older version
+of Snake, as after a roll back, runs none of the scripts that only watch: there they count as
+not allowed, so a rule with `onfail=block` blocks.
 
 ## Timers and WebSocket messages
 
@@ -87,7 +88,8 @@ The question also says what the script could send out by then: the sites you vis
 of pages. When that grows later, as when another extension shares more with it, its requests
 stop until you look at it again. The functions are listed in *RULES.md* of snake-core. Values
 are kept in `extensions-storage` on the router, are not a part of the configuration or a backup,
-and can be read and emptied under **Storage**. With `icloud` in the line they stay on the router
+and can be read and emptied under **Storage**. Each value that changes writes to the router's
+flash memory, which wears: do not save something new every few minutes. With `icloud` in the line they stay on the router
 all the same.
 
 ## Where its requests go

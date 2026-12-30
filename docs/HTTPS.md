@@ -214,7 +214,8 @@ such line names stay with the first site.
 `replace[part=message]:example.com;text:old;to:new`. A blocked message is left out and the
 connection goes on. `drop:` and `record:` with a text also look in messages when `part=` is left
 out; `replace:`, `remove:` and `append:` change messages only with `part=message`, and
-`header:`, `slow:` and `fake:` do not work on them. A command sees the first 256 KB of a
+`header:`, `slow:` and `fake:` do not work on them. A script gets them with
+`extension[part=message]:example.com;run:NAME` ([extensions](EXTENSIONS.md)). A command sees the first 256 KB of a
 message, and it cannot read what a service compresses or encrypts itself.
 
 ### Quotation marks
