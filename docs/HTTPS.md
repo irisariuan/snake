@@ -37,6 +37,7 @@ Leave banks and other sensitive sites out, above all when you use `*` for all si
 | Block requests | `drop:example.com/ads` |
 | Change a text | `replace:example.com;text:old;to:new` |
 | Change a field in JSON | `replace:example.com;field:user.name;to:Bob` |
+| Change a field in Protobuf or gRPC, by its number | `replace:example.com;field:1.2;to:Bob` |
 | Change a header | `header:example.com;set:"User-Agent: Test"` |
 | Answer in the site's place | `fake[status=404]:example.com/api;body:"not here"` |
 | Ask for another path | `rewrite:example.com/v1;to:/v2` |
@@ -409,7 +410,8 @@ While content is kept, requests can be used:
 - **Pause requests** to the sites you name (`example.com`, `*` for all): each waits until you
   send it, change it or stop it. It goes on by itself after 5 minutes, or soon after no viewer
   is open. A paused request stays at its site, and ends when a `redirect:` rule that led it
-  changes. A body goes as it is when it is compressed, binary or above 256 KB.
+  changes. A body goes as it is when it is compressed, binary or above 256 KB. Protobuf and gRPC
+  up to that size can be changed all the same, as a text with the numbers of its fields.
 - **Pause answers** of these sites, alone or with the requests: you see the status, the headers
   and the body before the app does, change them, pass the answer on or stop it. An answer whose
   body goes as it is waits for 2 minutes at most.

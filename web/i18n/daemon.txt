@@ -1016,6 +1016,10 @@ the answer is too long
 the answer cannot be read
 this body cannot be changed: it is too long or not text
 the new body is too long
+line {0} of the Protobuf body cannot be read: write a field as 1: 5, 1: "text" or 1: { }
+the body is too long
+protobuf must be text with the numbers of the fields, as in 1: "Ann"
+there is no Protobuf to change here
 it took longer than {0} ms
 it used more memory than it may
 it took too long
