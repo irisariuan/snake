@@ -22,6 +22,21 @@ function answer(a) {
   if (a.body !== null) a.body = a.body.replace("old", "new");
 }
 `;
+const START_SOCKET = `// Interception rule: extension[part=message]:example.com;run:NAME
+function websocket(m) {
+  // m.url, m.sent (true: by the app), m.text (null: not text, or too long)
+  if (m.text !== null && !m.sent) m.text = m.text.replace("old", "new");
+}
+`;
+const START_TIMER = `// Runs by itself: no rule is needed.
+// @storage
+// @timer tidy every 10m
+function timer(t) {
+  // t.name, t.hour, t.minute, t.weekday
+  storage.set("last", t.hour + ":" + t.minute);
+}
+`;
+const STARTS = [START, START_MESSAGES, START_SOCKET, START_TIMER];
 const MOST = 256 << 10; // bytes of code
 
 /** Names with the same key are the same extension. */
@@ -96,7 +111,7 @@ export function viewExtensions(b, h) {
   if (x.at && x.at.log) return log(b, h, x);
   if (x.at && x.at.storage) return storage(b, h, x);
 
-  b.appendChild(el('p', { class: 'muted small' }, tx`An extension is a small script in JavaScript that you write. A rule asks it whether a policy takes a connection, or lets it change the requests and answers of a site.`));
+  b.appendChild(el('p', { class: 'muted small' }, tx`An extension is a small script in JavaScript that you write. A rule asks it whether a policy takes a connection, or lets it change the requests, answers and WebSocket messages of a site. It can also run by itself every few minutes.`));
   b.appendChild(el('div', { class: 'row tw:mb-2.5' }, btn(tx`+ New extension`, () => open(h, { edit: { old: '', name: '', code: START, before: null } }), 'pri')));
   const list = el('div');
   b.appendChild(list);
@@ -118,7 +133,7 @@ export function viewExtensions(b, h) {
         el('div', { class: 'row tw:justify-between' }, el('b', null, e.name), el('span', { class: 'row' },
           info && !info.allowed ? btn(tx`Allow…`, () => open(h, { allow: e.name }), 'pri') : null,
           btn(tx`Edit`, () => open(h, { edit: { old: e.name, name: e.name, code: e.code, before: e.code } })),
-          info && info.allowed && switches(info).length ? btn(tx`Permissions…`, () => open(h, { allow: e.name })) : null,
+          info && info.allowed ? btn(tx`Permissions…`, () => open(h, { allow: e.name })) : null,
           info && (info.wishes || []).some((w) => w.kind === 'storage' || w.kind === 'shared') ? btn(tx`Storage`, () => open(h, { storage: e.name })) : null,
           btn(tx`Log`, () => open(h, { log: e.name })),
           info && info.allowed ? btn(tx`Do not allow any more`, () => stop(e.name)) : null,
@@ -165,7 +180,8 @@ function switches(i) { return (i.wishes || []).filter((w) => w.kind !== 'except'
 
 function status(i) {
   if (!i.allowed) return i.before == null ? tx`Does not run: you have not allowed it here yet` : tx`Does not run: its code changed since you allowed it`;
-  return i.paused ? tx`Paused: it failed several times` : tx`Allowed`;
+  if (i.paused) return tx`Paused: it failed several times`;
+  return i.watch ? tx`Only watches: its log says what it would do` : tx`Allowed`;
 }
 function users(by) {
   if (!by.length) return tx`no policy uses it`;
@@ -251,10 +267,12 @@ function permission(b, h, x) {
       const changed = s.lines.some((l) => l.kind), check = el('div');
       const code = el('div', null, codeLines(s.lines, 420));
       const asks = wishes(h, s);
+      let watch = Boolean(info && info.watch);
+      const watches = h.check(tx`Only watch: it runs, but changes nothing. Its log says what it would have done.`, (on) => { watch = on; }, watch);
       const allow = h.btn(again ? tx`Save` : tx`Allow`, () => {
         allow.disabled = true;
         x.turn++;
-        h.api('POST', path(name) + '/allow', { code: s.code, open: asks.doors(), told: s.knows || [] }).then((r) => { x.turn++; x.infos = r; open(h, null); }, (e) => { x.turn++; read(e.message); });
+        h.api('POST', path(name) + '/allow', { code: s.code, open: asks.doors(), told: s.knows || [], watch }).then((r) => { x.turn++; x.infos = r; open(h, null); }, (e) => { x.turn++; read(e.message); });
       }, 'pri');
       box.replaceChildren(
         el('p', null, changed ? tx`Its code changed since you allowed it on this router. Read what is new before you allow it again.` : tx`Read the code before you allow it. It runs on this router only, and Snake asks again when the code changes.`),
@@ -262,13 +280,13 @@ function permission(b, h, x) {
         // only from running it, and it can have others the next time.
         el('ul', { class: 'tw:my-1 tw:pl-5' },
           el('li', null, tx`It learns the site, address and device of each connection that a rule asks it about.`),
-          el('li', null, tx`It can read and change all of the requests and answers that an interception rule gives it, also passwords and what keeps you logged in.`),
+          el('li', null, tx`It can read and change all of the requests, answers and WebSocket messages that an interception rule gives it, also passwords and what keeps you logged in.`),
           el('li', null, switches(s).length ? tx`It has no access to files, nor to anything it does not ask for here.` : tx`It has no access to files or the network.`)),
         asks.el,
         s.lines.some((l) => l.odd) ? el('p', { class: 'tw:text-warn' }, tx`The code has characters that cannot be seen, or that change how others look. They are written as \\u{…} below. Allow it only if you know why they are there.`) : '',
         check, code);
       const only = !changed ? null : h.check(tx`Show only what changed`, (on) => code.replaceChildren(codeLines(on ? s.lines.filter((l) => l.kind) : s.lines, 420)));
-      foot.replaceChildren(why ? el('div', { class: 'err' }, why) : '', el('div', { class: 'row tw:mb-2' }, allow, back, only));
+      foot.replaceChildren(why ? el('div', { class: 'err' }, why) : '', el('div', { class: 'row tw:mb-2' }, allow, back, only), el('div', { class: 'tw:mb-2' }, watches));
       h.api('POST', '/api/extensions/check', { code: s.code }).then((t) => {
         if (t.error) check.replaceChildren(el('p', { class: 'tw:text-warn' }, tx`The code does not run yet. ${failure(t.error)}`));
       }).catch(() => {});
@@ -292,7 +310,7 @@ function log(b, h, x) {
     const key = JSON.stringify(now);
     if (key === drawn) return;
     drawn = key;
-    list.replaceChildren(...(now.length ? now.slice().reverse().map((l) => el('div', { class: l.problem ? 'tw:text-bad' : null }, new Date(l.time).toLocaleTimeString() + '  ' + shown(l.problem ? sentence(l.text) : l.text)))
+    list.replaceChildren(...(now.length ? now.slice().reverse().map((l) => el('div', { class: l.problem ? 'tw:text-bad' : null }, new Date(l.time).toLocaleTimeString() + '  ' + shown(l.problem ? sentence(l.text) : l.would ? said(l.text) : l.text)))
       : [el('p', { class: 'muted' }, tx`Nothing yet. A script writes here with log("text"). What it writes is not saved.`)]));
   }
   b.appendChild(el('h3', null, tx`Log of ${name}`));
@@ -322,8 +340,8 @@ function editor(b, h, x) {
         functions = (t.info && t.info.functions) || [];
         code.bad(t.error ? t.error.line || 0 : 0);
         said.className = 'small tw:my-1 ' + (t.error ? 'tw:text-bad' : functions.length ? 'muted' : 'tw:text-warn');
-        said.textContent = t.error ? failure(t.error) : functions.length ? tx`The code runs. It has: ${functions.join(', ')}.` : tx`The code runs, but it has none of the functions connection, request and answer.`;
-        tryIt.disabled = !functions.length;
+        said.textContent = t.error ? failure(t.error) : functions.length ? tx`The code runs. It has: ${functions.join(', ')}.` : tx`The code runs, but it has none of the functions that Snake calls.`;
+        tryIt.disabled = !['connection', 'request', 'answer'].some((f) => functions.includes(f));
       }).catch((err) => { if (mine === turn) { said.className = 'small tw:my-1 tw:text-bad'; said.textContent = err.message; } });
     }, wait);
   }
@@ -346,10 +364,10 @@ function editor(b, h, x) {
   b.appendChild(el('h3', null, e.old ? tx`Edit extension ${e.old}` : tx`New extension`));
   b.appendChild(el('div', { class: 'row tw:mb-1.5' }, name,
     e.old ? null : select({ 'aria-label': tx`Begin with`, onchange: (ev) => {
-      const start = [START, START_MESSAGES][+ev.target.value], put = () => code.set(start);
-      if ([START, START_MESSAGES, ''].includes(code.get())) put(); // else the person wrote it
+      const start = STARTS[+ev.target.value], put = () => code.set(start);
+      if ([...STARTS, ''].includes(code.get())) put(); // else the person wrote it
       else h.ask(tx`Replace the code you wrote?`, put, { ok: tx`Replace`, danger: true });
-    } }, el('option', { value: '0', selected: e.code !== START_MESSAGES }, tx`Choosing connections`), el('option', { value: '1', selected: e.code === START_MESSAGES }, tx`Changing requests and answers`)),
+    } }, [tx`Choosing connections`, tx`Changing requests and answers`, tx`Changing the messages of a WebSocket`, tx`Running every few minutes`].map((t, i) => el('option', { value: String(i), selected: i === Math.max(0, STARTS.indexOf(e.code)) }, t))),
     h.btn(tx`Open a file…`, () => h.pickFile((text, file) => {
       code.set(text.replace(/^\ufeff/, ''));
       if (!name.value.trim()) { e.name = name.value = file.split('.').find(Boolean).normalize('NFC').replace(/[^\p{L}\p{M}\p{N}_.-]/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').slice(0, 20); }

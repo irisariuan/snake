@@ -1254,3 +1254,30 @@ there is no such copy
 what is kept here is damaged
 what is kept here is damaged: {0}
 the files of what is synced were replaced, so the newest version was not saved
+Run by itself every {0} minutes
+Run by itself every hour
+Run by itself every {0} hours
+an extension can have {0} timers at most
+write it as in @timer tidy every 10m
+say how often in minutes, hours or days, from 5m to 30d, as in every 10m
+an extension gets whole requests and answers: only part=message can stand here, for the messages of a WebSocket
+too many messages wait for extensions at once
+too many messages at once: it was not asked about some
+would block {0}
+would block the lookup of {0}
+would take {0}
+would take the lookup of {0}
+would say {0} to {1}
+would say {0} to the lookup of {1}
+would block the request {0}
+would block the answer to {0}
+would answer the request {0} itself, with status {1}
+would change {0} of the request {1}
+would change {0} of the answer to {1}
+would block a WebSocket message from {0}
+would block a WebSocket message to {0}
+would change a WebSocket message from {0}
+would change a WebSocket message to {0}
+would set the value {0} in a storage that others read
+would send a message to {0}
+would ask {0}
