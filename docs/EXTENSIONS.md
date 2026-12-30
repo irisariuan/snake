@@ -9,6 +9,10 @@ rule in a policy              extension:NAME        connection(c) ──► yes 
 rule in a list of             extension:SITE;run:NAME
 intercepted sites                                   request(r), answer(a) ──► changed, "block"
                                                                               or reply({...})
+                              extension[part=message]:SITE;run:NAME
+                                                    websocket(m) ──► changed or "block"
+no rule                       // @timer tidy every 10m
+                                                    timer(t), every 10 minutes
 ```
 
 ```js
@@ -34,9 +38,34 @@ Code runs only after you allowed it on this page, and is asked about again when 
 permission stays on the router (`extensions-allowed.json`) and is not a part of the
 configuration.
 
+## Only watch
+
+**In the test builds of 2.3.0 only.** With **Only watch** on in the question (later under
+**Permissions…**), a script runs on real traffic but changes nothing, and its log says what it
+would have done:
+
+```
+                  ┌─ allowed ────► the rule does what the script says
+ connection, page ┤
+                  └─ only watch ─► goes on as if the rule were not there;
+                                   log: "would block the request GET https://…"
+```
+
+It still keeps its own values, and its downloads and timers go on. What would reach others is
+only in the log. A page can come a moment later, as Snake waits for the script. An older version
+of Snake, as after a roll back, runs none of the scripts that only watch: there they count as
+not allowed, so a rule with `onfail=block` blocks.
+
+## Timers and WebSocket messages
+
+**In the test builds of 2.3.0 only.** `// @timer NAME every 10m` calls the function `timer` that
+often, from every 5 minutes to every 30 days, 4 timers at most. It has a switch of its own, as
+below. `extension[part=message]:SITE;run:NAME` shows a script the messages of the site's
+WebSockets, which it can change or stop.
+
 ## Limits
 
-10 ms for a connection, 250 ms for a request or answer, bodies up to 256 KB, 4 MB of memory. No
+10 ms for a connection, 250 ms for a request, answer or message, bodies up to 256 KB, 4 MB of memory. No
 files. It runs in a process of its own without rights. What it writes with `log("text")` is
 shown on that page and never saved.
 
@@ -49,6 +78,7 @@ its own, off at first:
 // @storage                    keeps values of its own
 // @shared ads                 a storage that extensions share
 // @download list https://example.com/list.txt every 6h
+// @timer tidy every 10m       a call of timer(t) every 10 minutes
 // @network example.com        requests, to the sites of this rule only
 // @network !my.example.com    but never to these
 // @message to sorter          and "from sorter": messages to and from another
@@ -58,7 +88,8 @@ The question also says what the script could send out by then: the sites you vis
 of pages. When that grows later, as when another extension shares more with it, its requests
 stop until you look at it again. The functions are listed in *RULES.md* of snake-core. Values
 are kept in `extensions-storage` on the router, are not a part of the configuration or a backup,
-and can be read and emptied under **Storage**. With `icloud` in the line they stay on the router
+and can be read and emptied under **Storage**. Each value that changes writes to the router's
+flash memory, which wears: do not save something new every few minutes. With `icloud` in the line they stay on the router
 all the same.
 
 ## Where its requests go

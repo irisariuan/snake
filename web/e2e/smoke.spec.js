@@ -2471,6 +2471,26 @@ test('Extensions: write one, allow its code, try it, change it, delete it', asyn
   await expect(body.locator('.xt-code > div')).toHaveCount(2);
   await shot('changed');
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
+
+  // It can run without changing anything, and count later.
+  await expect(card).toContainText('Allowed');
+  await card.getByRole('button', { name: 'Permissions…' }).click();
+  await page.getByLabel('Only watch: it runs, but changes nothing.').check();
+  // A failure does not take the choice back, as the next click would allow more.
+  await page.route('**/api/extensions/work-hours/allow*', (r) => r.fulfill({ status: 409, json: { error: 'it changed' } }), { times: 1 });
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(body).toContainText('it changed');
+  await expect(page.getByLabel('Only watch: it runs, but changes nothing.')).toBeChecked();
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('409'))); // made here
+  await shot('watch');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(card).toContainText('Only watches: its log says what it would do');
+  await card.getByRole('button', { name: 'Permissions…' }).click();
+  await expect(page.getByLabel('Only watch: it runs, but changes nothing.')).toBeChecked();
+  await page.getByLabel('Only watch: it runs, but changes nothing.').uncheck();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(card).toContainText('Allowed');
+
   await card.getByRole('button', { name: 'Do not allow any more' }).click();
   await expect(card).toContainText('Does not run');
   await card.getByRole('button', { name: 'Log' }).click();
@@ -2491,16 +2511,17 @@ test('Extensions: what the code asks for is switched on by itself, and what it s
   const body = page.locator('#snake'), card = page.locator('[data-extension="counter"]');
   await page.getByRole('button', { name: '+ New extension' }).click();
   await page.getByLabel('Name', { exact: true }).fill('counter');
-  await page.getByLabel('The code').fill('// @storage\n// @shared ads\n// @network example.org\n// @network !private.example.org\n// @message to sorter\nfunction connection(c) {\n  storage.set("seen", "1");\n  return false;\n}\n');
+  await page.getByLabel('The code').fill('// @storage\n// @shared ads\n// @network example.org\n// @network !private.example.org\n// @message to sorter\n// @timer tidy every 10m\nfunction connection(c) {\n  storage.set("seen", "1");\n  return false;\n}\n');
   await page.getByRole('button', { name: 'Save & apply' }).click();
 
   // Each wish has a switch, and all are off.
   await card.getByRole('button', { name: 'Allow…' }).click();
-  await expect(body.getByRole('checkbox')).toHaveCount(4);
+  await expect(body.getByRole('checkbox')).toHaveCount(6); // and "Only watch"
   for (const c of await body.getByRole('checkbox').all()) await expect(c).not.toBeChecked();
   await expect(body).toContainText('Never to private.example.org and everything below it');
   await expect(body).toContainText('it could know this, and send it to the sites named above:');
   await expect(body.getByRole('listitem').filter({ hasText: /^The sites you visit$|^the sites you visit$/ })).toHaveCount(1);
+  await expect(page.getByLabel('Run by itself every 10 minutes')).toBeVisible();
   await page.getByLabel('Keep its own values on this device').check();
   await shot('wishes');
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
