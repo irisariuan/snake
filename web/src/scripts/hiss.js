@@ -105,15 +105,17 @@ export function pieces(line, parts) {
   return out;
 }
 
-// The lines that begin with what they are for: not const, if and the like.
-const forSites = (rules) => lines(rules).map((l) => l.trim()).filter((l) => l && !/^([#@!}]|(const|var|fn|if)\b)/.test(l));
+/** Whether a text says nothing, not even in a comment, but its version and what it is called. */
+export function isBlank(text) { return lines(text).every((l) => { l = l.trim(); return !l || l.startsWith('@rules') || l === '# snake rules v1' || /^(#\s*)?@(name|description|source)\b/.test(l); }); }
 
-/** The lines of a MITM tab in Hiss that open sites. One for * alone opens none. */
-export function openedByHiss(rules) { return forSites(rules).filter((l) => !/^\*\s*(->|\band\b)/.test(l)); }
+/** The lines of a MITM tab in Hiss that open sites, roughly: not const, if and the like. */
+export function openedByHiss(rules) { return lines(rules).map((l) => l.trim()).filter((l) => l && !/^([#@!}]|(const|var|fn|if)\b)/.test(l)); }
 
-/** What a MITM tab in Hiss opens, roughly, as opens() of sitelines.js says it. */
+/** What a MITM tab in Hiss opens, as opens() of sitelines.js says it. In doubt more than it does, never less. */
 export function opensInHiss(rules) {
-  const sites = openedByHiss(rules);
-  return { every: sites.some((l) => /^\*\*(\s|$)/.test(l)), named: sites.some((l) => /^\*(\s*(#.*)?)$/.test(l)), count: sites.length,
+  // What the lines are for: no texts, comments or actions.
+  const asks = lines(rules).map((l) => l.trim().replace(/"(\\.|[^"\\])*"|'[^']*'/g, "''").replace(/(^|\s)#.*/, '').split('->')[0]).filter((l) => l && l[0] !== '!');
+  const has = (re) => asks.some((l) => re.test(l));
+  return { every: has(/(^|[\s(|,=])\*\*(?=$|[\s),|/])/) || has(/\bnot\b/), named: has(/(^|[\s(|,=])\*(?=$|[\s),|/])/), count: openedByHiss(rules).length,
     out: lines(rules).filter((l) => l.trim()[0] === '!').length };
 }

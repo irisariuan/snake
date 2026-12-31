@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { bodyOf, coloursFor, countRules, fileOf, isHiss, opensInHiss, pieces, toSave, withName } from './hiss.js';
+import { bodyOf, coloursFor, countRules, fileOf, isBlank, isHiss, opensInHiss, pieces, toSave, withName } from './hiss.js';
 
 test('which version a text is in, and what it has', () => {
   assert.equal(isHiss('\ufeff\n @rules 2\na.com'), true);
@@ -42,8 +42,14 @@ test('the pieces of a line', () => {
 });
 
 test('what a MITM tab in Hiss opens', () => {
-  assert.deepEqual(opensInHiss(['@rules 2', 'const x = a.com', 'a.com -> record', '* and method == POST -> drop', '!b.com']), { every: false, named: false, count: 1, out: 1 });
-  assert.equal(opensInHiss('@rules 2\n** -> record').every, true);
-  assert.equal(opensInHiss('@rules 2\n**.a.com').every, false);
-  assert.equal(opensInHiss('@rules 2\n* # all').named, true);
+  const tab = (l) => opensInHiss(['@rules 2', 'const x = a.com', l, '!b.com']);
+  for (const l of ['**', '** -> record', '**, b.com -> record', 'b.com, ** -> record', '(**) -> record', '**/ads -> drop', 'not a.com -> record', 'const all = **']) assert.equal(tab(l).every, true, l);
+  for (const l of ['*', '* # all', '* -> record', '* and method == POST -> record', 'b.com or * -> record', '*/ads -> drop']) assert.deepEqual([tab(l).every, tab(l).named, tab(l).count, tab(l).out], [false, true, 1, 1], l);
+  for (const l of ['**.a.com', '*.a.com # **', 'a.com and param("x") == "* ** not" -> record', 'a.com -> replace("**", "*")']) assert.deepEqual(tab(l), { every: false, named: false, count: 1, out: 1 }, l);
+});
+
+test('what can go without a question', () => {
+  assert.equal(isBlank('@rules 2\n# @name x\n\n'), true);
+  assert.equal(isBlank('@rules 2\n# my notes'), false);
+  assert.equal(isBlank(''), true);
 });

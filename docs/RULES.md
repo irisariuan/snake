@@ -58,6 +58,8 @@ version 1 --choose version 2--> the daemon writes your rules in Hiss --> the edi
 - Nothing turns version 2 into version 1. While the editor is open you can go back to the rules as
   they were before; later you begin again with an empty one.
 - Colors, suggestions (Ctrl+Space), *Tidy* and the errors come from snake-hiss, as in the Snake Apps.
+- When only the policy's rules or only its MITM rules are in version 2, choose version 2 again: it
+  changes the other ones.
 - A file in version 1 that you import into rules in version 2 is changed to version 2 first.
 
 | Policy | Rule lists it can use |

@@ -53,8 +53,9 @@ export function usersOf(cfg, name) {
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), end = '(?![\\p{L}\\p{M}\\p{N}_.-])';
   const asks = new RegExp('^\\s*extension\\s*(?:\\[[^\\]]*\\]\\s*)?:\\s*' + n + end, 'iu');
   const runs = new RegExp('^\\s*extension.*;\\s*run:\\s*["\']?' + n + end, 'iu');
-  const inHiss = new RegExp('^[^#]*\\b(?:extension|run)\\s*\\([^)]*["\']' + n + '["\']', 'iu');
-  const any = (rules, asked) => { const re = isHiss(rules) ? inHiss : asked; return rules.some((r) => re.test(r)); };
+  // In Hiss the name can stand anywhere, as in a const: in doubt it is used.
+  const quoted = new RegExp('["\']' + n + '["\']', 'iu');
+  const any = (rules, asked) => (isHiss(rules) ? /\b(extension|run)\s*\(/.test(rules.join('\n')) && quoted.test(rules.join('\n')) : rules.some((r) => asked.test(r)));
   const out = cfg.policies.filter((p) => any(p.domains, asks) || any(p.mitm || [], runs)).map((p) => p.name);
   if (((cfg.mitm || {}).site_rules || []).some((r) => runs.test(r))) out.push('');
   return out;

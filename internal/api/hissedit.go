@@ -20,7 +20,7 @@ import (
 // snake-hiss, as in the Snake Apps: the page knows no rule by itself.
 
 // maxColoured is the longest text that gets colours. A longer one stays plain.
-const maxColoured = 1 << 20
+const maxColoured = 1 << 18
 
 func placeOf(sites bool) *hiss.Place {
 	if sites {

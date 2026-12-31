@@ -1266,7 +1266,7 @@
   "The rule": "規則",
   "The rule is in the MITM list of {0}. It counts when you press \"Save & apply\".": "規則已加入「{0}」的 MITM 清單。按「儲存並套用」後生效。",
   "The rule is in the list for no policy. It counts when you press \"Save & apply\".": "規則已加入無策略連線的清單。按「儲存並套用」後生效。",
-  "The rules and the MITM rules of a policy are in one version: begin both with @rules 2, or none of them.": "一個策略的規則和 MITM 規則必須是同一版本：兩者都以 @rules 2 開頭，或者都不用。",
+  "The rules and the MITM rules of a policy are in one version. Choose version 2 above the rules to change the other ones too.": "一個策略的規則和 MITM 規則必須是同一版本。請在規則上方選擇版本 2，把另一部分也改過來。",
   "The rules for names work as in a policy: example.com with its subdomains, =example.com alone, *.example.com, ~word, a regular expression. Addresses, network numbers and rules that redirect or remember cannot be used: a site is opened by its name.": "名稱規則與策略中相同：example.com 包含其子網域，=example.com 僅此名稱，*.example.com，~詞，正規表示式。位址、網路編號以及重新導向或帶記憶的規則不能使用：網站依名稱打開。",
   "The site itself still needs an address, or the device never connects. When the site is down, a browser that sends the Encrypted Client Hello extension (Chrome and Firefox do) gets your answers only if the site worked within the last hour. If only sites that publish Encrypted Client Hello are intercepted, a site without it, or one that is down, is left alone, unless your lines answer every request to it.": "網站本身仍然需要有位址，否則裝置根本不會連線。網站無法存取時，會傳送 Encrypted Client Hello 擴充的瀏覽器（Chrome 和 Firefox 都會）只有在該網站最近一小時內正常過的情況下，才會得到您的回應。如果只擷取發布了 Encrypted Client Hello 的網站，那麼沒有發布的或無法存取的網站會保持原樣，除非您的規則回應對它的所有請求。",
   "The sites, networks and certificate of TLS interception are under {0}, its live viewer is under {1}.": "TLS 擷取的網站、網路和憑證位於{0}，即時檢視器位於{1}。",

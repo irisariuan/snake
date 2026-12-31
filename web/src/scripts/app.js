@@ -14,10 +14,10 @@ import { pageAt, placeOf, places } from './places.js';
 import { choose, exitOf, freeID, giveWay, makeExits, taken, usersOf, wayOf } from './exits.js';
 import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
-import { adding, added, askRule, askTry, changesView } from './tryrules.js';
+import { adding, addedTo, hissOf, askRule, askTry, changesView } from './tryrules.js';
 import { viewMITMLists, editMITMList, siteLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
-import { HEAD, isHiss, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
+import { HEAD, isBlank, isHiss, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
 import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
@@ -1379,8 +1379,8 @@ function hissHelp(sites) {
 }
 // The choice of the version for the rules in an editor. how: note, and begin() and
 // back(), which change it and may ask first.
-function versionRow(text, how) {
-  var now = isHiss(text) ? '2' : '1';
+function versionRow(inTwo, how) {
+  var now = how.now ? '2' : '1';
   var sel = select({ 'aria-label': tx`Version of the rules`, 'data-version': '', onchange: function (e) {
     var to = e.target.value;
     if (to === now) return;
@@ -1389,7 +1389,7 @@ function versionRow(text, how) {
   } }, el('option', { value: '1', selected: now === '1' }, tx`Version 1`), el('option', { value: '2', selected: now === '2' }, tx`Version 2 (Hiss)`));
   return { el: el('div', { class: 'tw:mb-1.5' }, el('div', { class: 'row' }, el('span', { class: 'small' }, tx`Version of the rules`), sel), el('div', { class: 'small muted' }, how.note)),
     // The first line says it, so typing can change it.
-    look: function (v) { var is = isHiss(v) ? '2' : '1'; if (is !== now && v.trim()) { now = is; sel.value = is; } } };
+    look: function () { var is = inTwo() ? '2' : '1'; if (is !== now) { now = is; sel.value = is; } } };
 }
 // toVersion2 has the daemon write rules in version 2 and shows what is not the
 // same. Gives null when the person does not want it.
@@ -1545,8 +1545,8 @@ function ruleEditor(opt) {
       issues.innerHTML = '';
       (r.errors || []).concat(r.warnings || []).slice(0, 30).forEach(function (e) {
         var isErr = !!errLines[e.line] && errLines[e.line] === e.message;
-        issues.appendChild(el('div', { class: 'redit-issue ' + (isErr ? 'tw:text-bad' : 'tw:text-warn'), onclick: function () { jump(e.line); } },
-          tx`line ${e.line}: ${e.message}`));
+        issues.appendChild(el('div', { class: 'redit-issue ' + (isErr ? 'tw:text-bad' : 'tw:text-warn'), onclick: function () { if (e.line) jump(e.line); } },
+          e.line ? tx`line ${e.line}: ${e.message}` : e.message));
       });
       testOut.innerHTML = '';
       if (r.result) {
@@ -1817,14 +1817,14 @@ function viewRuleLists(b) {
 function viewListEditor(b) {
   var le = state.listEdit;
   var v2 = isHiss(le.text);
-  var ed = ruleEditor({ value: le.text, height: 420, list: true, onChange: function (v) { le.text = v; le.changed = true; version.look(v); }, onSave: save });
-  var version = versionRow(le.text, {
-    note: tx`A list in version 2 can only be used by policies in version 2.`,
+  var ed = ruleEditor({ value: le.text, height: 420, list: true, onChange: function (v) { le.text = v; le.changed = true; version.look(); }, onSave: save });
+  var version = versionRow(function () { return isHiss(ed.get()); }, {
+    now: v2, note: tx`A list in version 2 can only be used by policies in version 2.`,
     begin: function () { return toVersion2({ rules: ed.get(), list: true }).then(function (r) { if (r) { le.old = ed.get(); put(r.rules); } }); },
     back: function () {
-      var f = ed.last() && ed.last().file, old = le.old;
-      return backToVersion1(old, !countRules(ed.get()), tx`Empty this list and begin again in version 1?`).then(function (yes) {
-        if (yes) put(old != null ? old : (f && f.name) || le.orig ? withName('# snake rules v1\n', (f && f.name) || le.orig) : '# snake rules v1\n@name New list\n');
+      var f = (ed.last() && ed.last().file) || {}, old = le.old;
+      return backToVersion1(old, isBlank(ed.get()), tx`Empty this list and begin again in version 1?`).then(function (yes) {
+        if (yes) put(old != null ? old : formatFile({ name: f.name || le.orig || 'New', description: f.description, source: f.source }));
       });
     } });
   function put(text) { le.text = text; le.changed = true; render(); }
@@ -2300,11 +2300,12 @@ function viewEditor(b) {
   // snake) does not put the old rules back.
   var rulesNow = ed.rules != null ? ed.rules : policyRulesText(p), sitesNow = ed.sites != null ? ed.sites : p.mitm.join('\n');
   // Both have one version: * in the MITM card is what the rules name.
-  var v2 = isHiss(rulesNow) || isHiss(sitesNow);
+  function inTwo(rules, sites) { return (isHiss(rules) || isHiss(sites)) && (isHiss(rules) || !rules.trim()) && (isHiss(sites) || !sites.trim()); }
+  var v2 = inTwo(rulesNow, sitesNow);
   if (v2 && !rulesNow.trim()) rulesNow = HEAD + '\n';
   if (v2 && !sitesNow.trim()) sitesNow = HEAD + '\n';
-  var version = versionRow(rulesNow, {
-    note: tx`It is for these rules and for the policy's MITM rules. A policy in version 2 can use rule lists of both versions, one in version 1 only those in version 1.`,
+  var version = versionRow(function () { return inTwo(rulesEd.get(), sitesEd.get()); }, {
+    now: v2, note: tx`It is for these rules and for the policy's MITM rules. A policy in version 2 can use rule lists of both versions, one in version 1 only those in version 1.`,
     begin: function () {
       if (p.mitm_lists.length) { toast(tx`Untick this policy's MITM rule lists first: they are in version 1, and a policy in version 2 cannot use them yet.`); return Promise.resolve(); }
       var was = { rules: rulesEd.get(), sites: sitesEd.get() };
@@ -2312,12 +2313,12 @@ function viewEditor(b) {
     },
     back: function () {
       var old = ed.old;
-      return backToVersion1(old, !countRules(rulesEd.get()) && !countRules(sitesEd.get()), tx`Empty the rules and the MITM rules of this policy and begin again in version 1?`).then(function (yes) {
+      return backToVersion1(old, isBlank(rulesEd.get()) && isBlank(sitesEd.get()), tx`Empty the rules and the MITM rules of this policy and begin again in version 1?`).then(function (yes) {
         if (yes) put(old || { rules: '', sites: '' });
       });
     } });
   function put(r) { ed.rules = r.rules; ed.sites = r.sites; p.mitm = siteLinesOf(r.sites); render(); }
-  var rulesEd = ruleEditor({ value: rulesNow, height: 240, lists: function () { return p.lists; }, onChange: function (v) { ed.rules = v; needs.look(); version.look(v); },
+  var rulesEd = ruleEditor({ value: rulesNow, height: 240, lists: function () { return p.lists; }, onChange: function (v) { ed.rules = v; needs.look(); version.look(); },
     placeholder: v2 ? '' : 'netflix.com\n**.nflxvideo.net\n/^ipv4-c\\d+-.*\\.oca\\.nflxvideo\\.net$/\n!=ads.netflix.com\nasn:2906\ncidr:23.246.0.0/18' });
   var listBox = el('div');
   mountState(listBox, ChecklistPicker, {
@@ -2364,7 +2365,7 @@ function viewEditor(b) {
       el('div', { class: 'small muted tw:mb-1.5' }, tx`Include nothing to cover every device. Included devices only (no rules) → those whole devices go through the tunnel; with rules → only the matching destinations, only for them. Excluded devices are never handled by this policy: not routed, not blocked by its drop: rules, not under its leak protection.`),
       devBox]));
   b.appendChild(rulesCard);
-  var sitesEd = siteRules({ id: 'pol-mitm-rules', hiss: v2, of: function () { return sitesOf(p, ed); }, text: sitesNow, onChange: function (text, list) { ed.sites = text; p.mitm = list; needs.look(); } });
+  var sitesEd = siteRules({ id: 'pol-mitm-rules', hiss: v2, of: function () { return sitesOf(p, ed); }, text: sitesNow, onChange: function (text, list) { ed.sites = text; p.mitm = list; needs.look(); version.look(); } });
   var siteLists = el('div', { id: 'pol-mitm-lists' });
   mountState(siteLists, ChecklistPicker, {
     initial: p.mitm_lists.slice(),
@@ -2393,7 +2394,7 @@ function viewEditor(b) {
         var r = rs[0];
         if (rs.some(function (x) { return !x || (x.errors || []).length; })) { toast(tx`Fix the rule errors first`); return; }
         if (isHiss(rulesEd.get()) !== isHiss(sitesEd.get()) && rulesEd.get().trim() && sitesEd.get().trim()) {
-          toast(tx`The rules and the MITM rules of a policy are in one version: begin both with @rules 2, or none of them.`); return;
+          toast(tx`The rules and the MITM rules of a policy are in one version. Choose version 2 above the rules to change the other ones too.`); return;
         }
         p.domains = r.version === 2 ? toSave(rulesEd.get()) : r.file.domains; p.asns = r.file.asns; p.cidrs = r.file.cidrs;
         setDNS(p, ed.dns);
@@ -4388,11 +4389,16 @@ function liveRule(id) {
     if (!r) return;
     var m = state.cfg.mitm, p = policyByID(r.id);
     if (r.id && !p) { liveSay(id, tx`This policy is no longer there.`, true); return; }
-    if (!p) { m.site_rules = adding(r.line, mitmList(m)); m.domains = []; own().mitm.quoted_sites = true; }
-    var open = p && state.edit && state.edit.p.id === p.id ? state.edit : null, hiss = p && listsOfSites().some(function (l) { return l.id === p.id && l.hiss; });
-    return Promise.all([open && added(api, r.line, open.p.mitm, hiss), p && added(api, r.line, p.mitm, hiss)]).then(function (to) {
-      if (open) { open.p.mitm = to[0].lines; open.sites = null; }
-      if (p) p.mitm = to[1].lines;
+    var hiss = p && listsOfSites().some(function (l) { return l.id === p.id && l.hiss; });
+    // The settings can be others when the daemon has answered: a rule in version 2 is
+    // the same for all lists, so it goes into what there is then.
+    return Promise.resolve(hiss ? hissOf(api, r.line) : r.line).then(function (rule) {
+      var put = function (lines) { return hiss ? addedTo(rule, lines).lines : adding(rule, lines); };
+      m = state.cfg.mitm; p = policyByID(r.id);
+      if (r.id && !p) { liveSay(id, tx`This policy is no longer there.`, true); return; }
+      if (p && state.edit && state.edit.p.id === p.id) { state.edit.p.mitm = put(state.edit.p.mitm); state.edit.sites = null; }
+      if (p) p.mitm = put(p.mitm);
+      else { m.site_rules = put(mitmList(m)); m.domains = []; own().mitm.quoted_sites = true; }
       markDirty();
       liveSay(id, p ? tx`The rule is in the MITM list of ${p.name}. It counts when you press "Save & apply".` : tx`The rule is in the list for no policy. It counts when you press "Save & apply".`);
     });

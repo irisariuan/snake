@@ -10,14 +10,24 @@ import { shown } from './extensions.js';
 /** The lines with a new one. The first fake: line that fits answers, so a new one goes before the others. */
 export function adding(line, lines) { return /^fake\s*[[:]/i.test(line) ? [line].concat(lines) : lines.concat(line); }
 
-/** A list with a rule of version 1 added, as adding does, also when the list is in Hiss (hiss): { lines, at: where the rule is }. */
-export async function added(api, line, lines, hiss) {
-  if (!hiss) { const all = adding(line, lines); return { lines: all, at: all[0] === line ? 0 : all.length - 1 }; }
+/** A rule of version 1 in Hiss: { lines, first: it goes above the others }. */
+export async function hissOf(api, line) {
   const c = await api('POST', '/api/rulefile/convert', { rules: HEAD, sites: line });
   if (c.lost) throw new Error(c.notes[0].message);
-  const own = bodyOf(c.sites).trimEnd().split('\n'), rest = lines.some((l) => l.trim()) ? bodyOf(lines.join('\n')).split('\n') : [];
-  const first = adding(line, ['']).at(0) === line;
-  return { lines: [HEAD].concat(first ? own : rest, first ? rest : own), at: first ? 1 : 1 + rest.length };
+  return { lines: bodyOf(c.sites).trimEnd().split('\n'), first: adding(line, [''])[0] === line };
+}
+
+/** A list in Hiss with such a rule: { lines, at: where the rule is }. */
+export function addedTo(rule, lines) {
+  const rest = lines.some((l) => l.trim()) ? bodyOf(lines.join('\n')).split('\n') : [];
+  return { lines: [HEAD].concat(rule.first ? rule.lines : rest, rule.first ? rest : rule.lines), at: rule.first ? 1 : 1 + rest.length };
+}
+
+/** A list with a rule of version 1 added, as adding does, also when the list is in Hiss (hiss): { lines, at }. */
+export async function added(api, line, lines, hiss) {
+  if (hiss) return addedTo(await hissOf(api, line), lines);
+  const all = adding(line, lines);
+  return { lines: all, at: all[0] === line ? 0 : all.length - 1 };
 }
 
 /** A fake answer as the form has it, for the site and methods that from is for; a string: what is wrong. */
