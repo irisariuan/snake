@@ -25,7 +25,7 @@ it on.
    For sites that no policy takes, use *Intercepted sites, no policy* under **Policies**.
 4. **Look.** **Activity → Live viewer** shows the requests.
 
-Leave banks and other sensitive sites out, above all when you use `*` for all sites:
+Leave banks and other sensitive sites out, above all when you use `**` for all sites:
 `!mybank.example`.
 
 ## What you can do
@@ -56,7 +56,7 @@ interception:
 | | |
 |---|---|
 | **The device** | interception is on for it (network, policy or whole router) |
-| **The list** | [the list that counts](#which-list-counts) has the site, and no `!` line leaves it out. `*` alone means every site |
+| **The list** | [the list that counts](#which-list-counts) has the site, and no `!` line leaves it out. In a policy, `*` alone means the sites that its other rules name, and `**` every site. In the list for no policy both mean every site |
 | **The way** | the connection goes to port 443 and passes the router's proxy, see below. For port 80 see [pages without HTTPS](#pages-without-https) |
 | **The name** | the device does not hide the site's name by ECH. The made-up ECH that Chrome and Firefox send everywhere [does not count](LEAK-PROTECTION.md#what-it-costs-and-where-it-stops) |
 | **The site** | the router reached it first, with TLS 1.2 or later, and its certificate is good. The router never vouches for a certificate that it could not check |
@@ -190,7 +190,8 @@ the block stops within 15 seconds. It needs the join page (`portal_off` must be 
 ## MITM rules on the router
 
 A line that names a site also opens it. A line with `*` behind a command counts for every site
-that other lines open, and opens none itself. At most 64 lines of a list can have a command.
+that other lines open, and opens none itself; one with `**` there opens every site. At most 64
+lines of a list can have a command.
 
 ### Asking another site (`rewrite:`)
 
@@ -273,8 +274,8 @@ itself stays as it is.
 
 Connections that a policy takes by address were never intercepted until then. So a policy that
 has AS numbers, IP ranges, `session:` rules or rules with conditions, or that apps can choose,
-gets lines for its own domain rules only: `*` becomes one line for each of them, and `!` for
-each it leaves out. Domains you add to it later need a line of their own in its **MITM** tab. A
+gets lines for its own domain rules only: a line for every site becomes one line for each of
+them, and `!` for each it leaves out. Domains you add to it later need a line of their own in its **MITM** tab. A
 site that the old list names stays when the policy has rules with words, patterns or conditions,
 as it may take that site by them (with a pattern such as `*.example.com` only sites below
 `example.com`), and is then opened there also when only its address belongs to the policy. The
@@ -309,6 +310,13 @@ In the settings file, the list for no policy is in `mitm.domains` if it has only
 `*` and `!name`. Any other is in `mitm.site_rules`, whole, and `mitm.domains` is empty: a
 version from before these rules (also on a helper device) then intercepts nothing rather than
 other sites. A router that goes back to such a version loses the list at its next save.
+
+`(a.com|b.com)` stands for several names, and a path can have `*` and `**` in any place. The
+forms are in [RULES.md](https://github.com/irisariuan/snake-core/blob/main/RULES.md#mitm-rules).
+`*` alone meant every site in each list before. The router writes those lines as `**` once,
+when it loads such a file, so nothing changes for them. `mitm.named_stars` in the file says
+that `*` in it has the new meaning: put it next to such a line in a file edited by hand. An
+older version of Snake reads `*` as every site: take it out before you go back to one.
 
 ## Content rules
 

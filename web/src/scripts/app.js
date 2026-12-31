@@ -17,6 +17,7 @@ import { viewExtensions, shown } from './extensions.js';
 import { adding, askRule, askTry, changesView } from './tryrules.js';
 import { viewMITMLists, editMITMList, siteLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
+import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
@@ -1385,16 +1386,6 @@ function hlLine(line) {
   return out + span('com', cm[1]);
 }
 // hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;key:VALUE.
-var QUOTED = '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'';
-var SITE_OPTION = new RegExp('^(?:=\\s*(?:' + QUOTED + ')|\\\\.|[^\\]])');
-// siteHead is a command with its options and the colon; '' if there is none.
-function siteHead(t) {
-  var m = /^(?:drop|record|replace|remove|append|header|rewrite|slow|extension|fake)\s*([:[])/i.exec(t), n = m ? m[0].length : 0, o;
-  if (!m || m[1] === ':') return t.slice(0, n);
-  while ((o = SITE_OPTION.exec(t.slice(n)))) n += o[0].length;
-  o = /^\]\s*:/.exec(t.slice(n));
-  return o ? t.slice(0, n + o[0].length) : '';
-}
 // A value ends at a semicolon or a comment, but not in quotation marks.
 var SITE_VALUE = new RegExp('^\\s*(?:' + QUOTED + ')?(?:\\\\.|(?! #)[^;\\\\])*');
 function hlSite(line) {
@@ -1450,7 +1441,7 @@ function ruleEditor(opt) {
   }
   function check() {
     var my = ++seq;
-    return api('POST', '/api/rulefile/parse', { text: ta.value, name: testIn.value.trim(), convert: false, list: !!opt.list, sites: !!opt.sites }).then(function (r) {
+    return api('POST', '/api/rulefile/parse', { text: ta.value, name: testIn.value.trim(), convert: false, list: !!opt.list, sites: !!opt.sites, of: !opt.of ? undefined : testIn.value.trim() ? opt.of() : {} }).then(function (r) {
       if (my !== seq) return r;
       last = r; errLines = {}; warnLines = {};
       (r.errors || []).forEach(function (e) { errLines[e.line] = e.message; });
@@ -1540,7 +1531,7 @@ function ruleEditor(opt) {
         if (at === 0) from = 0;
         if (to - from > SG_MAX) { sg.hide(); return; }
       }
-      api('POST', '/api/rulefile/suggest', { text: text.slice(from, to), cursor: at - from, list: !!opt.list, sites: !!opt.sites }).then(function (r) {
+      api('POST', '/api/rulefile/suggest', { text: text.slice(from, to), cursor: at - from, list: !!opt.list, sites: !!opt.sites, policy: !!opt.of }).then(function (r) {
         if (my !== sgSeq || ta.value !== text || ta.selectionStart !== at || document.activeElement !== ta) return;
         asking = false;
         sg.show(r.items.map(function (it) { return Object.assign({ start: from + r.start }, it); }), from + r.start, asked || r.start < r.end || !newLineFits(text, at));
@@ -2252,7 +2243,7 @@ function viewEditor(b) {
       el('div', { class: 'small muted tw:mb-1.5' }, tx`Include nothing to cover every device. Included devices only (no rules) → those whole devices go through the tunnel; with rules → only the matching destinations, only for them. Excluded devices are never handled by this policy: not routed, not blocked by its drop: rules, not under its leak protection.`),
       devBox]));
   b.appendChild(rulesCard);
-  var sitesEd = siteRules({ id: 'pol-mitm-rules', text: ed.sites != null ? ed.sites : p.mitm.join('\n'), onChange: function (text, list) { ed.sites = text; p.mitm = list; needs.look(); } });
+  var sitesEd = siteRules({ id: 'pol-mitm-rules', of: function () { return sitesOf(p, ed); }, text: ed.sites != null ? ed.sites : p.mitm.join('\n'), onChange: function (text, list) { ed.sites = text; p.mitm = list; needs.look(); } });
   var siteLists = el('div', { id: 'pol-mitm-lists' });
   mountState(siteLists, ChecklistPicker, {
     initial: p.mitm_lists.slice(),
@@ -2266,7 +2257,7 @@ function viewEditor(b) {
     sitesEd.el,
     el('label', { class: 'f' }, tx`Include MITM rule lists`), siteLists,
     more(tx`Their rules count here like the ones above, and a line with ! in one of them leaves a site alone in all. Edit them under Library → Rule lists.`),
-    tryRow(function () { return { id: p.id, lines: siteLines(state.cfg, p), content: p.platform.content }; })]);
+    tryRow(function () { return { id: p.id, lines: siteLines(state.cfg, p), of: sitesOf(p, ed), content: p.platform.content }; })]);
   sitesCard.id = 'mitm-card';
   b.appendChild(sitesCard);
   needs.look();
@@ -3413,17 +3404,9 @@ function mitmOverview(x) {
 }
 // The list of sites is in one of two places: see config.MITM.SiteRules.
 function mitmList(m) { return (m.domains || []).concat(m.site_rules || []); }
-// The lines of a list that open sites. A command for * opens none.
-function openedSites(list) {
-  return list.map(function (d) { return d.trim(); }).filter(function (d) {
-    var head = siteHead(d);
-    return d && !/^[#!]/.test(d) && !(head && /^\s*\*\*?\s*([\/;#]|$)/.test(d.slice(head.length)));
-  });
-}
-function sitesSummary(list) {
-  var sites = openedSites(list), out = list.filter(function (d) { return d.trim().charAt(0) === '!'; }).length;
-  var every = sites.some(function (d) { return /^\*\*?(\s+#.*)?$/.test(d); });
-  return (every ? tx`every site` : sites.length ? tx`${sites.length} listed` : tx`none`) + (out ? tx`, ${out} excluded` : '');
+function sitesSummary(list, ofPolicy) {
+  var o = opens(list, ofPolicy);
+  return (o.every ? tx`every site` : o.named ? tx`the sites of its rules` + (o.count > 1 ? tx`, ${o.count - 1} more` : '') : o.count ? tx`${o.count} listed` : tx`none`) + (o.out ? tx`, ${o.out} excluded` : '');
 }
 // Whether the policy opens sites because its redirect: rules lead them elsewhere.
 // One from or to an address opens none.
@@ -3437,7 +3420,7 @@ function opensByItself(p) {
 function opensSites(p) { return openedSites(siteLines(state.cfg, p)).length > 0 || opensByItself(p); }
 // Which sites of a policy are opened, in a few words.
 function policySites(p) {
-  var lines = siteLines(state.cfg, p), s = sitesSummary(lines);
+  var lines = siteLines(state.cfg, p), s = sitesSummary(lines, true);
   if (!opensByItself(p)) return s;
   return lines.length ? tx`${s}, and those that redirect: rules need` : tx`those that redirect: rules need`;
 }
@@ -3481,14 +3464,23 @@ function neededSites(ed) {
       more(tx`With the switch on, Snake does that by itself for the sites of this policy that need it, while interception is on for the devices. It can read everything sent to them. !name in the rules below still leaves a site alone.`),
       el('label', { class: 'f' }, tx`Sites that need interception`), list) };
 }
+// The rules that say which sites * is in the MITM list of p, as they stand in the
+// editor (ed) if it is open there.
+function sitesOf(p, ed) {
+  var typed = ed && ed.p === p && ed.rules != null ? ed.rules : policyRulesText(p);
+  return { domains: typed.split('\n'), lists: p.lists || [] };
+}
 // An editor for a list of sites to intercept, with its explanations.
 function siteRules(opt) {
-  var ed = ruleEditor({ sites: true, id: opt.id, height: 200, placeholder: 'example.com\n!~bank\ndrop:shop.example/ads', value: opt.text,
+  var ed = ruleEditor({ sites: true, of: opt.of, id: opt.id, height: 200, placeholder: 'example.com\n!~bank\ndrop:shop.example/ads', value: opt.text,
     onChange: function (v) { opt.onChange(v, v.split('\n').map(function (l) { return l.trim(); }).filter(Boolean)); } });
-  return { check: ed.check, el: el('div', null, el('label', { class: 'f', for: opt.id }, tx`Intercepted sites (one rule per line, as in a policy; * = every site; ! in front = never)`),
+  return { check: ed.check, el: el('div', null, el('label', { class: 'f', for: opt.id }, tx`Intercepted sites (one rule per line, as in a policy; ! in front = never)`),
     ed.el,
+    more(opt.of ? tx`(a.com|b.com) stands for both names. * alone on a line is every site that the other rules of this policy name, and ** is every site there is.`
+      : tx`(a.com|b.com) stands for both names. * alone on a line is every site.`),
     more(tx`The rules for names work as in a policy: example.com with its subdomains, =example.com alone, *.example.com, ~word, a regular expression. Addresses, network numbers and rules that redirect or remember cannot be used: a site is opened by its name.`),
     more(tx`A command in front says what to do with the site's traffic: drop:example.com/ads blocks everything below a path, drop:example.com;text:secret what contains a text. record: marks requests in the live viewer, replace:example.com;text:old;to:new and remove:example.com;text:old change what the site sends. * behind a command is every site that other lines open, and opens none itself. Options go in brackets, as in drop[in=upload;part=headers]:example.com;text:secret: in= upload or download, part= url, headers, body or message (of a WebSocket), regex=true. These come after the content rules of the policies.`),
+    more(tx`In a path, * is any text up to the next / and ** is any text: drop:example.com/a/*/b. ** behind a command is every site there is.`),
     more(tx`More commands: append:example.com;body:text adds to the end of what the site sends, header:example.com;set:"User-Agent: Test" changes a header of what a device sends (add: and delete: work too), and slow[delay=2s;speed=50KB]:example.com slows a site down. In JSON, replace:example.com;field:user.name;to:Bob changes one field. method=POST or status=404 in the brackets limits a line to such requests or answers.`),
     more(tx`The brackets also limit a line to some requests: param="id=1" to those with this in the address, reqheader="X-Test: 1" to those with this header, and respheader="Content-Type: text/html*" to answers with this header (not with fake:). * is any text, and a line with several needs all of them.`),
     more(tx`rewrite:example.com/v1;to:/v2 asks the same site for another path: /v1/a becomes /v2/a, and the device keeps the old address.`),
@@ -3496,13 +3488,13 @@ function siteRules(opt) {
     more(tx`Answer requests yourself: fake:example.com/api;body:'{"ok":true}' gives everything below that path your own answer, and the site gets nothing of it. In the brackets go status=404, type=text/html, header="X-Test: 1", method=POST, delay=2s, vars=true ({path} and others in the body stand for the request's own) and as=base64 (for pictures and other files). With ;text: in front of ;body: it is only for requests that contain the text. drop: lines and the content rules that block come first, then the first fake: line that fits.`),
     more(tx`The site itself still needs an address, or the device never connects. When the site is down, a browser that sends the Encrypted Client Hello extension (Chrome and Firefox do) gets your answers only if the site worked within the last hour. If only sites that publish Encrypted Client Hello are intercepted, a site without it, or one that is down, is left alone, unless your lines answer every request to it.`),
     more(tx`A value with a space, a colon, a semicolon or a quotation mark in it goes in quotation marks, as in replace:example.com;text:old;to:"new text". A backslash takes away the meaning of the character behind it: write \\" for a quotation mark and \\\\ for a backslash.`),
-    more(tx`A line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. With *, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites.`)) };
+    more(tx`A line starting with ! (for example !mybank.example) is never intercepted and wins over everything else. When every site is intercepted, every app that pins certificates and every device without the authority fails one connection per site before it is passed through, and everything intercepted can be read on the router: exclude banking and other sensitive sites.`)) };
 }
 // The lists of sites as they are on the page, saved or not; 0: that of no policy.
 function listsOfSites() {
   var ed = state.edit && state.edit.p;
   return state.cfg.policies.map(function (p) { return ed && ed.id === p.id ? ed : p; })
-    .map(function (p) { return { id: p.id, name: p.name, lines: p.mitm, more: siteLines(state.cfg, p).slice(p.mitm.length), content: p.platform.content }; })
+    .map(function (p) { return { id: p.id, name: p.name, lines: p.mitm, of: sitesOf(p, state.edit), more: siteLines(state.cfg, p).slice(p.mitm.length), content: p.platform.content }; })
     .concat({ id: 0, name: tx`No policy`, lines: mitmList(state.cfg.mitm), more: [], content: [] });
 }
 // Tries a list, saved or not, on a request of the live viewer.

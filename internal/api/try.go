@@ -72,6 +72,12 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 			ID      uint64               `json:"id"`
 			Lines   []string             `json:"lines"`
 			Content []config.ContentRule `json:"content"`
+			// Of are the rules and rule lists of the policy they are of: "*"
+			// stands for its sites. Without it "*" is every site.
+			Of *struct {
+				Domains []string `json:"domains"`
+				Lists   []string `json:"lists"`
+			} `json:"of"`
 		}
 		if !read(w, r, &q) {
 			return
@@ -81,6 +87,9 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 			return
 		}
 		o := tryrule.Options{Lines: q.Lines, Count: len(q.Content), Most: tryBody}
+		if q.Of != nil && sitelist.HasNamed(q.Lines) {
+			o.Sites = append([]string{}, s.E.Config().NamedSites(config.Policy{Domains: q.Of.Domains, Lists: q.Of.Lists})...)
+		}
 		if set := inspect.Compile(0, "", q.Content); set != nil {
 			o.Content = set.Rules
 		}

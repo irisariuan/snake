@@ -40,6 +40,12 @@ type parseReq struct {
 	Name    string `json:"name"` // optional: test this name against the rules
 	// Sites: the text is the list of intercepted sites (package sitelist).
 	Sites bool `json:"sites"`
+	// Of are the rules and rule lists of the policy that the sites are for:
+	// "*" stands for its sites. Without it "*" is every site.
+	Of *struct {
+		Domains []string `json:"domains"`
+		Lists   []string `json:"lists"`
+	} `json:"of"`
 	// List: the text is a rule list's, not a policy's.
 	List bool `json:"list"`
 }
@@ -87,7 +93,18 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Sites {
-		writeJSON(w, parseSites(req.Text, req.Name, s.E.ExtensionNames()))
+		out := parseSites(req.Text, req.Of != nil, s.E.ExtensionNames())
+		if req.Name != "" {
+			lines := strings.Split(req.Text, "\n")
+			var sites []string
+			if req.Of == nil {
+				lines = sitelist.Everywhere(lines)
+			} else if sitelist.HasNamed(lines) {
+				sites = s.E.Config().NamedSites(config.Policy{Domains: req.Of.Domains, Lists: req.Of.Lists})
+			}
+			out["result"] = sitelist.CompileFor(lines, sites).Match(match.Normalize(req.Name))
+		}
+		writeJSON(w, out)
 		return
 	}
 	parse := ParseRules
@@ -146,12 +163,17 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// parseSites is parseRuleFile for the list of intercepted sites.
-func parseSites(text, name string, extensions []string) map[string]any {
+// parseSites is parseRuleFile for a list of intercepted sites. policy: it is
+// one of a policy, where "*" is not every site.
+func parseSites(text string, policy bool, extensions []string) map[string]any {
 	errs, warns, kinds, lines := []rulefile.Issue{}, []rulefile.Issue{}, map[string]int{}, strings.Split(text, "\n")
+	means := lines
+	if !policy {
+		means = sitelist.Everywhere(lines)
+	}
 	var limits sitelist.Limits
 	for i, line := range lines {
-		l, err := config.ReadSite(&limits, line)
+		l, err := config.ReadSite(&limits, means[i])
 		switch {
 		case err != nil:
 			errs = append(errs, rulefile.Issue{Line: i + 1, Text: line, Message: err.Error()})
@@ -176,11 +198,7 @@ func parseSites(text, name string, extensions []string) map[string]any {
 			}
 		}
 	}
-	out := map[string]any{"errors": errs, "warnings": warns, "kinds": kinds}
-	if name != "" {
-		out["result"] = sitelist.Compile(nil, lines).Match(match.Normalize(name))
-	}
-	return out
+	return map[string]any{"errors": errs, "warnings": warns, "kinds": kinds}
 }
 
 // listStart are the lines a rule list has besides its rules.
@@ -198,6 +216,7 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		Cursor int    `json:"cursor"` // in UTF-16 code units, as JavaScript counts
 		List   bool   `json:"list"`   // the text is a rule list's, not a policy's
 		Sites  bool   `json:"sites"`  // the text is the list of intercepted sites
+		Policy bool   `json:"policy"` // and the list is a policy's
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, 400, err)
@@ -207,6 +226,10 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		c := sitelist.Complete(req.Text, max(req.Cursor, 0), nil, false, s.E.ExtensionNames())
 		if c == nil || len(c.Items) == 0 {
 			c = &suggest.Completion{Start: req.Cursor, End: req.Cursor, Items: []suggest.Item{}}
+		}
+		if !req.Policy {
+			// There * is what ** is: one of them is enough.
+			c.Items = slices.DeleteFunc(c.Items, func(i suggest.Item) bool { return i.Detail == sitelist.InPolicy })
 		}
 		writeJSON(w, c)
 		return

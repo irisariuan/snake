@@ -12,7 +12,6 @@ import (
 	"github.com/irisariuan/snake-core/shared/rulefile"
 	"github.com/irisariuan/snake-core/shared/suggest"
 
-	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
 	"github.com/irisariuan/snake/internal/system"
@@ -188,21 +187,21 @@ func TestSuggestions(t *testing.T) {
 }
 
 func TestParseSites(t *testing.T) {
-	r := parseSites("a.example\n!~bank\ndrop:b.example/ads\ndrop[app=name:x]:a.example\nsession:a.example\n*", "www.a.example", nil)
+	r := parseSites("a.example\n!~bank\ndrop:b.example/ads\ndrop[app=name:x]:a.example\nsession:a.example\n*", false, nil)
 	if n := len(r["errors"].([]rulefile.Issue)); n != 2 {
 		t.Errorf("%+v", r["errors"])
 	}
-	if n := len(r["warnings"].([]rulefile.Issue)); n != 1 || r["kinds"].(map[string]int)["drop"] != 1 || !r["result"].(match.Result).Matched {
+	if n := len(r["warnings"].([]rulefile.Issue)); n != 1 || r["kinds"].(map[string]int)["drop"] != 1 {
 		t.Errorf("%+v", r)
 	}
 }
 
 func TestFakeSites(t *testing.T) {
-	out := parseSites("fake[status=404]:a.example/api;body:\"not here\"\nfake[app=name:x]:a.example", "a.example", nil)
+	out := parseSites("fake[status=404]:a.example/api;body:\"not here\"\nfake[app=name:x]:a.example", false, nil)
 	if errs := out["errors"].([]rulefile.Issue); len(errs) != 1 || errs[0].Line != 2 {
 		t.Errorf("%+v", errs)
 	}
-	if out["kinds"].(map[string]int)["fake"] != 1 || !out["result"].(match.Result).Matched {
+	if out["kinds"].(map[string]int)["fake"] != 1 {
 		t.Errorf("%+v", out)
 	}
 	c := config.Default()
@@ -263,7 +262,7 @@ func TestExtensionRules(t *testing.T) {
 			t.Errorf("list %v: suggested %v", list, got)
 		}
 	}
-	if out := parseSites("extension:a.example;run:guard\nextension:a.example;run:gone", "", []string{"Guard"}); len(out["warnings"].([]rulefile.Issue)) != 1 {
+	if out := parseSites("extension:a.example;run:guard\nextension:a.example;run:gone", true, []string{"Guard"}); len(out["warnings"].([]rulefile.Issue)) != 1 {
 		t.Errorf("%+v", out)
 	}
 }

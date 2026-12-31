@@ -41,6 +41,7 @@ export function fix(c) {
   own.settings = own.settings || {};
   own.experiments = own.experiments || {};
   own.mitm = own.mitm || {};
+  own.mitm.named_stars = true; // this page knows * from **: see config.CheckQuoted in the daemon
   own.snakey_server = own.snakey_server || { enabled: false };
   fill(own.snakey_server, ['devices', 'dns']);
   return c;
