@@ -23,7 +23,8 @@ func TestMITMNeeds(t *testing.T) {
 		`{"on":true,"policy":{"domains":["x.example","redirect:a.example;to:new.example","redirect:b.example;to:new.example"],"mitm_lists":["Not"],"mitm_auto":true}}`: "a.example auto, b.example left_out, ",
 		`{"policy":{"domains":["redirect:a.example;to:new.example"],"mitm_auto":true}}`:                                                                                "a.example off, ",
 		`{"on":true,"policy":{"domains":["redirect:a.example;to:new.example","redirect:c.example;to:new.example"],"mitm":["c.example"]}}`:                              "a.example needed, c.example listed, ",
-		`{"on":true,"policy":{}}`:                    "",
+		`{"on":true,"policy":{}}`: "",
+		`{"on":true,"policy":{"domains":["@rules 2","a.example -> redirect(new.example)"],"mitm":["@rules 2","!a.example"],"mitm_auto":true}}`: "a.example left_out, ",
 		`{"on":true,"policy":{"mitm":["bad line"]}}`: "400",
 	} {
 		rr := r.send(r.page, "POST", "/api/mitm/needs", body, "192.168.50.2")

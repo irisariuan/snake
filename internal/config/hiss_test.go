@@ -95,11 +95,6 @@ func TestHissErrors(t *testing.T) {
 		t.Error(err)
 	}
 	c = hissConfig("a.example")
-	c.Policies[0].MITM = []string{"a.example"}
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "cannot have MITM rules yet") {
-		t.Error(err)
-	}
-	c = hissConfig("a.example")
 	c.Policies[0].CIDRs = []string{"192.0.2.0/24"}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "stand among the rules") {
 		t.Error(err)

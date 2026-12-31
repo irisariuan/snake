@@ -222,6 +222,9 @@ type Policy struct {
 	// MITMLists are the names of the lists (Config.MITMLists) whose lines count
 	// behind those of MITM.
 	MITMLists []string `json:"mitm_lists,omitempty"`
+	// StarTexts are the policy's rules and lists in version 2, after Expand, if its
+	// MITM tab is in version 2 and has a "*".
+	StarTexts []string `json:"-"`
 	// MITMAuto also opens the sites that the policy's redirect: rules lead
 	// elsewhere, on the connections that they lead (see LedLines).
 	MITMAuto bool `json:"mitm_auto,omitempty"`
@@ -773,7 +776,7 @@ func (c *Config) Expand(p Policy) Policy {
 
 // merge is Expand. h are the policy's rules if they are in Hiss.
 func (c *Config) merge(p Policy, h *carried) Policy {
-	q := p
+	q, said := p, p
 	if h != nil {
 		p.Domains, p.ASNs, p.CIDRs = h.domains, append(slices.Clone(p.ASNs), h.asns...), append(slices.Clone(p.CIDRs), h.cidrs...)
 	}
@@ -796,6 +799,7 @@ func (c *Config) merge(p Policy, h *carried) Policy {
 	q.CIDRs = dedup(q.CIDRs)
 	q.Lists = nil
 	q.MITM, q.MITMLists = c.SiteLines(p), nil
+	q.StarTexts, _ = c.starTexts(said) // with an error it is not saved
 	return q
 }
 

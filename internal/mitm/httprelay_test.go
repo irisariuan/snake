@@ -20,6 +20,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/irisariuan/snake/internal/config"
+	settings "github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 )
 
@@ -33,7 +34,11 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view f
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	m := New(t.TempDir(), roots)
-	if err := m.Configure(Config{Enabled: true, Router: true, Plain: true, Sites: append(lines, "example.com")}); err != nil {
+	c, policy := Config{Enabled: true, Router: true, Plain: true, Sites: append(lines, "example.com")}, 0
+	if settings.IsHiss(lines) { // a policy's
+		c.Sites, c.Hiss, policy = nil, map[int]Tab{3: {Text: strings.Join(lines, "\n")}}, 3
+	}
+	if err := m.Configure(c); err != nil {
 		t.Fatal(err)
 	}
 	if view != nil {
@@ -62,7 +67,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view f
 				if err != nil {
 					return
 				}
-				if _, done, _ := m.Intercept(Request{Client: c, ClientAddr: netip.MustParseAddr("192.168.52.9"), Prefix: hello, Name: "example.com",
+				if _, done, _ := m.Intercept(Request{Client: c, ClientAddr: netip.MustParseAddr("192.168.52.9"), Prefix: hello, Policy: policy, Name: "example.com",
 					ALPN: []string{proto}, Up: up, Redial: dial, DNS: noECH.dns(t), Content: set, Dst: netip.MustParseAddr("203.0.113.5")}); !done {
 					t.Error("not intercepted")
 				}
@@ -321,6 +326,27 @@ func TestRelaySiteActions(t *testing.T) {
 			if got := string(b); want != "" && got != want || want == "" && (resp.StatusCode != 403 || strings.Contains(got, "the old")) {
 				t.Errorf("%s: %d %q", path, resp.StatusCode, got)
 			}
+		}
+	}
+}
+
+// The same in version 2 of the rules, with a variable that a request sets.
+func TestRelayHiss(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = fmt.Fprintf(w, "%s: the old text", r.URL.Path)
+	})
+	c, _ := relayFixture(t, "h2", nil, nil, site, "@rules 2", "var seen = false",
+		"example.com/start -> set($seen, true)", "example.com/ads -> drop", "example.com and $seen -> replace('old', 'new')")
+	for _, x := range [][2]string{{"/a", "/a: the old text"}, {"/ads/1", ""}, {"/start", "/start: the"}, {"/b", "/b: the new text"}} {
+		resp, err := c.Get("https://example.com" + x[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if got := string(b); x[1] != "" && !strings.HasPrefix(got, x[1]) || x[1] == "" && resp.StatusCode != 403 {
+			t.Errorf("%s: %d %q", x[0], resp.StatusCode, got)
 		}
 	}
 }

@@ -826,6 +826,31 @@ func TestWantsNamed(t *testing.T) {
 	}
 }
 
+// "*" in version 2 is what the policy's rules take, and what they lead elsewhere is
+// opened by itself only for such connections.
+func TestWantsHiss(t *testing.T) {
+	m := newProxy(t, newSite(t))
+	c := Config{Enabled: true, Router: true, Hiss: map[int]Tab{
+		3: {Text: "@rules 2\n*\n!no.a.example", Rules: []string{"@rules 2\na.example\nads.example -> drop"}},
+		4: {Text: "@rules 2\n!no.example", Auto: true},
+		5: {Text: "@rules 2\nbroken ->"},
+	}}
+	if err := m.Configure(c); err != nil {
+		t.Fatal(err)
+	}
+	a := netip.MustParseAddr("192.168.52.7")
+	for _, x := range []struct {
+		taker int
+		name  string
+		want  bool
+	}{{3, "www.a.example", true}, {-3, "www.a.example", true}, {3, "no.a.example", false}, {3, "ads.example", false}, {3, "b.example", false},
+		{4, "b.example", false}, {-4, "b.example", true}, {-4, "no.example", false}, {5, "broken", false}, {-5, "b.example", false}} {
+		if m.Wants(a, nil, x.taker, x.name) != x.want {
+			t.Errorf("%d %s: want %v", x.taker, x.name, x.want)
+		}
+	}
+}
+
 // The site tells whether the name next to a device's ECH extension may
 // stand for a hidden one.
 func TestHidesName(t *testing.T) {

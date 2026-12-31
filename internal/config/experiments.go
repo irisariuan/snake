@@ -328,7 +328,11 @@ func (c *Config) normalizeExperiments() {
 	c.MITM.QuotedSites = len(c.MITM.SiteRules) > 0
 	c.shareSites()
 	for i := range c.Policies {
-		c.Policies[i].MITM = trimLines(c.Policies[i].MITM)
+		if p := &c.Policies[i]; IsHiss(p.MITM) {
+			p.MITM = normalizeLines(p.MITM)
+		} else {
+			p.MITM = trimLines(p.MITM)
+		}
 	}
 	c.MITM.NamedStars = c.hasNewStars()
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
@@ -421,12 +425,14 @@ func (c *Config) hasNewStars() bool {
 	return slices.ContainsFunc(c.starLines(), func(lines []string) bool { return slices.ContainsFunc(lines, sitelist.NewStars) })
 }
 
-// starLines are all lists of intercepted sites. Domains has no command, and its
+// starLines are all lists of intercepted sites in version 1. Domains has no command, and its
 // "*" is every site still.
 func (c *Config) starLines() [][]string {
 	out := [][]string{c.MITM.SiteRules}
 	for _, p := range c.Policies {
-		out = append(out, p.MITM)
+		if !IsHiss(p.MITM) {
+			out = append(out, p.MITM)
+		}
 	}
 	for _, l := range c.MITMLists {
 		out = append(out, l.Lines)
@@ -496,11 +502,17 @@ func (m MITM) AsksExtensions() bool {
 	})
 }
 
+// opensSites reports whether a list says more than what to leave out. In Hiss
+// it can be only a definition: then nothing is opened.
 func opensSites(lines []string) bool {
+	inHiss := IsHiss(lines)
 	return slices.ContainsFunc(lines, func(l string) bool {
 		l = strings.TrimSpace(l)
-		if l == "" || l[0] == '!' || l[0] == '#' {
+		if l == "" || l[0] == '!' || l[0] == '#' || inHiss && strings.HasPrefix(l, "@") {
 			return false
+		}
+		if inHiss {
+			return true
 		}
 		p, _, _ := sitelist.Cut(l)
 		return !p.Global
@@ -537,7 +549,7 @@ func (c *Config) validateExperiments(add func(string, ...any)) {
 		}
 	}
 	for _, p := range c.Policies {
-		if err := checkSiteLines(p.MITM); err != nil {
+		if err := c.checkTab(p); err != nil {
 			add("policy %s: interception rules: %v", p.Name, err)
 		}
 	}

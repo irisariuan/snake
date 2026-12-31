@@ -64,6 +64,27 @@ func TestMITMOnlyInExperimentalBuilds(t *testing.T) {
 	}
 }
 
+// A MITM tab in version 2 of the rules gets the policy's rules as they were written.
+func TestMITMInHiss(t *testing.T) {
+	old := Version
+	defer func() { Version = old }()
+	Version = "v1.3.25-exp.1"
+	cfg := config.Default()
+	cfg.Policies = []config.Policy{{ID: 3, Name: "p", Enabled: true, Domains: []string{"@rules 2", "a.example", "b.example -> redirect(new.example)"},
+		MITM: []string{"@rules 2", "* and method == GET -> record", "!no.a.example"}, MITMAuto: true}}
+	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{3}}}
+	cfg.MITM.ECHOnly = false
+	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
+	if !e.configureMITM(cfg.Runtime(), nil) {
+		t.Fatal("it is off")
+	}
+	for name, want := range map[string]bool{"www.a.example": true, "no.a.example": false, "c.example": false} {
+		if e.MITM().Wants(netip.MustParseAddr("192.168.50.9"), []int{3}, 3, name) != want {
+			t.Errorf("%s: want %v", name, want)
+		}
+	}
+}
+
 // The mitm experiment on for one network: that bridge's HTTPS is sent to
 // the proxy with no policy involved, and no other interface is.
 func TestMITMNetworkRedirect(t *testing.T) {

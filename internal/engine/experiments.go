@@ -181,9 +181,13 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 	c := mitm.Config{Enabled: on}
 	if c.Enabled {
 		c.Sites = cfg.MITM.SiteLines()
-		c.Lists, c.Named = map[int][]string{}, map[int][]string{}
+		c.Lists, c.Named, c.Hiss = map[int][]string{}, map[int][]string{}, map[int]mitm.Tab{}
 		for _, p := range cfg.Policies {
 			if !p.Enabled {
+				continue
+			}
+			if config.IsHiss(p.MITM) {
+				c.Hiss[p.ID] = mitm.Tab{Text: strings.Join(p.MITM, "\n"), Rules: p.StarTexts, Auto: cfg.LedLines(p) != nil}
 				continue
 			}
 			lines := cfg.SiteLines(p)

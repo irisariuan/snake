@@ -68,7 +68,7 @@ func (c *Config) SiteLines(p Policy) []string {
 // LedLines are the lines for the connections that the policy's redirect: rules
 // lead elsewhere: SiteLines, and with MITMAuto one for each site of such a rule,
 // which has no certificate at the new place. nil: the policy opens none by
-// itself.
+// itself. For a MITM tab in Hiss they are only those by themselves.
 func (c *Config) LedLines(p Policy) []string {
 	if !p.MITMAuto {
 		return nil
@@ -85,7 +85,10 @@ func (c *Config) LedLines(p Policy) []string {
 	if len(rules) == 0 {
 		return nil
 	}
-	own := c.SiteLines(p)
+	var own []string
+	if !IsHiss(p.MITM) {
+		own = c.SiteLines(p)
+	}
 	if out := config.LedLines(own, rules); len(out) > len(own) {
 		return out
 	}
@@ -95,6 +98,11 @@ func (c *Config) LedLines(p Policy) []string {
 // MITMNeeds are the sites of a policy, saved or not, that need interception, and
 // whether they are intercepted. on: the experiment is, for this policy.
 func (c *Config) MITMNeeds(p Policy, on bool) ([]config.NeedSite, error) {
+	if IsHiss(p.Domains) || IsHiss(p.MITM) {
+		s := c.withLists(p)
+		s.MITM.On = on
+		return s.MITMNeeds(config.Policy{ID: p.ID, Domains: p.Domains, Lists: p.Lists, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto})
+	}
 	s := &config.Config{MITMLists: c.MITMLists, MITM: config.MITM{On: on}}
 	return s.MITMNeeds(config.Policy{Domains: c.Expand(Policy{Domains: p.Domains, Lists: p.Lists}).Domains, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto})
 }

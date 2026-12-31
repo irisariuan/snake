@@ -37,7 +37,9 @@ import (
 	"github.com/irisariuan/snake-core/shared/intercept"
 	rules "github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/ruleset"
 
+	settings "github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
 )
@@ -69,9 +71,21 @@ type Config struct {
 	// Named are the rules for sites of the policies (by id) with "*" in their
 	// list, which stands for them.
 	Named map[int][]string
+	// Hiss are the lists of policies in version 2 of the rules, by id, in place
+	// of those in Lists.
+	Hiss map[int]Tab
 	// Redirects are the policies' redirect: rules (Request.To). When they
 	// change, what was noted about sites that failed is forgotten.
 	Redirects []string
+}
+
+// Tab is a policy's MITM tab in version 2 of the rules.
+type Tab struct {
+	Text string
+	// Rules are the policy's rules, if the tab has a "*" (config.Policy.StarTexts).
+	Rules []string
+	// Auto also opens the sites that its rules lead elsewhere.
+	Auto bool
 }
 
 // Proxy intercepts connections handed over by the SNI proxy. It is made by
@@ -92,6 +106,7 @@ func New(dir string, roots *x509.CertPool) *Proxy {
 	m := &Proxy{Dir: dir}
 	e := &m.engine
 	e.Roots = roots
+	e.Sessions = ruleset.NewSessions()
 	e.ManyPrograms = true // the router tells devices apart, not programs
 	e.Load = func() (*CA, error) { return LoadCA(dir) }
 	e.Create = func(now time.Time) (*CA, error) {
@@ -151,11 +166,26 @@ func (m *Proxy) Configure(c Config) error {
 		lists[id] = config.Intercept{Lines: l, Sites: c.Named[max(id, -id)]}
 	}
 	lists[0] = config.Intercept{Lines: c.Sites}
+	c.Hiss = maps.Clone(c.Hiss)
+	for id, t := range c.Hiss {
+		x := config.Intercept{Hiss: t.Text, Auto: t.Auto}
+		if t.Rules != nil {
+			x.Rules, _ = settings.HissSetOf(t.Rules) // wrong ones are never saved; "*" then has none of their sites
+		}
+		lists[id] = x
+	}
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
 	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
 	was := m.cfg.Swap(&c)
 	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, ECHAsSent: c.AsSent, BlockRefused: c.BlockRefused}, lists)
+	// What rules set ends with the policy.
+	m.engine.Sessions.Prune(func(policy int) map[string]bool {
+		if _, ok := c.Hiss[policy]; ok {
+			return map[string]bool{}
+		}
+		return nil
+	})
 	if was != nil && (was.Router != c.Router || !maps.Equal(was.Policies, c.Policies) || !slices.Equal(was.Nets, c.Nets)) {
 		m.EndFakes()
 	}
