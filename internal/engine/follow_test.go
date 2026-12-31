@@ -336,6 +336,10 @@ func TestEditFollowedExtensions(t *testing.T) {
 		{"none there is", false, []string{"extension:none"}, "unknown extension"},
 		{"one it has, as another rule", false, []string{"site.example", "extension:X;is:video"}, ""},
 		{"an older device", true, []string{"new.example"}, ""},
+		{"version 2 without what it did not see", true, []string{"@rules 2", "new.example"}, "does not know"},
+		{"another's, in version 2", false, []string{"@rules 2", "site.example", `const n = "Sec${m}"`, `const m = "ret"`, `extension("$n") == "yes" -> route`}, "unknown extension"},
+		{"what a router cannot do", false, []string{"@rules 2", "site.example and port == 443 -> drop"}, "line 2: a router takes"},
+		{"version 2", false, []string{"@rules 2", "", "site.example # ours", `extension("X") == "yes" -> route`}, ""},
 	} {
 		base := followPolicy(e.Config(), e.Config().Policies[0])
 		if x.old {
@@ -348,8 +352,11 @@ func TestEditFollowedExtensions(t *testing.T) {
 			t.Errorf("%s: %v, want %q", x.what, err, x.says)
 		}
 	}
-	if d := e.Config().Policies[0].Domains; !slices.Equal(d, []string{"new.example", "extension:X;is:video"}) {
+	if d := e.Config().Policies[0].Domains; !slices.Equal(d, []string{"@rules 2", "", "site.example # ours", `extension("X") == "yes" -> route`}) {
 		t.Errorf("%q", d)
+	}
+	if now := e.FollowPolicies(followMAC, followIP); len(now.Extensions) != 1 || now.Extensions[0].Name != "X" {
+		t.Errorf("the extensions of rules in version 2: %+v", now.Extensions)
 	}
 	c = e.Config()
 	c.Experiments = nil

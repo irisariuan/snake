@@ -349,9 +349,10 @@ func (e *Engine) Load() error {
 		e.migrateMarks(c, old)
 	}
 	c = e.readSettings(c)
+	rt := c.Runtime()
 	e.applyMu.Lock() // as in setConfig
 	e.mu.Lock()
-	e.cfg, e.rt = c, c.Runtime()
+	e.cfg, e.rt = c, rt
 	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	e.mu.Unlock()
@@ -454,10 +455,11 @@ func (e *Engine) setConfig(c *config.Config) error {
 	var dropped []int
 	// No apply of the new configuration before movePicks: it removes the
 	// sets the connections are moved from.
+	rt := c.Runtime()
 	e.applyMu.Lock()
 	e.mu.Lock()
 	was := e.rt
-	e.cfg, e.rt = c, c.Runtime()
+	e.cfg, e.rt = c, rt
 	e.rtc.SetMasks(c.Settings.MarkMask, c.Settings.ConnMarkMask)
 	e.asnCache = &asn.Cache{Dir: e.P.ASNDir, MaxAge: time.Duration(c.Settings.ASNRefresh) * time.Hour}
 	for _, p := range e.rt.Policies {

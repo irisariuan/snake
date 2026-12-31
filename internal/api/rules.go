@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/content"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/rulefile"
@@ -48,11 +49,17 @@ type parseReq struct {
 	} `json:"of"`
 	// List: the text is a rule list's, not a policy's.
 	List bool `json:"list"`
+	// Lists are the rule lists of the policy that the text is of: rules in Hiss
+	// are checked together with them.
+	Lists []string `json:"lists"`
 }
 
 // ParseRules reads a rule file. In one that is converted, as it is not the
 // owner's own, extension: rules are errors.
 func ParseRules(text string, convert bool) rulefile.Result {
+	if e := belowTop(text); e != nil {
+		return rulefile.Result{File: rulefile.File{Domains: []string{}, ASNs: []int{}, CIDRs: []string{}}, Errors: []rulefile.Issue{*e}}
+	}
 	res := rulefile.Parse(text, convert)
 	res.Errors = slices.DeleteFunc(res.Errors, func(e rulefile.Issue) bool {
 		// "! Extension: x" is a comment in other programs' lists.
@@ -63,6 +70,9 @@ func ParseRules(text string, convert bool) rulefile.Result {
 
 // ParseList is ParseRules for a rule list, which cannot ask extensions.
 func ParseList(text string, convert bool) rulefile.Result {
+	if inHiss(text) {
+		return parseHiss(text)
+	}
 	res := ParseRules(text, convert)
 	if !convert && slices.ContainsFunc(res.File.Domains, match.IsExtension) {
 		for i, l := range strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n") {
@@ -111,10 +121,27 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	if req.List {
 		parse = ParseList
 	}
-	res := parse(req.Text, req.Convert)
-	set := match.MustCompile(res.File.Domains)
+	res := rulefile.Result{}
+	var rules []string // in version 1
+	version := 1
+	if inHiss(req.Text) {
+		version = 2
+		var errs []config.RuleError
+		if lines := strings.Split(req.Text, "\n"); req.List {
+			res.File = readHiss(req.Text)
+			rules, errs = config.CheckHissList("", req.Text)
+		} else {
+			res.File = rulefile.File{Domains: lines, ASNs: []int{}, CIDRs: []string{}}
+			rules, errs = s.E.Config().CheckRules(lines, req.Lists)
+		}
+		res.Errors = hissIssues(req.Text, errs)
+	} else {
+		res = parse(req.Text, req.Convert)
+		rules = res.File.Domains
+	}
+	set := match.MustCompile(rules)
 	kinds := map[string]int{}
-	for _, d := range res.File.Domains {
+	for _, d := range rules {
 		if match.IsRoute(d) {
 			if rt, err := match.ParseRoute(d); err == nil && rt.If != nil {
 				kinds["conditional"]++
@@ -139,6 +166,9 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	extensions := s.E.ExtensionNames()
 	for i, l := range strings.Split(req.Text, "\n") {
+		if version == 2 {
+			break
+		}
 		if match.IsExtension(l) && !req.List {
 			if p, err := match.Parse(l); err == nil {
 				if w := noExtension(p.Value, extensions); w != "" {
@@ -152,10 +182,14 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{
 		"file": res.File, "errors": res.Errors, "warnings": res.Warnings, "converted": res.Converted,
-		"kinds": kinds, "inspector": set.NeedsInspector(),
+		"version": version, "kinds": kinds, "inspector": set.NeedsInspector(),
 	}
 	if len(res.Errors) == 0 {
-		out["formatted"] = rulefile.Format(res.File)
+		if version == 2 {
+			out["formatted"] = hiss.Format(req.Text)
+		} else {
+			out["formatted"] = rulefile.Format(res.File)
+		}
 	}
 	if req.Name != "" {
 		out["result"] = set.MatchAny(match.Normalize(req.Name))
@@ -308,21 +342,22 @@ func FetchRules(raw string) (string, error) {
 // HasRules reports whether a rule file has any rule: comments are among its
 // domains.
 func HasRules(f rulefile.File) bool {
-	return len(f.ASNs)+len(f.CIDRs) > 0 || slices.ContainsFunc(f.Domains, func(l string) bool { return match.StripComment(l) != "" })
+	return len(f.ASNs)+len(f.CIDRs) > 0 || config.CountRules(f.Domains) > 0
 }
 
 // ExportList renders a rule list.
 func ExportList(l config.RuleList) string {
-	return rulefile.Format(rulefile.File{Name: l.Name, Description: l.Description, Source: l.Source, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
+	return FormatRules(rulefile.File{Name: l.Name, Description: l.Description, Source: l.Source, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
 }
 
-// ExportPolicy renders a policy's rules; expand also inlines its rule lists.
+// ExportPolicy renders a policy's rules; expand also inlines its rule lists. Rules
+// in Hiss are then in version 1, as the router carries them out.
 func ExportPolicy(c *config.Config, p config.Policy, expand bool) string {
 	if expand {
 		p = c.Expand(p)
 	}
 	f := rulefile.File{Name: p.Name, Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs}
-	out := rulefile.Format(f)
+	out := FormatRules(f)
 	if !expand && len(p.Lists) > 0 {
 		out += "\n# also uses rule lists: " + strings.Join(p.Lists, ", ") + "\n"
 	}
@@ -495,7 +530,15 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	res := ParseRules(text, true)
+	var res rulefile.Result
+	if inHiss(text) || belowTop(text) != nil { // all of it counts or nothing
+		if res = ParseList(text, true); len(res.Errors) > 0 {
+			writeErr(w, 400, fmt.Errorf("the list was not changed: its line %d has a mistake: %s", res.Errors[0].Line, res.Errors[0].Message))
+			return
+		}
+	} else {
+		res = ParseRules(text, true)
+	}
 	if err := wrongDrop(res.Errors); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -513,7 +556,7 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		if f.Description == "" {
 			f.Description = l.Description
 		}
-		_, err := SaveList(c, name, rulefile.Format(f), false)
+		_, err := SaveList(c, name, FormatRules(f), false)
 		return err
 	})
 	if err != nil {
@@ -531,8 +574,9 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 func wrongDrop(errs []rulefile.Issue) error {
 	for _, e := range errs {
 		first, _, _ := strings.Cut(e.Text, "\n")
+		hiss := strings.Contains(first, "->") && strings.Contains(first, "drop") // without its first line
 		stars := e.Message == match.ErrStars && strings.HasPrefix(strings.ToLower(strings.TrimSpace(first)), "drop")
-		if stars || match.IsDropExpr(first) || match.OpensDrop(first) {
+		if hiss || stars || match.IsDropExpr(first) || match.OpensDrop(first) {
 			return fmt.Errorf("the list was not changed: its line %d has a mistake: %s", e.Line, e.Message)
 		}
 	}

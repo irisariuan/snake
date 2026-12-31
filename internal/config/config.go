@@ -761,15 +761,28 @@ func (p *Policy) blockBrowserRules() {
 
 // Expand returns the policy with the content of its rule lists merged in, and
 // blockBrowserRules applied.
-// Exclusions from any list apply to the whole policy.
+// Exclusions from any list apply to the whole policy. Rules in Hiss are in
+// version 1 after it, as the router carries them out.
 func (c *Config) Expand(p Policy) Policy {
+	var h *carried
+	if IsHiss(p.Domains) {
+		h = c.carry(p)
+	}
+	return c.merge(p, h)
+}
+
+// merge is Expand. h are the policy's rules if they are in Hiss.
+func (c *Config) merge(p Policy, h *carried) Policy {
 	q := p
+	if h != nil {
+		p.Domains, p.ASNs, p.CIDRs = h.domains, append(slices.Clone(p.ASNs), h.asns...), append(slices.Clone(p.CIDRs), h.cidrs...)
+	}
 	q.Domains = append([]string(nil), p.Domains...)
 	q.ASNs = append([]int(nil), p.ASNs...)
 	q.CIDRs = append([]string(nil), p.CIDRs...)
 	for _, n := range p.Lists {
 		l, ok := c.List(n)
-		if !ok {
+		if !ok || IsHiss(l.Domains) || h != nil && h.lists {
 			continue
 		}
 		q.Domains = append(q.Domains, l.Domains...)
@@ -793,11 +806,20 @@ func (c *Config) Expand(p Policy) Policy {
 func (c *Config) Runtime() *Config {
 	cp := *c
 	cp.Policies = make([]Policy, len(c.Policies))
+	keys := map[ruleKey]bool{}
+	defer func() { lately.use(keys) }()
 	for i, p := range c.Policies {
-		q := c.Expand(p)
+		var h *carried
+		if IsHiss(p.Domains) {
+			h = c.carry(p)
+			for _, k := range h.keys {
+				keys[k] = true
+			}
+		}
+		q := c.merge(p, h)
 		// The addresses that redirect: rules start from are the policy's, but
 		// not ranges that the person wrote.
-		for _, r := range p.RedirectNets() {
+		for _, r := range q.RedirectNets() {
 			q.CIDRs = append(q.CIDRs, r.Value)
 		}
 		q.CIDRs = dedup(q.CIDRs)
@@ -1260,7 +1282,7 @@ func (c *Config) NormalizeAfter(running *Config) {
 			used[next] = true
 		}
 		p.Name = strings.TrimSpace(p.Name)
-		p.Domains = dedupKeepComments(mapStr(match.Lines(p.Domains), normalizeRule))
+		p.Domains = normalizeLines(p.Domains)
 		p.CIDRs = dedup(mapStr(p.CIDRs, strings.TrimSpace))
 		p.Devices = dedup(mapStr(p.Devices, normalizeDevice))
 		p.ExcludeDevices = dedup(mapStr(p.ExcludeDevices, normalizeDevice))
@@ -1284,7 +1306,7 @@ func (c *Config) NormalizeAfter(running *Config) {
 	for i := range c.RuleLists {
 		l := &c.RuleLists[i]
 		l.Name = strings.TrimSpace(l.Name)
-		l.Domains = dedupKeepComments(mapStr(match.Lines(l.Domains), normalizeRule))
+		l.Domains = normalizeLines(l.Domains)
 		l.CIDRs = dedup(mapStr(l.CIDRs, strings.TrimSpace))
 		sort.Ints(l.ASNs)
 		l.ASNs = dedupInt(l.ASNs)
@@ -1478,7 +1500,8 @@ func (c *Config) Validate() error {
 	if err := config.CheckExtensions(c.Extensions); err != nil {
 		add("extensions: %v", err)
 	}
-	lists := map[string]bool{}
+	lately.expect(c)
+	lists, told := map[string]bool{}, map[RuleError]bool{}
 	for _, l := range c.RuleLists {
 		if !nameRe.MatchString(l.Name) {
 			add("rule list name %q invalid (1-40 chars: letters, digits, space, _.-+)", l.Name)
@@ -1487,6 +1510,15 @@ func (c *Config) Validate() error {
 			add("duplicate rule list %q", l.Name)
 		}
 		lists[l.Name] = true
+		if IsHiss(l.Domains) {
+			// One that a policy in Hiss uses is looked at with that.
+			if len(l.ASNs)+len(l.CIDRs) > 0 || !slices.ContainsFunc(c.Policies, func(p Policy) bool { return slices.Contains(p.Lists, l.Name) && IsHiss(p.Domains) }) {
+				for _, err := range checkHissList(l) {
+					add("%v", err)
+				}
+			}
+			continue
+		}
 		for _, le := range compileErrs(l.Domains) {
 			add("rule list %s: rule %q: %s", l.Name, le.Rule, le.Error)
 		}
@@ -1593,20 +1625,41 @@ func (c *Config) Validate() error {
 		default:
 			add(pre+"drop_mode %q invalid (reject or pretend)", p.DropMode)
 		}
-		for _, le := range compileErrs(p.Domains) {
-			add(pre+"rule %q: %s", le.Rule, le.Error)
+		if err := c.checkVersions(p); err != nil {
+			add(pre+"%v", err)
+			continue
 		}
-		for _, r := range match.MustCompile(p.Domains).Redirects {
-			if r.Kind != match.CIDR || r.Browser {
+		own := p.Domains
+		var lines []place // of rules in Hiss
+		if IsHiss(p.Domains) {
+			h := c.carry(p)
+			for _, err := range h.errs {
+				if err.List == "" || !told[err] { // one of a list for one policy only
+					told[err] = true
+					add(pre+"%v", err)
+				}
+			}
+			if len(h.errs) > 0 {
 				continue
 			}
-			from, _ := netip.ParsePrefix(r.Value)
-			to, err := netip.ParseAddr(r.To)
-			switch {
-			case private(from) || err == nil && private(netip.PrefixFrom(to, to.BitLen())):
-				add(pre+"rule %q: on the router a redirect from an address works between internet addresses only, not with those of private networks", r.Raw)
-			case err == nil && to.Is4() != from.Addr().Is4():
-				add(pre+"rule %q: a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round", r.Raw)
+			own, lines = h.domains, h.from
+		}
+		for _, le := range compileErrs(own) {
+			add(pre+"rule %q: %s", le.Rule, le.Error)
+		}
+		for i, l := range own {
+			if !match.IsRedirect(l) {
+				continue
+			}
+			r, err := match.Parse(l)
+			if err != nil || r.Kind != match.CIDR || r.Browser {
+				continue
+			}
+			why := checkRedirect(r)
+			if why != "" && lines != nil {
+				add(pre+"%v", RuleError{lines[i].list, lines[i].line, why})
+			} else if why != "" {
+				add(pre+"rule %q: %s", r.Raw, why)
 			}
 		}
 		// share= options name groups that must exist.

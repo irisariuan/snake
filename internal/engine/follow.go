@@ -82,7 +82,7 @@ func followPolicies(cfg *config.Config, mac string, ip netip.Addr, scripts bool)
 		}
 	}
 	for _, p := range out.Policies {
-		for _, n := range match.Extensions(p.Domains) {
+		for _, n := range config.ExtensionsIn(p.Domains) {
 			asked[match.ExtensionKey(n)] = true
 		}
 	}
@@ -173,16 +173,24 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 		// within one that names an extension, so both ways count.
 		ed.New.Domains = slices.Clone(ed.New.Domains)
 		lines := []string{}
+		if config.IsHiss(ed.New.Domains) { // where a name can be put together from parts
+			lines = ed.New.Domains
+		}
 		for i, r := range ed.New.Domains {
 			r = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(r)
 			ed.New.Domains[i] = r
-			lines = append(append(lines, r), strings.Split(r, "\n")...)
+			if !config.IsHiss(ed.New.Domains) {
+				lines = append(append(lines, r), strings.Split(r, "\n")...)
+			}
 		}
-		for _, n := range match.Extensions(lines) {
+		for _, n := range config.ExtensionsIn(lines) {
 			same := func(o string) bool { return match.ExtensionKey(o) == match.ExtensionKey(n) }
-			if !slices.ContainsFunc(match.Extensions(ed.Base.Domains), same) && !slices.ContainsFunc(seen.Extensions, func(x follow.Extension) bool { return same(x.Name) }) {
+			if !slices.ContainsFunc(config.ExtensionsIn(ed.Base.Domains), same) && !slices.ContainsFunc(seen.Extensions, func(x follow.Extension) bool { return same(x.Name) }) {
 				return fmt.Errorf("unknown extension %q", n)
 			}
+		}
+		if config.IsHiss(ed.New.Domains) && len(config.ExtensionsIn(p.Domains)) > len(config.ExtensionsIn(ed.Base.Domains)) {
+			return errors.New("the policy has rules that this device does not know, so they would be lost: change it to version 2 on the router's page")
 		}
 		was := *p
 		editPolicy(p, ed)
@@ -245,7 +253,7 @@ func editPolicy(p *config.Policy, ed follow.Edit) {
 	set(&p.ExpectedCountry, old.Country, want.Country)
 	scripts := slices.DeleteFunc(slices.Clone(p.Domains), func(r string) bool { return !match.IsExtension(r) })
 	setList(&p.Domains, old.Domains, want.Domains)
-	if !slices.ContainsFunc(old.Domains, match.IsExtension) && !slices.Equal(old.Domains, want.Domains) {
+	if !config.IsHiss(p.Domains) && !slices.ContainsFunc(old.Domains, match.IsExtension) && !slices.Equal(old.Domains, want.Domains) {
 		p.Domains = append(p.Domains, scripts...) // the device did not see them
 	}
 	setList(&p.ASNs, old.ASNs, want.ASNs)

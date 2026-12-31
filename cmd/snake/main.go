@@ -744,7 +744,11 @@ func policyList() error {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tNAME\tENABLED\tTUNNELS\tKILL\tSCOPE\tDOMAINS\tASNS\tCIDRS\tDEVICES")
 	for _, p := range cfg.Policies {
-		fmt.Fprintf(tw, "%d\t%s\t%v\t%s\t%v\t%s\t%d\t%d\t%d\t%s\n", p.ID, p.Name, p.Enabled, strings.Join(p.Tunnels, ">"), p.KillSwitch, p.Scope(), len(p.Domains), len(p.ASNs), len(p.CIDRs), devicesSummary(p))
+		does := p
+		if config.IsHiss(p.Domains) {
+			does = cfg.Expand(p)
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%v\t%s\t%v\t%s\t%d\t%d\t%d\t%s\n", p.ID, p.Name, p.Enabled, strings.Join(p.Tunnels, ">"), p.KillSwitch, does.Scope(), config.CountRules(p.Domains), len(does.ASNs), len(does.CIDRs), devicesSummary(p))
 	}
 	return tw.Flush()
 }
@@ -832,7 +836,7 @@ func importCmd(args []string) error {
 		fmt.Println("warning:", w)
 	}
 	for _, p := range res.Policies {
-		fmt.Printf("  %s via %s: %d domains, %d ASNs\n", p.Name, strings.Join(p.Tunnels, ","), len(p.Domains), len(p.ASNs))
+		fmt.Printf("  %s via %s: %d domains, %d ASNs\n", p.Name, strings.Join(p.Tunnels, ","), config.CountRules(p.Domains), len(p.ASNs))
 	}
 	if !hasFlag(args, "--yes") {
 		fmt.Println("preview only; re-run with --yes to import")

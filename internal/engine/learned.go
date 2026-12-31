@@ -101,18 +101,8 @@ func (e *Engine) ruleSources(id int) map[string]string {
 		return out
 	}
 	for _, p := range cfg.Policies {
-		if p.ID != id {
-			continue
-		}
-		for _, n := range p.Lists {
-			if l, ok := cfg.List(n); ok {
-				for _, d := range l.Domains {
-					out[strings.TrimSpace(d)] = "list: " + l.Name
-				}
-			}
-		}
-		for _, d := range p.Domains {
-			out[strings.TrimSpace(d)] = "policy"
+		if p.ID == id {
+			return cfg.RuleSource(p)
 		}
 	}
 	return out

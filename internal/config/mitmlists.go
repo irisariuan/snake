@@ -73,6 +73,9 @@ func (c *Config) LedLines(p Policy) []string {
 	if !p.MITMAuto {
 		return nil
 	}
+	if IsHiss(p.Domains) {
+		p.Domains = c.carry(p).domains
+	}
 	var rules []string // a rule list has none (checkList)
 	for _, d := range p.Domains {
 		if match.IsRedirect(d) {

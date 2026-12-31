@@ -27,6 +27,44 @@ The editor colors the rules, marks mistakes and suggests how to go on. **Activit
 **An older version does not start** with a rule that it does not know. Take new kinds of rules
 out before you go back.
 
+## Version 2 of the rules (Hiss)
+
+> Only on the `experiment` branch. The web page does not help with it yet: no colors and no
+> suggestions.
+
+The rules above are version 1. A policy or a rule list is in version 2, called **Hiss**, when
+its first line is `@rules 2`. [LANGUAGE.md of
+snake-hiss](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md) explains it.
+
+```
+@rules 2
+const cdn = (**.nflxvideo.net|=cdn.example.com)
+
+netflix.com
+connected(netflix.com) and $cdn -> route(for: 1h)
+~tracker and not ok.example -> drop
+AS2906
+```
+
+You choose the version for each policy and each list. What you have stays in version 1.
+
+| Policy | Rule lists it can use |
+|---|---|
+| version 2 | both versions |
+| version 1 | version 1 only |
+
+- The firewall goes by addresses, so the router turns Hiss into rules of version 1 and works with
+  those. Your text is saved as you wrote it.
+- What a router cannot do is refused when you save, with the line and the reason. The table is in
+  LANGUAGE.md under [On a router](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md#on-a-router).
+  No rule is left out silently.
+- Addresses and networks stand among the rules, as `203.0.113.0/24` and `AS2906`.
+- A list has what its rules need: one with `connected(a.example)` also has a line for `a.example`.
+- The policy's MITM tab has to be empty for now. The sites of a `redirect` can still be
+  intercepted by themselves.
+- *Activity → Diagnostics* and *learned addresses* show the rule of version 1 that was used.
+- Devices that follow this router get the text as it is: update the Snake Apps first.
+
 ## In which order rules count
 
 1. `!` leaves a name out. A later policy can still take it.
@@ -233,6 +271,19 @@ cidr:23.246.0.0/18
 
 `@source` is where **Refresh** gets a newer version.
 
+In version 2 these are comments right below the first line, so every program that reads Hiss can
+read the file:
+
+```
+@rules 2
+# @name Netflix
+# @source https://example.com/netflix.rules
+netflix.com
+```
+
+A list in version 2 counts as a whole: with one mistake none of it is taken. `@rules 2` stands
+above all comments.
+
 **Import** from a file or a URL, in the web UI (*Library → Rule lists*, or *Import file* in a
 policy's rules editor) or with `snake rules import`. Lines from other list formats are
 converted:
@@ -245,7 +296,8 @@ converted:
 
 Invalid lines are skipped and reported.
 
-**Export** a list or a policy (with or without its lists inlined) as a `.rules` file.
+**Export** a list or a policy (with or without its lists inlined) as a `.rules` file. A policy in
+version 2 with its lists inlined is written in version 1, as the router works with it.
 
 ### Editor
 
