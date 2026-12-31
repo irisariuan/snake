@@ -236,7 +236,7 @@ test('A policy and the rest have their own sites to intercept', async ({ page })
   const sent = (await put).postDataJSON();
   expect(sent.policies[0].mitm).toEqual(['films.example', '!bank.example', 'record:*;text:x']);
   expect(sent.mitm).toMatchObject({ domains: [], site_rules: ['*'] });
-  expect(sent.network.platform.mitm.quoted_sites).toBe(true);
+  expect(sent.network.platform.mitm).toMatchObject({ quoted_sites: true, named_stars: true });
 });
 
 test('A policy opens the sites that its redirect: rules need', async ({ page }) => {

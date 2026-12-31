@@ -9,6 +9,7 @@ test('the answer of another version is refused', () => {
   assert.match(failure(lost).message, /reload this page/);
   assert.equal(failure(other), other);
   const c = fix({ network: {}, policies: [{ name: 'p' }] });
+  assert.equal(c.network.platform.mitm.named_stars, true);
   assert.deepEqual([c.network.groups, c.tunnels, c.policies[0].apps, c.policies[0].platform.content], [[], [], [], []]);
 });
 

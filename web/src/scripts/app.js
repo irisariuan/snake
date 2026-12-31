@@ -17,6 +17,7 @@ import { viewExtensions, shown } from './extensions.js';
 import { adding, askRule, askTry, changesView } from './tryrules.js';
 import { viewMITMLists, editMITMList, siteLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
+import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
 var CTX = window.SNAKE_CTX || {};
@@ -1385,16 +1386,6 @@ function hlLine(line) {
   return out + span('com', cm[1]);
 }
 // hlSite is hlLine for the list of intercepted sites: COMMAND[options]:SITE;key:VALUE.
-var QUOTED = '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'';
-var SITE_OPTION = new RegExp('^(?:=\\s*(?:' + QUOTED + ')|\\\\.|[^\\]])');
-// siteHead is a command with its options and the colon; '' if there is none.
-function siteHead(t) {
-  var m = /^(?:drop|record|replace|remove|append|header|rewrite|slow|extension|fake)\s*([:[])/i.exec(t), n = m ? m[0].length : 0, o;
-  if (!m || m[1] === ':') return t.slice(0, n);
-  while ((o = SITE_OPTION.exec(t.slice(n)))) n += o[0].length;
-  o = /^\]\s*:/.exec(t.slice(n));
-  return o ? t.slice(0, n + o[0].length) : '';
-}
 // A value ends at a semicolon or a comment, but not in quotation marks.
 var SITE_VALUE = new RegExp('^\\s*(?:' + QUOTED + ')?(?:\\\\.|(?! #)[^;\\\\])*');
 function hlSite(line) {
@@ -3413,18 +3404,9 @@ function mitmOverview(x) {
 }
 // The list of sites is in one of two places: see config.MITM.SiteRules.
 function mitmList(m) { return (m.domains || []).concat(m.site_rules || []); }
-// The lines of a list that open sites. A command for * opens none, one for ** every site.
-function openedSites(list) {
-  return list.map(function (d) { return d.trim(); }).filter(function (d) {
-    var head = siteHead(d);
-    return d && !/^[#!]/.test(d) && !(head && /^\s*\*\s*([\/;#]|$)/.test(d.slice(head.length)));
-  });
-}
 function sitesSummary(list, ofPolicy) {
-  var sites = openedSites(list), out = list.filter(function (d) { return d.trim().charAt(0) === '!'; }).length;
-  function alone(star) { return sites.some(function (d) { return d.replace(/\s+#.*$/, '') === star; }); }
-  var named = ofPolicy && alone('*'), every = alone('**') || !ofPolicy && alone('*');
-  return (every ? tx`every site` : named ? tx`the sites of its rules` + (sites.length > 1 ? tx`, ${sites.length - 1} more` : '') : sites.length ? tx`${sites.length} listed` : tx`none`) + (out ? tx`, ${out} excluded` : '');
+  var o = opens(list, ofPolicy);
+  return (o.every ? tx`every site` : o.named ? tx`the sites of its rules` + (o.count > 1 ? tx`, ${o.count - 1} more` : '') : o.count ? tx`${o.count} listed` : tx`none`) + (o.out ? tx`, ${o.out} excluded` : '');
 }
 // Whether the policy opens sites because its redirect: rules lead them elsewhere.
 // One from or to an address opens none.

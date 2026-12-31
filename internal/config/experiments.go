@@ -440,14 +440,17 @@ func (c *Config) NamedSites(p Policy) []string {
 	return (&config.Config{}).NamedSites(config.Policy{Domains: c.Expand(p).Domains})
 }
 
-// ErrOldSites is the error for a list from before values had quotation marks,
-// sent by a page that was open during the update.
+// ErrOldSites is the error for a list from before values had quotation marks or
+// "**" behind a command was every site, sent by a page that was open during the update.
 var ErrOldSites = errors.New("the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again")
 
 // CheckQuoted refuses lines that mean something else now, when nothing says
-// that they were written the new way.
+// that they were written the new way. A lone "*" is every site here, as before.
 func (m MITM) CheckQuoted() error {
 	if !m.QuotedSites && !slices.Equal(UpgradeSites(m.SiteRules), m.SiteRules) {
+		return ErrOldSites
+	}
+	if !m.NamedStars && slices.ContainsFunc(sitelist.Everywhere(m.SiteRules), sitelist.NewStars) {
 		return ErrOldSites
 	}
 	return nil

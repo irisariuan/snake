@@ -404,6 +404,9 @@ func TestCheckQuoted(t *testing.T) {
 		{MITM{SiteRules: []string{`drop:a.example;text:"x"`}}, ErrOldSites},
 		{MITM{SiteRules: []string{"drop:a.example;text:a b"}}, ErrOldSites},
 		{MITM{SiteRules: []string{`drop:a.example;text:"a b"`}, QuotedSites: true}, nil},
+		{MITM{SiteRules: []string{"*", "**", "drop:*/ads"}, QuotedSites: true}, nil},
+		{MITM{SiteRules: []string{"a.example", "drop:**/ads"}, QuotedSites: true}, ErrOldSites},
+		{MITM{SiteRules: []string{"a.example", "drop:**/ads"}, QuotedSites: true, NamedStars: true}, nil},
 	} {
 		if err := c.m.CheckQuoted(); err != c.want {
 			t.Errorf("%+v: %v", c.m, err)
