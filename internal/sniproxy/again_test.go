@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // A request that is sent again goes as a new connection of the device would,

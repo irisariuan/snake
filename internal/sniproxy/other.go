@@ -8,7 +8,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 
 	"github.com/irisariuan/snake/internal/decide"
 	"github.com/irisariuan/snake/internal/mitm"

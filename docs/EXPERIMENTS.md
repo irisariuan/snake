@@ -49,7 +49,7 @@ A release keeps the switch of an experiment that it does not have, and ignores i
 
 The router and the Snake Apps each have code that decides what a policy's rules do with a
 connection. This experiment prepares one engine for both: for each new connection the router
-also asks the apps' engine (`shared/ruleset` in snake-core) and counts where the two disagree.
+also asks the apps' engine (`ruleset` in snake-hiss) and counts where the two disagree.
 It changes nothing about where traffic goes. It is on for the whole router or off.
 
 Settings → Experiments shows how many connections agree and a list of the sites where they do

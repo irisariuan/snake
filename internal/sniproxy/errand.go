@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 var (

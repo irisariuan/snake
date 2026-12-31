@@ -1,5 +1,5 @@
-// What the lines of a list of intercepted sites open, as shared/sitelist of
-// snake-core reads them.
+// What the lines of a list of intercepted sites open, as sitelist of
+// snake-hiss reads them.
 
 export const QUOTED = '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'';
 const SITE_OPTION = new RegExp('^(?:=\\s*(?:' + QUOTED + ')|\\\\.|[^\\]])');

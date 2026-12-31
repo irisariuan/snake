@@ -1,4 +1,4 @@
-// Package compare asks snake-core's decision code (shared/ruleset) about the
+// Package compare asks the decision code of snake-hiss (ruleset) about the
 // connections the router has already decided, and counts where the two
 // disagree. It is a step towards one place that decides for the router and the
 // apps: nothing here changes where a connection goes.
@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/decide"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsinspect"
 )

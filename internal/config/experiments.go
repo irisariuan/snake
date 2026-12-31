@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/content"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // Experiments are features switched by a flag in Config.Experiments, each
@@ -206,7 +206,7 @@ type MITM struct {
 	Domains []string `json:"domains,omitempty"`
 	// SiteRules are the intercepted sites when the list needs more than
 	// Domains can say: lines of the rule format, as package
-	// shared/sitelist reads them. Normalize moves the whole list to the one
+	// sitelist of snake-hiss reads them. Normalize moves the whole list to the one
 	// of the two that it fits, so that an older version intercepts nothing
 	// rather than a part of a list it cannot read.
 	SiteRules []string `json:"site_rules,omitempty"`

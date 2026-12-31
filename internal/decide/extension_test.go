@@ -10,7 +10,7 @@ import (
 	"net/netip"
 
 	"github.com/irisariuan/snake-core/shared/extension"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // asked is a Decider whose extensions answer with what is in says, by name.

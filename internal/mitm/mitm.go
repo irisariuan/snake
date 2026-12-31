@@ -34,9 +34,9 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/intercept"
 	rules "github.com/irisariuan/snake-core/shared/intercept/inspect"
+	"github.com/irisariuan/snake-hiss/content"
 
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
@@ -343,7 +343,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 
 // WantsPlain is Wants for a connection without TLS (http://).
 func (m *Proxy) WantsPlain(client netip.Addr, policies []int, taker int, name string) bool {
-	return m.onFor(client, policies) && m.engine.WantsPlain(taker, name)
+	return m.onFor(client, policies) && m.engine.WantsPlain(who(client, ""), taker, name)
 }
 
 // InterceptPlain is Intercept for a connection without TLS, for the site that

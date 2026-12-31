@@ -10,7 +10,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake-hiss/rulefile"
 	"github.com/irisariuan/snake/internal/api"
 	"github.com/irisariuan/snake/internal/config"
 )

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // Requests to first.test that a rewrite: line leads to second.test go by the

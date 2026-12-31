@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 // Content rule vocabulary.
