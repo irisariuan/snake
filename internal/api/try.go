@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,6 +82,9 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 		}
 		if !read(w, r, &q) {
 			return
+		}
+		if config.IsHiss(q.Lines) { // each has its place in the answer
+			q.Lines = strings.Split(strings.Join(q.Lines, "\n"), "\n")
 		}
 		if len(q.Lines) > sitelist.Max || len(q.Content) > config.MaxContentRules {
 			writeErr(w, 400, errors.New("these are too many rules"))
