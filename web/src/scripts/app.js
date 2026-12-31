@@ -1374,7 +1374,7 @@ var HISS_SITES = [
 function hissHelp(sites) {
   return el('details', { class: 'small tw:my-1' }, el('summary', { class: 'muted tw:cursor-pointer' }, tx`Rules in version 2`),
     el('table', null, (sites ? HISS_SITES : HISS).map(function (r) { return el('tr', null, el('td', { class: 'mono' }, r[0]), el('td', null, r[1])); })),
-    el('div', { class: 'muted' }, el('a', { href: 'https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md', target: '_blank', rel: 'noopener noreferrer' }, tx`The whole language`),
+    el('div', { class: 'muted' }, el('a', { href: 'https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md', target: '_blank', rel: 'noreferrer' }, tx`The whole language`),
       ' · ', tx`Ctrl+Space shows what can stand at the cursor. What the router cannot do is an error here.`));
 }
 // The choice of the version for the rules in an editor. how: note, and begin() and
@@ -1824,7 +1824,7 @@ function viewListEditor(b) {
     back: function () {
       var f = ed.last() && ed.last().file, old = le.old;
       return backToVersion1(old, !countRules(ed.get()), tx`Empty this list and begin again in version 1?`).then(function (yes) {
-        if (yes) put(old != null ? old : withName('# snake rules v1\n', (f && f.name) || le.orig || 'New list'));
+        if (yes) put(old != null ? old : (f && f.name) || le.orig ? withName('# snake rules v1\n', (f && f.name) || le.orig) : '# snake rules v1\n@name New list\n');
       });
     } });
   function put(text) { le.text = text; le.changed = true; render(); }
