@@ -43,7 +43,7 @@ test('the pieces of a line', () => {
 
 test('what a MITM tab in Hiss opens', () => {
   const tab = (l) => opensInHiss(['@rules 2', 'const x = a.com', l, '!b.com']);
-  for (const l of ['**', '** -> record', '**, b.com -> record', 'b.com, ** -> record', '(**) -> record', '**/ads -> drop', 'not a.com -> record', 'const all = **']) assert.equal(tab(l).every, true, l);
+  for (const l of ['**', '** -> record', '**, b.com -> record', 'b.com, ** -> record', '(**) -> record', '**/ads -> drop', 'not a.com -> record', 'const all = **', 'if method == GET { b.com -> record } else { ** -> record }', 'f(s:**)']) assert.equal(tab(l).every, true, l);
   for (const l of ['*', '* # all', '* -> record', '* and method == POST -> record', 'b.com or * -> record', '*/ads -> drop']) assert.deepEqual([tab(l).every, tab(l).named, tab(l).count, tab(l).out], [false, true, 1, 1], l);
   for (const l of ['**.a.com', '*.a.com # **', 'a.com and param("x") == "* ** not" -> record', 'a.com -> replace("**", "*")']) assert.deepEqual(tab(l), { every: false, named: false, count: 1, out: 1 }, l);
 });

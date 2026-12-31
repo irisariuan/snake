@@ -108,14 +108,16 @@ export function pieces(line, parts) {
 /** Whether a text says nothing, not even in a comment, but its version and what it is called. */
 export function isBlank(text) { return lines(text).every((l) => { l = l.trim(); return !l || l.startsWith('@rules') || l === '# snake rules v1' || /^(#\s*)?@(name|description|source)\b/.test(l); }); }
 
-/** The lines of a MITM tab in Hiss that open sites, roughly: not const, if and the like. */
-export function openedByHiss(rules) { return lines(rules).map((l) => l.trim()).filter((l) => l && !/^([#@!}]|(const|var|fn|if)\b)/.test(l)); }
+// The rules of a text, without texts and comments, each by itself also when blocks are on one line.
+const cut = (rules) => lines(rules).flatMap((l) => l.replace(/"(\\.|[^"\\])*"|'[^']*'/g, "''").replace(/(^|\s)#.*/, '').split(/[{}]/)).map((l) => l.trim()).filter(Boolean);
 
-/** What a MITM tab in Hiss opens, as opens() of sitelines.js says it. In doubt more than it does, never less. */
+/** The rules of a MITM tab in Hiss that open sites, roughly: not const, if and the like. */
+export function openedByHiss(rules) { return cut(rules).filter((l) => !/^([#@!]|(const|var|fn|if|else)\b)/.test(l)); }
+
+/** What a MITM tab in Hiss opens, as opens() of sitelines.js says it. In doubt more
+ *  than it does, not less; only a regular expression counts as one line, whatever it fits. */
 export function opensInHiss(rules) {
-  // What the lines are for: no texts, comments or actions.
-  const asks = lines(rules).map((l) => l.trim().replace(/"(\\.|[^"\\])*"|'[^']*'/g, "''").replace(/(^|\s)#.*/, '').split('->')[0]).filter((l) => l && l[0] !== '!');
-  const has = (re) => asks.some((l) => re.test(l));
-  return { every: has(/(^|[\s(|,=])\*\*(?=$|[\s),|/])/) || has(/\bnot\b/), named: has(/(^|[\s(|,=])\*(?=$|[\s),|/])/), count: openedByHiss(rules).length,
-    out: lines(rules).filter((l) => l.trim()[0] === '!').length };
+  const all = cut(rules), asks = all.filter((l) => l[0] !== '!').map((l) => l.split('->')[0]), has = (re) => asks.some((l) => re.test(l));
+  return { every: has(/(^|[\s(|,=:])\*\*(?=$|[\s),|/])/) || has(/\bnot\b/), named: has(/(^|[\s(|,=:])\*(?=$|[\s),|/])/),
+    count: openedByHiss(rules).length, out: all.filter((l) => l[0] === '!').length };
 }
