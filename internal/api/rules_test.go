@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/shared/rulefile"
-	"github.com/irisariuan/snake-core/shared/suggest"
+	"github.com/irisariuan/snake-hiss/rulefile"
+	"github.com/irisariuan/snake-hiss/suggest"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"

@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni/snitest"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // echExt is an ECH extension; no test here depends on what is in it.

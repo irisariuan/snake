@@ -6,7 +6,7 @@ import (
 
 	shared "github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 
 	"github.com/irisariuan/snake/internal/config"
 )

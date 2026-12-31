@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"

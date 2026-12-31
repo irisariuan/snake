@@ -1,14 +1,14 @@
 // Package inspect applies a policy's content rules to the HTTP messages the
 // mitm experiment relays, in each direction, and shows the traffic to the
-// live viewer. The matching, the editing and the viewer are those of packages
-// shared/content and shared/inspect of snake-core, which the client apps use
-// too.
+// live viewer. The matching, the editing and the viewer are those of package
+// content of snake-hiss and shared/inspect of snake-core, which the client apps
+// use too.
 package inspect
 
 import (
 	"net/netip"
 
-	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-hiss/content"
 
 	"github.com/irisariuan/snake/internal/config"
 )

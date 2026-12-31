@@ -6,8 +6,8 @@ import (
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // MITMList is a named list of lines as in Policy.MITM, the same as in the Snake

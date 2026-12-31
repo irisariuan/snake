@@ -6,7 +6,7 @@ import (
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 // decoder decompresses the encodings a router can match in besides those

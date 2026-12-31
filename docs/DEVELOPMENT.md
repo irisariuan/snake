@@ -25,12 +25,14 @@ built.
 | `testdata/` | a sample of the settings file |
 
 What the router and the Snake Apps both need is in the module
-[`shared`](https://github.com/irisariuan/snake-core/tree/main/shared) of snake-core: rules, rule
-files, WireGuard files, reading server names, interception. `go.mod` names one commit of it.
-After a change there:
+[`shared`](https://github.com/irisariuan/snake-core/tree/main/shared) of snake-core:
+decisions, WireGuard files, reading server names, interception. Reading and matching rules is in
+[snake-hiss](https://github.com/irisariuan/snake-hiss). `go.mod` names one commit of each. The
+first brings the second along. After a change there:
 
 ```sh
 go get github.com/irisariuan/snake-core/shared@<commit>
+go get github.com/irisariuan/snake-hiss@<commit>      # only for one that is newer
 ```
 
 ### The web page

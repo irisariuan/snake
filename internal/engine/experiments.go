@@ -11,7 +11,7 @@ import (
 
 	shared "github.com/irisariuan/snake-core/shared/config"
 
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/decide"

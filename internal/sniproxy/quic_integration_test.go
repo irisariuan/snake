@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni/snitest"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // TestIntegrationQUIC sends QUIC Initial packets from a client namespace

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // What an extension asks for goes by the policies that name the site, for

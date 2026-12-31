@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/parsed"
-	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake-core/shared/tryrule"
+	"github.com/irisariuan/snake-hiss/sitelist"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"

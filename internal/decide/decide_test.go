@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	router "github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/settings"
 )

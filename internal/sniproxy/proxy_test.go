@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sni/snitest"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 type fakeSets struct {
