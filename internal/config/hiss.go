@@ -405,6 +405,9 @@ func (k *kept) drop() {
 
 // checkVersions checks what only one version of the rules can have.
 func (c *Config) checkVersions(p Policy) error {
+	if err := checkTabVersion(p); err != nil {
+		return err
+	}
 	if !IsHiss(p.Domains) {
 		for _, n := range p.Lists {
 			if l, _ := c.List(n); IsHiss(l.Domains) {
@@ -413,11 +416,8 @@ func (c *Config) checkVersions(p Policy) error {
 		}
 		return nil
 	}
-	switch {
-	case len(p.ASNs)+len(p.CIDRs) > 0:
+	if len(p.ASNs)+len(p.CIDRs) > 0 {
 		return errors.New(errInHiss)
-	case len(p.MITM)+len(p.MITMLists) > 0:
-		return errors.New("on the router a policy in version 2 of the rules cannot have MITM rules yet: empty its MITM tab and take its MITM lists out")
 	}
 	return nil
 }

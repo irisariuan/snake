@@ -252,6 +252,32 @@ requests are answered, the router tries to reach it first, for up to 10 seconds.
 
 The commands come after the content rules of the policy.
 
+### MITM rules in version 2 (Hiss)
+
+> Only on the `experiment` branch. The web page does not help with it yet: no colors and no
+> suggestions.
+
+A policy whose rules are in [version 2](RULES.md#version-2-of-the-rules-hiss) has its MITM tab
+in version 2 too, with `@rules 2` as the first line:
+
+```
+@rules 2
+example.com -> record
+shop.example/ads -> drop
+* and method == POST -> slow(delay: 1s)
+!mybank.example
+```
+
+- The router does not turn these into version 1: it carries them out as the Snake Apps do.
+  `var` and `set` work. Each device has its own values, until Snake restarts.
+- `*` has one meaning: every site that the policy takes or leads elsewhere, or that the tab
+  names.
+- The router refuses what it does not know there: `app(...)`, `device(...)`, `group(...)`,
+  `network(...)`, `port`, `connected(...)`, `time` and `weekday`. Choose the devices in the policy.
+- With one mistake the tab is not saved, and you get the line and the reason.
+- Lists of MITM rules (`mitm_lists`) and the list for no policy stay in version 1. A policy in
+  version 2 cannot use such lists yet.
+
 ## Which list counts
 
 Each policy has its own list (policy editor, *MITM*, or `mitm` in the policy), and it counts

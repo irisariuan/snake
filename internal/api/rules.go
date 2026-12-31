@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,6 +101,10 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	var req parseReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRuleFile)).Decode(&req); err != nil {
 		writeErr(w, 400, err)
+		return
+	}
+	if req.Sites && inHiss(req.Text) {
+		writeJSON(w, s.parseTab(req))
 		return
 	}
 	if req.Sites {
@@ -567,6 +572,9 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 	writeChanged(w, r, c, map[string]any{"before": before, "warnings": res.Warnings, "skipped": len(res.Errors)})
 }
 
+// hissDrop finds a rule in Hiss that drops.
+var hissDrop = regexp.MustCompile(`->.*\bdrop\b`)
+
 // wrongDrop is an error for a list with a wrong drop: rule of several names.
 // Without the rule its names would be routed, or what follows a missing )
 // would be gone. So is one for a drop: rule for every name that is refused,
@@ -574,7 +582,7 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 func wrongDrop(errs []rulefile.Issue) error {
 	for _, e := range errs {
 		first, _, _ := strings.Cut(e.Text, "\n")
-		hiss := strings.Contains(first, "->") && strings.Contains(first, "drop") // without its first line
+		hiss := hissDrop.MatchString(first) // without the line that says the version
 		stars := e.Message == match.ErrStars && strings.HasPrefix(strings.ToLower(strings.TrimSpace(first)), "drop")
 		if hiss || stars || match.IsDropExpr(first) || match.OpensDrop(first) {
 			return fmt.Errorf("the list was not changed: its line %d has a mistake: %s", e.Line, e.Message)

@@ -1300,5 +1300,14 @@ the rule "{0}" from a rule list in version 1: {1}
 the rule list "{0}" is in version 2 of the rules and the policy is in version 1: change the policy to version 2 first
 on the router a redirect from an address works between internet addresses only, not with those of private networks
 a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round
-on the router a policy in version 2 of the rules cannot have MITM rules yet: empty its MITM tab and take its MITM lists out
+the router does not know which app a connection is from
+on the router choose the devices in the policy, not in its MITM tab
+the router does not know in its MITM rules which network a device is on
+connected(...) does not work in the MITM tab on the router yet
+time and weekday do not work on the router yet
+the MITM tab is in version 2 of the rules and the policy's rules are in version 1: change them to version 2 too
+the policy's rules are in version 2 and its MITM tab is in version 1: change that to version 2 too
+lists of MITM rules are in version 1 and cannot be used by a policy in version 2 yet: copy their rules into the MITM tab
+the list for connections that no policy takes is in version 1 of the rules: take @rules 2 out
+do not ask for the port in the MITM tab on the router: which sites are opened does not go by it
 @rules has to be the first line, above the comments: nothing of the text is used

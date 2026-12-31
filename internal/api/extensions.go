@@ -9,9 +9,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
-	"github.com/irisariuan/snake-hiss/content"
 	"github.com/irisariuan/snake-hiss/match"
-	"github.com/irisariuan/snake-hiss/sitelist"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
@@ -101,18 +99,13 @@ func (s *Server) changeExtensions(w http.ResponseWriter, r *http.Request, change
 // usersOf names a policy, or the list, whose rules ask the extension ("": none
 // does).
 func usersOf(c *config.Config, name string) string {
-	runs := func(lines []string) bool {
-		return slices.ContainsFunc(lines, func(line string) bool {
-			l, err := sitelist.Read(line)
-			return err == nil && l.Action != nil && l.Action.Rules[0].Action == content.Extension && sameExtension(l.Action.Rules[0].Run.Name, name)
-		})
-	}
+	is := func(n string) bool { return sameExtension(n, name) }
 	for _, p := range c.Policies {
-		if runs(p.MITM) || slices.ContainsFunc(config.ExtensionsIn(p.Domains), func(n string) bool { return sameExtension(n, name) }) {
+		if slices.ContainsFunc(append(config.TabExtensions(p.MITM), config.ExtensionsIn(p.Domains)...), is) {
 			return fmt.Sprintf("the policy %q", p.Name)
 		}
 	}
-	if runs(c.MITM.SiteRules) {
+	if slices.ContainsFunc(config.TabExtensions(c.MITM.SiteRules), is) {
 		return "the list of intercepted sites"
 	}
 	return ""

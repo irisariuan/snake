@@ -87,7 +87,19 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 			return
 		}
 		o := tryrule.Options{Lines: q.Lines, Count: len(q.Content), Most: tryBody}
-		if q.Of != nil && sitelist.HasNamed(q.Lines) {
+		if config.IsHiss(q.Lines) {
+			if errs := config.CheckTab(q.Lines); len(errs) > 0 {
+				writeErr(w, 400, errs[0])
+				return
+			}
+			if q.Of != nil {
+				var err error
+				if o.Rules, err = s.E.Config().HissSet(config.Policy{Domains: q.Of.Domains, Lists: q.Of.Lists}); err != nil {
+					writeErr(w, 400, err)
+					return
+				}
+			}
+		} else if q.Of != nil && sitelist.HasNamed(q.Lines) {
 			o.Sites = append([]string{}, s.E.Config().NamedSites(config.Policy{Domains: q.Of.Domains, Lists: q.Of.Lists})...)
 		}
 		if set := inspect.Compile(0, "", q.Content); set != nil {
@@ -112,6 +124,9 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 		}{Result: res}
 		var n sitelist.Limits
 		for i, l := range q.Lines {
+			if config.IsHiss(q.Lines) {
+				break // checked above
+			}
 			if _, err := n.Read(l); err != nil && res.Lines[i].State != tryrule.Wrong {
 				out.Limit = err.Error()
 				break

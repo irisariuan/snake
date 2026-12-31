@@ -60,8 +60,8 @@ You choose the version for each policy and each list. What you have stays in ver
   No rule is left out silently.
 - Addresses and networks stand among the rules, as `203.0.113.0/24` and `AS2906`.
 - A list has what its rules need: one with `connected(a.example)` also has a line for `a.example`.
-- The policy's MITM tab has to be empty for now. The sites of a `redirect` can still be
-  intercepted by themselves.
+- The policy's MITM tab is in version 2 as well: see [MITM rules in version
+  2](HTTPS.md#mitm-rules-in-version-2-hiss).
 - *Activity → Diagnostics* and *learned addresses* show the rule of version 1 that was used.
 - Devices that follow this router get the text as it is: update the Snake Apps first.
 
