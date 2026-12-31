@@ -266,3 +266,60 @@ func TestExtensionRules(t *testing.T) {
 		t.Errorf("%+v", out)
 	}
 }
+
+// A list in version 2 is saved as it is written; what is told about it are comments.
+func TestHissList(t *testing.T) {
+	c := config.Default()
+	text := "@rules 2\n# @name Ads\n# @source https://example.com/a.rules\n# all of them\n\nads.example -> drop\n"
+	if _, err := SaveList(c, "", text, true); err != nil {
+		t.Fatal(err)
+	}
+	l := c.RuleLists[0]
+	if l.Name != "Ads" || l.Source != "https://example.com/a.rules" || l.Domains[1] != "# all of them" {
+		t.Errorf("%+v", l)
+	}
+	if got := ExportList(l); got != text {
+		t.Errorf("exported as %q", got)
+	}
+	if _, err := SaveList(c, "Ads", "@rules 2\na.example\nb.example -> nothing\n", false); err == nil || !strings.HasPrefix(err.Error(), "line 3: ") {
+		t.Error(err)
+	}
+	p := config.Policy{Name: "p", Domains: []string{"@rules 2", "a.example"}, Lists: []string{"Ads"}}
+	if got := ExportPolicy(c, p, false); got != "@rules 2\n# @name p\na.example\n\n# also uses rule lists: Ads\n" {
+		t.Errorf("%q", got)
+	}
+	if got := ExportPolicy(c, p, true); !strings.Contains(got, "\na.example\ndrop:ads.example\n") {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestParseHiss(t *testing.T) {
+	dir := t.TempDir()
+	e := engine.New(engine.Paths{Base: dir, Config: filepath.Join(dir, "config.json"), DNSMasq: filepath.Join(dir, "dnsmasq")}, &system.Recorder{})
+	c := config.Default()
+	c.RuleLists = []config.RuleList{{Name: "L", Domains: []string{"a.example"}}}
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	(&Server{E: e}).ruleRoutes(mux)
+	for body, want := range map[string][]string{
+		`{"text":"@rules 2\nb.example->drop","name":"x.b.example"}`:                      {`"version":2`, `"formatted":"@rules 2\nb.example -\u003e drop\n"`, `"rule":"drop:b.example"`, `"drop suffix":1`},
+		`{"text":"@rules 2\nb.example and port == 1 -> drop"}`:                           {`"line":2`, "a router takes"},
+		`{"text":"@rules 2\nconnected(a.example) and b.example -> route"}`:               {`"line":2`},
+		`{"text":"@rules 2\nconnected(a.example) and b.example -> route","lists":["L"]}`: {`"errors":[]`, `"kinds":{`},
+		`{"text":"@rules 2\n# @name N\nb.example -> redirect(a.example)","list":true}`:   {`"line":3`, `"name":"N"`},
+		`{"text":"b.example","name":"b.example"}`:                                        {`"version":1`, `"suffix":1`},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/rulefile/parse", strings.NewReader(body)))
+		for _, w := range want {
+			if !strings.Contains(rec.Body.String(), w) {
+				t.Errorf("%s: %s, want %s", body, rec.Body, w)
+			}
+		}
+	}
+}

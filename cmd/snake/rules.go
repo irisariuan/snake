@@ -10,7 +10,6 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/irisariuan/snake-hiss/rulefile"
 	"github.com/irisariuan/snake/internal/api"
 	"github.com/irisariuan/snake/internal/config"
 )
@@ -61,13 +60,7 @@ func rulesList() error {
 				}
 			}
 		}
-		n := 0
-		for _, d := range l.Domains {
-			if !strings.HasPrefix(d, "#") {
-				n++
-			}
-		}
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%s\t%s\n", l.Name, n, len(l.ASNs), len(l.CIDRs), strings.Join(users, ","), l.Source)
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%s\t%s\n", l.Name, config.CountRules(l.Domains), len(l.ASNs), len(l.CIDRs), strings.Join(users, ","), l.Source)
 	}
 	return tw.Flush()
 }
@@ -93,7 +86,7 @@ func rulesCheck(path string) error {
 		fmt.Printf("%s:%d: warning: %s\n", path, w.Line, w.Message)
 	}
 	f := res.File
-	fmt.Printf("%s: %d domain rules, %d ASNs, %d CIDRs\n", path, len(f.Domains), len(f.ASNs), len(f.CIDRs))
+	fmt.Printf("%s: %d domain rules, %d ASNs, %d CIDRs\n", path, config.CountRules(f.Domains), len(f.ASNs), len(f.CIDRs))
 	if len(res.Errors) > 0 {
 		return fmt.Errorf("%d error(s)", len(res.Errors))
 	}
@@ -106,6 +99,9 @@ func rulesImport(src, name string, convert bool) error {
 		return err
 	}
 	res := api.ParseList(text, convert)
+	if len(res.Errors) > 0 && config.IsHiss(res.File.Domains) { // all of it counts or nothing
+		return fmt.Errorf("nothing was saved: line %d: %s", res.Errors[0].Line, res.Errors[0].Message)
+	}
 	for _, e := range res.Errors {
 		fmt.Printf("line %d: skipped: %s\n", e.Line, e.Message)
 	}
@@ -128,7 +124,7 @@ func rulesImport(src, name string, convert bool) error {
 	if res.Converted > 0 {
 		fmt.Printf("converted %d line(s) from other list formats\n", res.Converted)
 	}
-	clean := rulefile.Format(f)
+	clean := api.FormatRules(f)
 	if pidAlive() {
 		body, _ := json.Marshal(map[string]any{"text": clean})
 		if _, err := call("PUT", "/api/lists/"+urlPath(f.Name), bytes.NewReader(body)); err != nil {
@@ -150,7 +146,7 @@ func rulesImport(src, name string, convert bool) error {
 			return err
 		}
 	}
-	fmt.Printf("rule list %q saved: %d domain rules, %d ASNs, %d CIDRs\n", f.Name, len(f.Domains), len(f.ASNs), len(f.CIDRs))
+	fmt.Printf("rule list %q saved: %d domain rules, %d ASNs, %d CIDRs\n", f.Name, config.CountRules(f.Domains), len(f.ASNs), len(f.CIDRs))
 	fmt.Println("attach it to a policy in the web UI (Policies → Edit → Rule lists)")
 	return nil
 }

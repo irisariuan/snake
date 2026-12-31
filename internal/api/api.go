@@ -687,6 +687,9 @@ func (s *Server) Serve(ctx context.Context, socket, lanIP string, port int) erro
 // the new one.
 func legacyRoutes(c *config.Config) error {
 	check := func(where string, rules []string) error {
+		if config.IsHiss(rules) {
+			return nil
+		}
 		for _, r := range match.Lines(rules) {
 			if conv, ok := match.ConvertLegacy(r); ok {
 				return fmt.Errorf("%s: rule %q: the route:...;if:... form was replaced; write it as: %s", where, r, strings.ReplaceAll(conv, "\n", " "))

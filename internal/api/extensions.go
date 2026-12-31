@@ -108,7 +108,7 @@ func usersOf(c *config.Config, name string) string {
 		})
 	}
 	for _, p := range c.Policies {
-		if runs(p.MITM) || slices.ContainsFunc(match.Extensions(p.Domains), func(n string) bool { return sameExtension(n, name) }) {
+		if runs(p.MITM) || slices.ContainsFunc(config.ExtensionsIn(p.Domains), func(n string) bool { return sameExtension(n, name) }) {
 			return fmt.Sprintf("the policy %q", p.Name)
 		}
 	}
