@@ -186,7 +186,7 @@ func (c *Config) translate(p Policy, get func(key ruleKey, make func() *carried)
 	}
 	one := key(nil)
 	alone := get(one, func() *carried {
-		out := carry(texts, nil)
+		out := carry(texts, nil, false)
 		out.keys = []ruleKey{one}
 		return out
 	})
@@ -211,7 +211,7 @@ func (c *Config) translate(p Policy, get func(key ruleKey, make func() *carried)
 		if len(all) > 1 {
 			converted.text = all[1]
 		}
-		out := carry(texts, &converted)
+		out := carry(texts, &converted, false)
 		out.errs = append(errs, out.errs...)
 		out.keys = []ruleKey{one, both}
 		return out
@@ -238,8 +238,8 @@ func remembers(rule string) bool {
 }
 
 // carry makes one set of the texts. converted are the lists in version 1, if they
-// matter to it.
-func carry(texts []text, converted *text) *carried {
+// matter to it. onlyRead: not what a router can do.
+func carry(texts []text, converted *text, onlyRead bool) *carried {
 	out := &carried{}
 	if converted != nil {
 		out.lists = true
@@ -288,7 +288,7 @@ func carry(texts []text, converted *text) *carried {
 		out.mixes = out.mixes || r.Trigger == "lookup" || asks(r, "connected") ||
 			slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.Arg("for") != nil })
 	}
-	if len(out.errs) > 0 {
+	if len(out.errs) > 0 || onlyRead {
 		return out
 	}
 	rules, errs := convert.ForRouter(set)
@@ -348,6 +348,7 @@ type kept struct {
 	sync.Mutex
 	made  map[ruleKey]*made
 	inUse map[ruleKey]bool // by the last Runtime
+	room  int              // for others
 }
 
 type ruleKey [sha256.Size]byte
@@ -357,13 +358,23 @@ type made struct {
 	rules *carried
 }
 
-const maxTried = 8 // that are not in use
+// expect makes room for all of a configuration that is about to be checked.
+func (k *kept) expect(c *Config) {
+	k.Lock()
+	k.room = 0
+	for _, p := range c.Policies {
+		if IsHiss(p.Domains) {
+			k.room += 2 // see translate
+		}
+	}
+	k.Unlock()
+}
 
 func (k *kept) get(key ruleKey, make func() *carried) *carried {
 	k.Lock()
 	m, ok := k.made[key]
 	if !ok {
-		if k.made == nil || len(k.made) >= len(k.inUse)+maxTried {
+		if k.made == nil || len(k.made) >= len(k.inUse)+k.room+8 {
 			k.drop()
 		}
 		m = &made{}
@@ -414,16 +425,17 @@ func (c *Config) checkVersions(p Policy) error {
 // CheckHissList checks the text of a rule list in Hiss by itself.
 // Without a mistake it gives the rules of version 1 that it is carried out as.
 func CheckHissList(name, rules string) ([]string, []RuleError) {
-	h := carry([]text{{"", HissHead, 0}, {name, rules, 0}}, nil)
+	h := carry([]text{{"", HissHead, 0}, {name, rules, 0}}, nil, false)
 	return h.domains, h.errs
 }
 
-// checkHissList checks a rule list in Hiss by itself.
+// checkHissList checks a rule list in Hiss that no policy uses: what it says on the
+// router is seen with one.
 func checkHissList(l RuleList) (errs []RuleError) {
 	if len(l.ASNs)+len(l.CIDRs) > 0 {
 		return []RuleError{{List: l.Name, Text: errInHiss}}
 	}
-	return carry([]text{{"", HissHead, 0}, textOf(l)}, nil).errs
+	return carry([]text{{"", HissHead, 0}, textOf(l)}, nil, true).errs
 }
 
 // normalizeLines cleans rules. Those in Hiss stay as they were written, but for

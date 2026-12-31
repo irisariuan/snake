@@ -85,7 +85,7 @@ func TestHissErrors(t *testing.T) {
 		{list("L", "@rules 2", `extension("x") -> route`), "rule list L: line 3: "},
 		{RuleList{Name: "L", Domains: []string{"@rules 2", "a.example"}, ASNs: []int{1}}, "rule list L: in version 2 addresses"},
 	} {
-		if err := hissConfig("x.example", x.list).Validate(); err == nil || !strings.HasPrefix(err.Error(), x.want) || strings.Count(err.Error(), "rule list L") != 1 {
+		if err := hissConfig("x.example", x.list).Validate(); err == nil || !strings.Contains(err.Error(), x.want) || strings.Count(err.Error(), "rule list L") != 1 {
 			t.Errorf("%v: %v, want %s", x.list, err, x.want)
 		}
 	}
@@ -142,7 +142,7 @@ func TestHissKept(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := len(lately.made); n > 1+maxTried {
+	if n := len(lately.made); n > 1+2+8 {
 		t.Errorf("%d are kept", n)
 	}
 	h := c.carry(c.Policies[0])
@@ -154,6 +154,30 @@ func TestHissKept(t *testing.T) {
 	}
 	if _, errs := c.CheckRules([]string{"@rules 2", "y.example"}, []string{"L"}); len(errs) > 0 || len(lately.made) != 1 {
 		t.Error("a check is kept", errs)
+	}
+}
+
+// With many policies too: what was checked is what is used then. A list that needs a
+// line of its policy can outlive it.
+func TestHissKeptOfMany(t *testing.T) {
+	l := RuleList{Name: "L", Domains: []string{"@rules 2", "connected(a.example) and b.example -> route"}}
+	for round := range 3 {
+		c := hissConfig("a.example", l)
+		for i := range 20 {
+			p := c.Policies[0]
+			p.ID, p.Name, p.Domains = i+2, fmt.Sprint("q", i), []string{"@rules 2", "a.example", fmt.Sprintf("x%d-%d.example", round, i)}
+			c.Policies = append(c.Policies, p)
+		}
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		h := c.carry(c.Policies[1])
+		if c.Runtime(); len(lately.made) != 21 || c.carry(c.Policies[1]) != h {
+			t.Errorf("%d are kept", len(lately.made))
+		}
+		if c.Policies = nil; c.Validate() != nil {
+			t.Error("the list cannot be there alone")
+		}
 	}
 }
 

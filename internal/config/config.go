@@ -1500,6 +1500,7 @@ func (c *Config) Validate() error {
 	if err := config.CheckExtensions(c.Extensions); err != nil {
 		add("extensions: %v", err)
 	}
+	lately.expect(c)
 	lists, told := map[string]bool{}, map[RuleError]bool{}
 	for _, l := range c.RuleLists {
 		if !nameRe.MatchString(l.Name) {
@@ -1633,11 +1634,9 @@ func (c *Config) Validate() error {
 		if IsHiss(p.Domains) {
 			h := c.carry(p)
 			for _, err := range h.errs {
-				if err.List == "" {
-					add(pre+"%v", err)
-				} else if !told[err] {
+				if err.List == "" || !told[err] { // one of a list for one policy only
 					told[err] = true
-					add("%v", err)
+					add(pre+"%v", err)
 				}
 			}
 			if len(h.errs) > 0 {

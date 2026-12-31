@@ -574,8 +574,9 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 func wrongDrop(errs []rulefile.Issue) error {
 	for _, e := range errs {
 		first, _, _ := strings.Cut(e.Text, "\n")
+		hiss := strings.Contains(first, "->") && strings.Contains(first, "drop") // without its first line
 		stars := e.Message == match.ErrStars && strings.HasPrefix(strings.ToLower(strings.TrimSpace(first)), "drop")
-		if stars || match.IsDropExpr(first) || match.OpensDrop(first) {
+		if hiss || stars || match.IsDropExpr(first) || match.OpensDrop(first) {
 			return fmt.Errorf("the list was not changed: its line %d has a mistake: %s", e.Line, e.Message)
 		}
 	}
