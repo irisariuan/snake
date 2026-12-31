@@ -29,6 +29,22 @@ var unseen = map[string]string{
 	"weekday":   "time and weekday do not work on the router yet",
 }
 
+// notInRules are the facts, triggers and actions that the router refuses in a
+// policy's rules in Hiss (convert.ForRouter).
+var notInRules = map[string]bool{
+	"app": true, "device": true, "group": true, "network": true, "port": true, "protocol": true, "time": true, "weekday": true,
+	"join": true, "leave": true, "var": true, "set": true, "turn_on": true, "turn_off": true,
+}
+
+// NotOnRouter reports whether the router refuses a word of Hiss, in a MITM tab or
+// in other rules: the editor does not offer it.
+func NotOnRouter(word string, tab bool) bool {
+	if tab {
+		return unseen[word] != ""
+	}
+	return notInRules[word]
+}
+
 // CheckTab is what is wrong with a MITM tab in Hiss.
 func CheckTab(lines []string) (errs []RuleError) {
 	all := text{text: strings.Join(lines, "\n")}

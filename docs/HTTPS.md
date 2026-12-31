@@ -254,11 +254,11 @@ The commands come after the content rules of the policy.
 
 ### MITM rules in version 2 (Hiss)
 
-> Only on the `experiment` branch. The web page does not help with it yet: no colors and no
-> suggestions.
+> Only on the `experiment` branch.
 
 A policy whose rules are in [version 2](RULES.md#version-2-of-the-rules-hiss) has its MITM tab
-in version 2 too, with `@rules 2` as the first line:
+in version 2 too, with `@rules 2` as the first line. *Version of the rules* in the policy's *Rules*
+card changes both together:
 
 ```
 @rules 2
@@ -276,6 +276,7 @@ shop.example/ads -> drop
 - The router refuses what it does not know there: `app(...)`, `device(...)`, `group(...)`,
   `network(...)`, `port`, `connected(...)`, `time` and `weekday`. Choose the devices in the policy.
 - With one mistake the tab is not saved, and you get the line and the reason.
+- *New rule* in the live viewer adds its rule in version 2 to such a policy.
 - Lists of MITM rules (`mitm_lists`) and the list for no policy stay in version 1. A policy in
   version 2 cannot use such lists yet.
 

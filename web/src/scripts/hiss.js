@@ -1,0 +1,119 @@
+// Rules in version 2, called Hiss, as the editors show them. What a rule means,
+// its colours and its suggestions come from the daemon (snake-hiss): here is only
+// what has to be there between two of its answers.
+
+export const HEAD = '@rules 2';
+
+const lines = (rules) => (Array.isArray(rules) ? rules.join('\n') : String(rules)).replace(/^\ufeff/, '').split('\n');
+
+/** Whether rules, a text or its lines, are in Hiss (hiss.Headed). */
+export function isHiss(rules) {
+  const first = lines(rules).find((l) => l.trim());
+  return !!first && first.trim().startsWith('@rules');
+}
+
+/** How many lines say something: not the version, comments or a closing }. */
+export function countRules(rules) {
+  const v2 = isHiss(rules);
+  return lines(rules).filter((l) => { l = l.trim(); return l && l[0] !== '#' && !(v2 && (l[0] === '@' || l === '}')); }).length;
+}
+
+/** The lines of an editor's text to save: none when it only says the version. */
+export function toSave(text) {
+  const out = text.split('\n').map((l) => l.trimEnd());
+  if (!out.some((l) => l && l !== HEAD)) return [];
+  while (!out[0]) out.shift();
+  while (!out[out.length - 1]) out.pop();
+  return out;
+}
+
+const about = /^\s*#\s*@(name|description|source)\b/;
+
+/** A rule file in Hiss (formatHiss in the daemon): what is told about it are comments below the first line. */
+export function fileOf(f) {
+  const rules = f.domains.slice();
+  while (rules.length && !rules[0].trim()) rules.shift();
+  const told = ['name', 'description', 'source'].filter((k) => (f[k] || '').trim()).map((k) => '# @' + k + ' ' + f[k].trim().split(/\s+/).join(' '));
+  return [rules[0] || HEAD].concat(told, rules.slice(1)).join('\n').replace(/\n*$/, '\n');
+}
+
+/** The rules of a file in Hiss without its first line and what is told about it: to go on another text with. */
+export function bodyOf(text) {
+  const ls = lines(text);
+  while (ls.length && !ls[0].trim()) ls.shift();
+  if (isHiss(ls)) ls.shift();
+  while (ls.length && about.test(ls[0])) ls.shift();
+  return ls.join('\n').replace(/^\n+/, '');
+}
+
+/** A rule file, in either version, with this name if it has none. */
+export function withName(text, name) {
+  if (!name) return text;
+  if (isHiss(text)) return /^\s*#\s*@name\s+\S/m.test(text) ? text : text.replace(/^(\ufeff?\s*@rules.*)(\n|$)/, (_, first) => first + '\n# @name ' + name + '\n');
+  return /^@name /m.test(text) ? text : text.replace('# snake rules v1\n', () => '# snake rules v1\n@name ' + name + '\n');
+}
+
+// The parts [start, length, kind] of a line that was old and is now.
+function moved(parts, old, now) {
+  let a = 0, b = 0;
+  const most = Math.min(old.length, now.length);
+  while (a < most && old[a] === now[a]) a++;
+  while (b < most - a && old[old.length - 1 - b] === now[now.length - 1 - b]) b++;
+  const by = now.length - old.length, tail = old.length - b, out = [];
+  for (const [at, len, kind] of parts) {
+    const end = at + len;
+    if (end <= a && !(end === a && a === tail && by > 0 && kind !== 'sign')) out.push([at, len, kind]);
+    else if (at >= tail) out.push([at + by, len, kind]);
+    else if (at <= a) { // it goes on through what was typed
+      const stop = end >= tail ? end + by : a;
+      if (stop > at) out.push([at, stop - at, kind]);
+    } else if (end > tail) out.push([tail + by, end - tail, kind]);
+  }
+  return out;
+}
+
+/** The colours of a text while the daemon has not read it yet: those that it gave
+ *  for another one (was: { lines, colours }), as far as they are alike. */
+export function coloursFor(now, was) {
+  if (!was || !was.colours) return now.map(() => []);
+  const old = was.lines, most = Math.min(old.length, now.length);
+  let a = 0, b = 0;
+  while (a < most && old[a] === now[a]) a++;
+  while (b < most - a && old[old.length - 1 - b] === now[now.length - 1 - b]) b++;
+  return now.map((l, i) => {
+    if (i < a) return was.colours[i];
+    if (i >= now.length - b) return was.colours[i - now.length + old.length];
+    return i < old.length - b ? moved(was.colours[i], old[i], l) : [];
+  });
+}
+
+const CLASS = { comment: 'com', keyword: 'kw', sign: 'op', site: 'dom', address: 'num', regex: 're', value: 'num', text: 'str', escape: 'op',
+  name: 'dir', function: 'dir', type: 'kw', trigger: 'sess', fact: 'kw', action: 'sess', argument: 'dir', mistake: 'neg' };
+
+/** A line in pieces [class, text]; '' is plain. */
+export function pieces(line, parts) {
+  const out = [], add = (cls, t) => { if (t) out.push([cls, t]); };
+  let at = 0;
+  for (const [from, len, kind] of parts) {
+    if (from < at) continue;
+    add('', line.slice(at, from));
+    const t = line.slice(from, at = from + len);
+    if (kind === 'site') t.split(/(\*+)/).forEach((p) => add(p[0] === '*' ? 'wild' : 'dom', p));
+    else add(kind === 'action' && t === 'drop' || kind === 'sign' && t === '!' ? 'drop' : CLASS[kind] || '', t);
+  }
+  add('', line.slice(at));
+  return out;
+}
+
+// The lines that begin with what they are for: not const, if and the like.
+const forSites = (rules) => lines(rules).map((l) => l.trim()).filter((l) => l && !/^([#@!}]|(const|var|fn|if)\b)/.test(l));
+
+/** The lines of a MITM tab in Hiss that open sites. One for * alone opens none. */
+export function openedByHiss(rules) { return forSites(rules).filter((l) => !/^\*\s*(->|\band\b)/.test(l)); }
+
+/** What a MITM tab in Hiss opens, roughly, as opens() of sitelines.js says it. */
+export function opensInHiss(rules) {
+  const sites = openedByHiss(rules);
+  return { every: sites.some((l) => /^\*\*(\s|$)/.test(l)), named: sites.some((l) => /^\*(\s*(#.*)?)$/.test(l)), count: sites.length,
+    out: lines(rules).filter((l) => l.trim()[0] === '!').length };
+}

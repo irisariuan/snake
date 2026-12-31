@@ -1,6 +1,7 @@
 // Rules made from a request that the live viewer kept, rules tried on one, and
 // what rules changed. The router does all three (snake-core, shared/tryrule);
 // nothing is sent, and nothing is saved here.
+import { HEAD, bodyOf, isHiss } from './hiss.js';
 import { el } from './dom.js';
 import { tx, said } from './i18n.js';
 import { checkbox, select, textInput, textArea, formBox } from './controls.js';
@@ -8,6 +9,16 @@ import { shown } from './extensions.js';
 
 /** The lines with a new one. The first fake: line that fits answers, so a new one goes before the others. */
 export function adding(line, lines) { return /^fake\s*[[:]/i.test(line) ? [line].concat(lines) : lines.concat(line); }
+
+/** A list with a rule of version 1 added, as adding does, also when the list is in Hiss (hiss): { lines, at: where the rule is }. */
+export async function added(api, line, lines, hiss) {
+  if (!hiss) { const all = adding(line, lines); return { lines: all, at: all[0] === line ? 0 : all.length - 1 }; }
+  const c = await api('POST', '/api/rulefile/convert', { rules: HEAD, sites: line });
+  if (c.lost) throw new Error(c.notes[0].message);
+  const own = bodyOf(c.sites).trimEnd().split('\n'), rest = lines.some((l) => l.trim()) ? bodyOf(lines.join('\n')).split('\n') : [];
+  const first = adding(line, ['']).at(0) === line;
+  return { lines: [HEAD].concat(first ? own : rest, first ? rest : own), at: first ? 1 : 1 + rest.length };
+}
 
 /** A fake answer as the form has it, for the site and methods that from is for; a string: what is wrong. */
 export function typedFake(from, typed) {
@@ -200,13 +211,13 @@ export function askRule(api, e, lists) {
       const r = await make(now);
       if (!now()) return;
       if (!r.line) { result.replaceChildren(); return; }
-      const into = lists.find((l) => l.id === id), own = adding(r.line, into ? into.lines : []), all = own.concat(into ? into.more : []);
+      const into = lists.find((l) => l.id === id), own = await added(api, r.line, into ? into.lines : [], into && into.hiss), all = own.lines.concat(into ? into.more : []);
       const c = contentOf(took, lists, id, into ? into.content : []);
       const t = await api('POST', '/api/mitm/try', { id: e.id, lines: all, content: c.rules, of: starsOf(all, into) });
       if (!now()) return;
       result.replaceChildren(el('div', { class: 'small' }, tx`The rule`), el('div', { class: 'mono tw:break-all', 'data-rule': '' }, shown(r.line.slice(0, 500))),
         ...(r.warning ? [el('div', { class: 'small tw:text-warn' }, shown(said(r.warning)))] : []),
-        el('div', { class: 'small tw:mt-2' }, tx`Test##result`), el('div', null, trialView(t, all, c.rules, own[0] === r.line ? 0 : own.length - 1)), ...c.note);
+        el('div', { class: 'small tw:mt-2' }, tx`Test##result`), el('div', null, trialView(t, all, c.rules, own.at)), ...c.note);
     } catch (x) {
       if (now()) result.replaceChildren(el('div', { class: 'small tw:text-warn' }, shown(x.message)));
     }
@@ -231,7 +242,7 @@ export function askRule(api, e, lists) {
 }
 
 /** The rules of the policy that a list is of, where a line is "*": it stands for their sites. */
-const starsOf = (lines, list) => list && list.of && lines.some((l) => /^\s*\*(\s+#.*)?\s*$/.test(l)) ? list.of : undefined;
+const starsOf = (lines, list) => list && list.of && lines.some((l) => isHiss(lines) ? l.includes('*') : /^\s*\*(\s+#.*)?\s*$/.test(l)) ? list.of : undefined;
 
 /** Tries a list of sites and content rules, as they stand in the form, on one of the requests that the live viewer kept (events). own: its { id, lines, content }, lists: as in askRule. */
 export function askTry(api, events, own, lists) {
