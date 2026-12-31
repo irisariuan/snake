@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -350,6 +351,46 @@ func TestLoadQuotesSavedValues(t *testing.T) {
 		c.Normalize()
 		if err := Save(path, c); err != nil || !c.MITM.QuotedSites {
 			t.Fatal(err)
+		}
+	}
+}
+
+// A file from before "*" and "**" differed keeps its meaning, once.
+func TestLoadStars(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte(`{"mitm":{"per_policy":true,"domains":["*"],"site_rules":["drop:**/x"]},
+		"mitm_lists":[{"name":"L","lines":["* # all"]}],
+		"policies":[{"id":1,"name":"p","domains":["a.example"],"lists":["R"],"mitm":["*","drop:**/x","b.example"]}],
+		"rule_lists":[{"name":"R","domains":["c.example"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 { // the third time with lines written now
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"**", "drop:*/x", "b.example"}
+		if i == 2 {
+			want = []string{"*", "drop:**/x"}
+		}
+		if p := c.Policies[0]; !slices.Equal(p.MITM, want) || i < 2 && c.MITMLists[0].Lines[0] != "** # all" {
+			t.Fatalf("%d: %+v %+v", i, p.MITM, c.MITMLists)
+		}
+		if l := c.MITM.Sites(); !l.Match("any.example").Matched || slices.Contains(c.MITM.SiteLines(), "drop:**/x") {
+			t.Errorf("%d: the list for the rest: %q", i, c.MITM.SiteLines())
+		}
+		if i == 1 {
+			c.Policies[0].MITM = []string{"*", "drop:**/x"}
+		}
+		c.Normalize()
+		if !c.MITM.NamedStars { // also for * in the list for the rest
+			t.Errorf("%d: %+v", i, c.MITM)
+		}
+		if err := Save(path, c); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.NamedSites(c.Policies[0]); !slices.Contains(got, "a.example") || !slices.Contains(got, "c.example") {
+			t.Errorf("%q", got)
 		}
 	}
 }

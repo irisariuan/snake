@@ -110,6 +110,10 @@ with quotation marks there, put `"quoted_sites": true` next to them under `mitm`
 Snake takes the lines for ones saved by an older version and reads the marks as part of the
 text.
 
+If you write `*` or `**` in such lines, or in a policy's `mitm`, put `"named_stars": true` there
+too. Without it, Snake takes a lone `*` for one saved by an older version, which meant every
+website, and writes it as `**`.
+
 The daemon writes the same settings a second time to `settings.json` beside it, in the format of
 the Snake Apps. It is there to find out that all settings can be kept in the new format, and is
 read only with the experiment `settings`. Do not edit it; you may delete it. It holds your

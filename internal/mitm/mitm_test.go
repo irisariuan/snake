@@ -803,12 +803,26 @@ func dnsAnswer(t *testing.T, q []byte, recs ...dnsmessage.HTTPSResource) []byte 
 func TestWantsWildcardAndExclusion(t *testing.T) {
 	s := newSite(t)
 	m := newProxy(t, s)
-	if err := m.Configure(Config{Enabled: true, Router: true, Sites: []string{"*", "!bank.example"}}); err != nil {
+	if err := m.Configure(Config{Enabled: true, Router: true, Sites: []string{"**", "!bank.example"}}); err != nil {
 		t.Fatal(err)
 	}
 	a := netip.MustParseAddr("192.168.52.7")
 	if !m.Wants(a, nil, 0, "anything.test") || m.Wants(a, nil, 0, "bank.example") || m.Wants(a, nil, 0, "www.bank.example") {
 		t.Fatal("wildcard with an exclusion")
+	}
+}
+
+// "*" in a policy's list is the sites in its rules; in that of no policy each.
+func TestWantsNamed(t *testing.T) {
+	m := newProxy(t, newSite(t))
+	if err := m.Configure(Config{Enabled: true, Router: true, Lists: map[int][]string{3: {"*"}, -3: {"*", "old.example"}}, Named: map[int][]string{3: {"a.example", "!no.a.example"}}}); err != nil {
+		t.Fatal(err)
+	}
+	a := netip.MustParseAddr("192.168.52.7")
+	for name, want := range map[string]bool{"www.a.example": true, "no.a.example": false, "b.example": false} {
+		if m.Wants(a, nil, 3, name) != want || m.Wants(a, nil, -3, name) != want {
+			t.Errorf("%s: want %v", name, want)
+		}
 	}
 }
 

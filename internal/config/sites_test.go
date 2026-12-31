@@ -69,13 +69,13 @@ func TestShareSites(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"mitm":{"domains":["*","!*.Bank.test"]},"policies":[{"id":1,"domains":["www.bank.test"],"leak":{"sniff_sni":true}}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := Load(path); err != nil || strings.Join(o.Policies[0].MITM, " ") != "* !bank.test" {
+	if o, err := Load(path); err != nil || strings.Join(o.Policies[0].MITM, " ") != "** !bank.test" {
 		t.Errorf("%+v %v", o, err)
 	}
 	// A policy that also takes connections by address: those were left alone,
 	// so a line for more than the policy's names becomes these names.
 	for _, x := range []struct{ policy, want string }{
-		{`"domains":["films.test"]`, "* !bank.test"},
+		{`"domains":["films.test"]`, "** !bank.test"},
 		{`"domains":["films.test","!no.films.test","drop:ads.test"],"cidrs":["203.0.113.0/24"]`, "films.test !bank.test !no.films.test"},
 		{`"domains":["films.test","www.video.test","=video.test","a.www.video.test"],"asns":[64500]`, "films.test www.video.test =video.test a.www.video.test !bank.test"},
 		{`"domains":["test.example","live.video.test","# note"],"client_tag":3`, "test.example live.video.test !bank.test"},
@@ -121,7 +121,7 @@ func TestShareSites(t *testing.T) {
 	for _, d := range many.Domains {
 		long = append(long, strings.TrimSpace(d))
 	}
-	for list, want := range map[int]string{0: "*", 1: "a7.test"} {
+	for list, want := range map[int]string{0: "**", 1: "a7.test"} {
 		o := Default()
 		o.MITM.Domains = long[list:]
 		o.Policies = []Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"a7.test"},
@@ -182,7 +182,7 @@ func TestPolicySites(t *testing.T) {
 		}
 	}
 	// Names that rules do not take keep their meaning.
-	if got := (MITM{Domains: []string{"*", "!192.0.2.1", "b.example"}}).SiteLines(); strings.Join(got, " ") != `* !re:(^|\.)192\.0\.2\.1$ b.example` {
+	if got := (MITM{Domains: []string{"*", "!192.0.2.1", "b.example"}}).SiteLines(); strings.Join(got, " ") != `** !re:(^|\.)192\.0\.2\.1$ b.example` {
 		t.Errorf("%q", got)
 	}
 }

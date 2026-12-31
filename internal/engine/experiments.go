@@ -11,6 +11,7 @@ import (
 
 	shared "github.com/irisariuan/snake-core/shared/config"
 
+	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake/internal/compare"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/decide"
@@ -180,13 +181,17 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 	c := mitm.Config{Enabled: on}
 	if c.Enabled {
 		c.Sites = cfg.MITM.SiteLines()
-		c.Lists = map[int][]string{}
+		c.Lists, c.Named = map[int][]string{}, map[int][]string{}
 		for _, p := range cfg.Policies {
 			if !p.Enabled {
 				continue
 			}
-			if lines := cfg.SiteLines(p); len(lines) > 0 {
+			lines := cfg.SiteLines(p)
+			if len(lines) > 0 {
 				c.Lists[p.ID] = lines
+			}
+			if sitelist.HasNamed(lines) {
+				c.Named[p.ID] = cfg.NamedSites(p)
 			}
 			if lines := cfg.LedLines(p); lines != nil {
 				c.Lists[shared.Led(p.ID)] = lines

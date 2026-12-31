@@ -202,7 +202,7 @@ export function askRule(api, e, lists) {
       if (!r.line) { result.replaceChildren(); return; }
       const into = lists.find((l) => l.id === id), own = adding(r.line, into ? into.lines : []), all = own.concat(into ? into.more : []);
       const c = contentOf(took, lists, id, into ? into.content : []);
-      const t = await api('POST', '/api/mitm/try', { id: e.id, lines: all, content: c.rules });
+      const t = await api('POST', '/api/mitm/try', { id: e.id, lines: all, content: c.rules, of: starsOf(all, into) });
       if (!now()) return;
       result.replaceChildren(el('div', { class: 'small' }, tx`The rule`), el('div', { class: 'mono tw:break-all', 'data-rule': '' }, shown(r.line.slice(0, 500))),
         ...(r.warning ? [el('div', { class: 'small tw:text-warn' }, shown(said(r.warning)))] : []),
@@ -230,6 +230,9 @@ export function askRule(api, e, lists) {
   return ask();
 }
 
+/** The rules of the policy that a list is of, where a line is "*": it stands for their sites. */
+const starsOf = (lines, list) => list && list.of && lines.some((l) => /^\s*\*(\s+#.*)?\s*$/.test(l)) ? list.of : undefined;
+
 /** Tries a list of sites and content rules, as they stand in the form, on one of the requests that the live viewer kept (events). own: its { id, lines, content }, lists: as in askRule. */
 export function askTry(api, events, own, lists) {
   const kept = events.filter((e) => (e.req_headers || []).length && !e.again).reverse();
@@ -240,7 +243,7 @@ export function askTry(api, events, own, lists) {
     try {
       const c = contentOf(await tookOf(api, id), lists, own.id, own.content);
       if (mine !== round) return;
-      const t = await api('POST', '/api/mitm/try', { id, lines: own.lines, content: c.rules });
+      const t = await api('POST', '/api/mitm/try', { id, lines: own.lines, content: c.rules, of: starsOf(own.lines, own) });
       if (mine === round) result.replaceChildren(el('div', null, trialView(t, own.lines, c.rules)), ...c.note);
     } catch (x) { if (mine === round) result.replaceChildren(el('div', { class: 'small tw:text-warn' }, shown(x.message))); }
   }

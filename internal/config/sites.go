@@ -27,7 +27,7 @@ func (m MITM) SiteLines() []string {
 		}
 		out = append(out, d)
 	}
-	return append(out, m.SiteRules...)
+	return sitelist.Everywhere(append(out, m.SiteRules...)) // no policy, so * is every site
 }
 
 // checkSiteLines checks a policy's list.

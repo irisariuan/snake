@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/logx"
@@ -182,6 +184,12 @@ func (a *Agent) apply(b Bundle) error {
 	}
 	if !b.QuotedSites {
 		b.SiteRules = config.UpgradeSites(b.SiteRules)
+	}
+	if !b.NamedStars {
+		b.SiteRules = slices.Clone(b.SiteRules)
+		for i, l := range b.SiteRules {
+			b.SiteRules[i] = sitelist.UpgradeStars(l)
+		}
 	}
 	if err := a.mitm.Configure(mitm.Config{Enabled: true, Sites: config.MITM{Domains: b.Domains, SiteRules: b.SiteRules}.SiteLines(), MaxConns: b.MaxConns, Plain: b.Plain, AsSent: b.ECHAsSent, BlockRefused: b.BlockRefused, Nets: b.Nets}); err != nil {
 		return err

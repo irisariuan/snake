@@ -66,6 +66,9 @@ type Config struct {
 	Router       bool           // on for every client the SNI proxy sees
 	Policies     map[int]bool   // on for these policies' clients
 	Nets         []netip.Prefix // on for clients with an address in these networks
+	// Named are the rules for sites of the policies (by id) with "*" in their
+	// list, which stands for them.
+	Named map[int][]string
 	// Redirects are the policies' redirect: rules (Request.To). When they
 	// change, what was noted about sites that failed is forgotten.
 	Redirects []string
@@ -141,11 +144,11 @@ func (m *Proxy) Configure(c Config) error {
 	if was := m.cfg.Load(); was != nil && reflect.DeepEqual(*was, c) && (m.CA() != nil || !c.Enabled) {
 		return nil
 	}
-	c.Sites, c.Lists = slices.Clone(c.Sites), maps.Clone(c.Lists)
+	c.Sites, c.Lists, c.Named = slices.Clone(c.Sites), maps.Clone(c.Lists), maps.Clone(c.Named)
 	// Without content rules: each connection brings its policy's (Request.Content).
 	lists := make(map[int]config.Intercept, len(c.Lists)+1)
 	for id, l := range c.Lists {
-		lists[id] = config.Intercept{Lines: l}
+		lists[id] = config.Intercept{Lines: l, Sites: c.Named[max(id, -id)]}
 	}
 	lists[0] = config.Intercept{Lines: c.Sites}
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)

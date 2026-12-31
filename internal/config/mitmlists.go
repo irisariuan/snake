@@ -93,7 +93,7 @@ func (c *Config) LedLines(p Policy) []string {
 // whether they are intercepted. on: the experiment is, for this policy.
 func (c *Config) MITMNeeds(p Policy, on bool) ([]config.NeedSite, error) {
 	s := &config.Config{MITMLists: c.MITMLists, MITM: config.MITM{On: on}}
-	return s.MITMNeeds(config.Policy{Domains: p.Domains, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto})
+	return s.MITMNeeds(config.Policy{Domains: c.Expand(Policy{Domains: p.Domains, Lists: p.Lists}).Domains, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto})
 }
 
 // ReadMITMList reads the text of a list from elsewhere. Lines for something the

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
@@ -213,6 +214,9 @@ type MITM struct {
 	// quotation marks where they need them. A file without it is from
 	// before: Load writes its lines the new way.
 	QuotedSites bool `json:"quoted_sites,omitempty"`
+	// NamedStars is true when a line has "*" or "**" with the meaning they have
+	// since they differ. A file without it is from before: see upgradeStars.
+	NamedStars bool `json:"named_stars,omitempty"`
 	// PerPolicy is true once the policies have lists of their own
 	// (Policy.MITM). A file without it is from when Domains and SiteRules
 	// were for every connection: see shareSites.
@@ -326,6 +330,7 @@ func (c *Config) normalizeExperiments() {
 	for i := range c.Policies {
 		c.Policies[i].MITM = trimLines(c.Policies[i].MITM)
 	}
+	c.MITM.NamedStars = c.hasNewStars()
 	c.MITM.StrictNetworks = dedup(mapStr(c.MITM.StrictNetworks, strings.TrimSpace))
 	c.MITM.Helper.Addr = strings.TrimSpace(c.MITM.Helper.Addr)
 	c.MITM.Helper.Token = strings.TrimSpace(c.MITM.Helper.Token)
@@ -398,6 +403,43 @@ func UpgradeSites(lines []string) []string {
 	return lines
 }
 
+// upgradeStars writes the lines of a file from before "*" was the sites in the
+// policy's rules and "**" every site: then both were every site, and behind a
+// command neither opened one.
+func (c *Config) upgradeStars() {
+	if c.MITM.NamedStars {
+		return
+	}
+	for _, lines := range c.starLines() {
+		for i, l := range lines {
+			lines[i] = sitelist.UpgradeStars(l)
+		}
+	}
+}
+
+func (c *Config) hasNewStars() bool {
+	return slices.ContainsFunc(c.starLines(), func(lines []string) bool { return slices.ContainsFunc(lines, sitelist.NewStars) })
+}
+
+// starLines are all lists of intercepted sites. Domains has no command, and its
+// "*" is every site still.
+func (c *Config) starLines() [][]string {
+	out := [][]string{c.MITM.SiteRules}
+	for _, p := range c.Policies {
+		out = append(out, p.MITM)
+	}
+	for _, l := range c.MITMLists {
+		out = append(out, l.Lines)
+	}
+	return out
+}
+
+// NamedSites are the rules for sites of a policy, saved or not, with those of
+// its lists: "*" in its MITM list stands for them.
+func (c *Config) NamedSites(p Policy) []string {
+	return (&config.Config{}).NamedSites(config.Policy{Domains: c.Expand(p).Domains})
+}
+
 // ErrOldSites is the error for a list from before values had quotation marks,
 // sent by a page that was open during the update.
 var ErrOldSites = errors.New("the list of intercepted sites comes from an older version of this page: reload the page, then change and save it again")
@@ -412,7 +454,9 @@ func (m MITM) CheckQuoted() error {
 }
 
 // Sites is the list of intercepted sites, ready for use.
-func (m MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
+func (m MITM) Sites() *sitelist.List {
+	return sitelist.Compile(m.Domains, sitelist.Everywhere(m.SiteRules))
+}
 
 // Intercepts reports whether some list has any site, not only some to leave
 // out, or a policy opens some by itself. It does not compile the lists.

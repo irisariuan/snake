@@ -155,8 +155,11 @@ type Bundle struct {
 	// QuotedSites: the lines have the form with quotation marks
 	// (config.MITM). An older router does not say so.
 	QuotedSites bool `json:"quoted_sites,omitempty"`
-	MaxConns    int  `json:"max_conns"`
-	Plain       bool `json:"plain"`
+	// NamedStars: "*" and "**" differ in them (config.MITM). An older router
+	// does not say so.
+	NamedStars bool `json:"named_stars,omitempty"`
+	MaxConns   int  `json:"max_conns"`
+	Plain      bool `json:"plain"`
 	// ECHAsSent as in config.MITM. An older helper hides the names.
 	ECHAsSent bool `json:"ech_as_sent,omitempty"`
 	// BlockRefused: drop what a device that refused the certificate
