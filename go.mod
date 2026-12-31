@@ -6,7 +6,7 @@ require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/florianl/go-nfqueue/v2 v2.1.0
 	github.com/irisariuan/snake-core/shared v0.0.0-20261231174250-d5c3246e6067
-	github.com/irisariuan/snake-hiss v0.0.0-20261231172749-02f977a969e0
+	github.com/irisariuan/snake-hiss v0.0.0-20261231181357-14a5703b1ecc
 	github.com/irisariuan/snakey-protocol v0.8.1-0.20261229094140-76719add0007
 	github.com/klauspost/compress v1.21.0
 	github.com/mdlayher/netlink v1.11.2
