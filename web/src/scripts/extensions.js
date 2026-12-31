@@ -1,6 +1,7 @@
 // The Extensions page: scripts of the owner's that rules ask (snake-core,
 // shared/extension). The code is saved with the configuration; whether it may
 // run is asked on this page, for each version of it.
+import { isHiss } from './hiss.js';
 import { el } from './dom.js';
 import { tx, said } from './i18n.js';
 import { textInput, textArea, numberInput, select, searchInput } from './controls.js';
@@ -52,7 +53,10 @@ export function usersOf(cfg, name) {
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), end = '(?![\\p{L}\\p{M}\\p{N}_.-])';
   const asks = new RegExp('^\\s*extension\\s*(?:\\[[^\\]]*\\]\\s*)?:\\s*' + n + end, 'iu');
   const runs = new RegExp('^\\s*extension.*;\\s*run:\\s*["\']?' + n + end, 'iu');
-  const out = cfg.policies.filter((p) => p.domains.some((r) => asks.test(r)) || (p.mitm || []).some((r) => runs.test(r))).map((p) => p.name);
+  // In Hiss the name can stand anywhere, as in a const: in doubt it is used.
+  const quoted = new RegExp('["\']' + n + '["\']', 'iu');
+  const any = (rules, asked) => (isHiss(rules) ? /\b(extension|run)\s*\(/.test(rules.join('\n')) && quoted.test(rules.join('\n')) : rules.some((r) => asked.test(r)));
+  const out = cfg.policies.filter((p) => any(p.domains, asks) || any(p.mitm || [], runs)).map((p) => p.name);
   if (((cfg.mitm || {}).site_rules || []).some((r) => runs.test(r))) out.push('');
   return out;
 }
@@ -169,7 +173,7 @@ export function viewExtensions(b, h) {
 // Why the policies' rules are not asked ('': they are, or there are none).
 function asksInVain(state) {
   const x = state.exp;
-  if (!x || x.error || !state.cfg.policies.some((p) => p.enabled && p.domains.some((r) => /^\s*extension\s*[:[]/i.test(r)))) return '';
+  if (!x || x.error || !state.cfg.policies.some((p) => p.enabled && p.domains.some((r) => (isHiss(p.domains) ? /^[^#]*\bextension\s*\(/ : /^\s*extension\s*[:[]/i).test(r)))) return '';
   if (x.can_decide === false) return tx`This router's system lacks what extension: rules in policies need, so they do nothing. Those in lists of intercepted sites work.`;
   return x.decide ? '' : tx`The extension: rules in your policies do nothing yet: they need the experiment "Let the apps' engine choose the tunnel".`;
 }

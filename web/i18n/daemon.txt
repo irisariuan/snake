@@ -1311,3 +1311,6 @@ lists of MITM rules are in version 1 and cannot be used by a policy in version 2
 the list for connections that no policy takes is in version 1 of the rules: take @rules 2 out
 do not ask for the port in the MITM tab on the router: which sites are opened does not go by it
 @rules has to be the first line, above the comments: nothing of the text is used
+fix the mistakes in the rules first, then change the version
+fix the mistakes in the MITM rules first, then change the version
+lists of MITM rules are in version 1 of the rules: take @rules 2 out

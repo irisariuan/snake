@@ -139,7 +139,7 @@ function review(l, h) {
 export function editMITMList(b, h) {
   const { state, btn } = h, d = state.mitmEdit;
   const field = (key, label, input) => { input.oninput = () => { d[key] = input.value; d.changed = true; }; return [el('label', { class: 'f', for: input.id }, label), input]; };
-  const ed = h.ruleEditor({ sites: true, of: () => ({}), id: 'mitm-list-rules', height: 360, value: d.text, placeholder: 'example.com\n!~bank', onChange: (v) => { d.text = v; d.changed = true; } });
+  const ed = h.ruleEditor({ sites: true, old: true, of: () => ({}), id: 'mitm-list-rules', height: 360, value: d.text, placeholder: 'example.com\n!~bank', onChange: (v) => { d.text = v; d.changed = true; } });
   function save() {
     if (d.saving) return;
     if (!d.name.trim()) { h.toast(tx`Name required`); return; }

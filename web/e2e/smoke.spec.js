@@ -2678,3 +2678,64 @@ test('What is changed on the page is what the router has', async ({ page }) => {
   const r = await page.request.put('/api/config', { headers, data: before });
   expect(r.ok()).toBe(true);
 });
+
+// Colours, suggestions, the formatter and the conversion all come from the daemon.
+test('A policy and a rule list change to version 2 of the rules and back', async ({ page }) => {
+  await open(page);
+  await go(page, 'Policies');
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const rules = page.locator('#snake textarea.redit-ta >> nth=0'), sites = page.locator('#pol-mitm-rules'), version = page.locator('#snake [data-version]');
+  const pick = async (name) => { await version.click(); await page.getByRole('option', { name }).click(); };
+  await page.locator('#mitm-card summary').first().click();
+  await rules.fill('a.example\ndrop:ads.example\nasn:13335');
+  await sites.fill('shop.example\ndrop:shop.example/ads');
+  await pick('Version 2');
+  await expect(rules).toHaveValue('@rules 2\na.example\nads.example -> drop\nAS13335\n');
+  await expect(sites).toHaveValue('@rules 2\nshop.example\nshop.example/ads -> drop\n');
+  const row = (n) => page.locator('#snake .redit-hl >> nth=0').locator('div').nth(n);
+  await expect(row(2).locator('.t-drop')).toHaveText('drop');
+  await expect(page.locator('#snake .redit-status >> nth=0')).toContainText('valid');
+  // A mistake, a suggestion and the formatter.
+  await rules.press('Control+End');
+  await rules.pressSequentially('b.example and port == 1');
+  await expect(page.locator('#snake .redit-hl >> nth=0').locator('.l-err')).toHaveCount(1);
+  await rules.fill('@rules 2\nconst ads = ~ads\n');
+  await rules.press('Control+End');
+  await rules.pressSequentially('$a');
+  await expect(page.locator('#snake .sg-pop .sg-text').first()).toHaveText('$ads');
+  await rules.press('Enter');
+  await rules.pressSequentially('->drop');
+  await page.getByRole('button', { name: 'Tidy' }).first().click();
+  await expect(rules).toHaveValue('@rules 2\nconst ads = ~ads\n$ads -> drop\n');
+  await page.getByRole('button', { name: 'Update policy' }).click();
+  await expect(page.locator('#snake table tr').nth(1)).toContainText('2 domain rules');
+  // Back: only after a question, as nothing converts version 2.
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  await expect(version).toContainText('Version 2');
+  await pick('Version 1');
+  await page.getByRole('button', { name: 'Use version 1' }).click();
+  await expect(rules).toHaveValue('');
+  await expect(version).toContainText('Version 1');
+  // A rule that version 2 does not have is told before anything changes.
+  await rules.fill('a.example\ndrop[ttl=-1;set=0]:a.example');
+  await pick('Version 2');
+  const box = page.locator('.dlg');
+  await expect(box).toContainText('only a comment stays');
+  await box.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rules).toHaveValue('a.example\ndrop[ttl=-1;set=0]:a.example');
+
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.locator('.dlg').getByRole('button').last().click();
+  await go(page, 'Rule lists');
+  await page.getByRole('button', { name: '+ New list' }).click();
+  await rules.fill('# snake rules v1\n@name Hiss list\na.example\n');
+  await pick('Version 2');
+  await expect(rules).toHaveValue('@rules 2\n# @name Hiss list\n\na.example\n');
+  await rules.press('ControlOrMeta+s');
+  await expect(page.locator('#snake .toast')).toContainText('Saved rule list Hiss list');
+  await page.getByRole('button', { name: 'Back' }).click();
+  await expect(page.locator('#snake table')).toContainText('version 2');
+  await page.locator('#snake table tr', { hasText: 'Hiss list' }).getByRole('button', { name: 'Delete' }).click();
+  await page.locator('.dlg').getByRole('button', { name: 'Delete' }).click();
+  await expect(page.locator('#snake')).not.toContainText('Hiss list');
+});

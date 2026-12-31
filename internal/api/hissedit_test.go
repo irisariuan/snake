@@ -1,0 +1,78 @@
+package api
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake/internal/config"
+)
+
+func TestColours(t *testing.T) {
+	got := fmt.Sprint(colours("@rules 2\n# 😀 \r\n\na.example and é -> drop # 😀x", false))
+	if want := "[[[0 8 keyword]] [[0 6 comment]] [] [[0 9 site] [10 3 keyword] [14 1 site] [16 2 sign] [19 4 action] [24 5 comment]]]"; got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+}
+
+func TestSuggestHiss(t *testing.T) {
+	texts := func(text string, sites bool) []string {
+		var out []string
+		for _, i := range suggestHiss(text, len(text), sites, []string{"Guard"}).Items {
+			out = append(out, i.Text)
+		}
+		return out
+	}
+	for _, x := range []struct {
+		text      string
+		sites     bool
+		has, lack []string
+	}{
+		{"@rules 2\n", false, []string{"if", "connected", "extension", "**"}, []string{"port", "app", "time", "var"}},
+		{"@rules 2\non ", false, []string{"lookup"}, []string{"time", "join"}},
+		{"@rules 2\na.example -> ", false, []string{"drop", "route"}, []string{"turn_off", "set"}},
+		{"@rules 2\n", true, []string{"var", "method"}, []string{"port", "connected"}},
+		{"a.example -> ", true, []string{"record", "set"}, nil},
+		{"extension(\"", false, []string{`"Guard"`}, nil},
+	} {
+		got := texts(x.text, x.sites)
+		for _, w := range x.has {
+			if !slices.Contains(got, w) {
+				t.Errorf("%q lacks %s: %q", x.text, w, got)
+			}
+		}
+		for _, w := range x.lack {
+			if slices.Contains(got, w) {
+				t.Errorf("%q offers %s", x.text, w)
+			}
+		}
+	}
+	if c := suggestHiss("# 😀\na.ex", 8, false, nil); c.Items == nil {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestToHiss(t *testing.T) {
+	c := config.Default()
+	got, err := toHiss(c, "a.example\ndrop:ads.example\nasn:13335\ncidr:192.0.2.0/24", "a.example\ndrop:a.example/ads", false, nil)
+	if err != nil || got.Rules != "@rules 2\na.example\nads.example -> drop\nAS13335\n192.0.2.0/24\n" || got.Sites != "@rules 2\na.example\na.example/ads -> drop\n" || got.Lost+len(got.Errors) != 0 {
+		t.Errorf("%+v %v", got, err)
+	}
+	if got, err = toHiss(c, "# snake rules v1\n@name N\n\n# why\na.example\n", "", true, nil); err != nil || got.Rules != "@rules 2\n# @name N\n\n# why\na.example\n" {
+		t.Errorf("%q %v", got.Rules, err)
+	}
+	if got, err = toHiss(c, "", "", false, nil); err != nil || got.Rules != "@rules 2\n" || got.Sites != "" {
+		t.Errorf("%+v %v", got, err)
+	}
+	if _, err = toHiss(c, "a.example\n)", "", false, nil); err == nil || !strings.Contains(err.Error(), "first") {
+		t.Error(err)
+	}
+	if _, err = toHiss(c, "", "nonsense:x", false, nil); err == nil {
+		t.Error("a wrong MITM rule was converted")
+	}
+	// What is lost is told with the rule.
+	if got, err = toHiss(c, "a.example\ndrop[ttl=-1;set=0]:b.example", "", false, nil); err != nil || got.Lost != 1 || !got.Notes[0].Lost || got.Notes[0].Rule != "drop[ttl=-1;set=0]:b.example" {
+		t.Errorf("%+v", got)
+	}
+}

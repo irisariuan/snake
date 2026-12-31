@@ -1,3 +1,5 @@
+import { isHiss, openedByHiss, opensInHiss } from './hiss.js';
+
 // What the lines of a list of intercepted sites open, as sitelist of
 // snake-hiss reads them.
 
@@ -21,12 +23,14 @@ function star(d) {
 /** The lines of a list that open sites. A command for * opens none, one for **
  *  every site. */
 export function openedSites(list) {
+  if (isHiss(list)) return openedByHiss(list);
   return list.map((d) => d.trim()).filter((d) => d && !/^[#!]/.test(d) && !(siteHead(d) && star(d) === '*'));
 }
 
 /** What a list opens: every site, the sites that the policy's rules name, and
  *  how many lines open and leave out some. Without a policy * is every site. */
 export function opens(list, ofPolicy) {
+  if (isHiss(list)) return opensInHiss(list);
   const sites = openedSites(list), has = (s) => sites.some((d) => star(d) === s);
   return {
     every: has('**') || (!ofPolicy && has('*')),

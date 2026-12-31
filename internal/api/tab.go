@@ -13,7 +13,11 @@ import (
 // parseTab is parseSites for a policy's MITM tab in Hiss, with the test of a name.
 func (s *Server) parseTab(req parseReq) map[string]any {
 	kinds, warns := map[string]int{}, []rulefile.Issue{}
-	out := map[string]any{"version": 2, "kinds": kinds, "warnings": warns}
+	out := map[string]any{"version": 2, "kinds": kinds, "warnings": warns, "colours": colours(req.Text, true)}
+	if req.Old {
+		out["errors"] = []rulefile.Issue{{Line: 1, Text: config.HissHead, Message: "lists of MITM rules are in version 1 of the rules: take @rules 2 out"}}
+		return out
+	}
 	if req.Of == nil {
 		out["errors"] = []rulefile.Issue{{Line: 1, Text: config.HissHead, Message: "the list for connections that no policy takes is in version 1 of the rules: take @rules 2 out"}}
 		return out

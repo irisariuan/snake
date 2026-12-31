@@ -28,6 +28,7 @@ const maxRuleFile = 4 << 20
 func (s *Server) ruleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/rulefile/parse", s.parseRuleFile)
 	mux.HandleFunc("POST /api/rulefile/suggest", s.suggestRule)
+	mux.HandleFunc("POST /api/rulefile/convert", s.convertRules)
 	mux.HandleFunc("POST /api/rulefile/fetch", s.fetchRuleFile)
 	mux.HandleFunc("GET /api/rulefile/export", s.exportRuleFile)
 	mux.HandleFunc("PUT /api/lists/{name}", s.putList)
@@ -53,6 +54,8 @@ type parseReq struct {
 	// Lists are the rule lists of the policy that the text is of: rules in Hiss
 	// are checked together with them.
 	Lists []string `json:"lists"`
+	// Old: the text is a list of MITM rules, which are in version 1 only.
+	Old bool `json:"old"`
 }
 
 // ParseRules reads a rule file. In one that is converted, as it is not the
@@ -189,6 +192,9 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 		"file": res.File, "errors": res.Errors, "warnings": res.Warnings, "converted": res.Converted,
 		"version": version, "kinds": kinds, "inspector": set.NeedsInspector(),
 	}
+	if version == 2 {
+		out["colours"] = colours(req.Text, false)
+	}
 	if len(res.Errors) == 0 {
 		if version == 2 {
 			out["formatted"] = hiss.Format(req.Text)
@@ -256,9 +262,14 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		List   bool   `json:"list"`   // the text is a rule list's, not a policy's
 		Sites  bool   `json:"sites"`  // the text is the list of intercepted sites
 		Policy bool   `json:"policy"` // and the list is a policy's
+		Hiss   bool   `json:"hiss"`   // the text is in version 2, also when its first line is not sent
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&req); err != nil {
 		writeErr(w, 400, err)
+		return
+	}
+	if req.Hiss {
+		writeJSON(w, suggestHiss(req.Text, max(req.Cursor, 0), req.Sites, s.E.ExtensionNames()))
 		return
 	}
 	if req.Sites {

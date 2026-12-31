@@ -29,8 +29,7 @@ out before you go back.
 
 ## Version 2 of the rules (Hiss)
 
-> Only on the `experiment` branch. The web page does not help with it yet: no colors and no
-> suggestions.
+> Only on the `experiment` branch.
 
 The rules above are version 1. A policy or a rule list is in version 2, called **Hiss**, when
 its first line is `@rules 2`. [LANGUAGE.md of
@@ -46,7 +45,22 @@ connected(netflix.com) and $cdn -> route(for: 1h)
 AS2906
 ```
 
-You choose the version for each policy and each list. What you have stays in version 1.
+You choose the version for each policy and each list: *Version of the rules* above the editor, or
+the first line. What you have stays in version 1 until you change it.
+
+```
+version 1 --choose version 2--> the daemon writes your rules in Hiss --> the editor shows them
+                                      |                                       |
+                                      +-- something is not the same:          +-- saved only with
+                                          you see it and say yes or no            Update policy, Save & apply
+```
+
+- Nothing turns version 2 into version 1. While the editor is open you can go back to the rules as
+  they were before; later you begin again with an empty one.
+- Colors, suggestions (Ctrl+Space), *Tidy* and the errors come from snake-hiss, as in the Snake Apps.
+- When only the policy's rules or only its MITM rules are in version 2, choose version 2 again: it
+  changes the other ones.
+- A file in version 1 that you import into rules in version 2 is changed to version 2 first.
 
 | Policy | Rule lists it can use |
 |---|---|

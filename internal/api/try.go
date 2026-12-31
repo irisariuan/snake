@@ -96,13 +96,6 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 				writeErr(w, 400, errs[0])
 				return
 			}
-			if q.Of != nil {
-				var err error
-				if o.Rules, err = s.E.Config().HissSet(config.Policy{Domains: q.Of.Domains, Lists: q.Of.Lists}); err != nil {
-					writeErr(w, 400, err)
-					return
-				}
-			}
 		} else if q.Of != nil && sitelist.HasNamed(q.Lines) {
 			o.Sites = append([]string{}, s.E.Config().NamedSites(config.Policy{Domains: q.Of.Domains, Lists: q.Of.Lists})...)
 		}
@@ -114,6 +107,12 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 			defer one.Unlock()
 			if err := r.Context().Err(); err != nil {
 				return tryrule.Result{}, err // the page asked for another meanwhile
+			}
+			if q.Of != nil && config.IsHiss(q.Lines) {
+				var err error
+				if o.Rules, err = s.E.Config().HissSet(config.Policy{Domains: q.Of.Domains, Lists: q.Of.Lists}); err != nil {
+					return tryrule.Result{}, err
+				}
 			}
 			return tryrule.Try(s.E.Hub(), q.ID, o)
 		}()
