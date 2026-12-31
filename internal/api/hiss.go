@@ -20,6 +20,21 @@ import (
 // inHiss reports whether the text of a rule file is in Hiss.
 func inHiss(text string) bool { return config.IsHiss(strings.Split(text, "\n")) }
 
+// belowTop finds the line that says the version in a text where it is not the
+// first. Such a text is in no version: read as version 1 it would only keep the
+// lines that look alike, so blocks of it would be lost.
+func belowTop(text string) *rulefile.Issue {
+	if inHiss(text) {
+		return nil
+	}
+	for i, l := range strings.Split(text, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "@rules") {
+			return &rulefile.Issue{Line: i + 1, Text: l, Message: "@rules has to be the first line, above the comments: nothing of the text is used"}
+		}
+	}
+	return nil
+}
+
 // about are the comments that tell about a list.
 func about(f *rulefile.File) map[string]*string {
 	return map[string]*string{"name": &f.Name, "description": &f.Description, "source": &f.Source}
@@ -28,7 +43,8 @@ func about(f *rulefile.File) map[string]*string {
 // parseHiss reads a rule list in Hiss. With an error none of it is to be used.
 func parseHiss(text string) rulefile.Result {
 	res := rulefile.Result{File: readHiss(text)}
-	res.Errors = hissIssues(text, "x", config.CheckHissList("x", text))
+	_, errs := config.CheckHissList("", text)
+	res.Errors = hissIssues(text, errs)
 	return res
 }
 
@@ -79,12 +95,12 @@ func FormatRules(f rulefile.File) string {
 	return rulefile.Format(f)
 }
 
-// hissIssues are errors as the editor shows them. list is the one that text is of.
-func hissIssues(text, list string, errs []config.RuleError) []rulefile.Issue {
+// hissIssues are errors in a text as the editor shows them.
+func hissIssues(text string, errs []config.RuleError) []rulefile.Issue {
 	lines := strings.Split(text, "\n")
 	out := []rulefile.Issue{}
 	for _, e := range errs {
-		if e.List != list {
+		if e.List != "" {
 			out = append(out, rulefile.Issue{Message: e.Error()})
 			continue
 		}

@@ -80,6 +80,7 @@ func TestHissErrors(t *testing.T) {
 		want string
 	}{
 		{list("L", "@rules 2", "a.example", "b.example and port == 1 -> drop"), "rule list L: line 4: a router takes and blocks by address, so a rule cannot ask for the port"}, // with the line that has its name
+		{list("L", "@rules 2", "a.example", "", "c.example ->"), "rule list L: line 5: "},
 		{list("L", "@rules 2", "a.example -> redirect(b.example)"), "rule list L: line 3: "},
 		{list("L", "@rules 2", `extension("x") -> route`), "rule list L: line 3: "},
 		{RuleList{Name: "L", Domains: []string{"@rules 2", "a.example"}, ASNs: []int{1}}, "rule list L: in version 2 addresses"},
@@ -95,7 +96,7 @@ func TestHissErrors(t *testing.T) {
 	}
 	c = hissConfig("a.example")
 	c.Policies[0].MITM = []string{"a.example"}
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "MITM tab is in version 1") {
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "cannot have MITM rules yet") {
 		t.Error(err)
 	}
 	c = hissConfig("a.example")
@@ -128,6 +129,31 @@ func TestHissWithOldSessions(t *testing.T) {
 	}
 	if got := c.Expand(c.Policies[0]).Domains; len(got) != 2 || got[0] != "x.example" || got[1] != "route[ttl=1h]:b.example" {
 		t.Error(got)
+	}
+}
+
+// Only what is in use stays in memory.
+func TestHissKept(t *testing.T) {
+	c := hissConfig("a.example", RuleList{Name: "L", Domains: []string{"@rules 2", "connected(a.example) and b.example -> route", "a.example"}})
+	c.Runtime()
+	for i := range 40 {
+		o := hissConfig(fmt.Sprintf("x%d.example", i))
+		if err := o.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(lately.made); n > 1+maxTried {
+		t.Errorf("%d are kept", n)
+	}
+	h := c.carry(c.Policies[0])
+	if c.Runtime(); len(lately.made) != 1 || c.carry(c.Policies[0]) != h {
+		t.Errorf("%d are kept, or what is in use was made again", len(lately.made))
+	}
+	if n := len(lately.made); n != 1 {
+		t.Error(n)
+	}
+	if _, errs := c.CheckRules([]string{"@rules 2", "y.example"}, []string{"L"}); len(errs) > 0 || len(lately.made) != 1 {
+		t.Error("a check is kept", errs)
 	}
 }
 

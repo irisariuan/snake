@@ -57,6 +57,9 @@ type parseReq struct {
 // ParseRules reads a rule file. In one that is converted, as it is not the
 // owner's own, extension: rules are errors.
 func ParseRules(text string, convert bool) rulefile.Result {
+	if e := belowTop(text); e != nil {
+		return rulefile.Result{File: rulefile.File{Domains: []string{}, ASNs: []int{}, CIDRs: []string{}}, Errors: []rulefile.Issue{*e}}
+	}
 	res := rulefile.Parse(text, convert)
 	res.Errors = slices.DeleteFunc(res.Errors, func(e rulefile.Issue) bool {
 		// "! Extension: x" is a comment in other programs' lists.
@@ -123,17 +126,15 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	version := 1
 	if inHiss(req.Text) {
 		version = 2
-		c, lines := s.E.Config(), strings.Split(req.Text, "\n")
-		if req.List {
-			res = parseHiss(req.Text)
-			c = &config.Config{}
+		var errs []config.RuleError
+		if lines := strings.Split(req.Text, "\n"); req.List {
+			res.File = readHiss(req.Text)
+			rules, errs = config.CheckHissList("", req.Text)
 		} else {
 			res.File = rulefile.File{Domains: lines, ASNs: []int{}, CIDRs: []string{}}
-			res.Errors = hissIssues(req.Text, "", c.CheckRules(lines, req.Lists))
+			rules, errs = s.E.Config().CheckRules(lines, req.Lists)
 		}
-		if len(res.Errors) == 0 {
-			rules = c.Carried(lines, req.Lists)
-		}
+		res.Errors = hissIssues(req.Text, errs)
 	} else {
 		res = parse(req.Text, req.Convert)
 		rules = res.File.Domains
@@ -530,8 +531,8 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var res rulefile.Result
-	if inHiss(text) { // all of it counts or nothing
-		if res = parseHiss(text); len(res.Errors) > 0 {
+	if inHiss(text) || belowTop(text) != nil { // all of it counts or nothing
+		if res = ParseList(text, true); len(res.Errors) > 0 {
 			writeErr(w, 400, fmt.Errorf("the list was not changed: its line %d has a mistake: %s", res.Errors[0].Line, res.Errors[0].Message))
 			return
 		}

@@ -59,6 +59,7 @@ You choose the version for each policy and each list. What you have stays in ver
   LANGUAGE.md under [On a router](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md#on-a-router).
   No rule is left out silently.
 - Addresses and networks stand among the rules, as `203.0.113.0/24` and `AS2906`.
+- A list has what its rules need: one with `connected(a.example)` also has a line for `a.example`.
 - The policy's MITM tab has to be empty for now. The sites of a `redirect` can still be
   intercepted by themselves.
 - *Activity → Diagnostics* and *learned addresses* show the rule of version 1 that was used.
@@ -280,7 +281,8 @@ read the file:
 netflix.com
 ```
 
-A list in version 2 counts as a whole: with one mistake none of it is taken.
+A list in version 2 counts as a whole: with one mistake none of it is taken. `@rules 2` stands
+above all comments.
 
 **Import** from a file or a URL, in the web UI (*Library → Rule lists*, or *Import file* in a
 policy's rules editor) or with `snake rules import`. Lines from other list formats are

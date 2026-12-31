@@ -99,7 +99,7 @@ func rulesImport(src, name string, convert bool) error {
 		return err
 	}
 	res := api.ParseList(text, convert)
-	if len(res.Errors) > 0 && config.IsHiss(res.File.Domains) { // all of it counts or nothing
+	if len(res.Errors) > 0 && (config.IsHiss(res.File.Domains) || len(res.File.Domains)+len(res.File.ASNs)+len(res.File.CIDRs) == 0) { // all of it counts or nothing
 		return fmt.Errorf("nothing was saved: line %d: %s", res.Errors[0].Line, res.Errors[0].Message)
 	}
 	for _, e := range res.Errors {

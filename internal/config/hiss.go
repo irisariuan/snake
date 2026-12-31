@@ -57,10 +57,11 @@ type carried struct {
 	domains []string
 	asns    []int
 	cidrs   []string
-	from    map[string]place // of each of domains
+	from    []place // of each of domains
 	errs    []RuleError
-	lists   bool // the lists in version 1 are among them
-	mixes   bool // what its rules do depends on the lists in version 1
+	lists   bool      // the lists in version 1 are among them
+	mixes   bool      // what its rules do depends on the lists in version 1
+	keys    []ruleKey // in lately
 }
 
 // place is where a rule stands: List and Line as in RuleError.
@@ -72,20 +73,29 @@ type place struct {
 var errInHiss = "in version 2 addresses and networks stand among the rules, as 10.0.0.0/8 or AS13335: move them there"
 
 // CheckRules is what is wrong with rules in Hiss, of a policy that uses these
-// lists.
-func (c *Config) CheckRules(lines, lists []string) []RuleError {
-	return c.carry(Policy{Domains: lines, Lists: lists}).errs
+// lists, and without a mistake the rules of version 1 that it is carried out as.
+func (c *Config) CheckRules(lines, lists []string) (rules []string, errs []RuleError) {
+	p := Policy{Domains: lines, Lists: lists}
+	h := c.translate(p, func(_ ruleKey, make func() *carried) *carried { return make() }) // while someone types: not to be kept
+	if len(h.errs) > 0 {
+		return nil, h.errs
+	}
+	return c.merge(p, h).Domains, nil
 }
 
-// Carried are the rules of version 1 that rules in Hiss are carried out as.
-func (c *Config) Carried(lines, lists []string) []string {
-	return c.Expand(Policy{Domains: lines, Lists: lists}).Domains
-}
-
-// RuleSource tells where a rule of Expand stands: in which list ("": the policy
-// itself), and in Hiss on which line.
+// RuleSource tells where a rule of Expand stands: in which list or in the policy
+// itself.
 func (c *Config) RuleSource(p Policy) map[string]string {
 	out := map[string]string{}
+	var h *carried
+	if IsHiss(p.Domains) {
+		h = c.carry(p)
+		for i, r := range h.domains {
+			if l := h.from[i].list; l != "" {
+				out[r] = "list: " + l
+			}
+		}
+	}
 	add := func(rules []string, source string) {
 		for _, r := range rules {
 			out[strings.TrimSpace(r)] = source
@@ -96,14 +106,13 @@ func (c *Config) RuleSource(p Policy) map[string]string {
 			add(l.Domains, "list: "+l.Name)
 		}
 	}
-	if !IsHiss(p.Domains) {
+	if h == nil {
 		add(p.Domains, "policy")
 		return out
 	}
-	for r, at := range c.carry(p).from {
-		out[r] = "policy"
-		if at.list != "" {
-			out[r] = "list: " + at.list
+	for i, r := range h.domains {
+		if h.from[i].list == "" {
+			out[r] = "policy"
 		}
 	}
 	return out
@@ -147,7 +156,9 @@ func textOf(l RuleList) text {
 
 // carry is what a policy in Hiss does, with its lists. With errs it is not to be
 // used.
-func (c *Config) carry(p Policy) *carried {
+func (c *Config) carry(p Policy) *carried { return c.translate(p, lately.get) }
+
+func (c *Config) translate(p Policy, get func(key ruleKey, make func() *carried) *carried) *carried {
 	texts := []text{{"", strings.Join(p.Domains, "\n"), 0}}
 	var old []RuleList
 	for _, n := range p.Lists {
@@ -159,7 +170,7 @@ func (c *Config) carry(p Policy) *carried {
 			old = append(old, l)
 		}
 	}
-	key := func(lists []RuleList) [sha256.Size]byte {
+	key := func(lists []RuleList) ruleKey {
 		h := sha256.New()
 		for _, t := range texts {
 			fmt.Fprintf(h, "%d %d %d %s%s", t.head, len(t.list), len(t.text), t.list, t.text)
@@ -171,14 +182,20 @@ func (c *Config) carry(p Policy) *carried {
 				fmt.Fprintf(h, "%d %s", len(d), d)
 			}
 		}
-		return [sha256.Size]byte(h.Sum(nil))
+		return ruleKey(h.Sum(nil))
 	}
-	alone := lately.get(key(nil), func() *carried { return carry(texts, nil) })
+	one := key(nil)
+	alone := get(one, func() *carried {
+		out := carry(texts, nil)
+		out.keys = []ruleKey{one}
+		return out
+	})
 	if len(old) == 0 || !alone.mixes && !slices.ContainsFunc(old, func(l RuleList) bool { return slices.ContainsFunc(l.Domains, remembers) }) {
 		return alone
 	}
 	// What a rule does depends on others: all of them have to be looked at together.
-	return lately.get(key(old), func() *carried {
+	both := key(old)
+	return get(both, func() *carried {
 		var errs []RuleError
 		s := &config.Config{}
 		q := config.Policy{Domains: []string{HissHead}}
@@ -196,6 +213,7 @@ func (c *Config) carry(p Policy) *carried {
 		}
 		out := carry(texts, &converted)
 		out.errs = append(errs, out.errs...)
+		out.keys = []ruleKey{one, both}
 		return out
 	})
 }
@@ -222,7 +240,7 @@ func remembers(rule string) bool {
 // carry makes one set of the texts. converted are the lists in version 1, if they
 // matter to it.
 func carry(texts []text, converted *text) *carried {
-	out := &carried{from: map[string]place{}}
+	out := &carried{}
 	if converted != nil {
 		out.lists = true
 		texts = append(slices.Clone(texts), *converted)
@@ -267,7 +285,7 @@ func carry(texts []text, converted *text) *carried {
 		out.errs = append(out.errs, RuleError{Text: err.Error()})
 	}
 	for _, r := range set.Rules {
-		out.mixes = out.mixes || r.Trigger == "lookup" || asks(r, "connected") || asks(r, "extension") ||
+		out.mixes = out.mixes || r.Trigger == "lookup" || asks(r, "connected") ||
 			slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.Arg("for") != nil })
 	}
 	if len(out.errs) > 0 {
@@ -295,9 +313,7 @@ func carry(texts []text, converted *text) *carried {
 			continue
 		}
 		out.domains = append(out.domains, r.Line)
-		if _, had := out.from[r.Line]; !had {
-			out.from[r.Line] = place{texts[r.Part].list, texts[r.Part].line(lines[r.Part].line(r.Pos))}
-		}
+		out.from = append(out.from, place{texts[r.Part].list, texts[r.Part].line(lines[r.Part].line(r.Pos))})
 	}
 	return out
 }
@@ -323,34 +339,57 @@ func asks(r *hiss.Rule, fact string) (yes bool) {
 	return yes
 }
 
-// lately are the last rules that were translated: the same ones are asked for when
-// they are checked, when they are used and when they are shown.
+// lately are the rules that were translated for configurations: the same ones are
+// asked for when it is checked, when it is used and when it is shown. They can be
+// long, so of others than the one in use only few stay.
 var lately kept
 
 type kept struct {
 	sync.Mutex
-	made map[[sha256.Size]byte]*carried
-	keys [][sha256.Size]byte
+	made  map[ruleKey]*made
+	inUse map[ruleKey]bool // by the last Runtime
 }
 
-const maxKept = 64 // policies
+type ruleKey [sha256.Size]byte
 
-func (k *kept) get(key [sha256.Size]byte, make func() *carried) *carried {
+type made struct {
+	once  sync.Once
+	rules *carried
+}
+
+const maxTried = 8 // that are not in use
+
+func (k *kept) get(key ruleKey, make func() *carried) *carried {
+	k.Lock()
+	m, ok := k.made[key]
+	if !ok {
+		if k.made == nil || len(k.made) >= len(k.inUse)+maxTried {
+			k.drop()
+		}
+		m = &made{}
+		k.made[key] = m
+	}
+	k.Unlock()
+	m.once.Do(func() { m.rules = make() }) // without the lock: it can take seconds
+	return m.rules
+}
+
+// use says which ones are in use now.
+func (k *kept) use(keys map[ruleKey]bool) {
 	k.Lock()
 	defer k.Unlock()
-	if c, ok := k.made[key]; ok {
-		return c
+	k.inUse = keys
+	k.drop()
+}
+
+func (k *kept) drop() {
+	left := map[ruleKey]*made{}
+	for key, m := range k.made {
+		if k.inUse[key] {
+			left[key] = m
+		}
 	}
-	if k.made == nil {
-		k.made = map[[sha256.Size]byte]*carried{}
-	}
-	if len(k.keys) == maxKept {
-		delete(k.made, k.keys[0])
-		k.keys = slices.Delete(k.keys, 0, 1)
-	}
-	c := make()
-	k.made[key], k.keys = c, append(k.keys, key)
-	return c
+	k.made = left
 }
 
 // checkVersions checks what only one version of the rules can have.
@@ -366,17 +405,17 @@ func (c *Config) checkVersions(p Policy) error {
 	switch {
 	case len(p.ASNs)+len(p.CIDRs) > 0:
 		return errors.New(errInHiss)
-	case len(p.MITM) > 0:
-		return errors.New("the policy's rules are in version 2 and its MITM tab is in version 1: change that to version 2 too")
-	case len(p.MITMLists) > 0:
-		return errors.New("lists of MITM rules are in version 1 and cannot be used by a policy in version 2 yet: copy their rules into the MITM tab")
+	case len(p.MITM)+len(p.MITMLists) > 0:
+		return errors.New("on the router a policy in version 2 of the rules cannot have MITM rules yet: empty its MITM tab and take its MITM lists out")
 	}
 	return nil
 }
 
 // CheckHissList checks the text of a rule list in Hiss by itself.
-func CheckHissList(name, rules string) []RuleError {
-	return carry([]text{{"", HissHead, 0}, {name, rules, 0}}, nil).errs
+// Without a mistake it gives the rules of version 1 that it is carried out as.
+func CheckHissList(name, rules string) ([]string, []RuleError) {
+	h := carry([]text{{"", HissHead, 0}, {name, rules, 0}}, nil)
+	return h.domains, h.errs
 }
 
 // checkHissList checks a rule list in Hiss by itself.
@@ -384,8 +423,7 @@ func checkHissList(l RuleList) (errs []RuleError) {
 	if len(l.ASNs)+len(l.CIDRs) > 0 {
 		return []RuleError{{List: l.Name, Text: errInHiss}}
 	}
-	one := Config{RuleLists: []RuleList{l}}
-	return one.CheckRules([]string{HissHead}, []string{l.Name})
+	return carry([]text{{"", HissHead, 0}, textOf(l)}, nil).errs
 }
 
 // normalizeLines cleans rules. Those in Hiss stay as they were written, but for

@@ -142,6 +142,10 @@ func TestRefreshList(t *testing.T) {
 	if l, _ := e.Config().List("L"); len(l.Domains) != 1 || l.Domains[0] != "new.example" {
 		t.Errorf("the list with a comment has %q", l.Domains)
 	}
+	text = "# Ads\n@rules 2\nnew.example\nads.example -> drop\n"
+	if code, body := refresh(); code != 400 || !strings.Contains(body, "line 2") {
+		t.Errorf("refresh with version 2 below a comment: %d %s", code, body)
+	}
 	// A page instead of a list does not empty it.
 	for page, want := range map[string]string{
 		"\ufeff\n<!doctype html>\n<style>\n/*\n * Theme\n */\n#login { color: red }\n</style>\nwindow.location\n": "a web page",
@@ -283,6 +287,10 @@ func TestHissList(t *testing.T) {
 	}
 	if _, err := SaveList(c, "Ads", "@rules 2\na.example\nb.example -> nothing\n", false); err == nil || !strings.HasPrefix(err.Error(), "line 3: ") {
 		t.Error(err)
+	}
+	// Read as version 1 its blocks would be lost.
+	if res := ParseList("# Ads by someone\n@rules 2\nsite.example\nads.site.example -> drop\n", true); len(res.Errors) != 1 || res.Errors[0].Line != 2 || HasRules(res.File) {
+		t.Errorf("%+v", res)
 	}
 	p := config.Policy{Name: "p", Domains: []string{"@rules 2", "a.example"}, Lists: []string{"Ads"}}
 	if got := ExportPolicy(c, p, false); got != "@rules 2\n# @name p\na.example\n\n# also uses rule lists: Ads\n" {

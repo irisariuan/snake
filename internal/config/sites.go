@@ -65,7 +65,7 @@ func (c *Config) shareSites() {
 		m := MITM{Domains: mapStr(c.MITM.Domains, normalizeMITMDomain), SiteRules: c.MITM.SiteRules}
 		if lines := m.SiteLines(); opensSites(lines) {
 			for i := range c.Policies {
-				if p := &c.Policies[i]; len(p.MITM)+len(p.MITMLists) == 0 {
+				if p := &c.Policies[i]; len(p.MITM)+len(p.MITMLists) == 0 && !IsHiss(p.Domains) {
 					p.MITM = c.linesFor(*p, lines)
 				}
 			}

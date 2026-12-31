@@ -1298,7 +1298,7 @@ would ask {0}
 in version 2 addresses and networks stand among the rules, as 10.0.0.0/8 or AS13335: move them there
 the rule "{0}" from a rule list in version 1: {1}
 the rule list "{0}" is in version 2 of the rules and the policy is in version 1: change the policy to version 2 first
-the policy's rules are in version 2 and its MITM tab is in version 1: change that to version 2 too
-lists of MITM rules are in version 1 and cannot be used by a policy in version 2 yet: copy their rules into the MITM tab
 on the router a redirect from an address works between internet addresses only, not with those of private networks
 a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round
+on the router a policy in version 2 of the rules cannot have MITM rules yet: empty its MITM tab and take its MITM lists out
+@rules has to be the first line, above the comments: nothing of the text is used
