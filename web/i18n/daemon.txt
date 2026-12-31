@@ -1314,3 +1314,342 @@ do not ask for the port in the MITM tab on the router: which sites are opened do
 fix the mistakes in the rules first, then change the version
 fix the mistakes in the MITM rules first, then change the version
 lists of MITM rules are in version 1 of the rules: take @rules 2 out
+! leaves a site out and stands alone; for "all but" write not, as in not {0} -> ...
+! leaves out one site or group: write a line for each, or !(a.example|b.example)
+"{0}" does not read as {1}
+"{0}" is no address
+"{0}" is no function
+"{0}" is no number of a process
+"{0}" is no site and no fact: write {1}.example, or ={2} for a device with that name
+"{0}" is none of {1}
+"{0}" is nothing that can be done here ({1})
+"{0}" needs quotation marks
+"{0}": an address goes without its zone, the part from % on
+$ puts in what a name stands for, as in "Hello $name": write \$ for the sign, or the text in '...'
+${0} cannot stand inside a text or a name: only one name, word or text can
+${0} changes while Snake runs: it cannot stand inside a name
+${0} is a {1} and stays one: this is a {2}
+${0} stands for itself
+% in a path goes with two digits, as in %20, and is no *
+* behind a command is every site that other lines open, and no line opens one: the rule never did anything
+* behind a command was every site that other lines open. In version 2 * is also what the policy takes, so the sites stand in the rule now: add new ones there too
+* behind a command was every site that other lines open. In version 2 * is also what the policy takes, so these are $opened now: add new sites there too
+* is every site that the policy takes, as before; if its rules have **, *.* or a not: alone, for every website or nearly, write ** here too
+* with a path is written out in version 2, and more than 100 sites are opened here: use ** or write the sites
+Hiss does not take the text: {0}
+WebSocket messages that are sent
+WebSocket messages that come back
+WebSocket messages, both ways
+\{0} means nothing in a text: write \\ for a backslash, or the text in '...'
+a ) is missing
+a ) is missing, such as app:(name:curl):example.com
+a : is missing after ), such as app:(name:curl):example.com
+a device starts no programs
+a field is a number, true, false, null or a text in quotation marks, not {0}
+a function has parentheses, as in fn below(name: site) = **.$name
+a group goes outside of the text, as in (a.com|b.com)/news
+a group in an if: is written out
+a group names sites, and the path goes behind it, as in (a.com|b.com)/news; for a path with ( in it write site("...")
+a header of the answer
+a header of the answer, as "Server: x", or a list of them
+a header of the request
+a line that says what to leave out cannot be read
+a line that says what to leave out cannot be read, so version 1 opened no site at all: put it right first
+a list has values of one kind
+a name for what is used more than once
+a name has small letters, digits and _, as in {0} my_sites
+a name with parameters
+a network number, as in asn:13335
+a parameter of the address, behind the ?
+a path behind such a group has no form in version 2: write a line for each site
+a path behind such a site has no form in version 2: write the site as a name
+a path needs its site in front, as in example.com/news or **/news; a regular expression ends with /
+a path needs its site in front, as in example.com/news or **/news; for a / in a regular expression write \/
+a path or a name behind ) needs only sites in the parentheses, as in (a.com|b.com)/news
+a policy does not see the path, as it is encrypted: write {0}, or put this rule in the MITM tab
+a range goes from the lower to the higher
+a range has two numbers or times, as in 400..499 or 22:00..07:00
+a regular expression goes with matches, as in {0} matches /.../
+a regular expression is empty
+a regular expression is on one line
+a request is sent
+a router cannot ask for {0} yet
+a router cannot do on {0} yet: put this rule in a Snake App
+a router cannot do this: {0}
+a router cannot do {0} yet: put this rule in a Snake App
+a router cannot do {0}: yet
+a router cannot read who else it is for, or for how long
+a router does not block a site that a connected(...) of this policy asks for: leave it out, as in and not {0}
+a router does not see which app connects: put this rule in a Snake App
+a router has no variables (var) yet
+a router looks at redirects of names first: put this one for an address below them
+a router sees connections to a site only if this policy takes it: add a line {0}
+a router stays on its own network, so on join and on leave never start there
+a router stays on its own network: leave network(...) out
+a router takes and blocks by address, so a rule cannot ask for the {0}
+a rule that holds for ever (ttl=-1) began to count with the first lookup: now it always counts
+a rule that holds for ever (ttl=-1) for other devices has no form in version 2
+a site goes here, as in example.com
+a site or a condition goes here, not a value
+a site that an if: asks about came before what an if: blocks, also as an alias of a blocked site: now the block counts for such an alias
+a speed is a whole number of KB, MB, Kbit or Mbit a second
+a text in what passes by can decide drop, record, set and, in the request, fake: to change a text use replace
+a text to put there is longer than {0} characters
+a text with *, or a /regular expression/
+a value goes here: a number, a word, or a text in quotation marks
+a var has one value: a list, a range or a regular expression is for a const
+a { goes behind else
+a { goes behind the condition, as in if $away { ... }
+a {0} goes here
+a } is missing
+actions go in a fn, as in fn quiet() = -> drop(reply: pretend)
+adds a header beside those there are
+adds a text at the end
+adds to a list in JSON or Protobuf
+all headers of the answer
+all headers of the request
+all of the request and the answer
+all texts together are too long once their names are filled in
+also what the app starts
+an action goes behind ->, as in -> drop
+an answer in base64 with vars=true has no form in version 2
+an app connects
+an app looks the name up
+an app that is left out has no options
+an earlier line says something else about the same: {0}
+an extension for messages alone (part=message) has no form in version 2
+an if: also takes the sites that it asks about: they have a line of their own now, and so a lone * in the MITM tab opens them too
+and and or together need parentheses, as in (a.example or b.example) and port == 443
+answers in place of the site
+asks for another address instead
+behind ) goes a path, a dot or a space
+behind what starts the rule goes and with a condition, or -> with what to do
+between | go only sites, as in (a.com|b.com): use or for the rest
+blocks it
+both have to fit
+changes a field of JSON or Protobuf
+connects to another site or address instead
+contains goes with a text in quotation marks, and a fact that is a text
+delays or slows it
+dns: true is for names: which of them leads to an address is not known before it is looked up
+every app in this folder
+every site this policy takes, and those in its MITM tab
+every website
+everything but
+expected , or ]
+expected = and what {0} stands for
+gives a header this value
+gives a variable a value
+has this text in it
+how fast at most, as 50KB a second
+how it connects
+how long it holds
+how long it waits first
+how the body is written here
+if:, route: and extension: rules cannot be for one app
+in goes with a list or a range, as in in [GET, POST] or in 400..499
+in parentheses inside a name go only names with | between them, as in (www|api).(a|b).example
+in parentheses inside a name go only names with | between them, as in example.(com|org)
+in the parentheses of {0} go only sites: conditions go behind it with and
+in the parentheses of {0} goes one time of day, as in on {1}(07:30)
+inside a rule write not: ! only leaves a site out, at the start of a line
+is not
+its id, as com.apple.Safari
+its name
+its new value
+keeps the request and the answer in Activity
+length of time
+less than
+lets an extension change it
+line {0} blocks the same, and refuses lookups too now
+line {0} says something else about the same and counts before it
+lookups of the name are blocked too
+matches goes with "a text with *" or a /regular expression/
+more than
+no app has the tag "{0}"
+no name has that many letters
+no port and no ? here: write port == 8443, or param("id") == "1"
+no site fits all of a part of it, so that part never counted: it is a comment now
+no site fits all of it
+not: in a route: or if: rule left out a site by the name asked for or an alias of it, each by itself: now it leaves it out if any of these names fits
+nothing here starts with "{0}" ({1})
+of several if:, route: and drop[ttl=...]: rules for one lookup the last one counted: now drop comes before route
+of the request
+on a router ! leaves out names of sites only, each by itself
+on a router * alone does not go in a policy's rules: name the sites, or write ** for every one
+on a router a rule does one thing: write a line for each
+on a router a rule names the sites that it is for, as in connected(a.example) and b.example
+on a router a rule that routes names each site by itself: leave out others with a line of their own, as in !ads.example.com, or say how long it holds, as in -> route(for: 10m)
+on a router a rule with route and for:, or with connected(...), would end this block too early: name other sites there
+on a router addresses and networks have a line of their own, without and, not or for:
+on a router an extension blocks beside a rule that routes by it, as in extension('{0}') == 'yes' -> route
+on a router an extension only says whether the policy takes a connection: extension('NAME') == 'WORD' -> route
+on a router ask an extension for one word, as in extension('NAME') == 'WORD'
+on a router choose the devices in the policy, not in a rule
+on a router connected(...) and sites cannot stand on two sides of an or: write two rules
+on a router connected(...) only goes with others of its kind
+on a router dns: true does not go with for:
+on a router not only leaves something out of other sites: write ** and not ads.example.com for every other one
+on a router redirect is for a site or an address by itself, as in old.example -> redirect(new.example)
+on a router write a space in a regular expression as \s
+on {0} nothing is known of {1} yet: ask for it in a rule for connections
+on {0} there is no connection yet: say how long, as in {1}(for: 10m)
+on {0} there is no connection, so nothing goes to {1}
+on {0} there is nothing to {1} ({2})
+one line cannot turn the same policy on and off
+one of a list, or in a range: in [GET, POST], in 400..499
+one of them has to fit
+only a fact or a variable can be compared, as in method == POST
+only one text can be looked for in what passes by: write a rule for each, or one regular expression
+only the clock does {0}: begin the line with on {1}(07:30)
+only the path can have $names in it, as in "https://b.example/x$path"
+only this name or path, capital letters count
+opens the site for the MITM rules
+options go in brackets with a : behind them, such as app[tag=web]:example.com
+put the ! before the site, such as app[tag=web]:!example.com
+puts another text in place of one
+redirect[mode=browser]: is gone, and such a rule blocks its site
+remembers a value for each device
+route=false is for an app with a tag
+rules that count only while something is so
+say how long it holds (ttl=)
+say what to do, as in ... -> {0}
+say what {0} is, as in {1}: site ({2})
+say when, as in on {0}(07:30)
+sends it through this policy
+set=off ends what another rule began, which has no form in version 2: a var that both set can do it, as in on lookup(off.example) -> set($on, false)
+several values go in a text with json: true, as in '[1, 2]'
+share: goes with for:, which says how long it holds
+site or address
+site takes a text, as in site("example.com/a(b)")
+something is missing at the end of the line
+something is missing behind {0}:
+status is a whole number
+takes a field of JSON or Protobuf out
+takes a header out
+takes a text out
+that a text is not in there is known only at the end, when all has passed: ask for one that is
+the Wi-Fi or other network the device is on
+the address or path to ask for
+the app that connects
+the clock comes to a time of day, as 22:00
+the comments inside of this rule are gone
+the content type, as text/html
+the day of the week on the device
+the device comes onto a network
+the device has a connection to that site now
+the device leaves a network
+the device that connects
+the folder it stands in
+the group of devices, on a router, that the device is in
+the last quotation mark is missing
+the last quotation mark is missing; a text with ' in it goes in "..."
+the method of the request, as GET
+the name of a header has no :
+the name of a parameter goes here
+the name of the extension
+the name of the policy
+the new value
+the number of the process
+the path of the field, as user.name
+the paths with a * are too long together
+the port of the connection
+the rules are too large once their names are filled in
+the rules ask too much, with the conditions of the ifs around them
+the site
+the site or address
+the status of the answer, as 404
+the status, as 404
+the text to look for
+the text to put there
+the time of day on the device
+the value is JSON, as in '[1, 2]'
+the variable
+the whole address asked for
+there are more than {0} rules that do something with the traffic
+there are too many names with a * or ?, or they are too long together
+there is already something called {0}
+there is no ${0}
+there is no ${0}; for the sign itself write \$, or the text in '...'
+there is no var {0}
+there is no {0}( )
+these rules are not in version 2 of the language
+this can never be
+this can never be: no site fits all of it
+this cannot be read
+this goes too deep: at most {0} levels
+this has no form in version 2: {0}
+this has to be known when saving: a var or a part of the request goes only in what an action writes
+this is a rule of version 2 (Hiss) already, but the first line does not say @rules 2
+this is no JSON, as in '[1, 2]'
+this is no name of an extension, or no word that one answers
+this is no text: it has bytes that are no characters
+this is too long for a site
+this is too long for a site, or all names filled in are too long together
+this is too long for the name of a site
+this list is empty
+this regular expression also fits where there is nothing: it would find something everywhere
+this regular expression is too large, or all of them together are
+this rule did not say how long it holds, and the settings did: now it counts only while it fits. Write how long, as in -> route(for: 10m)
+this text is too long once its names are filled in, or all of them together are
+this waits for the answer, and the request is gone by then
+this } closes nothing
+this } closes nothing: after the mistake above, the rules from line {0} on are left out, as their condition is lost
+time of day
+turns a policy off
+turns a policy on
+two of the texts have a var {0}: give one of them another name
+unexpected "{0}"
+unexpected "{0}": one line has one rule; several sites are joined with or
+unknown option "{0}"
+version 1 does not block a network number for one app, so the rule never counted
+version 1 does not block for a time for one app, so the rule never counted
+what an extension answers
+what holds for ever (ttl=-1) once an if: began it has no form in version 2
+what is left out goes by the site and the request: the answer and the contents are not known yet
+what is sent
+what is sent is gone before the answer comes: request_body cannot be asked together with the answer
+what passes by is looked through for a text: write contains "text" or matches /regular expression/
+what site( ) names has to be known when saving
+what stands in these { } can never count
+what starts the rule
+what starts the rule goes behind on, as in on lookup(example.com) -> ...
+what the app sees: refuse, or pretend that nothing answers
+what to do
+who else it holds for
+write == to compare
+write a header as in header: "X-Test: 1"
+write a line for each path: it is what rewrite puts another one in place of
+write a site or an address after the app
+write its name
+write the address or path to ask for
+write the app's name or path
+write the text to add
+write what to put there, or use remove
+yes or no
+{0} alone is neither yes nor no: compare it, as in {1} == ...
+{0} and {1} cannot both be done
+{0} are parts of the request: choose another name
+{0} goes up to {1}
+{0} is a {1}: matches goes with a text; write {2} in 400..499 for several
+{0} is a {1}: only numbers and times are more or less
+{0} is a {1}: this is a {2}
+{0} is in capital letters: write {1}
+{0} is no site
+{0} is something to do: it goes behind ->
+{0} lacks its {1}
+{0} means something already: choose another name
+{0} stands for itself, or goes too deep
+{0} stands for sites, not for something to do
+{0} stands outside of { }: it counts for the whole text
+{0} takes no more than that ({1})
+{0} takes no more than {1}
+{0} takes no {1}:
+{0} takes no {1}: ({2})
+{0} was taken for a name, which no site has: write the address alone
+{0}, so this one never counted: it is a comment now
+{0}: a {1} goes here
+{0}: has no form in version 2
+{0}: one site or address goes here, not several
+{0}: only the site goes here, without a path
+{0}: stands there twice
