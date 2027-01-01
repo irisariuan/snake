@@ -14,6 +14,7 @@ import { pageAt, placeOf, places } from './places.js';
 import { choose, exitOf, freeID, giveWay, makeExits, taken, usersOf, wayOf } from './exits.js';
 import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
+import { askColours, codeBox, coloured, typeOf } from './code.js';
 import { adding, addedTo, hissOf, askRule, askTry, changesView } from './tryrules.js';
 import { viewMITMLists, editMITMList, siteLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
@@ -4254,7 +4255,28 @@ function liveMore(w, e) {
   if (e.resp_body) parts.push(tx`— Response body (first 64 KB, only text and Protobuf) —\n${e.resp_body}`);
   if (!e.req_headers && !e.resp_headers) parts.push(tx`No headers and bodies are kept for this request. Tick "Show content" to keep them for new requests. Above 4 MB in all, the oldest go first.`);
   var text = parts.join('\n\n'), at = w.pre.scrollTop;
-  if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; }
+  if (w.pre.textContent !== text) { w.pre.textContent = text; w.pre.scrollTop = at; w.painted = ''; }
+  if ((e.done || liveWaits(e)) && w.painted !== text) liveColour(w, e, text, parts);
+}
+// The bodies in the colours of their type, once they are whole. The text stays as it is.
+function liveColour(w, e, text, parts) {
+  w.painted = text;
+  var at = 0, asks = [];
+  parts.forEach(function (p) {
+    [[tx`— Request body —\n${e.req_body}`, e.req_body, e.req_headers], [tx`— Response body (first 64 KB, only text and Protobuf) —\n${e.resp_body}`, e.resp_body, e.resp_headers]].forEach(function (b) {
+      if (!b[1] || p !== b[0]) return;
+      var from = at + p.lastIndexOf(b[1]);
+      asks.push(askColours(api, b[1], typeOf(b[2])).then(function (got) { return (got || []).map(function (c) { return [from + c[0], c[1], c[2]]; }); }));
+    });
+    at += p.length + 2;
+  });
+  Promise.all(asks).then(function (lists) {
+    var all = lists.flat(), top = w.pre.scrollTop;
+    if (!all.length || w.painted !== text || w.pre.textContent !== text) return;
+    if (liveSelected(w.pre)) { w.painted = ''; w.shown = null; liveSoon(); return; } // what is being copied stays
+    w.pre.replaceChildren.apply(w.pre, coloured(text, all));
+    w.pre.scrollTop = top;
+  });
 }
 // What rules changed of it, above what it held. Asked again only when that can
 // be something else: not for each message of a WebSocket, nor while a body comes.
@@ -4319,6 +4341,12 @@ function liveBodyNote(state, format) {
     fixed: tx`The body goes as it is. It cannot be changed because it is long, compressed or not plain text.` }[state] ||
     (!state && format === 'protobuf' ? tx`This is Protobuf, written with the numbers of its fields. Snake turns it back into bytes.` : '');
 }
+// The box for a body, in the colours of the type that the headers say.
+function liveBodyBox(d, headers, height) {
+  var box = codeBox(d.body || '', { api: api, label: tx`Body`, height: height, type: function () { return typeOf(headers.value.split('\n'), d.body_format); } });
+  headers.addEventListener('input', box.recolour);
+  return box;
+}
 // Shows a request to be changed and sent: a paused one (held), or a copy of
 // one that went before.
 function liveEdit(id, held) {
@@ -4328,15 +4356,14 @@ function liveEdit(id, held) {
     var method = textInput({ value: d.method, 'aria-label': tx`Method`, class: wide });
     var url = textInput({ value: d.url, 'aria-label': tx`Address`, class: wide });
     var headers = textArea({ rows: 6, 'aria-label': tx`Headers`, class: wide, spellcheck: 'false' }, (d.headers || []).join('\n'));
-    var body = textArea({ rows: 6, 'aria-label': tx`Body`, class: wide, spellcheck: 'false' }, d.body);
-    var shown = body.value; // the browser may have changed how its lines end
+    var body = liveBodyBox(d, headers, 130);
     var fixed = d.body_state === 'fixed', note = liveBodyNote(d.body_state, d.body_format);
     var wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
     var kids = [wrong,
       el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Method`, method), el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Address`, url),
       el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Headers`, headers),
       el('div', { class: 'small muted' }, tx`One per line, as Name: value. Snake adds the site and the length of the body.`),
-      fixed ? null : el('label', { class: 'small tw:block tw:mt-1.5' }, tx`Body`, body),
+      fixed ? null : el('div', { class: 'small tw:block tw:mt-1.5' }, tx`Body`, body.el),
       note ? el('div', { class: 'small muted' }, note) : null];
     var text = held ? tx`Change the request\n\nA paused request can only go to the site it was made for.`
       : tx`Send again\n\nThe router sends it to the same site, the way the device's own requests go now, by your policies. Content rules do not change it.`;
@@ -4344,7 +4371,7 @@ function liveEdit(id, held) {
       formBox(text, kids, { ok: tx`Send` }).then(function (ok) {
         if (!ok) return;
         var out = { method: method.value.trim(), url: url.value.trim(), headers: headers.value.split('\n').filter(function (l) { return l.trim(); }),
-          body: body.value === shown ? d.body : body.value, body_state: d.body_state, body_format: d.body_format, from: d.from };
+          body: body.get(), body_state: d.body_state, body_format: d.body_format, from: d.from };
         api('POST', held ? '/api/mitm/live/' + id + '/go' : '/api/mitm/send', held ? { draft: out } : out).then(function () {
           if (held) { live.busy[id] = 'request'; liveSay(id, ''); }
           else liveSay(id, tx`It was sent. The answer is at the top of the list.`);
@@ -4360,13 +4387,12 @@ function liveEditAnswer(id) {
     var wide = 'tw:w-full tw:font-mono', label = 'small tw:block tw:mt-1.5';
     var status = textInput({ value: String(d.status), inputmode: 'numeric', 'aria-label': tx`Status`, class: wide });
     var headers = textArea({ rows: 6, 'aria-label': tx`Headers`, class: wide, spellcheck: 'false' }, (d.headers || []).join('\n'));
-    var body = textArea({ rows: 8, 'aria-label': tx`Body`, class: wide, spellcheck: 'false' }, d.body);
-    var shown = body.value; // the browser may have changed how its lines end
+    var body = liveBodyBox(d, headers, 170);
     var fixed = d.body_state === 'fixed', note = fixed ? '' : liveBodyNote(d.body_state, d.body_format), wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
     var kids = [wrong, el('label', { class: label }, tx`Status`, status), el('label', { class: label }, tx`Headers`, headers),
       el('div', { class: 'small muted' }, tx`One per line, as Name: value. Snake adds the length of the body.`),
       fixed ? el('div', { class: 'small muted' }, tx`The body goes as it is. It cannot be changed because it is long, still on its way or not plain text. Such an answer waits for 2 minutes at most.`)
-        : el('label', { class: label }, tx`Body`, body),
+        : el('div', { class: label }, tx`Body`, body.el),
       note ? el('div', { class: 'small muted' }, note) : null];
     (function ask() {
       formBox(tx`Change the answer\n\nThe app gets what is written here, not what the site sent.`, kids, { ok: tx`Pass on` }).then(function (ok) {
@@ -4374,7 +4400,7 @@ function liveEditAnswer(id) {
         var code = status.value.trim();
         if (!/^\d{1,3}$/.test(code)) { wrong.textContent = tx`The status has to be a number, such as 200.`; ask(); return; }
         api('POST', '/api/mitm/live/' + id + '/answer', { answer: { status: Number(code), headers: headers.value.split('\n').filter(function (l) { return l.trim(); }),
-          body: body.value === shown ? d.body : body.value, body_state: d.body_state, body_format: d.body_format } })
+          body: body.get(), body_state: d.body_state, body_format: d.body_format } })
           .then(function () { live.busy[id] = 'answer'; liveSay(id, ''); }, function (e) { wrong.textContent = e.message; ask(); }); // with what was typed
       });
     })();

@@ -1551,6 +1551,13 @@ test('a rule is made from a request, tried on it, and what rules changed is show
   await expect(live.locator('pre')).toContainText('h2, 4 ms');
   expect(asked).toBe(1);
   if (process.env.SHOTS) await live.screenshot({ path: process.env.SHOTS + '/changes.png' });
+  // A body in the colours of its type; the text is as it came.
+  await event({ ms: 5, resp_headers: ['Content-Type: application/json'], resp_body: '{"a<b>": [1, "é😀", true]}' });
+  await expect(live.locator('pre .c-key')).toHaveText('"a<b>"');
+  await expect(live.locator('pre .c-string')).toHaveText('"é😀"');
+  await expect(live.locator('pre')).toContainText('{"a<b>": [1, "é😀", true]}');
+  await event({ ms: 4 });
+  await expect(live.locator('pre .c-key')).toHaveCount(0);
 
   // Saved at once, before anything was tried: still in the list that counts.
   await live.getByRole('button', { name: 'New rule' }).click();
@@ -2435,6 +2442,20 @@ test('Extensions: write one, allow its code, try it, change it, delete it', asyn
   await expect(page.getByRole('button', { name: 'Try it' })).toBeDisabled();
   await shot('error');
 
+  // Colours, which stay in place while the router reads what was typed.
+  const word = (kind, text) => body.locator('.redit-hl .c-' + kind, { hasText: text });
+  await expect(word('word', 'return')).toHaveCount(1);
+  await expect(word('call', 'connection')).toHaveCount(1);
+  await page.route('**/api/colours*', (r) => r.fulfill({ status: 500, json: {} }));
+  await code.fill('// <b>new</b>\nfunction connection(c) {\n  return c.port ===;\n}\n');
+  await expect(word('word', 'return')).toHaveCount(1);
+  await expect(body.locator('.redit-hl')).toContainText('<b>new</b>');
+  await page.unroute('**/api/colours*');
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes('500'))); // made here
+  await code.press('End');
+  await code.pressSequentially(' ');
+  await expect(word('comment', '// <b>new</b>')).toHaveCount(1);
+
   // Tried without being allowed or saved: it has no effect.
   await code.fill('function connection(c) {\n  log("asked <b>" + c.names[0]);\n  return c.names[0] === "www.example.com" && "work";\n}\n');
   await expect(body).toContainText('The code runs. It has: connection.');
@@ -2457,6 +2478,7 @@ test('Extensions: write one, allow its code, try it, change it, delete it', asyn
   await card.getByRole('button', { name: 'Allow…' }).click();
   await expect(body).toContainText('also passwords and what keeps you logged in');
   await expect(body.locator('.xt-code')).toContainText('c.names[0] === "www.example.com"');
+  await expect(body.locator('.xt-code .c-string', { hasText: '"www.example.com"' })).toHaveCount(1);
   await shot('allow');
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(card).toContainText('Allowed');

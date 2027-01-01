@@ -2,9 +2,10 @@
 // shared/extension). The code is saved with the configuration; whether it may
 // run is asked on this page, for each version of it.
 import { isHiss } from './hiss.js';
+import { SCRIPT, codeBox, coloured, fitting } from './code.js';
 import { el } from './dom.js';
 import { tx, said } from './i18n.js';
-import { textInput, textArea, numberInput, select, searchInput } from './controls.js';
+import { textInput, numberInput, select, searchInput } from './controls.js';
 
 const START = `// Rule: extension:NAME
 function connection(c) {
@@ -70,34 +71,9 @@ function codeLines(lines, height) {
   const box = el('div', { class: 'xt-code', tabindex: '0', style: 'max-height:' + height + 'px' });
   for (const l of lines) {
     box.appendChild(el('div', { class: l.kind === '+' ? 'xt-new' : l.kind === '-' ? 'xt-gone' : l.odd ? 'xt-odd' : null },
-      el('span', { class: 'xt-no' }, l.number ? String(l.number) : ''), el('span', { class: 'xt-no' }, l.kind || ' '), l.text || ' '));
+      el('span', { class: 'xt-no' }, l.number ? String(l.number) : ''), el('span', { class: 'xt-no' }, l.kind || ' '), l.text ? coloured(l.text, fitting(l.parts, l.text.length)) : ' '));
   }
   return box;
-}
-
-// A box to write code in, with line numbers and the line of an error marked.
-function codeBox(value, onChange, onSave) {
-  const gutter = el('div', { class: 'redit-gut' }), marks = el('pre', { class: 'redit-hl', 'aria-hidden': 'true' });
-  const ta = textArea({ class: 'redit-ta', spellcheck: 'false', wrap: 'off', autocapitalize: 'off', autocomplete: 'off', 'aria-label': tx`The code` });
-  let bad = 0, given = value;
-  // A text box writes every line end as \n: code that nobody changed stays as it was.
-  const get = () => (ta.value === given.replace(/\r\n?/g, '\n') ? given : ta.value);
-  const scroll = () => { marks.scrollTop = ta.scrollTop; marks.scrollLeft = ta.scrollLeft; gutter.scrollTop = ta.scrollTop; };
-  function paint() {
-    const lines = ta.value.split('\n');
-    marks.replaceChildren(...lines.map((l, i) => el('div', { class: i + 1 === bad ? 'l-err' : null }, l || ' ')), el('div', null, ' '));
-    gutter.replaceChildren(...lines.map((l, i) => el('div', { class: i + 1 === bad ? 'g-err' : null }, String(i + 1))), el('div', null, ' '));
-    scroll();
-  }
-  ta.value = value;
-  ta.addEventListener('input', () => { bad = 0; paint(); onChange(); });
-  ta.addEventListener('scroll', scroll);
-  ta.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); onSave(); }
-    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); paint(); onChange(); }
-  });
-  paint();
-  return { el: el('div', { class: 'redit', style: 'height:340px' }, gutter, marks, ta), get, set: (v) => { given = ta.value = v; bad = 0; paint(); onChange(); }, bad: (n) => { if (n !== bad) { bad = n; paint(); } } };
 }
 
 /**
@@ -329,7 +305,8 @@ function editor(b, h, x) {
   const e = x.at.edit, said = el('div', { class: 'small tw:my-1', role: 'status' }), tries = el('div');
   let timer = 0, turn = 0, functions = [];
   const name = textInput({ value: e.name, placeholder: 'work-hours', 'aria-label': tx`Name`, oninput: () => { e.name = name.value; e.changed = true; } });
-  const code = codeBox(e.code, () => { e.code = code.get(); e.changed = e.changed || e.code !== e.before; tryIt.disabled = true; check(600); }, save);
+  const code = codeBox(e.code, { api: h.api, label: tx`The code`, height: 340, type: () => SCRIPT, tabs: true, onSave: save,
+    onChange: () => { e.code = code.get(); e.changed = e.changed || e.code !== e.before; tryIt.disabled = true; check(600); } });
   const tryIt = h.btn(tx`Try it`, () => { tries.replaceChildren(trial(h, e, functions)); tries.scrollIntoView({ block: 'nearest' }); });
   tryIt.disabled = true;
 
