@@ -858,6 +858,7 @@ policy {0}: rule "{1}": a redirect cannot lead from an IPv4 address to an IPv6 o
 redirect: rule: the address of {0} is not known (yet), so connections to this address are refused
 redirect: rule: connections to this address are made to {0} instead
 redirect: rule: they get port {0} there, whichever port they ask for
+a router cannot lead to another port in a private network: devices there reach each other without passing it, so the port would stay as it was. Write the redirect without port:
 redirect: rule: connections to this address are made to {0} instead, to port {1}
 the policies "{0}" and "{1}" both redirect to {2}, but to different ports: a router goes by the device and the address, so a device of both would get the wrong one
 redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly

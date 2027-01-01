@@ -15,21 +15,42 @@ func TestMoves(t *testing.T) {
 	pick := netfilter.PolicyState{Policy: config.Policy{ID: 9, ChoiceOf: 4}}
 	var m moves
 	now := time.Now()
-	if m.note(4, []netip.Addr{a}, []netip.Addr{x}, 8443, now) {
-		t.Error("noted for no policy")
+	note := func(policy int, client, addr netip.Addr, to string, port int, at time.Time) string {
+		t.Helper()
+		var cs []netip.Addr
+		if client.IsValid() {
+			cs = []netip.Addr{client}
+		}
+		tell, err := m.note(policy, cs, "", []netip.Addr{addr}, to, port, at)
+		if err != nil {
+			return err.Error()
+		}
+		if tell {
+			m.done = m.seen
+			return "tell"
+		}
+		return ""
 	}
+	is := func(got, want string) {
+		t.Helper()
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	is(note(4, a, x, "x.example", 8443, now), errMoveRule.Error())
 	m.configure([]netfilter.PolicyState{st, pick})
-	m.done = m.seen
-	if m.note(5, []netip.Addr{a}, []netip.Addr{x}, 0, now) {
-		t.Error("nothing was to be told")
-	}
-	if !m.note(4, []netip.Addr{a}, []netip.Addr{x}, 8443, now) || !m.note(4, nil, []netip.Addr{y}, 9000, now) {
-		t.Error("the kernel is to be told")
-	}
-	m.done = m.seen
-	if m.note(4, []netip.Addr{a}, []netip.Addr{x}, 8443, now) {
-		t.Error("the kernel knows that")
-	}
+	is(note(4, a, x, "x.example", 8443, now), errMoveApply.Error())
+	m.applied()
+	is(note(5, a, x, "z.example", 0, now), "")
+	is(note(4, a, x, "x.example", 8443, now), "tell")
+	is(note(4, netip.Addr{}, y, "y.example", 9000, now), "tell")
+	is(note(4, a, x, "x.example", 8443, now), "")
+	is(note(4, a, x, "x.example", 9000, now), errMoveRule.Error()) // one that began by older rules
+	// A family that could not be written does not hold up the other, nor a rule without a port.
+	m.seen[1]++
+	is(note(4, a, x, "x.example", 8443, now), "")
+	is(note(5, netip.Addr{}, y, "z.example", 0, now), "")
+	is(note(4, netip.Addr{}, y, "y.example", 9000, now), "tell")
 	for _, c := range []struct {
 		policy       int
 		client, addr netip.Addr
@@ -46,30 +67,32 @@ func TestMoves(t *testing.T) {
 		t.Error(r)
 	}
 	// The last lookup counts, also one by a rule without a port.
-	m.note(4, []netip.Addr{a}, []netip.Addr{x}, 9000, now)
+	is(note(4, a, x, "y.example", 9000, now), "tell")
 	if m.port(4, a, x) != 9000 {
 		t.Error("not the last one")
 	}
-	m.note(5, []netip.Addr{a}, []netip.Addr{x}, 0, now)
+	is(note(5, a, x, "z.example", 0, now), "tell")
 	if m.port(4, a, x) != 0 {
 		t.Error("still moved")
 	}
-	// Other devices or ports end what was noted.
-	m.note(4, []netip.Addr{a}, []netip.Addr{x}, 8443, now)
+	// Ports that are gone, devices that are gone, and time end what was noted.
+	note(4, a, x, "x.example", 8443, now)
+	note(4, b, x, "x.example", 8443, now)
 	st.Policy.Ports = map[string]int{"x.example": 8443}
+	st.Clients = []string{"192.168.1.2", "192.168.1.9"}
 	m.configure([]netfilter.PolicyState{st})
-	if m.port(4, a, x) != 8443 || m.port(4, b, y) != 0 {
-		t.Error("after a change of the ports")
+	if m.port(4, a, x) != 8443 || m.port(4, b, x) != 0 || m.port(4, b, y) != 0 {
+		t.Error("after a change of the ports and devices")
 	}
-	st.Clients = []string{"192.168.1.9"}
-	if m.configure([]netfilter.PolicyState{st}); m.port(4, a, x) != 0 {
-		t.Error("after a change of the devices")
+	m.done = m.seen
+	if m.sweep(now.Add(moveLife-time.Second)) || !m.sweep(now.Add(moveLife)) || len(m.m) > 0 {
+		t.Error("after its time")
 	}
 	// There is a limit, and the oldest go.
 	next := netip.MustParseAddr("10.0.0.0")
 	for i := range 3 * movesMax {
 		next = next.Next()
-		m.note(4, []netip.Addr{next}, []netip.Addr{x}, 8443, now.Add(time.Duration(i)))
+		note(4, next, x, "x.example", 8443, now.Add(time.Duration(i)))
 	}
 	if len(m.m) > movesMax || m.port(4, next, x) != 8443 {
 		t.Error(len(m.m))

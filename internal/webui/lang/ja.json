@@ -2075,6 +2075,7 @@
   "a router cannot do this: {0}": "ルーターではできません: {0}",
   "a router cannot do {0} yet: put this rule in a Snake App": "ルーターは {0} にまだ対応していません。このルールは Snake アプリに入れてください",
   "a router cannot do {0}: yet": "ルーターは {0}: にまだ対応していません",
+  "a router cannot lead to another port in a private network: devices there reach each other without passing it, so the port would stay as it was. Write the redirect without port:": "ルーターはプライベートネットワーク内の別のポートには導けません。そこの端末どうしはルーターを通らずにつながるため、ポートは元のままになります。redirect を port: なしで書いてください",
   "a router cannot read who else it is for, or for how long": "このルールがほかに誰に、またはどれだけの間有効かを、ルーターは読み取れません",
   "a router does not block a site that a connected(...) of this policy asks for: leave it out, as in and not {0}": "このポリシーの connected(...) が調べるサイトを、ルーターはブロックしません。除外してください（例：and not {0}）",
   "a router does not see which app connects: put this rule in a Snake App": "どのアプリが接続しているか、ルーターには分かりません。このルールは Snake アプリに入れてください",

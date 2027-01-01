@@ -423,7 +423,11 @@ func (o Options) decide(v6 bool) bool { return o.DecideQueue > 0 && o.raw(v6) }
 
 // quicRefuseJump is the rule of ChainFwd that leads to ChainQUIC.
 func quicRefuseJump(v6 bool) string {
-	return "-p udp --dport 443 -m set --match-set " + QUICRefuseSet(v6) + " src,src,dst -j " + ChainQUIC
+	return quicRefused(v6) + " -j " + ChainQUIC
+}
+
+func quicRefused(v6 bool) string {
+	return "-p udp --dport 443 -m set --match-set " + QUICRefuseSet(v6) + " src,src,dst"
 }
 
 func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) (raw, mangle, nat, filter *table) {
@@ -1450,29 +1454,45 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
-	// QUIC that the filter table refuses by its port keeps it.
+	// Redirect: rules that lead to another port. What the filter table refuses by
+	// its port keeps that. So does what goes to the router's own WAN address, for
+	// the firmware's port forwards, which come after these chains.
 	if moves && (!v6 || opt.IPv6NAT) {
-		const quic = "-p udp --dport 443"
-		emit(nat, ChainDNS, "quic", "quic", rules(nat, []string{quic, "-j ACCEPT"}))
-		alive := []string{"-m set --match-set", SNIAliveSet(v6), "dst -j ACCEPT"}
-		for _, st := range led {
-			nat.add(ChainDNS, append([]string{quic, "-m set --match-set", SetName(st.Policy.ID, KindLed, v6), "src,dst,dst"}, alive...)...)
-		}
-		for _, of := range takenQUIC {
-			nat.add(ChainDNS, append([]string{of}, alive...)...)
-		}
-	}
-	// The new port for what such rules led a device to by a name. The address is
-	// the new one already. By the device and not by the policy's mark: another
-	// policy may have that address too, and come first.
-	if named && (!v6 || opt.IPv6NAT) {
-		nat.chain(ChainMove)
-		if opt.Moves != nil {
-			for _, r := range MoveRules(s, opt.Moves(v6)) {
-				nat.add(ChainMove, r)
+		nat.chain(ChainPorts)
+		for _, addr := range opt.WANAddrs {
+			if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+				nat.add(ChainPorts, "-d", ip.String(), "-j RETURN")
 			}
 		}
-		nat.add(ChainDNS, "-j", ChainMove)
+		const quic = "-p udp --dport 443"
+		emit(nat, ChainPorts, "dot", "dot", rules(nat, []string{"-p tcp --dport 853 -j ACCEPT"}, []string{"-p udp --dport 853 -j ACCEPT"}))
+		emit(nat, ChainPorts, "doh", "doh", rules(nat,
+			[]string{"-p tcp --dport 443 -m set --match-set", doh, "dst -j ACCEPT"},
+			[]string{quic, "-m set --match-set", doh, "dst -j ACCEPT"}))
+		emit(nat, ChainPorts, "quic", "quic", rules(nat, []string{quic, "-j ACCEPT"}))
+		alive := []string{"-m set --match-set", SNIAliveSet(v6), "dst -j ACCEPT"}
+		for _, st := range led {
+			nat.add(ChainPorts, append([]string{quic, "-m set --match-set", SetName(st.Policy.ID, KindLed, v6), "src,dst,dst"}, alive...)...)
+		}
+		for _, of := range takenQUIC {
+			nat.add(ChainPorts, append([]string{of}, alive...)...)
+		}
+		if opt.quic(v6) && opt.QUICRefuse {
+			nat.add(ChainPorts, "-m connmark --mark 0/"+cmask, quicRefused(v6), "-j ACCEPT")
+		}
+		// The new port for what such rules led a device to by a name. The address
+		// is the new one already. By the device and not by the policy's mark:
+		// another policy may have that address too, and come first.
+		if named {
+			nat.chain(ChainMove)
+			if opt.Moves != nil {
+				for _, r := range MoveRules(s, opt.Moves(v6)) {
+					nat.add(ChainMove, r)
+				}
+			}
+			nat.add(ChainPorts, "-j", ChainMove)
+		}
+		nat.add(ChainDNS, "-j", ChainPorts)
 	}
 	for _, r := range leadJumps {
 		nat.add(ChainDNS, r...)

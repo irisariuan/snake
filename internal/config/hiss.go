@@ -324,6 +324,9 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 		}
 		if r.Port > 0 {
 			if q, err := match.Parse(r.Line); err == nil {
+				if a, err := netip.ParseAddr(q.To); err == nil && Private(a) {
+					fail(r.Part, r.Pos, r.End, ErrPrivatePort)
+				}
 				if out.ports == nil {
 					out.ports = map[string]int{}
 				}
@@ -335,6 +338,9 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 	}
 	return out
 }
+
+// ErrPrivatePort says why a redirect to another port cannot lead to a private network.
+const ErrPrivatePort = "a router cannot lead to another port in a private network: devices there reach each other without passing it, so the port would stay as it was. Write the redirect without port:"
 
 // counter counts lines, fast when it is asked from top to bottom.
 type counter struct {

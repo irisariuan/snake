@@ -1034,6 +1034,7 @@ func (e *Engine) Apply(reason string) error {
 		e.dns.SetCacheTTL(ttl)
 		e.dns.SetRules(dnsRules)
 	}
+	e.moves.configure(states) // before lookups are answered by the new rules
 	dnsBlockQueue := e.configureDNSBlock(cfg, states, caps, &errs)
 	reverseQueue, reverseUDP := e.configureReverseDNS(cfg, states, caps, sniPort > 0, ips, want, &errs)
 	decideQueue, decideUDP := e.configureDecide(cfg, states, caps, ips, want, &errs)
@@ -1074,7 +1075,6 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse6.Store(false)
 	}
 	wan := e.noteWAN(e.wanAddrs())
-	e.moves.configure(states)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PlainRest: rest, PlainSniffed: restSniffed, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP, DecideQueue: decideQueue, DecideUDP: decideUDP,
@@ -1091,7 +1091,8 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse6.Store(refuses6)
 		e.leadIn = leadsIn(plan, states)
 		// What devices were led to while the plan was being applied.
-		if err := e.writeMoves(true); err != nil {
+		e.moves.applied()
+		if err := errors.Join(e.writeMoves(false, true), e.writeMoves(true, true)); err != nil {
 			errs = append(errs, err.Error())
 		}
 		if len(sessIDs) > 0 {

@@ -13,7 +13,10 @@ import (
 
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/dnsinspect"
+	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
+	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
 // Redirect: rules that start from a name and lead to another port. The device
@@ -43,61 +46,113 @@ type move struct {
 
 type moveTo struct {
 	port   uint16
-	policy int // whose rule it is
+	policy int    // whose rule it is
+	mac    string // the client's, "": not known
 	until  time.Time
 }
 
 // movePolicy is a policy with such rules.
 type movePolicy struct {
-	key   string // its devices: with others its pairs end
-	ports map[string]int
-	ids   []int // itself and its choices
+	devices dnsinspect.Devices
+	ports   map[string]int // config.Policy.Ports
+	ids     []int          // itself and its choices
 }
 
 type moves struct {
 	mu   sync.Mutex
 	m    map[move]moveTo
-	seen uint64 // goes up with each change that the kernel is to have
 	pols map[int]movePolicy
+	live map[int]bool // those of pols whose connections pass ChainMove
+	// seen goes up with each change that the kernel is to have, and done is the
+	// one it has, by family (b2i).
+	seen, done [2]uint64
 
 	write sync.Mutex // one writer at a time; taken before mu
-	done  uint64     // seen, as the kernel has it
 }
 
-// configure is told the policies of the next apply. What a policy does not lead
-// to a port any more ends.
+// configure is told the policies of the next apply, before lookups are
+// answered by them. What a policy does not lead to a port any more ends, and
+// what is for devices that it does not have any more.
 func (m *moves) configure(states []netfilter.PolicyState) {
 	pols := map[int]movePolicy{}
 	for _, st := range states {
-		if id := st.Policy.ID; st.Moves {
-			p := movePolicy{key: fmt.Sprintf("%q %q", st.Clients, st.Excluded), ports: st.Policy.Ports, ids: []int{id}}
-			for _, o := range states {
-				if o.Policy.ChoiceOf == id {
-					p.ids = append(p.ids, o.Policy.ID)
-				}
-			}
-			pols[id] = p
+		id := st.Policy.ID
+		if !st.Moves {
+			continue
 		}
+		p := movePolicy{ports: st.Policy.Ports, ids: []int{id}}
+		p.devices.MACs, p.devices.Nets = splitClients(st.Clients)
+		p.devices.ExcludeMACs, p.devices.ExcludeNets = splitClients(st.Excluded)
+		for _, o := range states {
+			if o.Policy.ChoiceOf == id {
+				p.ids = append(p.ids, o.Policy.ID)
+			}
+		}
+		pols[id] = p
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	maps.DeleteFunc(m.m, func(_ move, to moveTo) bool {
-		p, ok := pols[to.policy]
-		return !ok || p.key != m.pols[to.policy].key || !slices.Contains(slices.Collect(maps.Values(p.ports)), int(to.port))
-	})
 	m.pols = pols
-	m.seen++
+	maps.DeleteFunc(m.live, func(id int, _ bool) bool { _, ok := pols[id]; return !ok })
+	m.end(func(k move, to moveTo) bool {
+		p, ok := pols[to.policy]
+		return !ok || k.client.IsValid() && !p.devices.Covers(k.client, to.mac) ||
+			!slices.Contains(slices.Collect(maps.Values(p.ports)), int(to.port))
+	})
 }
 
-// note has the connections of a device (none: of all) to the addresses go to
-// the port from now on, 0: to the one they say. It reports whether the kernel
-// has to be told.
-func (m *moves) note(policy int, clients, addrs []netip.Addr, port uint16, now time.Time) bool {
+// applied is told that the kernel has the rules for what configure said.
+func (m *moves) applied() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.pols) == 0 {
-		return false
+	m.live = map[int]bool{}
+	for id := range m.pols {
+		m.live[id] = true
 	}
+}
+
+// end takes pairs out.
+func (m *moves) end(over func(move, moveTo) bool) {
+	for k, to := range m.m {
+		if over(k, to) {
+			delete(m.m, k)
+			m.seen[b2i(k.addr.Is6())]++
+		}
+	}
+}
+
+// sweep ends the pairs that are over, and reports whether the kernel has to be
+// told.
+func (m *moves) sweep(now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.end(func(_ move, to moveTo) bool { return !now.Before(to.until) })
+	return m.seen != m.done
+}
+
+var (
+	errMoveRule  = errors.New("the redirect: rule has changed")
+	errMoveApply = errors.New("the rules for the redirect to another port are not in force yet")
+)
+
+// note has the connections of a device (none: of all) to the addresses, which
+// are of one family, go to the port from now on that the policy's rules for the
+// place say; port is what the caller took it for, 0: the one they have. It
+// reports whether the kernel has to be told before the device is.
+func (m *moves) note(policy int, clients []netip.Addr, mac string, addrs []netip.Addr, to string, port int, now time.Time) (bool, error) {
+	if len(addrs) == 0 {
+		return false, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pols[policy].ports[to] != port {
+		return false, errMoveRule
+	}
+	if port > 0 && !m.live[policy] {
+		return false, errMoveApply
+	}
+	f := b2i(addrs[0].Is6())
+	was := m.seen[f]
 	var keys []move
 	for _, a := range addrs {
 		for _, c := range clients {
@@ -108,11 +163,11 @@ func (m *moves) note(policy int, clients, addrs []netip.Addr, port uint16, now t
 		}
 	}
 	for _, k := range keys {
-		was, ok := m.m[k]
+		old, ok := m.m[k]
 		if port == 0 {
 			if ok {
 				delete(m.m, k)
-				m.seen++
+				m.seen[f]++
 			}
 			continue
 		}
@@ -122,24 +177,24 @@ func (m *moves) note(policy int, clients, addrs []netip.Addr, port uint16, now t
 		if m.m == nil {
 			m.m = map[move]moveTo{}
 		}
-		m.m[k] = moveTo{port, policy, now.Add(moveLife)}
-		if was.port != port {
-			m.seen++
+		m.m[k] = moveTo{uint16(port), policy, mac, now.Add(moveLife)}
+		if old.port != uint16(port) {
+			m.seen[f]++
 		}
 	}
-	return m.seen != m.done
+	return m.seen[f] != was || port > 0 && m.seen[f] != m.done[f], nil
 }
 
 // drop makes room: the pairs that are over go, or the oldest ones.
 func (m *moves) drop(now time.Time) {
-	maps.DeleteFunc(m.m, func(_ move, to moveTo) bool { return !now.Before(to.until) })
+	m.end(func(_ move, to moveTo) bool { return !now.Before(to.until) })
 	if len(m.m) < movesMax {
 		return
 	}
+	logx.Warnf("redirect to another port: more than %d devices and addresses: the oldest get the ports they ask for until they look the names up again", movesMax)
 	old := slices.SortedFunc(maps.Keys(m.m), func(a, b move) int { return m.m[a].until.Compare(m.m[b].until) })
-	for _, k := range old[:movesMax/8] {
-		delete(m.m, k)
-	}
+	old = old[:movesMax/8]
+	m.end(func(k move, _ moveTo) bool { return slices.Contains(old, k) })
 }
 
 // rules is netfilter.Options.Moves. What is noted for one device comes first.
@@ -187,55 +242,64 @@ func (l *leader) noteMoves(from netip.Addr, to string, v6 bool, addrs []netip.Ad
 	// A device has several IPv6 addresses that change. And one that asks over
 	// IPv6 may not be known by its IPv4 address.
 	var clients []netip.Addr
+	mac := ""
 	if !v6 {
 		clients = l.e.ledSources(from, false)
+		mac = strings.ToLower(sniproxy.MAC(from))
 	}
-	if !l.e.moves.note(l.st.Policy.ID, clients, addrs, uint16(l.st.Policy.Ports[to]), time.Now()) {
-		return nil
+	tell, err := l.e.moves.note(l.st.Policy.ID, clients, mac, addrs, to, l.st.Policy.Ports[to], time.Now())
+	if err != nil || !tell {
+		return err
 	}
-	return l.e.writeMoves(false)
+	return l.e.writeMoves(v6, false)
 }
 
-// writeMoves brings ChainMove up to date. all: also if nothing is new, as an
-// apply may have written an older state.
-func (e *Engine) writeMoves(all bool) error {
-	m := &e.moves
+// sweepMoves ends the pairs that are over, and writes again what could not be
+// written.
+func (e *Engine) sweepMoves() {
+	if e.moves.sweep(time.Now()) {
+		if err := errors.Join(e.writeMoves(false, false), e.writeMoves(true, false)); err != nil {
+			logx.Warnf("%v", err)
+		}
+	}
+}
+
+// writeMoves brings a family's ChainMove up to date. all: also if nothing is
+// new, as an apply may have written an older state.
+func (e *Engine) writeMoves(v6, all bool) error {
+	m, f := &e.moves, b2i(v6)
 	m.write.Lock()
 	defer m.write.Unlock()
 	if e.DryRun || e.Disabled() {
 		return nil
 	}
 	m.mu.Lock()
-	now, same, none := m.seen, m.seen == m.done, len(m.pols) == 0
+	now, same := m.seen[f], m.seen[f] == m.done[f]
+	skip := len(m.live) == 0 || v6 && !(e.Caps().IPv6 && e.Caps().IPv6NAT)
+	if skip {
+		m.done[f] = now // there is no chain
+	}
 	m.mu.Unlock()
-	if none || same && !all {
+	if skip || same && !all {
 		return nil
 	}
-	var errs []error
-	for _, v6 := range []bool{false, true} {
-		bin := "iptables-restore"
-		if v6 {
-			if !e.Caps().IPv6 || !e.Caps().IPv6NAT {
-				continue
-			}
-			bin = "ip6tables-restore"
-		}
-		var in strings.Builder
-		fmt.Fprintf(&in, "*nat\n:%s - [0:0]\n", netfilter.ChainMove)
-		for _, r := range netfilter.MoveRules(e.runtime().Settings, m.rules(v6)) {
-			fmt.Fprintf(&in, "-A %s %s\n", netfilter.ChainMove, r)
-		}
-		in.WriteString("COMMIT\n")
-		if _, err := e.R.RunInput(in.String(), bin, "--noflush"); err != nil {
-			errs = append(errs, fmt.Errorf("redirect to another port: %w", err))
-		}
+	bin := "iptables-restore"
+	if v6 {
+		bin = "ip6tables-restore"
 	}
-	if len(errs) == 0 {
-		m.mu.Lock()
-		m.done = now
-		m.mu.Unlock()
+	var in strings.Builder
+	fmt.Fprintf(&in, "*nat\n:%s - [0:0]\n", netfilter.ChainMove)
+	for _, r := range netfilter.MoveRules(e.runtime().Settings, m.rules(v6)) {
+		fmt.Fprintf(&in, "-A %s %s\n", netfilter.ChainMove, r)
 	}
-	return errors.Join(errs...)
+	in.WriteString("COMMIT\n")
+	if _, err := e.R.RunInput(in.String(), bin, "--noflush"); err != nil {
+		return fmt.Errorf("redirect to another port: %w", err)
+	}
+	m.mu.Lock()
+	m.done[f] = now
+	m.mu.Unlock()
+	return nil
 }
 
 // leadPort is the port that the policy's redirect: rules for a place lead to (0:

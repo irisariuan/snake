@@ -219,9 +219,12 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 	}
 	var out []netip.Addr
 	for _, ip := range ans.IPs {
-		if a, ok := netip.AddrFromSlice(ip); ok {
+		if a, ok := netip.AddrFromSlice(ip); ok && !(port > 0 && config.Private(a.Unmap())) {
 			out = append(out, a.Unmap())
 		}
+	}
+	if len(out) == 0 {
+		return nil, 0, fmt.Errorf("%s is in a private network: %s", to, config.ErrPrivatePort)
 	}
 	out = out[:min(len(out), dnsinspect.LeadAddrs)] // more are not given
 	if err := l.noteMoves(from, to, v6, out); err != nil {

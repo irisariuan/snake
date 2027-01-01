@@ -1894,6 +1894,11 @@ var PrivateNets = []netip.Prefix{
 }
 
 // private reports whether some of n is private.
+// Private reports whether no policy routes an address.
+func Private(a netip.Addr) bool {
+	return slices.ContainsFunc(PrivateNets, func(n netip.Prefix) bool { return n.Contains(a) })
+}
+
 func private(n netip.Prefix) bool { return slices.ContainsFunc(PrivateNets, n.Overlaps) }
 
 // HasDestinations reports whether the policy matches on destination.

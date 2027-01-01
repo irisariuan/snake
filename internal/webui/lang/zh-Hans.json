@@ -2075,6 +2075,7 @@
   "a router cannot do this: {0}": "路由器做不到：{0}",
   "a router cannot do {0} yet: put this rule in a Snake App": "路由器还不支持 {0}：请把这条规则放到 Snake App 中",
   "a router cannot do {0}: yet": "路由器还不支持 {0}:",
+  "a router cannot lead to another port in a private network: devices there reach each other without passing it, so the port would stay as it was. Write the redirect without port:": "路由器无法把专用网络里的连接转到另一个端口：那里的设备互相连接时不经过路由器，端口会保持不变。请写不带 port: 的 redirect",
   "a router cannot read who else it is for, or for how long": "路由器无法读取这条规则还适用于谁，或持续多久",
   "a router does not block a site that a connected(...) of this policy asks for: leave it out, as in and not {0}": "本策略的 connected(...) 用到了这个网站，路由器不会拦截它：请排除它，例如 and not {0}",
   "a router does not see which app connects: put this rule in a Snake App": "路由器看不到是哪个应用在连接：请把这条规则放到 Snake App 中",

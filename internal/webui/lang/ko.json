@@ -2075,6 +2075,7 @@
   "a router cannot do this: {0}": "라우터가 할 수 없습니다: {0}",
   "a router cannot do {0} yet: put this rule in a Snake App": "라우터는 아직 {0}을(를) 지원하지 않습니다. 이 규칙은 Snake 앱에 넣으십시오",
   "a router cannot do {0}: yet": "라우터는 아직 {0}:을(를) 지원하지 않습니다",
+  "a router cannot lead to another port in a private network: devices there reach each other without passing it, so the port would stay as it was. Write the redirect without port:": "라우터는 사설 네트워크 안의 다른 포트로 보낼 수 없습니다. 그곳의 기기들은 라우터를 거치지 않고 서로 연결하므로 포트가 그대로 남습니다. redirect를 port: 없이 쓰십시오",
   "a router cannot read who else it is for, or for how long": "이 규칙이 또 누구에게, 얼마나 적용되는지 라우터가 읽을 수 없습니다",
   "a router does not block a site that a connected(...) of this policy asks for: leave it out, as in and not {0}": "이 정책의 connected(...)가 확인하는 사이트는 라우터가 차단하지 않습니다. 제외하십시오. 예: and not {0}",
   "a router does not see which app connects: put this rule in a Snake App": "라우터는 어떤 앱이 연결하는지 볼 수 없습니다. 이 규칙은 Snake 앱에 넣으십시오",

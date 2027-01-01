@@ -145,6 +145,7 @@ func (e *Engine) leadLoop(ctx context.Context) {
 		case <-e.leadKick: // the rules were applied, or a tunnel woke
 			retry = leadRetry
 		}
+		e.sweepMoves()
 		next := leadEvery
 		if e.refreshLeads() {
 			next = retry

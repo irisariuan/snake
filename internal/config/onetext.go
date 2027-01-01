@@ -473,12 +473,23 @@ func (c *Config) portClashes() map[string]error {
 // mayShare reports whether a device may be in both policies: only MAC addresses
 // tell devices apart for sure.
 func (c *Config) mayShare(a, b Policy) bool {
-	if len(a.Devices) == 0 || len(b.Devices) == 0 {
-		return true
+	out := append(c.ResolveExcluded(a), c.ResolveExcluded(b)...)
+	left := func(p Policy) []string {
+		return slices.DeleteFunc(c.ResolveDevices(p), func(d string) bool {
+			return slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, d) })
+		})
 	}
-	as, bs := c.ResolveDevices(a), c.ResolveDevices(b)
+	as, bs := left(a), left(b)
+	switch {
+	case len(a.Devices) == 0 && len(b.Devices) == 0:
+		return true
+	case len(a.Devices) == 0:
+		return len(bs) > 0
+	case len(b.Devices) == 0:
+		return len(as) > 0
+	}
 	return slices.ContainsFunc(as, func(d string) bool {
-		return !ClientMAC(d) && len(bs) > 0 || slices.ContainsFunc(bs, func(o string) bool { return !ClientMAC(o) || strings.EqualFold(d, o) })
+		return slices.ContainsFunc(bs, func(o string) bool { return !ClientMAC(d) || !ClientMAC(o) || strings.EqualFold(d, o) })
 	})
 }
 
