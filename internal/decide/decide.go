@@ -99,7 +99,7 @@ type Config struct {
 	// the packet.
 	Not func(client, dst netip.Addr, raw []byte) bool
 	// Ask is what an extension says about a connection (nil: they all fail).
-	Ask func(name string, c extension.Connection) ruleset.Says
+	Ask ask.Asker
 	// Device names a device for them (nil: they get its address).
 	Device func(client netip.Addr, mac string) string
 }
@@ -358,7 +358,7 @@ func (c *Config) asker(f flow) says {
 				}
 			}
 			return x
-		}, c.Ask))
+		}, c.Ask, nil)) // no triggers: a policy's rules on the router have none (convert.ForRouter)
 		return a
 	}
 }

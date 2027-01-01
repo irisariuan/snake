@@ -187,7 +187,11 @@ func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 				continue
 			}
 			if config.IsHiss(p.MITM) {
-				c.Hiss[p.ID] = mitm.Tab{Text: strings.Join(p.MITM, "\n"), Rules: p.StarTexts, Auto: cfg.LedLines(p) != nil}
+				tab := mitm.Tab{Text: strings.Join(p.MITM, "\n"), Rules: p.StarTexts, Auto: cfg.LedLines(p) != nil}
+				if strings.Contains(tab.Text, "use") {
+					tab.Extensions = slices.Clone(cfg.Extensions)
+				}
+				c.Hiss[p.ID] = tab
 				continue
 			}
 			lines := cfg.SiteLines(p)

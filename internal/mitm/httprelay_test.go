@@ -13,16 +13,23 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 
+	hiss "github.com/irisariuan/snake-hiss"
+	"github.com/irisariuan/snake-hiss/ruleset"
+
 	"github.com/irisariuan/snake/internal/config"
 	settings "github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/inspect"
 )
+
+// extensionsOf gives the fixture's proxy extensions (nil: none).
+var extensionsOf func(m *Proxy) []settings.Extension
 
 // relayFixture is a site, the proxy in front of it and a device's client.
 func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view func(*inspect.Hub), site http.Handler, lines ...string) (*http.Client, *inspect.Hub) {
@@ -36,7 +43,11 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view f
 	m := New(t.TempDir(), roots)
 	c, policy := Config{Enabled: true, Router: true, Plain: true, Sites: append(lines, "example.com")}, 0
 	if settings.IsHiss(lines) { // a policy's
-		c.Sites, c.Hiss, policy = nil, map[int]Tab{3: {Text: strings.Join(lines, "\n")}}, 3
+		tab := Tab{Text: strings.Join(lines, "\n")}
+		if extensionsOf != nil {
+			tab.Extensions = extensionsOf(m)
+		}
+		c.Sites, c.Hiss, policy = nil, map[int]Tab{3: tab}, 3
 	}
 	if err := m.Configure(c); err != nil {
 		t.Fatal(err)
@@ -348,6 +359,35 @@ func TestRelayHiss(t *testing.T) {
 		if got := string(b); x[1] != "" && !strings.HasPrefix(got, x[1]) || x[1] == "" && resp.StatusCode != 403 {
 			t.Errorf("%s: %d %q", x[0], resp.StatusCode, got)
 		}
+	}
+}
+
+// A function of an extension is asked about the device and the site that is opened.
+func TestRelayExtensionFunction(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "here") })
+	var asked atomic.Pointer[string]
+	extensionsOf = func(m *Proxy) []settings.Extension {
+		m.SetExtensions(nil, func(client netip.Addr, site string, q *hiss.Call) ruleset.Told {
+			said := fmt.Sprint(client, " ", site, " ", q.Extension, " ", q.Function)
+			asked.Store(&said)
+			return ruleset.Told{Value: hiss.Value{Kind: hiss.Bool, Num: 1}}
+		})
+		return []settings.Extension{{Name: "Kids", Code: "// @function late(hour: number): boolean"}}
+	}
+	defer func() { extensionsOf = nil }()
+	c, _ := relayFixture(t, "h2", nil, nil, site, "@rules 2.1", "@place mitm", `use late from extension "Kids"`, "example.com", "example.com/games and late(22) -> drop")
+	for path, want := range map[string]int{"/a": 200, "/games": 403} {
+		resp, err := c.Get("https://example.com" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %s", path, resp.Status)
+		}
+	}
+	if s := asked.Load(); s == nil || *s != "192.168.52.9 example.com Kids late" {
+		t.Errorf("asked %v", s)
 	}
 }
 

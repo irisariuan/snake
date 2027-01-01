@@ -5,8 +5,8 @@ go 1.26.12
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/florianl/go-nfqueue/v2 v2.1.0
-	github.com/irisariuan/snake-core/shared v0.0.0-20270101044731-560893b9adb1
-	github.com/irisariuan/snake-hiss v0.0.0-20270101034652-36843a6902b4
+	github.com/irisariuan/snake-core/shared v0.0.0-20270101141834-86954231dc9f
+	github.com/irisariuan/snake-hiss v0.0.0-20270101142045-59da2ef483a7
 	github.com/irisariuan/snakey-protocol v0.8.1-0.20261229094140-76719add0007
 	github.com/klauspost/compress v1.21.0
 	github.com/mdlayher/netlink v1.11.2
@@ -45,4 +45,4 @@ require (
 replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261223201312-482b75d4c1f7
 
 // The JavaScript engine of extensions, as snake-core changed it: bump it with shared.
-replace modernc.org/libquickjs => github.com/irisariuan/snake-core/third_party/libquickjs v0.0.0-20270101044731-560893b9adb1
+replace modernc.org/libquickjs => github.com/irisariuan/snake-core/third_party/libquickjs v0.0.0-20270101141834-86954231dc9f

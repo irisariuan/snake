@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/extension/ask"
 	"github.com/irisariuan/snake-core/shared/parsed"
 	"github.com/irisariuan/snake-core/shared/tryrule"
 	"github.com/irisariuan/snake-hiss/sitelist"
@@ -92,9 +93,13 @@ func (s *Server) tryRoutes(mux *http.ServeMux) {
 		}
 		o := tryrule.Options{Lines: q.Lines, Count: len(q.Content), Most: tryBody}
 		if config.IsHiss(q.Lines) {
-			if errs := config.CheckTab(q.Lines); len(errs) > 0 {
+			o.Extensions = ask.Names(s.E.ExtensionCodes())
+			if errs := config.CheckTab(q.Lines, o.Extensions); len(errs) > 0 {
 				writeErr(w, 400, errs[0])
 				return
+			}
+			if ev, ok := s.E.Hub().Event(q.ID); ok {
+				o.Call = s.E.WouldTell(ev.Client, ev.Host)
 			}
 		} else if q.Of != nil && sitelist.HasNamed(q.Lines) {
 			o.Sites = append([]string{}, s.E.Config().NamedSites(config.Policy{Domains: q.Of.Domains, Lists: q.Of.Lists})...)

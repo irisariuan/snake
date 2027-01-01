@@ -33,7 +33,7 @@ var unseen = map[string]string{
 // policy's rules in Hiss (convert.ForRouter).
 var notInRules = map[string]bool{
 	"app": true, "device": true, "group": true, "network": true, "port": true, "protocol": true, "time": true, "weekday": true,
-	"join": true, "leave": true, "var": true, "set": true, "turn_on": true, "turn_off": true,
+	"join": true, "leave": true, "var": true, "set": true, "turn_on": true, "turn_off": true, "use": true,
 }
 
 // NotOnRouter reports whether the router refuses a word of Hiss, in a MITM tab or
@@ -45,11 +45,16 @@ func NotOnRouter(word string, tab bool) bool {
 	return notInRules[word]
 }
 
-// CheckTab is what is wrong with a MITM tab in Hiss.
-func CheckTab(lines []string) (errs []RuleError) {
+// CheckTab is what is wrong with a MITM tab in Hiss. have are the extensions whose
+// names it can use, for an editor; nil: what is wrong with those names is not said, as
+// what is saved stays when an extension goes.
+func CheckTab(lines []string, have hiss.Extensions) (errs []RuleError) {
 	all := text{text: strings.Join(lines, "\n")}
 	line := counter{text: all.text}
-	d, wrong := interception.Compile(all.text, nil)
+	d, wrong := interception.CompileWith([]string{all.text}, nil, have)
+	if have != nil {
+		wrong = append(wrong, d.Set().OnSave...)
+	}
 	for _, err := range wrong {
 		var e *hiss.Error
 		if errors.As(err, &e) {
@@ -76,7 +81,7 @@ func (c *Config) checkTab(p Policy) error {
 	if !IsHiss(p.MITM) {
 		return checkSiteLines(p.MITM)
 	}
-	if errs := CheckTab(p.MITM); len(errs) > 0 {
+	if errs := CheckTab(p.MITM, nil); len(errs) > 0 {
 		return errs[0]
 	}
 	_, err := c.starTexts(p)

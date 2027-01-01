@@ -91,7 +91,7 @@ func (e *Engine) configureCompare(cfg *config.Config, states []netfilter.PolicyS
 	dc := &decide.Config{Mask: cfg.Settings.RouteMask(),
 		// Half, as the inspector renews an entry of a set only that often.
 		Life: time.Duration(cfg.Settings.DomainSetTimeout) * time.Second / 2,
-		Ask:  e.asks.Says, Device: e.deviceName}
+		Ask:  &e.asks, Device: e.deviceName}
 	pols := make([]config.Policy, len(states))
 	for i := range states {
 		pols[i] = states[i].Policy
