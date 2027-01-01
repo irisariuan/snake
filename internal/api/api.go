@@ -353,6 +353,7 @@ func (s *Server) routes(authed bool) http.Handler {
 	s.learnRoutes(mux)
 	s.experimentRoutes(mux)
 	s.extensionRoutes(mux)
+	mux.HandleFunc("POST /api/colours", codeColours)
 	// The page's texts in the browser's language. No token: a <script>
 	// cannot send one, and the texts are the same on every router.
 	mux.HandleFunc("GET /lang.js", func(w http.ResponseWriter, r *http.Request) {

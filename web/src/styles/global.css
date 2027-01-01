@@ -298,6 +298,15 @@
 #snake .t-wild { @apply tw:font-bold; color: #ff9cac; }
 #snake .t-dom { @apply tw:text-fg; }
 
+/* code: the same colours as in the apps (src/scripts/code.js) */
+#snake .c-key { color: #79c0ff; }
+#snake .c-string { color: #7ee787; }
+#snake .c-number { color: #ffa657; }
+#snake .c-word { color: #d2a8ff; }
+#snake .c-comment { color: #9198a1; }
+#snake .c-tag { color: #ff9bce; }
+#snake .c-call { color: #76e3ea; }
+
 #snake .tr-code { @apply tw:max-h-[260px] tw:whitespace-pre-wrap tw:break-all; }
 #snake .tr-mark { font-weight: inherit; text-decoration: underline; text-underline-offset: 3px; background: rgba(255, 255, 255, .16); }
 

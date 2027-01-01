@@ -1,6 +1,7 @@
 // Rules made from a request that the live viewer kept, rules tried on one, and
 // what rules changed. The router does all three (snake-core, shared/tryrule);
 // nothing is sent, and nothing is saved here.
+import { codeBox } from './code.js';
 import { HEAD, bodyOf, isHiss } from './hiss.js';
 import { el } from './dom.js';
 import { tx, said } from './i18n.js';
@@ -130,7 +131,7 @@ const WIDE = 'tw:w-full tw:font-mono';
  */
 export function askRule(api, e, lists) {
   const method = shown(e.method);
-  let id = null, took = null, fake = null, round = 0, timer = 0, open = true;
+  let id = null, took = null, fake = null, round = 0, timer = 0, open = true, filling = false;
   const wrong = el('div', { class: 'small tw:text-warn', role: 'alert' });
   const kind = select({ 'aria-label': tx`What it does`, onchange: changed }, options([['block', tx`Block`], ['change', tx`Change##rule`], ['fake', tx`Fake##rule`]], 'block'));
   const about = el('div', { class: 'small muted' });
@@ -146,9 +147,11 @@ export function askRule(api, e, lists) {
   const change = block(el('div', { class: 'row tw:mt-1.5' }, direction, what), labelled(findName, find), dotted,
     el('label', { class: 'chk tw:mt-1.5' }, remove, ' ' + tx`Take it out`), toRow);
   const status = textInput({ inputmode: 'numeric', class: WIDE, oninput: changed }), type = textInput({ class: WIDE, placeholder: 'text/html', oninput: changed });
-  const headers = textArea({ rows: 2, class: WIDE, spellcheck: 'false', placeholder: 'X-Test: 1', oninput: changed }), body = textArea({ rows: 6, class: WIDE, spellcheck: 'false', oninput: changed });
+  const headers = textArea({ rows: 2, class: WIDE, spellcheck: 'false', placeholder: 'X-Test: 1', oninput: changed });
+  const body = codeBox('', { api, label: tx`Body`, height: 130, type: () => (fake && fake.binary ? null : type.value), onChange: () => { if (!filling) changed(); } });
+  type.addEventListener('input', body.recolour);
   const answer = block(labelled(tx`Status`, status), labelled(tx`Content type (empty: automatic)`, type), labelled(tx`Headers`, headers),
-    el('div', { class: 'small muted' }, tx`One per line, as in X-Test: 1.`), labelled(tx`Body`, body));
+    el('div', { class: 'small muted' }, tx`One per line, as in X-Test: 1.`), el('div', { class: 'small tw:block tw:mt-1.5' }, tx`Body`, body.el));
   const intoBox = el('div', { class: 'tw:block tw:mt-2' }), result = el('div', { class: 'tw:block tw:mt-2', 'aria-live': 'polite' });
 
   // The classes of the page are !important, so this is too.
@@ -187,12 +190,13 @@ export function askRule(api, e, lists) {
     if (!r.fake) return r;
     if (!fake) {
       // The site's own answer goes into the boxes, once.
-      status.value = String(r.fake.status || 200); type.value = r.fake.type || ''; body.value = r.fake.body || '';
+      status.value = String(r.fake.status || 200); type.value = r.fake.type || '';
       headers.value = (r.fake.headers || []).map((h) => h.name + ': ' + h.value).join('\n');
-      fake = { body: r.fake.body || '', shown: body.value }; // the browser may have changed how its lines end
+      fake = { binary: !!r.fake.binary };
+      filling = true; body.set(r.fake.body || ''); filling = false;
       show(answer, true);
     }
-    const typed = typedFake(r.fake, { status: status.value, type: type.value, headers: headers.value, body: body.value === fake.shown ? fake.body : body.value });
+    const typed = typedFake(r.fake, { status: status.value, type: type.value, headers: headers.value, body: body.get() });
     if (typeof typed === 'string') throw new Error(typed);
     const w = await api('POST', '/api/mitm/fake', typed);
     if (w.error) throw new Error(said(w.error));
