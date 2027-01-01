@@ -75,6 +75,15 @@ func TestMoves(t *testing.T) {
 	if m.port(4, a, x) != 0 {
 		t.Error("still moved")
 	}
+	// While an apply writes what was, a lookup waits for it.
+	note(4, a, x, "x.example", 8443, now)
+	m.hold()
+	if tell, _ := m.note(4, []netip.Addr{a}, "", []netip.Addr{x}, "x.example", 8443, now); !tell || m.write.TryLock() {
+		t.Error("does not wait")
+	}
+	m.done = m.seen
+	m.release()
+	is(note(4, a, x, "x.example", 8443, now), "")
 	// Ports that are gone, devices that are gone, and time end what was noted.
 	note(4, a, x, "x.example", 8443, now)
 	note(4, b, x, "x.example", 8443, now)

@@ -1075,6 +1075,7 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse6.Store(false)
 	}
 	wan := e.noteWAN(e.wanAddrs())
+	e.moves.hold() // from here on lookups that need it wait, until the kernel has what they note
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PlainRest: rest, PlainSniffed: restSniffed, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP, DecideQueue: decideQueue, DecideUDP: decideUDP,
@@ -1086,15 +1087,17 @@ func (e *Engine) Apply(reason string) error {
 		e.leadIn = leadsApplied{}
 		e.quicRefuse4.Store(false)
 		e.quicRefuse6.Store(false)
+		e.moves.release()
 	} else {
 		e.quicRefuse4.Store(refuses)
 		e.quicRefuse6.Store(refuses6)
 		e.leadIn = leadsIn(plan, states)
 		// What devices were led to while the plan was being applied.
 		e.moves.applied()
-		if err := errors.Join(e.writeMoves(false, true), e.writeMoves(true, true)); err != nil {
+		if err := errors.Join(e.putMoves(false), e.putMoves(true)); err != nil {
 			errs = append(errs, err.Error())
 		}
+		e.moves.release()
 		if len(sessIDs) > 0 {
 			// Sessions that started while the plan was being applied.
 			_ = e.writeSessionChains(sessIDs...)

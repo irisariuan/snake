@@ -673,6 +673,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 
 	var leadJumps [][]string     // to the lead chains, after all else in nat
 	moves, named := false, false // a redirect: rule leads to another port; one that starts from a name
+	noQUIC := false              // QUIC that no policy claimed is refused
 	var takenQUIC []string       // the QUIC refused for the TakenChains
 	sinks := false               // a policy redirects to the drop sink in this family
 	// Client tags: a connection whose first packet carries a policy's DSCP
@@ -1387,6 +1388,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			// QUIC cannot be read here: unclaimed QUIC is rejected so
 			// browsers fall back to TCP, which is sniffed. QUIC to policy
 			// destinations (connmark set) still goes through the tunnel.
+			noQUIC = true
 			emit(filter, ChainFwd, "sni", "sniq", rules(filter, []string{"-p udp --dport 443 -m connmark --mark 0/" + cmask, "-j REJECT --reject-with", reject}))
 			for _, ifc := range sniIfaces {
 				filter.add(ChainFwd, "-i", ifc, "-p udp --dport 443 -m connmark --mark 0/"+cmask, "-j REJECT --reject-with", reject)
@@ -1476,6 +1478,13 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 		for _, of := range takenQUIC {
 			nat.add(ChainPorts, append([]string{of}, alive...)...)
+		}
+		if noQUIC {
+			free := quic + " -m connmark --mark 0/" + cmask
+			emit(nat, ChainPorts, "sni", "sniq", rules(nat, []string{free, "-j ACCEPT"}))
+			for _, ifc := range sniIfaces {
+				nat.add(ChainPorts, "-i", ifc, free, "-j ACCEPT")
+			}
 		}
 		if opt.quic(v6) && opt.QUICRefuse {
 			nat.add(ChainPorts, "-m connmark --mark 0/"+cmask, quicRefused(v6), "-j ACCEPT")

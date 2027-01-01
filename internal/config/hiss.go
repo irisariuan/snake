@@ -308,6 +308,7 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 	if len(errs) > 0 {
 		return out
 	}
+	refused := map[int]bool{}
 	lines := make([]counter, len(texts))
 	for i, t := range texts {
 		lines[i].text = t.text
@@ -324,7 +325,8 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 		}
 		if r.Port > 0 {
 			if q, err := match.Parse(r.Line); err == nil {
-				if a, err := netip.ParseAddr(q.To); err == nil && Private(a) {
+				if a, err := netip.ParseAddr(q.To); err == nil && Private(a) && !refused[r.Pos] {
+					refused[r.Pos] = true // once for all its sites
 					fail(r.Part, r.Pos, r.End, ErrPrivatePort)
 				}
 				if out.ports == nil {

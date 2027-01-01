@@ -66,6 +66,7 @@ type moves struct {
 	// seen goes up with each change that the kernel is to have, and done is the
 	// one it has, by family (b2i).
 	seen, done [2]uint64
+	held       bool // an apply is writing what the chains were before
 
 	write sync.Mutex // one writer at a time; taken before mu
 }
@@ -99,6 +100,24 @@ func (m *moves) configure(states []netfilter.PolicyState) {
 		return !ok || k.client.IsValid() && !p.devices.Covers(k.client, to.mac) ||
 			!slices.Contains(slices.Collect(maps.Values(p.ports)), int(to.port))
 	})
+}
+
+// hold has the writers wait for release. What the kernel has is not known from
+// then on.
+func (m *moves) hold() {
+	m.write.Lock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.held = true
+	m.seen[0]++
+	m.seen[1]++
+}
+
+func (m *moves) release() {
+	m.mu.Lock()
+	m.held = false
+	m.mu.Unlock()
+	m.write.Unlock()
 }
 
 // applied is told that the kernel has the rules for what configure said.
@@ -182,7 +201,7 @@ func (m *moves) note(policy int, clients []netip.Addr, mac string, addrs []netip
 			m.seen[f]++
 		}
 	}
-	return m.seen[f] != was || port > 0 && m.seen[f] != m.done[f], nil
+	return m.seen[f] != was || port > 0 && (m.held || m.seen[f] != m.done[f]), nil
 }
 
 // drop makes room: the pairs that are over go, or the oldest ones.
@@ -251,25 +270,29 @@ func (l *leader) noteMoves(from netip.Addr, to string, v6 bool, addrs []netip.Ad
 	if err != nil || !tell {
 		return err
 	}
-	return l.e.writeMoves(v6, false)
+	return l.e.writeMoves(v6)
 }
 
 // sweepMoves ends the pairs that are over, and writes again what could not be
 // written.
 func (e *Engine) sweepMoves() {
 	if e.moves.sweep(time.Now()) {
-		if err := errors.Join(e.writeMoves(false, false), e.writeMoves(true, false)); err != nil {
+		if err := errors.Join(e.writeMoves(false), e.writeMoves(true)); err != nil {
 			logx.Warnf("%v", err)
 		}
 	}
 }
 
-// writeMoves brings a family's ChainMove up to date. all: also if nothing is
-// new, as an apply may have written an older state.
-func (e *Engine) writeMoves(v6, all bool) error {
+// writeMoves brings a family's ChainMove up to date.
+func (e *Engine) writeMoves(v6 bool) error {
+	e.moves.write.Lock()
+	defer e.moves.write.Unlock()
+	return e.putMoves(v6)
+}
+
+// putMoves is writeMoves for who has moves.write.
+func (e *Engine) putMoves(v6 bool) error {
 	m, f := &e.moves, b2i(v6)
-	m.write.Lock()
-	defer m.write.Unlock()
 	if e.DryRun || e.Disabled() {
 		return nil
 	}
@@ -280,7 +303,7 @@ func (e *Engine) writeMoves(v6, all bool) error {
 		m.done[f] = now // there is no chain
 	}
 	m.mu.Unlock()
-	if skip || same && !all {
+	if skip || same {
 		return nil
 	}
 	bin := "iptables-restore"

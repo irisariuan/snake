@@ -31,6 +31,10 @@ func TestMovesKeepRefusedPorts(t *testing.T) {
 			t.Errorf("%q is missing:\n%s", want, nat)
 		}
 	}
+	sniff := PolicyState{Policy: config.Policy{ID: 5, Enabled: true, Domains: []string{"y.example"}, Leak: config.Leak{SniffSNI: true}}}
+	if nat := Build(c.Settings, []PolicyState{st, sniff}, Options{SNIPort: 1111}).Restore["4/nat"]; !strings.Contains(nat, "-p udp --dport 443 -m connmark --mark 0/") {
+		t.Errorf("unclaimed QUIC that is refused moves:\n%s", nat)
+	}
 	st.Moves = false
 	if nat := Build(c.Settings, []PolicyState{st}, Options{}).Restore["4/nat"]; strings.Contains(nat, ChainPorts) {
 		t.Error("there although nothing moves")

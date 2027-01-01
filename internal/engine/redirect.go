@@ -236,6 +236,13 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 	return out, ttl, nil
 }
 
+// ownWAN reports whether an address is the router's own on the Internet, where
+// connections keep their port (netfilter.ChainPorts).
+func (e *Engine) ownWAN(a netip.Addr) bool {
+	own := e.wanSeen.Load()
+	return own != nil && slices.Contains(*own, a.String())
+}
+
 // testRedirect is TestDomain for a site that a redirect: rule leads elsewhere.
 func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) bool {
 	for _, p := range cfg.Policies {
@@ -258,10 +265,6 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 		}
 		res.Policy, res.PolicyID, res.Matched, res.Via, res.Tunnel = p.Name, p.ID, r.Raw, name, l.st.ActiveTunnel
 		res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: the policy's devices connect to %s instead, and nobody is asked for this name", r.To))
-		if port := p.Ports[r.To]; port > 0 {
-			res.port = port
-			res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: they get port %d there, whichever port they ask for", port))
-		}
 		for _, s := range set.StepsFor(name) { // an if: may block it for a device
 			if s.Route != nil && s.Route.If != nil {
 				res.Notes = append(res.Notes, stepNotes(s, e.sessionTTL(), name)...)
@@ -293,6 +296,20 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 				if !slices.ContainsFunc(ips, ip.Equal) {
 					ips = append(ips, ip)
 				}
+			}
+		}
+		if port := p.Ports[r.To]; port > 0 {
+			is := func(f func(netip.Addr) bool) func(net.IP) bool {
+				return func(ip net.IP) bool { a, _ := netip.AddrFromSlice(ip); return f(a.Unmap()) }
+			}
+			had := len(ips)
+			ips = slices.DeleteFunc(ips, is(config.Private))
+			switch {
+			case had > 0 && len(ips) == 0:
+				res.Error = config.ErrPrivatePort
+			case !slices.ContainsFunc(ips, is(e.ownWAN)):
+				res.port = port
+				res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: they get port %d there, whichever port they ask for", port))
 			}
 		}
 		res.Addrs = e.addrResults(cfg, ips, res, true)
