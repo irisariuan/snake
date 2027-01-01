@@ -24,8 +24,8 @@ github.com/irisariuan/snake-core/shared v0.0.0-20261231174250-d5c3246e6067 h1:Ln
 github.com/irisariuan/snake-core/shared v0.0.0-20261231174250-d5c3246e6067/go.mod h1:x9QMcB1qJnNX2J69ZGSXE47fUNfJ45lAhxc3UobZVpU=
 github.com/irisariuan/snake-core/third_party/libquickjs v0.0.0-20261231093230-34bd2ef99d49 h1:+brvy9ZrwNEKxR3oMVyfFD5ZAUaigqtn1JZZuMPcGrE=
 github.com/irisariuan/snake-core/third_party/libquickjs v0.0.0-20261231093230-34bd2ef99d49/go.mod h1:gmDUlc8/6Z7AIn7u25RGAB6bs/pN0xPuXH33P06Sfo4=
-github.com/irisariuan/snake-hiss v0.0.0-20261231181357-14a5703b1ecc h1:4UO0Qvh5EfLYi4V2Wh91jMEZa+6JsuSWwEcH9dKi/8E=
-github.com/irisariuan/snake-hiss v0.0.0-20261231181357-14a5703b1ecc/go.mod h1:p+6Utj/Q2W/3Iik5A3VhyeCFzSzxAyn7U7Yq52OE5eg=
+github.com/irisariuan/snake-hiss v0.0.0-20270101034652-36843a6902b4 h1:IX0psqS4fj8MeBePstZD8RoAd6OPqERw8LQyn7FbZQI=
+github.com/irisariuan/snake-hiss v0.0.0-20270101034652-36843a6902b4/go.mod h1:p+6Utj/Q2W/3Iik5A3VhyeCFzSzxAyn7U7Yq52OE5eg=
 github.com/irisariuan/snakey-protocol v0.8.1-0.20261229094140-76719add0007 h1:qkq9YAWHFG62+cmF5tWTcszDX9Z1JsL8Ou8zLoiPTxE=
 github.com/irisariuan/snakey-protocol v0.8.1-0.20261229094140-76719add0007/go.mod h1:BqS+Fi0+bCDbQIbnkKCwreepGaX3Lf4P0x6IFrrFOyk=
 github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261223201312-482b75d4c1f7 h1:+luL6SFpYHUw/DU/Yx5U8nSiodf2kHiEGwD5iROIW/o=
