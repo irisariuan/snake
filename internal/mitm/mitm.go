@@ -36,6 +36,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/intercept"
 	rules "github.com/irisariuan/snake-core/shared/intercept/inspect"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/content"
 	"github.com/irisariuan/snake-hiss/ruleset"
 
@@ -86,6 +87,8 @@ type Tab struct {
 	Rules []string
 	// Auto also opens the sites that its rules lead elsewhere.
 	Auto bool
+	// Extensions are those whose names it can use, if it uses some.
+	Extensions []settings.Extension
 }
 
 // Proxy intercepts connections handed over by the SNI proxy. It is made by
@@ -133,9 +136,19 @@ func New(dir string, roots *x509.CertPool) *Proxy {
 	return m
 }
 
-// SetExtensions says who asks the extensions that extension: lines name. It is
-// called before the first connection comes.
-func (m *Proxy) SetExtensions(x rules.Extensions) { m.engine.Extensions = x }
+// SetExtensions says who asks the extensions that extension: lines name, and told
+// the functions that they declare for the rules. It is called before the first
+// connection comes.
+func (m *Proxy) SetExtensions(x rules.Extensions, told func(client netip.Addr, site string, q *hiss.Call) ruleset.Told) {
+	m.engine.Extensions = x
+	m.engine.Call = func(app config.App, site string, q *hiss.Call) ruleset.Told {
+		client, err := netip.ParseAddr(app.Device)
+		if err != nil {
+			return ruleset.Told{Failed: true}
+		}
+		return told(client, site, q)
+	}
+}
 
 // OnTrust sets who is told about a device that accepted the router's
 // certificate and sent data over an intercepted connection.
@@ -168,7 +181,7 @@ func (m *Proxy) Configure(c Config) error {
 	lists[0] = config.Intercept{Lines: c.Sites}
 	c.Hiss = maps.Clone(c.Hiss)
 	for id, t := range c.Hiss {
-		x := config.Intercept{Hiss: t.Text, Auto: t.Auto}
+		x := config.Intercept{Hiss: t.Text, Auto: t.Auto, Extensions: t.Extensions}
 		if t.Rules != nil {
 			x.Rules, _ = settings.HissSetOf(t.Rules) // wrong ones are never saved; "*" then has none of their sites
 		}

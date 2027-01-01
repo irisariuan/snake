@@ -32,6 +32,24 @@ the *Router-side leak audit* says so. An extension is asked last, when no other 
 policy decides. Rule lists cannot ask one. The script learns names, address, port, device and
 time; a router does not know the app.
 
+## Functions in the MITM tab
+
+With version 2.1 of Hiss, a MITM tab can use a function that an extension declares:
+
+```
+@rules 2.1
+@place mitm
+use late from extension "Kids"
+
+games.example
+games.example/play and late(22) -> drop
+```
+
+It gets the site, port 443 and the device. Without an answer the line does not count, or with
+`on_fail: drop` the request is blocked. The rules of a policy on the router
+cannot use functions or triggers of extensions yet, and say so: the firewall does not wait for
+a script.
+
 ## Permission
 
 Code runs only after you allowed it on this page, and is asked about again when it changes. The

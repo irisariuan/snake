@@ -3,6 +3,7 @@ package api
 import (
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/extension/ask"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/match"
@@ -22,7 +23,7 @@ func (s *Server) parseTab(req parseReq) map[string]any {
 		out["errors"] = []rulefile.Issue{{Line: 1, Text: config.HissHead, Message: "the list for connections that no policy takes is in version 1 of the rules: take @rules 2 out"}}
 		return out
 	}
-	errs := config.CheckTab(strings.Split(req.Text, "\n"))
+	errs := config.CheckTab(strings.Split(req.Text, "\n"), ask.Names(s.E.ExtensionCodes()))
 	out["errors"] = hissIssues(req.Text, errs)
 	if len(errs) > 0 {
 		return out

@@ -13,6 +13,7 @@ import (
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/engine"
+	"github.com/irisariuan/snake/internal/inspect"
 	"github.com/irisariuan/snake/internal/system"
 )
 
@@ -100,5 +101,58 @@ func TestExtensions(t *testing.T) {
 	}
 	if n, b := call("DELETE", "/api/extensions/Guard", nil, nil); n != 200 || len(e.Config().Extensions) != 0 {
 		t.Errorf("%d %s", n, b)
+	}
+}
+
+// The editor of a MITM tab knows the names that extensions add to the rules.
+func TestExtensionNamesInTab(t *testing.T) {
+	e := engine.New(engine.DefaultPaths(t.TempDir()), &system.Recorder{})
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{E: e}).Handler()
+	call := func(method, path string, body any) string {
+		b, _ := json.Marshal(body)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, path, bytes.NewReader(b)))
+		return w.Body.String()
+	}
+	type m = map[string]any
+	const code = "// @function late(hour: number): boolean\nfunction late(c, hour) { return hour === 22 && c.names[0] === 'games.example' && c.port === 443 }"
+	call("PUT", "/api/extensions/Kids?new=1", m{"name": "Kids", "code": code})
+	defer e.Extensions().Close()
+	tab := func(use string) string {
+		return "@rules 2.1\n@place mitm\nuse " + use + "\ngames.example\ngames.example and late(22) -> drop"
+	}
+	for use, want := range map[string]string{
+		`late from extension "Kids"`:          `"errors":[]`,
+		`late from extension "Gone"`:          "there is no extension",
+		`early as late from extension "Kids"`: "declares no early",
+	} {
+		if got := call("POST", "/api/rulefile/parse", m{"text": tab(use), "sites": true, "of": m{"domains": []string{"@rules 2.1", "games.example"}}}); !strings.Contains(got, want) {
+			t.Errorf("%s: %s", use, got)
+		}
+	}
+	e.Hub().SetContent(true)
+	sub := e.Hub().Subscribe()
+	defer sub.Close()
+	e.Hub().Remote(inspect.Event{ID: 5, Client: "192.168.50.9", Host: "games.example", Method: "GET", Path: "/", HasContent: true, Done: true})
+	try := m{"id": e.Hub().Has(nil)[0], "lines": strings.Split(tab(`late from extension "Kids"`), "\n")}
+	if got := call("POST", "/api/mitm/try", try); !strings.Contains(got, `{"state":"unused"`) && !strings.Contains(got, `"state":"other"`) {
+		t.Errorf("not allowed yet: %s", got)
+	}
+	call("POST", "/api/extensions/kids/allow", m{"code": code})
+	if got := call("POST", "/api/mitm/try", try); !strings.Contains(got, `"state":"matched"`) {
+		t.Errorf("%s", got)
+	}
+
+	// It is in use, so its name stays; and what is saved stays when it goes.
+	c := e.Config()
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"@rules 2.1", "games.example"}, MITM: strings.Split(tab(`late from extension "Kids"`), "\n")}}
+	if got := call("PUT", "/api/config", c); len(e.Config().Policies) != 1 {
+		t.Fatal(got)
+	}
+	if got := call("PUT", "/api/extensions/Kids", m{"name": "x", "code": code}); !strings.Contains(got, "uses this extension") {
+		t.Error(got)
 	}
 }

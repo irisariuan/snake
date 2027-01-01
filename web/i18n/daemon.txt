@@ -1655,3 +1655,90 @@ yes or no
 {0}: one site or address goes here, not several
 {0}: only the site goes here, without a path
 {0}: stands there twice
+Start the rules that wait for its trigger “{0}”
+{0} already means something in JavaScript or in Snake: choose another name
+Snake calls the function {0} by itself: choose another name
+an extension can have {0} triggers at most
+an extension can have {0} functions for rules at most
+the code has no function {0}, though it declares one at its top
+a trigger can only be started in connection, request, answer or websocket, while there is traffic of a device
+the code does not ask for this at its top: // @trigger {0}
+a trigger was not started: its text has {0} letters at most, in one line
+a trigger was not started: one call can start {0} at most
+it started more than {0} triggers in a minute: the others are lost
+would start the trigger {0} with {1}
+the extension takes other values than the rule gives it
+the rule gives it more text than a function can get
+the text it answered with is too long: at most {0} letters
+${0} is none here, so it cannot stand inside a text or a name
+@place stands once, below @rules 2.1 and above all rules, or has { } with its rules behind it: @place mitm { ... }
+a function has parentheses, as in {0}
+a function of an extension has {0} parameters at most
+a function that says what to do takes one value, not several: a type with [ ] goes in one that is a condition
+a name has small letters, digits and _, as in {0}
+a place block stands by itself, not in other { }
+a trigger has one text at most, as in {0}
+another name for it here
+brings functions and triggers of an extension in
+from -1000 to 1000. A line without it has 0
+from the extension {0}
+its name goes behind it
+local goes with a name in a place block, @place mitm { ... }: outside of one a name counts in the whole text
+nothing can stand behind this, as in {0}
+on_fail means something already: choose another name
+prioritize goes with something to do, as in {0}, prioritize(10)
+prioritize stands once in a line
+prioritize takes a whole number from -1000 to 1000
+rules in version 1 begin without this line: take it out, or write @rules 2.1
+say from which extension, as in {0}
+say what it answers with, boolean, number or text, as in {0}
+say what {0} is when it is left out, as in {1}: {2} = none
+say what {0} is, as in {1}: text ({2})
+says which line counts where two do not go together: the one with the higher number
+several conditions are one, joined with or: write condition
+the extension "{0}" declares no {1}
+the line @place above says where all rules go: take it out to use blocks
+the name counts in the whole text
+the name counts only in this block
+the name of a function or a trigger goes here, as in {0}
+the name of the extension goes here in quotation marks, as in {0}
+the rules of a policy
+the rules of the MITM tab
+there are too many lines here that could fit together and say different things
+there is already something called {0}: give this one another name, as in use {1} as my_{2} from extension {3}
+there is no extension "{0}"
+there is no type "{0}": write one of {1}, with ? for one that can be nothing and [] for several
+these rules are for a newer version of Snake
+these rules are for a policy, as @place policy says: put them in its rules, not in the MITM tab
+these rules are for the MITM tab, as @place mitm says: put them there
+this came with version 2.1: write @rules 2.1 as the first line
+this is none: nothing can be asked for or done with it
+this is too long: at most {0} letters
+this line and line {0} can both fit, and they say different things. Write a condition that only one of them has, or prioritize(10) behind the one that counts
+this line gives ${0} two values
+this line says two different things for the same
+use stands above the first rule
+what {0} answers goes in a condition: nothing else can be given it
+where these rules go
+which extension it is from
+write @place policy or @place mitm, with nothing else in that line
+write @place policy { ... } or @place mitm { ... }
+write the name of the extension itself: a name with $ cannot stand for it here
+{0} cannot be left out: put it before those that can
+{0} comes without a text: leave the parentheses out
+{0} is a function: it goes in a condition, and starts no rule
+{0} is there twice
+{0} means something already: give this one another name, as in use {1} as my_{2} from extension {3}
+{0} starts a rule: write on {1}
+{0} starts only the rules of a policy, as nothing but a var can change then
+{0}: a duration goes here, not forever
+{0}: none goes here only if the type says so with a ?, as in {1}?
+{0}: none is nothing to ask for: leave it out, or write what it is
+{0}: one value goes here, not several with |
+{0}: one {1} goes here; for several the type is {2}[]
+{0}: only none can stand here for a site
+{0}: this number is too high
+{0}: {1} goes here
+would answer {0} with {1} for {2}
+{0} must return a {1}, as it declares
+a router cannot ask the functions of an extension in a policy's rules yet: put this rule in a Snake App, or in the MITM tab

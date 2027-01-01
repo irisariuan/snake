@@ -6,11 +6,15 @@ import (
 	"net"
 	"net/netip"
 
+	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/extension/reach"
+	hiss "github.com/irisariuan/snake-hiss"
+	"github.com/irisariuan/snake-hiss/ruleset"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/logx"
+	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
 // Extensions are scripts of the owner's that rules ask (snake-core,
@@ -24,11 +28,37 @@ func (e *Engine) Extensions() *keep.Keeper {
 		x := keep.New(e.P.Base, true, logx.Warnf)
 		x.Changed = e.asks.Forget
 		e.asks.Set(x.Host.Connection)
-		e.mitm.SetExtensions(x.Host)
+		e.asks.SetFunctions(x.Host.Call)
+		e.mitm.SetExtensions(x.Host, e.told)
 		x.Follow(e.codes)
 		e.ext.Store(x)
 	})
 	return e.ext.Load()
+}
+
+// told is what a function of an extension answers a rule of a MITM tab, about a
+// device's connection to a site that is opened.
+func (e *Engine) told(client netip.Addr, site string, q *hiss.Call) ruleset.Told {
+	return e.asks.Told(q, e.opened(client, site))
+}
+
+// WouldTell is told for a request that was there before: nothing that the extension
+// does counts.
+func (e *Engine) WouldTell(client, site string) func(*hiss.Call) ruleset.Told {
+	a, err := netip.ParseAddr(client)
+	if err != nil {
+		return nil
+	}
+	look, c := e.Extensions().Look(), e.opened(a, site)
+	return func(q *hiss.Call) ruleset.Told { return look.Told(q, c) }
+}
+
+func (e *Engine) opened(client netip.Addr, site string) extension.Connection {
+	c := extension.Connection{Names: []string{site}, Port: 443, Protocol: "tcp", Device: client.String()}
+	if n := e.deviceName(client, sniproxy.MAC(client)); n != "" {
+		c.Device = n
+	}
+	return c
 }
 
 // carryErrands lets extensions reach sites by the policies of cfg, which are in
@@ -83,6 +113,10 @@ func (e *Engine) mayLeadTo(a netip.Addr) error {
 
 // codes are those of the newest configuration.
 func (e *Engine) codes() []config.Extension { return e.runtime().Extensions }
+
+// ExtensionCodes are the saved extensions, without the copy that Config makes. They
+// are not changed.
+func (e *Engine) ExtensionCodes() []config.Extension { return e.codes() }
 
 // ExtensionNames are their names, never nil.
 func (e *Engine) ExtensionNames() []string { return config.ExtensionNames(e.codes()) }

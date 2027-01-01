@@ -269,7 +269,7 @@ func (s *Server) suggestRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Hiss {
-		writeJSON(w, suggestHiss(req.Text, max(req.Cursor, 0), req.Sites, s.E.ExtensionNames()))
+		writeJSON(w, suggestHiss(req.Text, max(req.Cursor, 0), req.Sites, s.E.ExtensionCodes()))
 		return
 	}
 	if req.Sites {

@@ -19,7 +19,7 @@ func TestColours(t *testing.T) {
 func TestSuggestHiss(t *testing.T) {
 	texts := func(text string, sites bool) []string {
 		var out []string
-		for _, i := range suggestHiss(text, len(text), sites, []string{"Guard"}).Items {
+		for _, i := range suggestHiss(text, len(text), sites, []config.Extension{{Name: "Guard", Code: "// @function late(hour: number): boolean"}}).Items {
 			out = append(out, i.Text)
 		}
 		return out
@@ -35,6 +35,9 @@ func TestSuggestHiss(t *testing.T) {
 		{"@rules 2\n", true, []string{"var", "method"}, []string{"port", "connected"}},
 		{"a.example -> ", true, []string{"record", "set"}, nil},
 		{"extension(\"", false, []string{`"Guard"`}, nil},
+		{"@rules 2.1\n@place mitm\n", true, []string{"use"}, nil},
+		{"@rules 2.1\n", false, []string{"if"}, []string{"use"}},
+		{"@rules 2.1\n@place mitm\nuse late from extension \"Guard\"\na.example and ", true, []string{"late"}, nil},
 	} {
 		got := texts(x.text, x.sites)
 		for _, w := range x.has {

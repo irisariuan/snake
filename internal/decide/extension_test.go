@@ -10,24 +10,34 @@ import (
 	"net/netip"
 
 	"github.com/irisariuan/snake-core/shared/extension"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
+// scripts is an ask.Asker for extensions alone.
+type scripts func(name string, c extension.Connection) ruleset.Says
+
+func (s scripts) Says(name string, c extension.Connection, _ bool) (ruleset.Says, []extension.Start) {
+	return s(name, c), nil
+}
+
+func (s scripts) Told(*hiss.Call, extension.Connection) ruleset.Told { return ruleset.Told{Failed: true} }
+
 // asked is a Decider whose extensions answer with what is in says, by name.
-func asked(says map[string]ruleset.Says, ps ...Policy) (*Decider, *[]extension.Connection) {
+func asked(answers map[string]ruleset.Says, ps ...Policy) (*Decider, *[]extension.Connection) {
 	var mu sync.Mutex
 	got := &[]extension.Connection{}
 	d := &Decider{}
 	cfg := config(nil, ps...)
-	cfg.Ask = func(name string, c extension.Connection) ruleset.Says {
+	cfg.Ask = scripts(func(name string, c extension.Connection) ruleset.Says {
 		mu.Lock()
 		defer mu.Unlock()
 		*got = append(*got, c)
-		if s, ok := says[strings.ToLower(name)]; ok {
+		if s, ok := answers[strings.ToLower(name)]; ok {
 			return s
 		}
 		return ruleset.Says{Failed: true}
-	}
+	})
 	cfg.Device = func(c netip.Addr, _ string) string { return "device " + c.String() }
 	d.Configure(cfg)
 	return d, got
@@ -170,10 +180,10 @@ func TestExtensionWaits(t *testing.T) {
 	p := pol(1, []string{"extension:slow"}, nil)
 	p.Guard = Tunnel
 	c := config(nil, p)
-	c.Ask = func(string, extension.Connection) ruleset.Says {
+	c.Ask = scripts(func(string, extension.Connection) ruleset.Says {
 		<-hold
 		return ruleset.Says{Yes: true}
-	}
+	})
 	d.Configure(c)
 	v := d.decide(syn("203.0.113.9"), "", 0)
 	if v.ask == nil {

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/irisariuan/snake-core/shared/extension/ask"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/convert"
 	"github.com/irisariuan/snake-hiss/rulefile"
@@ -72,7 +73,7 @@ var firstWord = regexp.MustCompile(`^[a-z_]+`)
 
 // suggestHiss is what can go at the cursor (UTF-16) of rules in Hiss, without what
 // the router refuses.
-func suggestHiss(text string, cursor int, sites bool, extensions []string) *suggest.Completion {
+func suggestHiss(text string, cursor int, sites bool, extensions []config.Extension) *suggest.Completion {
 	at := 0
 	for left := cursor; left > 0 && at < len(text); {
 		r, size := utf8.DecodeRuneInString(text[at:])
@@ -80,7 +81,7 @@ func suggestHiss(text string, cursor int, sites bool, extensions []string) *sugg
 			left--
 		}
 	}
-	c := hiss.Complete(text, at, placeOf(sites), hiss.Known{Extensions: extensions})
+	c := hiss.Complete(text, at, placeOf(sites), hiss.Known{Extensions: config.ExtensionNames(extensions), Declares: ask.Names(extensions)})
 	if c == nil {
 		return &suggest.Completion{Start: cursor, End: cursor, Items: []suggest.Item{}}
 	}
@@ -191,7 +192,7 @@ func toHiss(cfg *config.Config, rules, sites string, list bool, lists []string) 
 	}
 	out.Errors = append(out.Errors, hissIssues(out.Rules, errs)...)
 	if !list && inHiss(out.Sites) {
-		out.Errors = append(out.Errors, hissIssues(out.Sites, config.CheckTab(strings.Split(out.Sites, "\n")))...)
+		out.Errors = append(out.Errors, hissIssues(out.Sites, config.CheckTab(strings.Split(out.Sites, "\n"), nil))...)
 	}
 	return out, nil
 }
