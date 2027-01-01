@@ -1506,6 +1506,7 @@ only the path can have $names in it, as in "https://b.example/x$path"
 only this name or path, capital letters count
 opens the site for the MITM rules
 options go in brackets with a : behind them, such as app[tag=web]:example.com
+policy "{0}" blocks the whole internet for its devices, because its rules have a mistake: {1}
 put the ! before the site, such as app[tag=web]:!example.com
 puts another text in place of one
 redirect[mode=browser]: is gone, and such a rule blocks its site
@@ -1529,6 +1530,7 @@ takes a field of JSON or Protobuf out
 takes a header out
 takes a text out
 that a text is not in there is known only at the end, when all has passed: ask for one that is
+the MITM tab of policy "{0}" opens no site, because it has a mistake: {1}
 the Wi-Fi or other network the device is on
 the address or path to ask for
 the app that connects

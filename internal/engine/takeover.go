@@ -242,7 +242,7 @@ func (e *Engine) TakeOverClients(ids []string) (TakeOver, error) {
 	}
 	c.ApplyDefaults()
 	c.Normalize()
-	if err := c.Validate(); err != nil {
+	if err := c.ValidateAfter(e.Config()); err != nil {
 		return TakeOver{}, err
 	}
 	// Firmware clients stop first: a VPN server accepts one connection per
