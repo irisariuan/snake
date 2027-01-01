@@ -4273,7 +4273,7 @@ function liveColour(w, e, text, parts) {
   Promise.all(asks).then(function (lists) {
     var all = lists.flat(), top = w.pre.scrollTop;
     if (!all.length || w.painted !== text || w.pre.textContent !== text) return;
-    if (liveSelected(w.pre)) { w.painted = ''; return; } // what is being copied stays
+    if (liveSelected(w.pre)) { w.painted = ''; w.shown = null; liveSoon(); return; } // what is being copied stays
     w.pre.replaceChildren.apply(w.pre, coloured(text, all));
     w.pre.scrollTop = top;
   });
