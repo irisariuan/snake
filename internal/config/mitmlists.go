@@ -101,6 +101,11 @@ func (c *Config) MITMNeeds(p Policy, on bool) ([]config.NeedSite, error) {
 	if IsHiss(p.Domains) || IsHiss(p.MITM) {
 		s := c.withLists(p)
 		s.MITM.On = on
+		for _, l := range c.ListsWithMITM(p) {
+			if i := slices.IndexFunc(s.RuleLists, func(r config.RuleList) bool { return r.Name == l.List }); i >= 0 && !l.Yes {
+				s.RuleLists[i].Domains = WithoutMITM(s.RuleLists[i].Domains)
+			}
+		}
 		return s.MITMNeeds(config.Policy{ID: p.ID, Domains: p.Domains, Lists: p.Lists, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto})
 	}
 	s := &config.Config{MITMLists: c.MITMLists, MITM: config.MITM{On: on}}

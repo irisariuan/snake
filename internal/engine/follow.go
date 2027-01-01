@@ -78,7 +78,7 @@ func followPolicies(cfg *config.Config, mac string, ip netip.Addr, scripts bool)
 	}
 	for _, l := range cfg.RuleLists {
 		if used[l.Name] {
-			out.Lists = append(out.Lists, follow.List{Name: l.Name, Description: l.Description, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
+			out.Lists = append(out.Lists, follow.List{Name: l.Name, Description: l.Description, Domains: config.WithoutMITM(l.Domains), ASNs: l.ASNs, CIDRs: l.CIDRs})
 		}
 	}
 	for _, p := range out.Policies {
@@ -121,17 +121,29 @@ func namesDevice(list []string, mac string, ip netip.Addr) bool {
 	})
 }
 
+// toldRules are the policy's rules as a device gets them. It is told that there are MITM
+// rules (follow.Policy.Content) but not which: they can hold a key for a site.
+func toldRules(cfg *config.Config, p config.Policy) []string {
+	if !config.HasMITM(p.Domains) {
+		return p.Domains
+	}
+	if mistake, _ := cfg.Mistake(p); mistake != "" { // it could be in what is not told
+		return []string{p.Domains[0], "** or 0.0.0.0/0 or ::/0 -> drop"}
+	}
+	return config.WithoutMITM(p.Domains)
+}
+
 func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 	f := follow.Policy{
 		ID: p.ID, Name: p.Name, Enabled: p.Enabled, Tunnels: []follow.Tunnel{},
 		Selection: p.Selection, KillSwitch: p.KillSwitch, DropMode: p.DropMode, Country: p.ExpectedCountry,
-		Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists,
+		Domains: toldRules(cfg, p), ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists,
 		Leak: follow.Leak{
 			BlockDoT: cfg.Settings.DoTBlocked(p), BlockDoH: cfg.Settings.DoHBlocked(p), BlockQUIC: p.Leak.BlockQUIC,
 			WebRTC: p.Leak.WebRTC != config.WebRTCOff, BlockIPv6: p.Leak.IPv6 == config.IPv6Block,
 		},
 		Whole:   len(p.Devices) > 0 && !cfg.Expand(p).HasDestinations(),
-		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM)+len(p.MITMLists) > 0 || cfg.LedLines(p) != nil,
+		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM)+len(p.MITMLists)+len(cfg.TabTexts(p)) > 0 || cfg.LedLines(p) != nil,
 	}
 	for _, id := range p.Tunnels {
 		f.Tunnels = append(f.Tunnels, follow.Tunnel{ID: id, Name: shownTunnel(cfg, id)})
@@ -167,6 +179,9 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 			if !slices.ContainsFunc(seen.Lists, func(l follow.List) bool { return l.Name == n }) {
 				return fmt.Errorf("unknown rule list %q", n)
 			}
+		}
+		if !slices.Equal(ed.New.Domains, ed.Base.Domains) && (config.HasMITM(p.Domains) || config.HasMITM(ed.New.Domains)) {
+			return errors.New("this policy has MITM rules among its rules, and only the router's page can change those: change the rules there")
 		}
 		// Nor of extensions: also not when a rule of several lines is taken
 		// apart later, in the page's editor. A line break may also stand

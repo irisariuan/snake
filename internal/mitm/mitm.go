@@ -80,10 +80,10 @@ type Config struct {
 	Redirects []string
 }
 
-// Tab is a policy's MITM tab in version 2 of the rules.
+// Tab are a policy's MITM rules in version 2 of the rules or a later one.
 type Tab struct {
-	Text string
-	// Rules are the policy's rules, if the tab has a "*" (config.Policy.StarTexts).
+	Text []string // the texts that they are in (config.Policy.MITMTexts)
+	// Rules are the policy's rules, if they have a "*" (config.Policy.StarTexts).
 	Rules []string
 	// Auto also opens the sites that its rules lead elsewhere.
 	Auto bool

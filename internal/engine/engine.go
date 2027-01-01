@@ -2075,7 +2075,7 @@ func (e *Engine) Warnings() []string {
 			w = append(w, fmt.Sprintf("policy %q blocks the whole internet for its devices, because its rules have a mistake: %s", p.Name, p.RulesMistake))
 		}
 		if p.TabMistake != "" && p.Enabled {
-			w = append(w, fmt.Sprintf("the MITM tab of policy %q opens no site, because it has a mistake: %s", p.Name, p.TabMistake))
+			w = append(w, fmt.Sprintf("the MITM rules of policy %q open no site, because they have a mistake: %s", p.Name, p.TabMistake))
 		}
 	}
 	if ts := usedTunnels(cfg); len(ts) > 0 && !e.DryRun {

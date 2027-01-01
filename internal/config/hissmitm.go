@@ -13,7 +13,7 @@ import (
 )
 
 // A policy's MITM tab (Policy.MITM) is in Hiss if it begins with "@rules 2", like
-// its rules. It is not turned into version 1: the engine of the Snake Apps carries
+// its rules. Of version 2.1 see onetext.go. It is not turned into version 1: the engine of the Snake Apps carries
 // it out as it is (package interception).
 
 // unseen are the facts that a MITM tab on the router cannot ask for. A rule with
@@ -78,10 +78,10 @@ func CheckTab(lines []string, have hiss.Extensions) (errs []RuleError) {
 
 // checkTab checks a policy's MITM tab in either version.
 func (c *Config) checkTab(p Policy) error {
-	if !IsHiss(p.MITM) {
+	if len(p.MITM) > 0 && !IsHiss(p.MITM) {
 		return checkSiteLines(p.MITM)
 	}
-	if errs := CheckTab(p.MITM, nil); len(errs) > 0 {
+	if errs := c.tabErrors(p); len(errs) > 0 {
 		return errs[0]
 	}
 	_, err := c.starTexts(p)
@@ -93,6 +93,8 @@ func (c *Config) checkTab(p Policy) error {
 func checkTabVersion(p Policy) error {
 	tab, rules := IsHiss(p.MITM), IsHiss(p.Domains)
 	switch {
+	case len(p.MITM) > 0 && (IsNewer(p.Domains) || IsNewer(p.MITM)):
+		return errTwoTexts
 	case tab && !rules && len(p.Domains)+len(p.ASNs)+len(p.CIDRs) > 0:
 		return errors.New("the MITM tab is in version 2 of the rules and the policy's rules are in version 1: change them to version 2 too")
 	case rules && !tab && len(p.MITM) > 0:
@@ -119,10 +121,10 @@ func (c *Config) withLists(p Policy) *config.Config {
 	return s
 }
 
-// starTexts are the texts that "*" in the policy's MITM tab in Hiss stands for:
+// starTexts are the texts that "*" in the policy's MITM rules in Hiss stands for:
 // nil when there is none.
 func (c *Config) starTexts(p Policy) ([]string, error) {
-	if !IsHiss(p.MITM) || !slices.ContainsFunc(p.MITM, func(l string) bool { return strings.Contains(l, "*") }) {
+	if !slices.ContainsFunc(c.tabTexts(p), func(t string) bool { return strings.Contains(t, "*") }) {
 		return nil, nil
 	}
 	return c.hissTexts(p)

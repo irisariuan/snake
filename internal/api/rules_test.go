@@ -306,7 +306,7 @@ func TestParseHiss(t *testing.T) {
 	dir := t.TempDir()
 	e := engine.New(engine.Paths{Base: dir, Config: filepath.Join(dir, "config.json"), DNSMasq: filepath.Join(dir, "dnsmasq")}, &system.Recorder{})
 	c := config.Default()
-	c.RuleLists = []config.RuleList{{Name: "L", Domains: []string{"a.example"}}}
+	c.RuleLists = []config.RuleList{{Name: "L", Domains: []string{"a.example"}}, {Name: "M", Domains: []string{"@rules 2.1", "@place mitm {", "a.example/y -> drop", "}"}}}
 	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
 		t.Fatal(err)
 	}
@@ -316,12 +316,15 @@ func TestParseHiss(t *testing.T) {
 	mux := http.NewServeMux()
 	(&Server{E: e}).ruleRoutes(mux)
 	for body, want := range map[string][]string{
-		`{"text":"@rules 2\nb.example->drop","name":"x.b.example"}`:                      {`"version":2`, `"formatted":"@rules 2\nb.example -\u003e drop\n"`, `"rule":"drop:b.example"`, `"drop suffix":1`},
-		`{"text":"@rules 2\nb.example and port == 1 -> drop"}`:                           {`"line":2`, "a router takes"},
-		`{"text":"@rules 2\nconnected(a.example) and b.example -> route"}`:               {`"line":2`},
-		`{"text":"@rules 2\nconnected(a.example) and b.example -> route","lists":["L"]}`: {`"errors":[]`, `"kinds":{`},
-		`{"text":"@rules 2\n# @name N\nb.example -> redirect(a.example)","list":true}`:   {`"line":3`, `"name":"N"`},
-		`{"text":"b.example","name":"b.example"}`:                                        {`"version":1`, `"suffix":1`},
+		`{"text":"@rules 2\nb.example->drop","name":"x.b.example"}`:                                              {`"version":2`, `"formatted":"@rules 2\nb.example -\u003e drop\n"`, `"rule":"drop:b.example"`, `"drop suffix":1`},
+		`{"text":"@rules 2\nb.example and port == 1 -> drop"}`:                                                   {`"line":2`, "a router takes"},
+		`{"text":"@rules 2\nconnected(a.example) and b.example -> route"}`:                                       {`"line":2`},
+		`{"text":"@rules 2\nconnected(a.example) and b.example -> route","lists":["L"]}`:                         {`"errors":[]`, `"kinds":{`},
+		`{"text":"@rules 2\n# @name N\nb.example -> redirect(a.example)","list":true}`:                           {`"line":3`, `"name":"N"`},
+		`{"text":"@rules 2.1\na.example\n@place mitm {\na.example/x -> run('No')\n}","lists":["M"]}`:             {`"newer":true`, `"mitm":1`, `"errors":[]`, `"list":"M"`, `"mark":"`, `there is no extension`, `"line":4`},
+		`{"text":"@rules 2.1\na.example -> route\na.example -> drop\n@place mitm {\na.example/x -> nothing\n}"}`: {`"line":5`},
+		`{"text":"@rules 2.1\n**.a.example -> route\nb.a.example -> drop"}`:                                      {`"notes":[{"line":`},
+		`{"text":"b.example","name":"b.example"}`:                                                                {`"version":1`, `"suffix":1`},
 	} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/rulefile/parse", strings.NewReader(body)))

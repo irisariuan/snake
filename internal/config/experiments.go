@@ -483,7 +483,8 @@ func (c *Config) HasSites() bool {
 // InterceptsFor reports whether the policy is on and has any site, of its own
 // or in a list it uses.
 func (c *Config) InterceptsFor(p Policy) bool {
-	return p.Enabled && (opensSites(p.MITM) || slices.ContainsFunc(p.MITMLists, func(n string) bool {
+	return p.Enabled && (slices.ContainsFunc(c.tabTexts(p), func(t string) bool { return opensSites(strings.Split(t, "\n")) }) ||
+		!IsHiss(p.MITM) && opensSites(p.MITM) || slices.ContainsFunc(p.MITMLists, func(n string) bool {
 		l, _ := c.MITMList(n)
 		return opensSites(l.Lines)
 	}))
@@ -549,7 +550,7 @@ func (c *Config) validateExperiments(add func(string, ...any), had func(k textKi
 		}
 	}
 	for _, p := range c.Policies {
-		if err := c.checkTab(p); err != nil && !(IsHiss(p.MITM) && had(tabText, hissText(p.MITM))) {
+		if err := c.checkTabAfter(p, had); err != nil {
 			add("policy %s: interception rules: %v", p.Name, err)
 		}
 	}

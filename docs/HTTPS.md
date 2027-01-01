@@ -280,6 +280,42 @@ shop.example/ads -> drop
 - Lists of MITM rules (`mitm_lists`) and the list for no policy stay in version 1. A policy in
   version 2 cannot use such lists yet.
 
+### One text: version 2.1
+
+With `@rules 2.1` as its first line a policy has one text. Its MITM rules stand in there, in a
+block, and its MITM tab is empty:
+
+```
+@rules 2.1
+shop.example
+ads.example -> drop
+
+@place mitm {
+  shop.example/ads -> drop
+  shop.example and method == POST -> record
+}
+```
+
+A rule list can have such a block too. A list can come from somewhere else, so its MITM rules
+open nothing until you say yes to them, for each policy that uses the list:
+
+```
+rule list with @place mitm { } --> used in a policy --> its other rules count at once
+                                                    \-> its MITM rules wait for your yes
+the list's MITM rules change   --> they wait again, in each policy
+```
+
+- Comments and another name of the list are no change.
+- `mitm_agreed` in the policy is what you said yes to. `POST /api/lists/NAME/mitm` with
+  `{"policy": ID, "mark": "..."}` says it. The marks are in the answer of `PUT /api/lists/NAME`
+  (`waiting`) and of `POST /api/rulefile/parse` (`mitm_lists`).
+- A device that follows the router is not told the MITM rules, only that there are some. It
+  cannot change the rules of a policy that has MITM rules in its text.
+- `POST /api/rulefile/convert` with `"one": true` brings rules in version 1 or 2, and the MITM
+  tab, to one text in version 2.1. Notes say where the meaning can change.
+- Where two rules can be for the same connection and nothing tells which one counts, saving them
+  is refused, with both lines.
+
 ## Which list counts
 
 Each policy has its own list (policy editor, *MITM*, or `mitm` in the policy), and it counts
