@@ -420,12 +420,13 @@ type CopyLeak struct {
 // CopyPolicies lists the policies, in order, for the app to copy.
 // Policies only a client tag can reach (no rules of their own) are left
 // out: a copy would match nothing. So are those whose rules have a mistake: a copy
-// would go on blocking after the rules are corrected here.
+// would go on blocking after the rules are corrected here. And those that ask what
+// time it is: a copy is in version 1, which cannot.
 func (e *Engine) CopyPolicies() []CopyPolicy {
 	cfg := e.Config()
 	out := []CopyPolicy{}
 	for _, p := range cfg.Policies {
-		if mistake, _ := cfg.Mistake(p); mistake != "" {
+		if mistake, _ := cfg.Mistake(p); mistake != "" || cfg.AsksTime(p) {
 			continue
 		}
 		p = cfg.Expand(p)

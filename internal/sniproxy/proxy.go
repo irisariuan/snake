@@ -81,6 +81,8 @@ type Policy struct {
 	// policy's domain sets), so later connections to it take the kernel
 	// path. "" skips a family.
 	Set4, Set6 string
+	// Seen is told of the name of an address before it is learned (nil: nobody asks).
+	Seen func(name string, dst netip.Addr)
 	// DropSet4/6 learn destinations of connections that match drop: rules.
 	DropSet4, DropSet6 string
 	// HoldSet4/6 learn them instead for drop: rules that pretend (their
@@ -972,6 +974,9 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 		// A drop session was started by Route above; otherwise learn
 		// the destination into the drop set.
 		hold := match.Pretends(d.res.DropType, d.pol.DropHold)
+		if d.pol.Seen != nil {
+			d.pol.Seen(hello.ServerName, dst.Addr())
+		}
 		switch {
 		case routeDrop:
 			d.dropKernel = true
@@ -1009,6 +1014,9 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 // (false: the connection must carry the policy's mark itself).
 func (p *Proxy) commit(client, dst netip.Addr, hello sni.Hello, d decision, now bool) bool {
 	kernel := false
+	if d.pol.Seen != nil && !d.echAll {
+		d.pol.Seen(hello.ServerName, dst)
+	}
 	switch {
 	case d.res.Route:
 		kernel = true // session started by Route in decide
@@ -1616,6 +1624,9 @@ func (p *Proxy) dialV4(ctx context.Context, dial func(context.Context, uint32, s
 		}
 		if derr == nil {
 			if !d.echAll && !d.res.Session && !d.res.Route {
+				if d.pol.Seen != nil {
+					d.pol.Seen(name, a)
+				}
 				p.learn(a, d.pol.Set4, "")
 			}
 			return up, nil
@@ -1757,6 +1768,13 @@ func (p *Proxy) learn(addr netip.Addr, set4, set6 string) {
 		delete(p.learned, key)
 		p.learnMu.Unlock()
 	}
+}
+
+// Forget has addresses added again that were learned: some were taken out of the sets.
+func (p *Proxy) Forget() {
+	p.learnMu.Lock()
+	clear(p.learned)
+	p.learnMu.Unlock()
 }
 
 // learnNow adds addr to the set of its family at once, whatever the re-add

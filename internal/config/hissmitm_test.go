@@ -43,12 +43,14 @@ func TestHissTab(t *testing.T) {
 }
 
 func TestHissTabErrors(t *testing.T) {
+	if errs := CheckTab([]string{"@rules 2", "const day = time in 08:00..20:00 and weekday == sat", "a.example and $day -> drop"}, nil); errs != nil {
+		t.Error(errs)
+	}
 	for _, x := range []struct{ rules, tab, want string }{
 		{"@rules 2", "a.example", "its MITM tab is in version 1"},
 		{"a.example", "@rules 2\na.example", "rules are in version 1: change them"},
 		{"@rules 2", "@rules 2\n\na.example -> route", "line 3: "},
 		{"@rules 2", "@rules 2\na.example and app('Mail') -> drop", "line 2: the router does not know which app"},
-		{"@rules 2", "@rules 2\nconst day = time in 08:00..20:00\na.example and $day -> drop", "line 3: time and weekday"},
 		{"@rules 2", "@rules 2\nif network('Home') {\n  a.example\n}", "which network"},
 		{"@rules 2", "@rules 2\na.example and connected(b.example) -> drop", "connected(...) does not work"},
 		{"@rules 2", "@rules 2\na.example and device('TV') -> drop", "choose the devices in the policy"},

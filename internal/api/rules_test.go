@@ -294,10 +294,10 @@ func TestHissList(t *testing.T) {
 		t.Errorf("%+v", res)
 	}
 	p := config.Policy{Name: "p", Domains: []string{"@rules 2", "a.example"}, Lists: []string{"Ads"}}
-	if got := ExportPolicy(c, p, false); got != "@rules 2\n# @name p\na.example\n\n# also uses rule lists: Ads\n" {
+	if got := ExportPolicy(c, p, false, config.Clock{}); got != "@rules 2\n# @name p\na.example\n\n# also uses rule lists: Ads\n" {
 		t.Errorf("%q", got)
 	}
-	if got := ExportPolicy(c, p, true); !strings.Contains(got, "\na.example\ndrop:ads.example\n") {
+	if got := ExportPolicy(c, p, true, config.Clock{}); !strings.Contains(got, "\na.example\ndrop:ads.example\n") {
 		t.Errorf("%q", got)
 	}
 }

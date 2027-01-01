@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-hiss/match"
@@ -236,6 +237,10 @@ type Policy struct {
 	// RulesMistake and TabMistake are what is wrong with the rules in version 2 and
 	// the MITM rules of a policy that is on (Mistake), after Runtime. "": nothing.
 	RulesMistake, TabMistake string `json:"-"`
+	// Timely is set by Runtime for rules that ask what time it is. NoClock: until that
+	// is known the policy blocks as with a mistake.
+	Timely  *Timely `json:"-"`
+	NoClock bool    `json:"-"`
 	// MITMAuto also opens the sites that the policy's redirect: rules lead
 	// elsewhere, on the connections that they lead (see LedLines).
 	MITMAuto bool `json:"mitm_auto,omitempty"`
@@ -808,6 +813,9 @@ func (c *Config) merge(p Policy, h *carried) Policy {
 	}
 	q.blockBrowserRules()
 	q.Domains = dedupKeepComments(q.Domains)
+	if h != nil && h.timed != nil && len(q.Domains)+len(q.ASNs)+len(q.CIDRs)+len(q.Devices) == 0 {
+		q.Domains = []string{NoSite} // it only turns policies on and off
+	}
 	sort.Ints(q.ASNs)
 	q.ASNs = dedupInt(q.ASNs)
 	q.CIDRs = dedup(q.CIDRs)
@@ -822,7 +830,12 @@ func (c *Config) merge(p Policy, h *carried) Policy {
 // policy (ChoiceOf set) for each tunnel devices may pick; the engine works
 // on it. A policy for device groups that are all empty is off there: without
 // that it would be for every device, as one that names none.
-func (c *Config) Runtime() *Config {
+//
+// Its rules are those that count now; see RuntimeAt.
+func (c *Config) Runtime() *Config { return c.RuntimeAt(Clock{time.Now(), true}) }
+
+// RuntimeAt is Runtime for a moment.
+func (c *Config) RuntimeAt(clock Clock) *Config {
 	cp := *c
 	cp.Policies = make([]Policy, len(c.Policies))
 	keys := map[ruleKey]bool{}
@@ -830,14 +843,24 @@ func (c *Config) Runtime() *Config {
 	for i, p := range c.Policies {
 		var h *carried
 		if IsHiss(p.Domains) {
-			h = c.carry(p)
+			h = c.translateAt(p, &clock, lately.get)
 			for _, k := range h.keys {
 				keys[k] = true
 			}
 		}
 		q := c.merge(p, h)
+		if h != nil && (h.times != nil || h.timed != nil) {
+			q.Timely = &Timely{times: h.times, Starts: h.timed}
+			if h.times != nil {
+				q.Timely.way, q.Timely.Ever = clock.way(h.times), c.Expand(p).Domains
+				q.Timely.rest(q.Domains)
+			}
+		}
 		if p.Enabled {
 			q.RulesMistake, q.TabMistake = c.Mistake(p)
+			if h != nil && len(h.errs) > 0 && q.RulesMistake == "" {
+				q.NoClock = true
+			}
 			if q.TabMistake != "" {
 				q.MITM, q.MITMTexts, q.StarTexts, q.MITMAuto = nil, nil, nil, false
 			}

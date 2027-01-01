@@ -25,15 +25,13 @@ var unseen = map[string]string{
 	"network":   "the router does not know in its MITM rules which network a device is on",
 	"port":      "do not ask for the port in the MITM tab on the router: which sites are opened does not go by it",
 	"connected": "connected(...) does not work in the MITM tab on the router yet",
-	"time":      "time and weekday do not work on the router yet",
-	"weekday":   "time and weekday do not work on the router yet",
 }
 
 // notInRules are the facts, triggers and actions that the router refuses in a
 // policy's rules in Hiss (convert.ForRouter).
 var notInRules = map[string]bool{
-	"app": true, "device": true, "group": true, "network": true, "port": true, "protocol": true, "time": true, "weekday": true,
-	"join": true, "leave": true, "var": true, "set": true, "turn_on": true, "turn_off": true, "use": true,
+	"app": true, "device": true, "group": true, "network": true, "port": true, "protocol": true,
+	"join": true, "leave": true, "var": true, "set": true, "use": true,
 }
 
 // NotOnRouter reports whether the router refuses a word of Hiss, in a MITM tab or

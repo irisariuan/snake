@@ -274,7 +274,10 @@ shop.example/ads -> drop
 - `*` has one meaning: every site that the policy takes or leads elsewhere, or that the tab
   names.
 - The router refuses what it does not know there: `app(...)`, `device(...)`, `group(...)`,
-  `network(...)`, `port`, `connected(...)`, `time` and `weekday`. Choose the devices in the policy.
+  `network(...)`, `port` and `connected(...)`. Choose the devices in the policy.
+- `time`, `weekday` and `night_of` go by the clock of the router, see [Rules by the
+  clock](RULES.md#rules-by-the-clock). Until it is set, a `drop` that asks for the time blocks, and
+  every other rule that does waits.
 - With one mistake the tab is not saved, and you get the line and the reason.
 - *New rule* in the live viewer adds its rule in version 2 to such a policy.
 - Lists of MITM rules (`mitm_lists`) and the list for no policy stay in version 1. A policy in

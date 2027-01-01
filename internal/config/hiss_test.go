@@ -64,8 +64,11 @@ func TestHissErrors(t *testing.T) {
 		"192.168.1.2 -> redirect(1.1.1.1)":               "policy p: line 2: on the router a redirect from an address works between internet",
 		"a.example -> route(for: 1h, share: \"nobody\")": "policy p: share=nobody: no device group",
 		"*": "policy p: line 2: ",
-		"on time(22:00) -> turn_off(\"p\")\na.example": "policy p: line 2: ",
-		"# nothing": "policy p: needs at least one domain",
+		"on time(22:00) -> turn_off(\"p\")\na.example":                      "",
+		"on time(22:00) -> turn_on(\"q\")":                                  "",
+		"a.example\nb.example and port == 443 and time > 08:00 -> drop":     "policy p: line 3: ",
+		"time in 22:00..07:00 -> drop":                                      "names the sites",
+		"# nothing":                                                         "policy p: needs at least one domain",
 		"connected(a.example) and b.example -> route\na.example\nc.example": "",
 		"connected(old.example) and b.example -> route":                     "needs", // no line of its own
 		"extension(\"pick\") == \"work\" -> route\n!bank.example":           "",

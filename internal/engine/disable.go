@@ -84,7 +84,7 @@ func (e *Engine) Disable(reason string) error {
 		}
 	}
 
-	e.dnsmasqOwed, e.rtcErr = false, ""
+	e.dnsmasqOwed, e.rtcErr, e.netsNow = false, "", nil
 	e.mu.Lock()
 	e.plan = netfilter.Plan{}
 	e.dnsOn = false

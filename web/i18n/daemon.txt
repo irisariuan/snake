@@ -1308,7 +1308,6 @@ the router does not know which app a connection is from
 on the router choose the devices in the policy, not in its MITM tab
 the router does not know in its MITM rules which network a device is on
 connected(...) does not work in the MITM tab on the router yet
-time and weekday do not work on the router yet
 the MITM tab is in version 2 of the rules and the policy's rules are in version 1: change them to version 2 too
 the policy's rules are in version 2 and its MITM tab is in version 1: change that to version 2 too
 lists of MITM rules are in version 1 and cannot be used by a policy in version 2 yet: copy their rules into the MITM tab
@@ -1822,3 +1821,16 @@ the policy does not use this rule list, or the list has no MITM rules any more
 policy "{0}" and its rule lists: "{1}" and "{2}" can be for the same connection and say different things. Take one of them out, or write a line with prioritize(...) for it in the rules of the policy: in a list it counts only among the lines of that list
 policy "{0}" and its rule lists: "{1}" is for too much to compare it with the other rules. Write it shorter, or use fewer rule lists
 rules of the policy and of its rule lists can be for the same connection and say different things: make this change on the router's page, which names them
+the clock of the router is not set yet, and until then these rules cannot all be kept
+a rule list cannot turn policies on or off: put this rule into a policy
+policy "{0}" blocks the whole internet for its devices until the router knows what time it is, because its rules ask for it
+the router does not know yet what time it is: until then the rules of policy "{0}" that block at some time always do
+policy "{0}" turns the policy "{1}" on or off, and no policy has this name
+policy "{0}" turns the policy "{1}" on or off, and several policies have this name, so none is
+policy "{0}" was turned on by a rule that goes by the clock
+policy "{0}" was turned off by a rule that goes by the clock
+other rules count from now on, by the time of day
+the clock is not set: rules that ask for the time block until it is
+on a router on time(...) turns policies on and off, and nothing else yet: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop
+on a router the rules of a policy ask for too many different times for so many lines: use fewer times, or put these lines into a policy of their own
+policy "{0}" has rules that ask for the time, and this router's kernel cannot show Snake the lookups (NFQUEUE): an address that was looked up before such a rule starts or ends can go on by the other one

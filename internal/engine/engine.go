@@ -140,8 +140,16 @@ type Engine struct {
 	// none now). Set before Run.
 	AppKey func() string
 
-	mu          sync.Mutex
-	applyMu     sync.Mutex     // serialises kernel updates
+	mu       sync.Mutex
+	applyMu  sync.Mutex     // serialises kernel updates
+	clock    routerClock    // for rules that ask for the time
+	known    known          // and the addresses of their sites
+	knownFor *config.Config // what the sets were filled for last (applyMu)
+	again    atomic.Pointer[takeAgain]
+	settled  struct { // see settleShift, the clock's loop only
+		at *takeAgain
+		n  int
+	}
 	manage      manage         // devices that manage the router (manage.go)
 	devSync     syncHome       // devices that sync through it (synchome.go)
 	cfgMu       sync.Mutex     // serialises read-modify-write config updates
@@ -250,6 +258,7 @@ type Engine struct {
 	rtcErr       string     // why a WebRTC queue did not open (applyMu)
 	asnErrors    map[int]string
 	netHashes    map[string]string
+	netsNow      map[string][]string // ranges by set, of policies that ask for the time
 	rtcKey       string
 	started      time.Time
 	applyCount   int
@@ -290,6 +299,7 @@ func New(p Paths, r system.Runner) *Engine {
 		sharedKick:  make(chan struct{}, 1),
 	}
 	e.sni.MayReach = e.mayLeadTo
+	mp.SetClock(func() (time.Time, bool) { c := e.clock.now(r); return c.Now, c.Set })
 	e.sks.Host = e.snakeyHost
 	e.sks.Next = e.snakeyOnward
 	e.sk.OnInvite = e.saveSnakeyInvite
@@ -351,7 +361,7 @@ func (e *Engine) Load() error {
 		e.migrateMarks(c, old)
 	}
 	c = e.readSettings(c)
-	rt := c.Runtime()
+	rt := c.RuntimeAt(e.clock.now(e.R))
 	e.applyMu.Lock() // as in setConfig
 	e.mu.Lock()
 	e.cfg, e.rt = c, rt
@@ -457,7 +467,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	var dropped []int
 	// No apply of the new configuration before movePicks: it removes the
 	// sets the connections are moved from.
-	rt := c.Runtime()
+	rt := c.RuntimeAt(e.clock.now(e.R))
 	e.applyMu.Lock()
 	e.mu.Lock()
 	was := e.rt
@@ -777,6 +787,11 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		st.Sessions = p.HasSessions() || st.WebRTCMode == netfilter.RTCQueue
 		st.DropSessions = rs.HasDropSessions()
 		st.HoldSessions = st.DropSessions && rs.SessionsPretend(p.Pretends())
+		if ever := e.known.set(p.ID); ever != nil { // those with for: outlast the time of their rule
+			st.Sessions = st.Sessions || config.Policy{Domains: p.Timely.Ever}.HasSessions()
+			st.DropSessions = st.DropSessions || ever.HasDropSessions()
+			st.HoldSessions = st.HoldSessions || ever.HasDropSessions() && ever.SessionsPretend(p.Pretends())
+		}
 		out = append(out, st)
 	}
 	return out
@@ -862,6 +877,7 @@ func (e *Engine) Apply(reason string) error {
 		e.configureSync(cfg)
 	}
 	if e.Disabled() {
+		e.knownFor = nil
 		logx.Infof("apply (%s) skipped: snake is disabled", reason)
 		return nil
 	}
@@ -888,6 +904,7 @@ func (e *Engine) Apply(reason string) error {
 			}
 		}
 	}
+	e.learnKnown(cfg, e.known.configure(cfg))
 	states := e.states(cfg, caps)
 	keptFlows(states, ips)
 
@@ -945,24 +962,25 @@ func (e *Engine) Apply(reason string) error {
 	if caps.IPv6 {
 		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.DoHSet6, Type: "hash:net", V6: true}, v6, &errs)
 	}
+	nets := e.newNets(states)
 	for _, st := range states {
 		p := st.Policy
 		for _, k := range dropKinds(st) {
 			// The ranges of the rules that refuse, then of those that pretend.
 			asns, cidrs := e.domainSet(p).DropNets(k[1] == netfilter.KindHoldNet, p.Pretends())
 			d4, d6 := netfilter.SplitFamilies(e.netEntriesOf(asns, cidrs))
-			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
+			nets.put(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
 			if caps.IPv6 {
-				e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
+				nets.put(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
 			}
 		}
 		if len(p.ASNs)+len(p.CIDRs) == 0 {
 			continue
 		}
 		n4, n6 := netfilter.SplitFamilies(e.netEntries(p))
-		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, false), Type: "hash:net", MaxElem: 262144}, n4, &errs)
+		nets.put(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, false), Type: "hash:net", MaxElem: 262144}, n4, &errs)
 		if caps.IPv6 {
-			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
+			nets.put(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
 		}
 	}
 
@@ -1075,6 +1093,7 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse6.Store(false)
 	}
 	wan := e.noteWAN(e.wanAddrs())
+	moved := e.startShift(cfg)
 	e.moves.hold() // from here on lookups that need it wait, until the kernel has what they note
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PlainRest: rest, PlainSniffed: restSniffed, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
@@ -1120,6 +1139,10 @@ func (e *Engine) Apply(reason string) error {
 	if applied {
 		e.led.settled()
 		e.sni.Settled()
+	}
+	if applied { // else what the kernel goes by is still in its sets
+		nets.end(ips, counts, &errs)
+		e.endShift(cfg, moved)
 	}
 
 	// 5. dnsmasq
@@ -1542,6 +1565,9 @@ func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState,
 				sp.HoldSet6 = netfilter.SetName(p.ID, netfilter.KindHold, true)
 			}
 		}
+		if p.Timely.Depends() {
+			sp.Seen = func(name string, dst netip.Addr) { e.known.note(p.ID, "", []string{name}, dst) }
+		}
 		if st.DropSessions {
 			id := p.ID
 			sp.SessionHold = func(client, dst netip.Addr) bool {
@@ -1831,6 +1857,17 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 				r.HoldSet6 = netfilter.SetName(p.ID, netfilter.KindHold, true)
 			}
 		}
+		if p.Timely.Depends() {
+			r.Seen = func(led string, names []string, addrs []net.IP) {
+				var list []netip.Addr
+				for _, a := range addrs {
+					if a, ok := netip.AddrFromSlice(a); ok {
+						list = append(list, a.Unmap())
+					}
+				}
+				e.known.note(p.ID, led, names, list...)
+			}
+		}
 		if st.Sessions {
 			id := p.ID
 			r.Session = func(client string, addrs []string, rule, name string, opts match.Opts) error {
@@ -1883,6 +1920,60 @@ func (e *Engine) replaceIfChanged(ips netfilter.IPSet, counts map[string]int, sp
 	e.mu.Lock()
 	e.netHashes[spec.Name] = hs
 	e.mu.Unlock()
+}
+
+// netsMove are the sets of address ranges while rules change. Of a policy whose rules ask
+// for the time both the former ranges and the new ones are in them until the kernel has the
+// new rules, so that no range is without a rule meanwhile.
+type netsMove struct {
+	e     *Engine
+	timed map[string]bool // the names of these policies' sets
+	now   map[string][]string
+	later []netfilter.SetSpec
+}
+
+func (e *Engine) newNets(states []netfilter.PolicyState) *netsMove {
+	m := &netsMove{e: e, timed: map[string]bool{}, now: map[string][]string{}}
+	for _, st := range states {
+		if st.Policy.Timely.Depends() {
+			for _, k := range []string{netfilter.KindNet, netfilter.KindDropNet, netfilter.KindHoldNet} {
+				m.timed[netfilter.SetName(st.Policy.ID, k, false)] = true
+				m.timed[netfilter.SetName(st.Policy.ID, k, true)] = true
+			}
+		}
+	}
+	return m
+}
+
+func (m *netsMove) put(ips netfilter.IPSet, counts map[string]int, spec netfilter.SetSpec, entries []string, errs *[]string) {
+	if m.timed[spec.Name] {
+		m.now[spec.Name] = entries
+		if was := m.e.netsNow[spec.Name]; len(was) > 0 {
+			in := make(map[string]bool, len(entries))
+			for _, x := range entries {
+				in[x] = true
+			}
+			both := slices.Clone(entries)
+			for _, x := range was {
+				if !in[x] {
+					both = append(both, x)
+				}
+			}
+			if len(both) > len(entries) && len(both) <= spec.MaxElem {
+				m.later = append(m.later, spec)
+				entries = both
+			}
+		}
+	}
+	m.e.replaceIfChanged(ips, counts, spec, entries, errs)
+}
+
+// end leaves only the new ones in the sets. The kernel has the new rules.
+func (m *netsMove) end(ips netfilter.IPSet, counts map[string]int, errs *[]string) {
+	for _, spec := range m.later {
+		m.e.replaceIfChanged(ips, counts, spec, m.now[spec.Name], errs)
+	}
+	m.e.netsNow = m.now
 }
 
 // netEntries returns static CIDRs plus cached ASN prefixes for a policy.
@@ -2082,6 +2173,7 @@ func (e *Engine) Warnings() []string {
 			w = append(w, fmt.Sprintf("policy %q does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device", p.Name))
 		}
 	}
+	w = append(w, e.timeWarnings(cfg)...)
 	for _, p := range cfg.Policies {
 		if p.RulesMistake != "" && p.Enabled {
 			w = append(w, fmt.Sprintf("policy %q blocks the whole internet for its devices, because its rules have a mistake: %s", p.Name, p.RulesMistake))

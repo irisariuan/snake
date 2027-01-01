@@ -48,6 +48,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 	e.importLegacyServers()
 	e.LoadDNSRecords()
+	timed := e.known.configure(e.runtime())
+	e.loadKnown()
+	e.learnKnown(e.runtime(), timed)
 	e.SeedHealth()
 	e.decide()
 	if err := e.Apply("startup"); err != nil {
@@ -59,6 +62,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	go e.sniHeartbeatLoop(ctx)
 	go e.helperLoop(ctx)
 	go e.leadLoop(ctx)
+	go e.clockLoop(ctx)
 	go e.keepSettings(ctx)
 
 	healthEvery, saveEvery := e.intervals()
@@ -282,6 +286,7 @@ func (e *Engine) saveSets() {
 	}
 	e.saveLearnings()
 	e.saveDNSRecords()
+	e.saveKnown()
 }
 
 // PolicyStatus is the runtime view of a policy.

@@ -29,8 +29,8 @@ func TestSuggestHiss(t *testing.T) {
 		sites     bool
 		has, lack []string
 	}{
-		{"@rules 2\n", false, []string{"if", "connected", "extension", "**"}, []string{"port", "app", "time", "var"}},
-		{"@rules 2\non ", false, []string{"lookup"}, []string{"time", "join"}},
+		{"@rules 2\n", false, []string{"if", "connected", "extension", "**", "time"}, []string{"port", "app", "var"}},
+		{"@rules 2\non ", false, []string{"lookup", "time"}, []string{"join"}},
 		{"@rules 2\na.example -> ", false, []string{"drop", "route"}, []string{"turn_off", "set"}},
 		{"@rules 2\n", true, []string{"var", "method"}, []string{"port", "connected"}},
 		{"a.example -> ", true, []string{"record", "set"}, nil},

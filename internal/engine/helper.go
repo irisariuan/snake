@@ -414,6 +414,9 @@ func (e *Engine) HelperReport(r helper.Report) {
 				if p.ID != l.Policy || !p.Enabled || len(p.Tunnels) == 0 || !l.Addr.IsValid() {
 					continue
 				}
+				if e.known.set(p.ID) != nil {
+					continue // it is not told for which name, and so not when it ends
+				}
 				a := l.Addr.Unmap()
 				if a.Is6() && !v6ok {
 					continue

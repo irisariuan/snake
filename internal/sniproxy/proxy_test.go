@@ -656,6 +656,8 @@ func TestProxyIPv6V6BlockDialsIPv4(t *testing.T) {
 	pol.V6Block = true
 	pol.Set6 = "SNK_1_d6"
 	pol.ECH = ECHRoute
+	seen := map[string]bool{}
+	pol.Seen = func(name string, a netip.Addr) { seen[name+" "+a.String()] = true }
 
 	var dialled []string
 	var mu sync.Mutex
@@ -702,6 +704,9 @@ func TestProxyIPv6V6BlockDialsIPv4(t *testing.T) {
 	}
 	if s := h.sets.get("SNK_1_d4"); len(s) != 1 || s[0] != "203.0.113.7" {
 		t.Fatalf("resolved IPv4 destination not learned into Set4: %v", s)
+	}
+	if !seen["www.netflix.com 2606:4700::6810:1"] || !seen["www.netflix.com 203.0.113.7"] {
+		t.Errorf("seen: %v", seen)
 	}
 
 	// Multiple A records: falls back to the second IPv4 when the first fails.

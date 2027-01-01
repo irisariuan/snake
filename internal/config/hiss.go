@@ -15,6 +15,7 @@ import (
 	"github.com/irisariuan/snake-hiss/convert"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/rulefile"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // Rules in version 2 of the language (Hiss) begin with the line "@rules 2", in
@@ -60,9 +61,38 @@ type carried struct {
 	from    []place        // of each of domains
 	ports   map[string]int // Policy.Ports
 	errs    []RuleError
-	lists   bool      // the lists in version 1 are among them
-	mixes   bool      // what its rules do depends on the lists in version 1
-	keys    []ruleKey // in lately
+	times   *convert.Times // what they ask of the time; nil: nothing
+	timed   *ruleset.Rules // those that start by the clock; nil: none
+	lists   bool           // the lists in version 1 are among them
+	mixes   bool           // what its rules do depends on the lists in version 1
+	keys    []ruleKey      // in lately
+	at      wayed          // what counts of it at some time
+}
+
+// wayed are the last ones by convert.Times.Way: most rules with a time start and end every
+// day, and to write a long list again takes seconds.
+type wayed struct {
+	sync.Mutex
+	list []wayOf
+}
+
+type wayOf struct {
+	way   string
+	rules *carried
+}
+
+func (w *wayed) get(way string, make func() *carried) *carried {
+	w.Lock()
+	defer w.Unlock()
+	i := slices.IndexFunc(w.list, func(o wayOf) bool { return o.way == way })
+	if i < 0 {
+		i = len(w.list)
+		w.list = append(w.list, wayOf{way, make()})
+	}
+	x := w.list[i]
+	w.list = slices.Insert(slices.Delete(w.list, i, i+1), 0, x)
+	w.list = w.list[:min(len(w.list), 3)]
+	return x.rules
 }
 
 // place is where a rule stands: List and Line as in RuleError.
@@ -165,10 +195,15 @@ func textOf(l RuleList) text {
 }
 
 // carry is what a policy in Hiss does, with its lists. With errs it is not to be
-// used.
+// used. If its rules ask what time it is, these are all that count at any time.
 func (c *Config) carry(p Policy) *carried { return c.translate(p, lately.get) }
 
 func (c *Config) translate(p Policy, get func(key ruleKey, make func() *carried) *carried) *carried {
+	return c.translateAt(p, nil, get)
+}
+
+// translateAt is carry for a moment. nil: for all.
+func (c *Config) translateAt(p Policy, clock *Clock, get func(key ruleKey, make func() *carried) *carried) *carried {
 	texts := []text{{"", strings.Join(p.Domains, "\n"), 0}}
 	var old []RuleList
 	for _, n := range p.Lists {
@@ -194,38 +229,62 @@ func (c *Config) translate(p Policy, get func(key ruleKey, make func() *carried)
 		}
 		return ruleKey(h.Sum(nil))
 	}
+	// now is what counts of all at this moment.
+	now := func(all *carried, converted func() (*text, error)) *carried {
+		if clock == nil || all.times == nil || len(all.errs) > 0 {
+			return all
+		}
+		way := clock.way(all.times)
+		return all.at.get(way, func() *carried {
+			lists, _ := converted()
+			out := carry(texts, lists, way)
+			if len(out.errs) > 0 { // only without a clock: all others were checked
+				out.errs = []RuleError{{Text: errNoClock}}
+			} else if hasDestinations(all) && !hasDestinations(out) {
+				// Without any the policy would be for all that its devices do.
+				out.domains, out.from = append(out.domains, NoSite), append(out.from, place{})
+			}
+			out.times, out.timed, out.keys = all.times, all.timed, all.keys
+			return out
+		})
+	}
 	one := key(nil)
 	alone := get(one, func() *carried {
-		out := carry(texts, nil, false)
+		out := carry(texts, nil, "")
 		out.keys = []ruleKey{one}
 		return out
 	})
 	if len(old) == 0 || !alone.mixes && !slices.ContainsFunc(old, func(l RuleList) bool { return slices.ContainsFunc(l.Domains, remembers) }) {
-		return alone
+		return now(alone, func() (*text, error) { return nil, nil })
 	}
 	// What a rule does depends on others: all of them have to be looked at together.
 	both := key(old)
-	return get(both, func() *carried {
-		var errs []RuleError
-		s := &config.Config{}
-		q := config.Policy{Domains: []string{HissHead}}
-		for _, l := range old {
-			s.RuleLists = append(s.RuleLists, config.RuleList{Name: l.Name, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
-			q.Lists = append(q.Lists, l.Name)
-		}
-		all, err := s.HissTexts(q)
+	converted := sync.OnceValues(func() (*text, error) { return convertedLists(old) })
+	return now(get(both, func() *carried {
+		lists, err := converted()
+		out := carry(texts, lists, "")
 		if err != nil {
-			errs = append(errs, RuleError{Text: err.Error()})
+			out.errs = append([]RuleError{{Text: err.Error()}}, out.errs...)
 		}
-		converted := text{list: strings.Join(q.Lists, ", ")}
-		if len(all) > 1 {
-			converted.text = all[1]
-		}
-		out := carry(texts, &converted, false)
-		out.errs = append(errs, out.errs...)
 		out.keys = []ruleKey{one, both}
 		return out
-	})
+	}), converted)
+}
+
+// convertedLists are lists in version 1 as one text in Hiss.
+func convertedLists(old []RuleList) (*text, error) {
+	s := &config.Config{}
+	q := config.Policy{Domains: []string{HissHead}}
+	for _, l := range old {
+		s.RuleLists = append(s.RuleLists, config.RuleList{Name: l.Name, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
+		q.Lists = append(q.Lists, l.Name)
+	}
+	all, err := s.HissTexts(q)
+	converted := &text{list: strings.Join(q.Lists, ", ")}
+	if len(all) > 1 {
+		converted.text = all[1]
+	}
+	return converted, err
 }
 
 // HissHead is the line that rules in Hiss begin with.
@@ -247,9 +306,12 @@ func remembers(rule string) bool {
 	return err != nil || p.Session
 }
 
+// onlyRead is for carry: not what a router can do.
+const onlyRead = "read"
+
 // carry makes one set of the texts. converted are the lists in version 1, if they
-// matter to it. onlyRead: not what a router can do.
-func carry(texts []text, converted *text, onlyRead bool) *carried {
+// matter to it. way is what counts of them (convert.Times); "": what does at any time.
+func carry(texts []text, converted *text, way string) *carried {
 	out := &carried{}
 	if converted != nil {
 		out.lists = true
@@ -285,6 +347,9 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 			if r.Does("redirect") != nil {
 				fail(i, r.Pos, r.End, rulefile.ErrRedirect)
 			}
+			if own(i) && r.Trigger == "time" && turns(r) {
+				fail(i, r.Pos, r.End, errTurnInList)
+			}
 			if asks(r, "extension") { // the list may come from elsewhere
 				fail(i, r.Pos, r.End, rulefile.ErrExtension)
 			}
@@ -298,10 +363,21 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 		out.mixes = out.mixes || r.Trigger == "lookup" || asks(r, "connected") ||
 			slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.Arg("for") != nil })
 	}
-	if len(out.errs) > 0 || onlyRead {
+	if len(out.errs) > 0 || way == onlyRead {
 		return out
 	}
-	rules, errs := convert.ForRouter(set)
+	var rules []convert.RouterRule
+	var errs []convert.RouterError
+	if way == "" {
+		rules, out.times, errs = convert.ForRouterAll(set)
+		var all []string
+		for _, t := range texts {
+			all = append(all, t.text)
+		}
+		out.timed = ruleset.TimedOf(set, all)
+	} else {
+		rules, errs = convert.ForRouter(convert.TimesOf(set).Rules(set, way))
+	}
 	for _, e := range errs {
 		fail(e.Part, e.Pos, e.End, e.Text)
 	}
@@ -451,7 +527,7 @@ func (c *Config) checkVersions(p Policy) error {
 // CheckHissList checks the text of a rule list in Hiss by itself.
 // Without a mistake it gives the rules of version 1 that it is carried out as.
 func CheckHissList(name, rules string) ([]string, []RuleError) {
-	h := carry([]text{{"", HissHead, 0}, {name, rules, 0}}, nil, false)
+	h := carry([]text{{"", HissHead, 0}, {name, rules, 0}}, nil, "")
 	errs := h.errs
 	if IsNewer(strings.Split(rules, "\n")) {
 		errs = with(errs, tabMistakes(text{name, rules, 0})...)
@@ -465,7 +541,7 @@ func checkHissList(l RuleList) (errs []RuleError) {
 	if len(l.ASNs)+len(l.CIDRs) > 0 {
 		return []RuleError{{List: l.Name, Text: errInHiss}}
 	}
-	return carry([]text{{"", HissHead, 0}, textOf(l)}, nil, true).errs
+	return carry([]text{{"", HissHead, 0}, textOf(l)}, nil, onlyRead).errs
 }
 
 // normalizeLines cleans rules. Those in Hiss stay as they were written, but for

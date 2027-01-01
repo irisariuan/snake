@@ -769,7 +769,7 @@ func dryRun() error {
 	_ = e.Apply("dry run")
 	fmt.Println(rec.Joined())
 	fmt.Println("\n# dnsmasq fragment")
-	fmt.Print(dnsmasq.Generate(e.Config().Runtime(), e.Caps().NFQueue))
+	fmt.Print(dnsmasq.Generate(e.Config().RuntimeAt(e.Clock()), e.Caps().NFQueue))
 	return nil
 }
 

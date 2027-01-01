@@ -223,7 +223,7 @@ func (s *sessionStore) copyAll(policy int, m *remembered, now time.Time) (change
 // scanCore tells snake-core which connections are open (source, destination)
 // and whose sessions had blocked attempts, and ends what has not been used for
 // long enough. It returns the policies whose chains have to be written.
-func (e *Engine) scanCore(live map[[2]string]bool, hits map[sessionKey]bool) (ids []int) {
+func (e *Engine) scanCore(live map[[2]string]bool, hits, rests map[sessionKey]bool) (ids []int) {
 	r := &e.rem
 	// Only connections to addresses with a session matter.
 	s := &e.sess
@@ -240,6 +240,9 @@ func (e *Engine) scanCore(live map[[2]string]bool, hits map[sessionKey]bool) (id
 		if ids := wanted[f[1]]; ids != nil {
 			if a, err := netip.ParseAddr(f[1]); err == nil {
 				for _, id := range ids {
+					if rests[sessionKey{id, f[0], f[1]}] {
+						continue
+					}
 					open[id] = append(open[id], ruleset.Open{Device: f[0], Addr: a})
 				}
 			}

@@ -12,6 +12,8 @@ import (
 
 	"github.com/irisariuan/snake/internal/api"
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/engine"
+	"github.com/irisariuan/snake/internal/system"
 )
 
 const rulesUsage = `usage:
@@ -171,7 +173,7 @@ func rulesExport(args []string) error {
 		found := false
 		for _, pol := range cfg.Policies {
 			if pol.Name == p || fmt.Sprint(pol.ID) == p {
-				text, found = api.ExportPolicy(cfg, pol, hasFlag(args, "--expand")), true
+				text, found = api.ExportPolicy(cfg, pol, hasFlag(args, "--expand"), engine.New(paths(), system.Exec{}).Clock()), true
 			}
 		}
 		if !found {
