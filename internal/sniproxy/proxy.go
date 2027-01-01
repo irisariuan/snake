@@ -296,6 +296,11 @@ type Proxy struct {
 	// connections to a name, and the resolver for that. mac: the device's
 	// ("": not known).
 	Leads func(client netip.Addr, mac, name string) (policy int, to string, dns mitm.DNS, ok bool)
+	// Moved returns the port that a device's connections to an address get
+	// because a redirect: rule of the policy led it there (0: the one they say),
+	// and LeadPort the one that the policy's rules for a place lead to.
+	Moved    func(policy int, client, dst netip.Addr) uint16
+	LeadPort func(policy int, to string) uint16
 	// MayReach refuses addresses to which a rewrite: line may not lead a
 	// device's requests. nil: they go to no other site.
 	MayReach func(netip.Addr) error
@@ -1194,12 +1199,17 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 	if p.fake(c, client, dst, hello, d, ended, buf, true) {
 		return // nothing of it is for the site
 	}
+	site := p.moved(d, client, dst)
+	if led && p.LeadPort != nil {
+		// What the rule for this name says, whatever else is at the address.
+		site = onPort(dst, p.LeadPort(d.leader, to))
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	name := hello.ServerName
 	if claimed {
 		name = "" // its own server is elsewhere: only this address will do
 	}
-	up, err := p.dialSite(ctx, d, name, dst)
+	up, err := p.dialSite(ctx, d, name, site)
 	cancel()
 	if err != nil {
 		who := "WAN"
@@ -1220,19 +1230,20 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		defer p.open(pol.ID, -1)
 	}
 	// redial opens another connection to the site, the way up was.
-	upAddr := dst.String()
+	upAddr := site.String()
 	if ra := up.RemoteAddr(); ra != nil {
 		upAddr = ra.String() // the address that worked (IPv4 after a fallback)
 	}
 	redial := func(ctx context.Context) (net.Conn, error) {
 		if v4Fallback {
-			return p.dialV4(ctx, p.dialer(), d, hello.ServerName, dst.Port())
+			return p.dialV4(ctx, p.dialer(), d, hello.ServerName, site.Port())
 		}
 		return p.dialer()(ctx, mark, upAddr)
 	}
 	list, want := p.wantsMITM(client, dst, hello, d)
+	leader := d.leader
 	if want && !claimed && p.Leads != nil {
-		_, to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
+		leader, to, toDNS, led = p.Leads(client, p.neigh.mac(client), hello.ServerName)
 	}
 	if want && hello.ECH {
 		ech := p.askECH(client, hello.ServerName, dst, mark, p.echList(hello.ServerName, pol, ok), redial)
@@ -1255,7 +1266,7 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		again := func() (mitm.Route, error) { return p.Again(client, mac, dst, hello.ServerName) }
 		var ours func() bool
 		if led {
-			l := &ledConn{lead: lead{client, mac, hello.ServerName, to}, sites: []net.Conn{up}}
+			l := &ledConn{lead: p.leadOf(client, mac, hello.ServerName, to, leader), sites: []net.Conn{up}}
 			p.track(c, l)
 			defer func() { p.track(c, nil); l.end() }()
 			ours = l.ended
@@ -1345,6 +1356,34 @@ func (p *Proxy) policiesFor(client netip.Addr, d decision) []int {
 type lead struct {
 	client        netip.Addr
 	mac, name, to string // mac: what the device had then, it may be asleep by now
+	port          uint16 // LeadPort
+}
+
+func (p *Proxy) leadOf(client netip.Addr, mac, name, to string, policy int) lead {
+	l := lead{client: client, mac: mac, name: name, to: to}
+	if p.LeadPort != nil {
+		l.port = p.LeadPort(policy, to)
+	}
+	return l
+}
+
+// moved is where a connection to dst goes that is made the way d says.
+func (p *Proxy) moved(d decision, client netip.Addr, dst netip.AddrPort) netip.AddrPort {
+	if p.Moved == nil {
+		return dst
+	}
+	id := 0
+	if d.routed {
+		id = d.pol.ID
+	}
+	return onPort(dst, p.Moved(id, client, dst.Addr()))
+}
+
+func onPort(a netip.AddrPort, port uint16) netip.AddrPort {
+	if port == 0 {
+		return a
+	}
+	return netip.AddrPortFrom(a.Addr(), port)
 }
 
 // ledConn is a connection that is intercepted where a redirect: rule leads it.
@@ -1422,8 +1461,8 @@ func (p *Proxy) RecheckLeads() {
 	for c, l := range open {
 		still, ok := known[l.lead]
 		if !ok {
-			_, to, _, led := p.Leads(l.client, l.mac, l.name)
-			still = led && to == l.to
+			by, to, _, led := p.Leads(l.client, l.mac, l.name)
+			still = led && p.leadOf(l.client, l.mac, l.name, to, by) == l.lead
 			known[l.lead] = still
 		}
 		if !still {

@@ -99,24 +99,24 @@ func (e *Engine) leadsOf(cfg *config.Config, p config.Policy) []netfilter.Lead {
 		}
 		p = cfg.Policies[i]
 	}
-	return e.leads(p.ID, e.domainSet(p))
+	return e.leads(p, e.domainSet(p))
 }
 
 // leads are the rules of a policy's set that start from an address, with what
 // is known of where they lead.
-func (e *Engine) leads(policy int, set *match.Set) []netfilter.Lead {
+func (e *Engine) leads(p config.Policy, set *match.Set) []netfilter.Lead {
 	var out []netfilter.Lead
 	for _, r := range set.Redirects {
 		from, err := netip.ParsePrefix(r.Value)
 		if r.Kind != match.CIDR || err != nil {
 			continue
 		}
-		l := netfilter.Lead{From: from}
+		l := netfilter.Lead{From: from, Port: uint16(p.Ports[r.To])}
 		if a, err := netip.ParseAddr(r.To); err == nil {
 			l.To = a
 		} else {
 			e.mu.Lock()
-			l.To = e.leadTo[leadFor{policy, r.To, from.Addr().Is6()}]
+			l.To = e.leadTo[leadFor{p.ID, r.To, from.Addr().Is6()}]
 			e.mu.Unlock()
 		}
 		out = append(out, l)
@@ -298,11 +298,12 @@ func (e *Engine) flushLeads(was, now *config.Config) {
 	}
 	type lead struct {
 		from, to string
+		port     int
 	}
 	of := func(p config.Policy) []lead {
 		var out []lead
 		for _, r := range p.RedirectNets() {
-			out = append(out, lead{r.Value, r.To})
+			out = append(out, lead{r.Value, r.To, p.Ports[r.To]})
 		}
 		return out
 	}
@@ -365,12 +366,15 @@ func (e *Engine) leadNote(p config.Policy, a netip.Addr) (string, netip.Addr) {
 		}
 		return "", a // refused, like all its IPv6
 	}
-	for _, l := range e.leads(p.ID, set) {
+	for _, l := range e.leads(p, set) {
 		switch {
 		case !l.From.Contains(a):
 			continue
 		case !l.To.IsValid():
 			return fmt.Sprintf("redirect: rule: the address of %s is not known (yet), so connections to this address are refused", r.To), netip.Addr{}
+		}
+		if l.Port > 0 {
+			return fmt.Sprintf("redirect: rule: connections to this address are made to %s instead, to port %d", l.To, l.Port), l.To
 		}
 		return fmt.Sprintf("redirect: rule: connections to this address are made to %s instead", l.To), l.To
 	}

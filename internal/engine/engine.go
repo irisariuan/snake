@@ -165,6 +165,7 @@ type Engine struct {
 	leadKick    chan struct{}
 	leadIn      leadsApplied     // applyMu
 	leadLeft    []leadLeft       // applyMu
+	moves       moves            // what goes to another port (moves.go)
 	led         ledPairs         // what the KindLed sets hold (led.go)
 	ledNote     string           // why nothing goes there (last logged; applyMu)
 	reverse     reversedns.Queue // matchreversedns=1 (reversedns.go)
@@ -314,6 +315,7 @@ func New(p Paths, r system.Runner) *Engine {
 	e.sni.Decided = e.compare.Proxied
 	e.sni.Decider, e.reverse.Decider = &e.decider, &e.decider
 	e.sni.Claimed, e.sni.Leads = e.ledClaimed, e.ledTo
+	e.sni.Moved, e.sni.LeadPort = e.moves.port, func(policy int, to string) uint16 { return leadPort(e.runtime(), policy, to) }
 	e.rtc.Conntrack = e.conntrackTable // the conntrack tool where procfs has no table
 	e.rtc.ServerRoute = e.serverRoute
 	e.rtc.OnServer = e.onServer
@@ -761,6 +763,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		st.Redirects = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Kind != match.CIDR })
 		st.Led = mitmOn && st.Redirects && p.ChoiceOf == 0 && !p.TagOnly()
 		st.Leads = e.leadsOf(cfg, p)
+		st.Moves = p.ChoiceOf == 0 && hasMoves(p, rs)
 		st.ReverseDNS = rs.ReverseDNS()
 		st.WebRTCMode = netfilter.RTCOff
 		if p.Leak.WebRTC == config.WebRTCTrack && p.HasDestinations() {
@@ -1071,10 +1074,11 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse6.Store(false)
 	}
 	wan := e.noteWAN(e.wanAddrs())
+	e.moves.configure(states)
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PlainRest: rest, PlainSniffed: restSniffed, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP, DecideQueue: decideQueue, DecideUDP: decideUDP,
-		SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
+		Moves: e.moves.rules, SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
 	applied := true
 	if err := nf.Apply(plan); err != nil {
 		applied = false
@@ -1086,6 +1090,10 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse4.Store(refuses)
 		e.quicRefuse6.Store(refuses6)
 		e.leadIn = leadsIn(plan, states)
+		// What devices were led to while the plan was being applied.
+		if err := e.writeMoves(true); err != nil {
+			errs = append(errs, err.Error())
+		}
 		if len(sessIDs) > 0 {
 			// Sessions that started while the plan was being applied.
 			_ = e.writeSessionChains(sessIDs...)

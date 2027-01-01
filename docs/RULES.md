@@ -249,6 +249,13 @@ connection takes the policy's tunnel, or stops at its kill switch
   and other redirects for a site do not help it at such an address. The policy's own `drop:`
   rules for names and addresses do; drop sessions (`drop[...]:`) do not. A changed rule restarts
   the policy's open connections.
+- To another port: in version 2.1 of the rules, `old.example.com -> redirect(new.example.com,
+  port: 8443)`. All ports move there, UDP too; only QUIC (UDP 443) does not where the policy
+  blocks it or may intercept the site. The firewall goes by the device and the address: once a
+  device was led there, it gets that port for every site at the address, for 6 hours after its
+  last lookup. If two redirects lead a device to one address, its last lookup counts. So all
+  redirects to one place need the same port, in two policies too if a device can be in both. A
+  program that keeps the address while Snake restarts gets its old port until it asks again.
 - Not in rule lists, which may come from elsewhere.
 - It works on lookups that Snake can read: block DoT and DoH in the policy's leak protection. A
   lookup over TCP is reset. While the daemon is not running, or without NFQUEUE and the raw

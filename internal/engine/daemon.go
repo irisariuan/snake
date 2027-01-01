@@ -493,6 +493,7 @@ func (e *Engine) Status() Status {
 
 // DomainTest is the result of the "test domain" tool.
 type DomainTest struct {
+	port     int              // where a redirect: rule leads; 0: to the port it was
 	Domain   string           `json:"domain"`
 	Chain    []string         `json:"chain,omitempty"` // CNAME chain
 	Policy   string           `json:"policy,omitempty"`

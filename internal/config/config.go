@@ -227,6 +227,9 @@ type Policy struct {
 	ListMarks []string `json:"mitm_agreed,omitempty"`
 	// MITMTexts are the texts in version 2 or later with its MITM rules, after Expand.
 	MITMTexts []string `json:"-"`
+	// Ports are, after Expand, the other ports that its redirect: rules lead to,
+	// by where they lead (match.Pattern.To).
+	Ports map[string]int `json:"-"`
 	// StarTexts are the policy's rules and lists in version 2, after Expand, if its
 	// MITM rules are in version 2 and have a "*".
 	StarTexts []string `json:"-"`
@@ -788,6 +791,7 @@ func (c *Config) merge(p Policy, h *carried) Policy {
 	if h != nil && len(h.errs) > 0 {
 		p.Domains, p.Lists = blockAll, nil
 	} else if h != nil {
+		q.Ports = h.ports
 		p.Domains, p.ASNs, p.CIDRs = h.domains, append(slices.Clone(p.ASNs), h.asns...), append(slices.Clone(p.CIDRs), h.cidrs...)
 	}
 	q.Domains = append([]string(nil), p.Domains...)

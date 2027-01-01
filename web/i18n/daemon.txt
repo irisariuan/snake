@@ -857,6 +857,9 @@ policy {0}: rule "{1}": on the router a redirect from an address works between i
 policy {0}: rule "{1}": a redirect cannot lead from an IPv4 address to an IPv6 one, or the other way round
 redirect: rule: the address of {0} is not known (yet), so connections to this address are refused
 redirect: rule: connections to this address are made to {0} instead
+redirect: rule: they get port {0} there, whichever port they ask for
+redirect: rule: connections to this address are made to {0} instead, to port {1}
+the policies "{0}" and "{1}" both redirect to {2}, but to different ports: a router goes by the device and the address, so a device of both would get the wrong one
 redirect: rule: the policy does not carry IPv6 now, so connections to this address are not redirected and go out directly
 this leaves out every site
 sites are opened by their names: write a name here, not an address or a network number
@@ -1748,7 +1751,7 @@ a line above is for all of this too and stands first, so this one never counted:
 a night goes from noon to noon, and noon is in this time, so it is in two nights. For the day on the calendar write weekday in place of night_of
 a redirect goes by the name that was asked for, and so did what stands beside it. That stands in a line of its own now, which also goes by the names that this one is an alias of
 a request goes before its answer, and in both an extension is asked first, then come the headers and then the body. So line {0} of this sequence comes behind this line in any case: swap the two
-a router cannot lead to another port yet: write redirect without port:
+on a router all redirects to one place lead to the same port: it only sees the address that a device goes to, not which rule led it there
 else between two sites goes only where redirect leads, as in redirect(x.example else y.example)
 from here on the order of lines counts, so they stand in a sequence { } now
 in one body a change of a text and one of a field do not wait for each other

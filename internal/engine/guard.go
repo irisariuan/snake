@@ -61,7 +61,7 @@ func (e *Engine) guardStates(cfg *config.Config, caps Caps) []netfilter.PolicySt
 			st.WebRTCMode = netfilter.RTCPorts // no daemon reads a queue
 		}
 		st.Sessions, st.DropSessions, st.HoldSessions = false, false, false
-		st.BlockDNS, st.Redirects, st.Led, st.ReverseDNS = false, false, false, false
+		st.BlockDNS, st.Redirects, st.Led, st.Moves, st.ReverseDNS = false, false, false, false, false
 		st.Leads, st.TakenPort, st.TakenIfaces, st.KeptFlows = nil, 0, nil, false
 	}
 	return states

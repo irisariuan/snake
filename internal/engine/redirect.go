@@ -204,6 +204,16 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 			return nil, ttl, nil
 		}
 	}
+	port := l.st.Policy.Ports[to]
+	if port > 0 && v6 {
+		if !l.e.Caps().IPv6NAT {
+			return nil, ttl, nil // the port cannot be changed
+		}
+		// The device's IPv6 addresses change: IPv4 alone, if the site has it.
+		if o, _, err := l.find(to, false); err == nil && len(o.IPs) > 0 {
+			return nil, ttl, nil
+		}
+	}
 	if err := l.e.dns.Led(l.st.Policy.ID, rule, name, net.ParseIP(client), ans); err != nil {
 		return nil, 0, err
 	}
@@ -213,8 +223,11 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 			out = append(out, a.Unmap())
 		}
 	}
+	out = out[:min(len(out), dnsinspect.LeadAddrs)] // more are not given
+	if err := l.noteMoves(from, to, v6, out); err != nil {
+		return nil, 0, err
+	}
 	if wanted {
-		out = out[:min(len(out), dnsinspect.LeadAddrs)] // more are not given
 		l.noteLed(l.e.ledSources(from, v6), out)
 	}
 	return out, ttl, nil
@@ -242,6 +255,10 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 		}
 		res.Policy, res.PolicyID, res.Matched, res.Via, res.Tunnel = p.Name, p.ID, r.Raw, name, l.st.ActiveTunnel
 		res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: the policy's devices connect to %s instead, and nobody is asked for this name", r.To))
+		if port := p.Ports[r.To]; port > 0 {
+			res.port = port
+			res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: they get port %d there, whichever port they ask for", port))
+		}
 		for _, s := range set.StepsFor(name) { // an if: may block it for a device
 			if s.Route != nil && s.Route.If != nil {
 				res.Notes = append(res.Notes, stepNotes(s, e.sessionTTL(), name)...)

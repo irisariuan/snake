@@ -57,7 +57,8 @@ type carried struct {
 	domains []string
 	asns    []int
 	cidrs   []string
-	from    []place // of each of domains
+	from    []place        // of each of domains
+	ports   map[string]int // Policy.Ports
 	errs    []RuleError
 	lists   bool      // the lists in version 1 are among them
 	mixes   bool      // what its rules do depends on the lists in version 1
@@ -320,6 +321,14 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 			n, _ := strconv.Atoi(v)
 			out.asns = append(out.asns, n)
 			continue
+		}
+		if r.Port > 0 {
+			if q, err := match.Parse(r.Line); err == nil {
+				if out.ports == nil {
+					out.ports = map[string]int{}
+				}
+				out.ports[q.To] = r.Port
+			}
 		}
 		out.domains = append(out.domains, r.Line)
 		out.from = append(out.from, place{texts[r.Part].list, texts[r.Part].line(lines[r.Part].line(r.Pos))})

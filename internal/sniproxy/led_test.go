@@ -29,6 +29,31 @@ func TestClaimed(t *testing.T) {
 	p.Leads = func(_ netip.Addr, _, name string) (int, string, mitm.DNS, bool) {
 		return 8, "new.example.org", mitm.DNS{Server: "192.0.2.1:53"}, name == "www.example.com"
 	}
+	// Another port: what the rule for the name says, or else what the kernel does.
+	p.LeadPort = func(policy int, to string) uint16 {
+		if policy != 8 || to != "new.example.org" {
+			t.Errorf("asked for the port of %d, %s", policy, to)
+		}
+		return 8443
+	}
+	p.Moved = func(policy int, client, dst netip.Addr) uint16 {
+		if policy == 9 {
+			return 9000
+		}
+		return 0
+	}
+	var dialed atomic.Value
+	dial := p.dial
+	p.dial = func(ctx context.Context, mark uint32, addr string) (net.Conn, error) {
+		dialed.Store(addr)
+		return dial(ctx, mark, addr)
+	}
+	goes := func(want string) {
+		t.Helper()
+		if got := dialed.Load(); got != want {
+			t.Errorf("went to %v, not %s", got, want)
+		}
+	}
 	if err := p.Configure(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +67,7 @@ func TestClaimed(t *testing.T) {
 	if m := <-marks; m != 0x90000 || r.To != "new.example.org" || r.ToDNS.Server != "192.0.2.1:53" || r.DNS.Dial != nil || !r.Elsewhere || r.Policy != -8 || r.Taker != 9 || fmt.Sprint(asked[1:]) != "[9 8 -8]" {
 		t.Errorf("mark %#x, policies %v, %+v", m, asked, r)
 	}
+	goes("203.0.113.9:8443")
 	// The list is that of the policy whose rule it is, which may be another one
 	// than the first that leads to the address.
 	// Another name at the same address: relayed, also that way.
@@ -52,6 +78,7 @@ func TestClaimed(t *testing.T) {
 	if m := <-marks; m != 0x90000 {
 		t.Errorf("another name: mark %#x", m)
 	}
+	goes("203.0.113.9:9000")
 	if n := p.Stats().Matched; n != 0 {
 		t.Errorf("%d were decided by name", n)
 	}
@@ -66,6 +93,7 @@ func TestClaimed(t *testing.T) {
 	if m := <-marks; m != 0x70000 {
 		t.Errorf("not claimed: mark %#x", m)
 	}
+	goes("203.0.113.9:443")
 }
 
 // What a policy opens only because its rule leads it to another name counts for
@@ -152,7 +180,7 @@ func TestRecheckLeads(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, _ := ln.Accept()
-		p.track(s.(*net.TCPConn), &ledConn{lead: lead{netip.MustParseAddr("127.0.0.1"), "", "old.example.org", to.Load().(string)}})
+		p.track(s.(*net.TCPConn), &ledConn{lead: lead{client: netip.MustParseAddr("127.0.0.1"), name: "old.example.org", to: to.Load().(string)}})
 		t.Cleanup(func() { c.Close(); s.Close() })
 		return c
 	}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,7 +57,7 @@ func (e *Engine) TestTarget(target string, port int) DomainTest {
 		res = e.TestDomain(target)
 	}
 	if port > 0 && port < 65536 {
-		res.Probes = e.probe(e.runtime(), res, port)
+		res.Probes = e.probe(e.runtime(), res, cmp.Or(res.port, port))
 	}
 	return res
 }
@@ -113,6 +114,9 @@ func (e *Engine) testIP(a netip.Addr) DomainTest {
 		res.Notes = append(res.Notes, note)
 		res.Addrs = []AddrResult{} // what is tried is where it leads
 		if to.IsValid() {
+			if r, ok := e.domainSet(p).Redirect("", a); ok {
+				res.port = p.Ports[r.To]
+			}
 			res.Addrs = e.addrResults(cfg, []net.IP{to.AsSlice()}, &res, true)
 			res.Others = nil
 		}

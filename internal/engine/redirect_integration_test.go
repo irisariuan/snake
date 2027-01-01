@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -214,6 +215,60 @@ except OSError as x: print(type(x).__name__)`
 	}
 	if dt := e.TestDomain("led.example.org"); !dt.Blocked || dt.Matched == "" {
 		t.Errorf("TestDomain of one that leads to a blocked site = %+v", dt)
+	}
+
+	// To another port: what the device was led to, and an address.
+	c.Policies[0].Domains = []string{"@rules 2.1", "old.example.org, 198.51.100.7 -> redirect(new.example.org, port: 8443)", "gone.example.org -> redirect(203.0.113.90)"}
+	c.Normalize()
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("redirect to a port"); err != nil {
+		t.Fatal(err)
+	}
+	e.refreshLeads()
+	const sendPy = `import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM if sys.argv[3] == "udp" else socket.SOCK_STREAM); s.settimeout(0.3)
+try: s.connect((sys.argv[1], int(sys.argv[2]))); s.send(b"x")
+except OSError: pass`
+	goes := func(ns, to, port, proto, out, outPort string) {
+		t.Helper()
+		sh(t, "iptables -t mangle -F LEADTEST; iptables -t mangle -A LEADTEST -d "+out+" -p "+proto+" --dport "+outPort+"; iptables -t mangle -Z LEADTEST")
+		_ = exec.Command("ip", "netns", "exec", ns, "python3", "-c", sendPy, to, port, proto).Run()
+		if s := sh(t, "iptables -t mangle -S LEADTEST -v"); strings.Contains(s, "-c 0 0") {
+			t.Errorf("%s to %s, %s %s, did not go to %s, port %s:\n%s", ns, to, proto, port, out, outPort, sh(t, "iptables-save -c -t nat"))
+		}
+	}
+	goes("snakea", "203.0.113.80", "82", "tcp", "203.0.113.80", "82") // not led there yet
+	ask("snakea", "old.example.org gone.example.org")
+	for _, proto := range []string{"tcp", "udp"} {
+		goes("snakea", "203.0.113.80", "443", proto, "203.0.113.80", "8443")
+		goes("snakea", "203.0.113.80", "82", proto, "203.0.113.80", "8443")
+		goes("snakea", "203.0.113.90", "443", proto, "203.0.113.90", "443")
+		goes("snakea", "198.51.100.7", "443", proto, "203.0.113.80", "8443")
+		goes("snakeb", "203.0.113.80", "83", proto, "203.0.113.80", "83")
+	}
+	if err := e.Apply("again"); err != nil { // what is noted stays
+		t.Fatal(err)
+	}
+	goes("snakea", "203.0.113.80", "84", "tcp", "203.0.113.80", "8443")
+	if dt := e.TestDomain("old.example.org"); dt.port != 8443 {
+		t.Errorf("TestDomain = %+v", dt)
+	}
+	c.Policies[0].Leak.BlockQUIC = true
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(e.Load(), e.Apply("without QUIC")); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "iptables -t mangle -F LEADTEST; iptables -t mangle -A LEADTEST -d 203.0.113.80 -p udp; iptables -t mangle -Z LEADTEST")
+	_ = exec.Command("ip", "netns", "exec", "snakea", "python3", "-c", sendPy, "203.0.113.80", "443", "udp").Run()
+	if s := sh(t, "iptables -t mangle -S LEADTEST -v"); !strings.Contains(s, "-c 0 0") {
+		t.Errorf("QUIC that the policy blocks got through: %s", s)
 	}
 	netfilter.Applier{R: e.R}.Teardown(false, c.Settings.LANInterfaces)
 }
