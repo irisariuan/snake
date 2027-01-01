@@ -37,6 +37,7 @@ func TestSuggestHiss(t *testing.T) {
 		{"extension(\"", false, []string{`"Guard"`}, nil},
 		{"@rules 2.1\n@place mitm\n", true, []string{"use"}, nil},
 		{"@rules 2.1\n", false, []string{"if"}, []string{"use"}},
+		{"@rules 2.1\n@place mitm {\n", false, []string{"use", "var", "method"}, []string{"port", "connected"}},
 		{"@rules 2.1\n@place mitm\nuse late from extension \"Guard\"\na.example and ", true, []string{"late"}, nil},
 	} {
 		got := texts(x.text, x.sites)
@@ -77,5 +78,29 @@ func TestToHiss(t *testing.T) {
 	// What is lost is told with the rule.
 	if got, err = toHiss(c, "a.example\ndrop[ttl=-1;set=0]:b.example", "", false, nil); err != nil || got.Lost != 1 || !got.Notes[0].Lost || got.Notes[0].Rule != "drop[ttl=-1;set=0]:b.example" {
 		t.Errorf("%+v", got)
+	}
+}
+
+// Version 2.1: a policy has one text.
+func TestToOne(t *testing.T) {
+	c := config.Default()
+	for _, x := range []struct{ rules, sites, want string }{
+		{"a.example\ndrop:ads.example", "a.example\ndrop:a.example/ads", "@rules 2.1\na.example\nads.example -> drop\n\n@place mitm {\n  a.example\n  a.example/ads -> drop\n}"},
+		{"@rules 2\na.example", "", "@rules 2.1\na.example"},
+		{"@rules 2.1\na.example", "", "@rules 2.1\na.example"},
+		{"", "", "@rules 2.1"},
+	} {
+		v2, err := toHiss(c, x.rules, x.sites, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := toOne(c, v2, false, nil)
+		if strings.TrimSpace(got.Rules) != x.want || got.Sites != "" || got.Lost+len(got.Errors) != 0 {
+			t.Errorf("%q: %+v", x.rules, got)
+		}
+	}
+	v2, err := toHiss(c, "@name N\n\n# why\na.example\n", "", true, nil)
+	if got := toOne(c, v2, true, nil); err != nil || readHiss(got.Rules).Name != "N" {
+		t.Errorf("%q %v", got.Rules, err)
 	}
 }

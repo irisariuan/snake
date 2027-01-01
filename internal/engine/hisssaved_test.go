@@ -25,7 +25,7 @@ func TestLoadsRefusedHiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := strings.Join(e.Warnings(), "\n")
-	if !strings.Contains(w, `policy "Work" blocks the whole internet`) || !strings.Contains(w, `MITM tab of policy "Work" opens no site`) {
+	if !strings.Contains(w, `policy "Work" blocks the whole internet`) || !strings.Contains(w, `the MITM rules of policy "Work" open no site`) {
 		t.Error(w)
 	}
 	change := func(f func(c *config.Config)) error {

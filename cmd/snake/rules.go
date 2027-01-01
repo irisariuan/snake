@@ -149,6 +149,11 @@ func rulesImport(src, name string, convert bool) error {
 	}
 	fmt.Printf("rule list %q saved: %d domain rules, %d ASNs, %d CIDRs\n", f.Name, config.CountRules(f.Domains), len(f.ASNs), len(f.CIDRs))
 	fmt.Println("attach it to a policy in the web UI (Policies → Edit → Rule lists)")
+	if cfg, err := config.Load(paths().Config); err == nil {
+		for _, p := range cfg.WaitingFor(f.Name) {
+			fmt.Printf("its MITM rules are not used by policy %q until you say yes to them in the web UI\n", p.Name)
+		}
+	}
 	return nil
 }
 

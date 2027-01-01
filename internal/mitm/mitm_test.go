@@ -831,9 +831,9 @@ func TestWantsNamed(t *testing.T) {
 func TestWantsHiss(t *testing.T) {
 	m := newProxy(t, newSite(t))
 	c := Config{Enabled: true, Router: true, Hiss: map[int]Tab{
-		3: {Text: "@rules 2\n*\n!no.a.example", Rules: []string{"@rules 2\na.example\nads.example -> drop"}},
-		4: {Text: "@rules 2\n!no.example", Auto: true},
-		5: {Text: "@rules 2\nbroken ->"},
+		3: {Text: []string{"@rules 2\n*\n!no.a.example"}, Rules: []string{"@rules 2\na.example\nads.example -> drop"}},
+		4: {Text: []string{"@rules 2\n!no.example"}, Auto: true},
+		5: {Text: []string{"@rules 2\nbroken ->"}},
 	}}
 	if err := m.Configure(c); err != nil {
 		t.Fatal(err)

@@ -101,7 +101,18 @@ func (s *Server) changeExtensions(w http.ResponseWriter, r *http.Request, change
 func usersOf(c *config.Config, name string) string {
 	is := func(n string) bool { return sameExtension(n, name) }
 	for _, p := range c.Policies {
-		if slices.ContainsFunc(append(config.TabExtensions(p.MITM), config.ExtensionsIn(p.Domains)...), is) {
+		uses := append(config.TabExtensions(p.MITM), config.ExtensionsIn(p.Domains)...)
+		texts := [][]string{p.Domains}
+		for _, l := range c.ListsWithMITM(p) {
+			l, _ := c.List(l.List)
+			texts = append(texts, l.Domains)
+		}
+		for _, t := range texts {
+			if config.HasMITM(t) {
+				uses = append(uses, config.TabExtensions(t)...)
+			}
+		}
+		if slices.ContainsFunc(uses, is) {
 			return fmt.Sprintf("the policy %q", p.Name)
 		}
 	}

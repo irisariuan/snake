@@ -74,14 +74,18 @@ version 1 --choose version 2--> the daemon writes your rules in Hiss --> the edi
   No rule is left out silently.
 - A new version of Snake can find a mistake in rules that an older one took. They stay as they
   are, and a warning says so: until you correct them, such a policy blocks the whole internet for
-  its devices (IPv4 addresses at home and private IPv6 addresses stay open), and such a MITM tab opens no site.
+  its devices (IPv4 addresses at home and private IPv6 addresses stay open), and such MITM rules open no site.
   Names that such a policy would look up through its tunnel are looked up in the normal way then.
 - Addresses and networks stand among the rules, as `203.0.113.0/24` and `AS2906`.
 - A list has what its rules need: one with `connected(a.example)` also has a line for `a.example`.
 - The policy's MITM tab is in version 2 as well: see [MITM rules in version
   2](HTTPS.md#mitm-rules-in-version-2-hiss).
 - *Activity → Diagnostics* and *learned addresses* show the rule of version 1 that was used.
-- Devices that follow this router get the text as it is: update the Snake Apps first.
+- Devices that follow this router get the text as it is: update the Snake Apps first. Of a text in
+  version 2.1 they get all but the MITM rules.
+- In version 2.1 (`@rules 2.1`) the order of lines does not count: see [Who
+  wins](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md#on-a-router). The MITM
+  rules stand [in the same text](HTTPS.md#one-text-version-21).
 
 ## In which order rules count
 

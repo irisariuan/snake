@@ -43,7 +43,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view f
 	m := New(t.TempDir(), roots)
 	c, policy := Config{Enabled: true, Router: true, Plain: true, Sites: append(lines, "example.com")}, 0
 	if settings.IsHiss(lines) { // a policy's
-		tab := Tab{Text: strings.Join(lines, "\n")}
+		tab := Tab{Text: []string{strings.Join(lines, "\n")}}
 		if extensionsOf != nil {
 			tab.Extensions = extensionsOf(m)
 		}

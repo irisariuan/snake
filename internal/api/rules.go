@@ -32,6 +32,7 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/rulefile/fetch", s.fetchRuleFile)
 	mux.HandleFunc("GET /api/rulefile/export", s.exportRuleFile)
 	mux.HandleFunc("PUT /api/lists/{name}", s.putList)
+	mux.HandleFunc("POST /api/lists/{name}/mitm", s.takeListMITM)
 	mux.HandleFunc("DELETE /api/lists/{name}", s.deleteList)
 	mux.HandleFunc("POST /api/lists/{name}/refresh", s.refreshList)
 	s.mitmListRoutes(mux)
@@ -132,6 +133,7 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	res := rulefile.Result{}
 	var rules []string // in version 1
 	version := 1
+	var one oneText
 	if inHiss(req.Text) {
 		version = 2
 		var errs []config.RuleError
@@ -141,6 +143,10 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 		} else {
 			res.File = rulefile.File{Domains: lines, ASNs: []int{}, CIDRs: []string{}}
 			rules, errs = s.E.Config().CheckRules(lines, req.Lists)
+		}
+		if config.IsNewer(strings.Split(req.Text, "\n")) {
+			one = s.oneText(req, errs)
+			errs = one.errs
 		}
 		res.Errors = hissIssues(req.Text, errs)
 	} else {
@@ -194,6 +200,10 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if version == 2 {
 		out["colours"] = colours(req.Text, false)
+	}
+	if one.newer {
+		out["newer"], out["mitm"], out["notes"], out["mitm_lists"] = true, one.mitm, one.notes, one.lists
+		out["warnings"] = append(append([]rulefile.Issue{}, res.Warnings...), one.warnings...)
 	}
 	if len(res.Errors) == 0 {
 		if version == 2 {
@@ -486,7 +496,10 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
 		before = engine.PoliciesRevision(c)
 		var err error
-		res, err = SaveList(c, orig, req.Text, req.Convert)
+		was := s.E.Config()
+		if res, err = SaveList(c, orig, req.Text, req.Convert); err == nil {
+			c.KeepYes(was)
+		}
 		return err
 	})
 	name := res.File.Name
@@ -498,7 +511,28 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// "list", not "name": the page translates some values of "name".
-	writeChanged(w, r, c, map[string]any{"before": before, "list": name, "warnings": res.Warnings, "converted": res.Converted})
+	writeChanged(w, r, c, map[string]any{"before": before, "list": name, "warnings": res.Warnings, "converted": res.Converted, "waiting": c.WaitingFor(name)})
+}
+
+// takeListMITM is the person's yes to the MITM rules of a rule list for one policy.
+func (s *Server) takeListMITM(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Policy int    `json:"policy"`
+		Mark   string `json:"mark"`
+	}
+	if !readBody(w, r, &req) {
+		return
+	}
+	var before string
+	c, err := s.E.UpdateConfig(func(c *config.Config) error {
+		before = engine.PoliciesRevision(c)
+		return c.TakeListMITM(r.PathValue("name"), req.Mark, req.Policy)
+	})
+	if err != nil {
+		changeErr(w, r, err, c, map[string]any{"before": before})
+		return
+	}
+	writeChanged(w, r, c, map[string]any{"before": before, "waiting": c.WaitingFor(r.PathValue("name"))})
 }
 
 func (s *Server) deleteList(w http.ResponseWriter, r *http.Request) {
@@ -580,7 +614,7 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Of the downloaded text: a line with an error was left out of the list.
-	writeChanged(w, r, c, map[string]any{"before": before, "warnings": res.Warnings, "skipped": len(res.Errors)})
+	writeChanged(w, r, c, map[string]any{"before": before, "warnings": res.Warnings, "skipped": len(res.Errors), "waiting": c.WaitingFor(name)})
 }
 
 // hissDrop finds a rule in Hiss that drops.

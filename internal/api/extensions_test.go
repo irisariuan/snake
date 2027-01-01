@@ -153,7 +153,8 @@ func TestExtensionNamesInTab(t *testing.T) {
 
 	// It is in use, so its name stays; and what is saved stays when it goes.
 	c := e.Config()
-	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"@rules 2.1", "games.example"}, MITM: strings.Split(tab(`late from extension "Kids"`), "\n")}}
+	one := strings.Replace(tab(`late from extension "Kids"`), "@place mitm", "games.example\n@place mitm {", 1) + "\n}"
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: strings.Split(one, "\n")}}
 	if got := call("PUT", "/api/config", c); len(e.Config().Policies) != 1 {
 		t.Fatal(got)
 	}

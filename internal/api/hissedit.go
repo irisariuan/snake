@@ -85,6 +85,7 @@ func suggestHiss(text string, cursor int, sites bool, extensions []config.Extens
 	if c == nil {
 		return &suggest.Completion{Start: cursor, End: cursor, Items: []suggest.Item{}}
 	}
+	sites = hiss.PlaceAt(text, at, placeOf(sites)) == hiss.Interception
 	c.Items = slices.DeleteFunc(c.Items, func(i suggest.Item) bool {
 		return i.Kind == "keyword" && config.NotOnRouter(firstWord.FindString(i.Text), sites)
 	})
@@ -111,12 +112,18 @@ func (s *Server) convertRules(w http.ResponseWriter, r *http.Request) {
 		Sites string   `json:"sites"`
 		List  bool     `json:"list"`
 		Lists []string `json:"lists"` // the policy's rule lists
+		// One: in version 2.1, where a policy has one text. What is in version 2
+		// already is brought to it too.
+		One bool `json:"one"`
 	}
 	if !readBody(w, r, &req) {
 		return
 	}
 	cfg := s.E.Config()
 	out, err := toHiss(cfg, req.Rules, req.Sites, req.List, req.Lists)
+	if err == nil && req.One {
+		out = toOne(cfg, out, req.List, req.Lists)
+	}
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -132,6 +139,34 @@ type converted struct {
 	// Errors are what the router refuses in the new text, which can be more than in
 	// version 1.
 	Errors []rulefile.Issue `json:"errors"`
+}
+
+// toOne brings what toHiss gave to version 2.1.
+func toOne(cfg *config.Config, v2 converted, list bool, lists []string) converted {
+	out := converted{Rules: v2.Rules, Notes: v2.Notes, Lost: v2.Lost, Errors: []rulefile.Issue{}}
+	if config.IsNewer(strings.Split(v2.Rules, "\n")) {
+		if out.Sites = v2.Sites; strings.TrimSpace(v2.Sites) != "" {
+			out.Errors = v2.Errors
+			return out // two texts, as they were: saving says what is wrong
+		}
+	} else {
+		up := hiss.Upgrade(v2.Rules, v2.Sites)
+		out.Rules = up.Text
+		for _, n := range up.Notes {
+			out.Notes = append(out.Notes, convertNote{Rule: n.Rule, Message: n.Text, Lost: n.Lost})
+			if n.Lost {
+				out.Lost++
+			}
+		}
+	}
+	var errs []config.RuleError
+	if list {
+		_, errs = config.CheckHissList("", out.Rules)
+	} else {
+		_, errs = cfg.CheckRules(strings.Split(out.Rules, "\n"), lists)
+	}
+	out.Errors = hissIssues(out.Rules, errs)
+	return out
 }
 
 func toHiss(cfg *config.Config, rules, sites string, list bool, lists []string) (converted, error) {

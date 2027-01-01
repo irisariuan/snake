@@ -71,7 +71,9 @@ func (c *Config) shareSites() {
 			}
 		}
 	}
-	c.MITM.PerPolicy = len(c.MITM.Domains)+len(c.MITM.SiteRules) > 0 || slices.ContainsFunc(c.Policies, func(p Policy) bool { return len(p.MITM)+len(p.MITMLists) > 0 })
+	c.MITM.PerPolicy = len(c.MITM.Domains)+len(c.MITM.SiteRules) > 0 || slices.ContainsFunc(c.Policies, func(p Policy) bool {
+		return len(p.MITM)+len(p.MITMLists) > 0 || len(c.tabTexts(p)) > 0
+	})
 }
 
 // linesFor are the lines of a list that matter to a policy: those for sites it

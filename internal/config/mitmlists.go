@@ -99,7 +99,7 @@ func (c *Config) LedLines(p Policy) []string {
 // whether they are intercepted. on: the experiment is, for this policy.
 func (c *Config) MITMNeeds(p Policy, on bool) ([]config.NeedSite, error) {
 	if IsHiss(p.Domains) || IsHiss(p.MITM) {
-		s := c.withLists(p)
+		s := c.forPolicy(p)
 		s.MITM.On = on
 		return s.MITMNeeds(config.Policy{ID: p.ID, Domains: p.Domains, Lists: p.Lists, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto})
 	}

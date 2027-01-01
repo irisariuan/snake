@@ -77,8 +77,17 @@ var errInHiss = "in version 2 addresses and networks stand among the rules, as 1
 func (c *Config) CheckRules(lines, lists []string) (rules []string, errs []RuleError) {
 	p := Policy{Domains: lines, Lists: lists}
 	h := c.translate(p, func(_ ruleKey, make func() *carried) *carried { return make() }) // while someone types: not to be kept
-	if len(h.errs) > 0 {
-		return nil, h.errs
+	errs = h.errs
+	if IsNewer(lines) {
+		errs = with(errs, tabMistakes(text{text: hissText(lines)})...)
+	}
+	for _, n := range lists {
+		if l, ok := c.List(n); ok {
+			errs = with(errs, listMistakes(l)...)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errs
 	}
 	return c.merge(p, h).Domains, nil
 }
@@ -426,7 +435,11 @@ func (c *Config) checkVersions(p Policy) error {
 // Without a mistake it gives the rules of version 1 that it is carried out as.
 func CheckHissList(name, rules string) ([]string, []RuleError) {
 	h := carry([]text{{"", HissHead, 0}, {name, rules, 0}}, nil, false)
-	return h.domains, h.errs
+	errs := h.errs
+	if IsNewer(strings.Split(rules, "\n")) {
+		errs = with(errs, tabMistakes(text{name, rules, 0})...)
+	}
+	return h.domains, errs
 }
 
 // checkHissList checks a rule list in Hiss that no policy uses: what it says on the

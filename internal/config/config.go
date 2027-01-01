@@ -222,11 +222,16 @@ type Policy struct {
 	// MITMLists are the names of the lists (Config.MITMLists) whose lines count
 	// behind those of MITM.
 	MITMLists []string `json:"mitm_lists,omitempty"`
+	// ListMarks are the MITM rules of the policy's rule lists that the person said
+	// yes to for it (ListsWithMITM): those of others open nothing.
+	ListMarks []string `json:"mitm_agreed,omitempty"`
+	// MITMTexts are the texts in version 2 or later with its MITM rules, after Expand.
+	MITMTexts []string `json:"-"`
 	// StarTexts are the policy's rules and lists in version 2, after Expand, if its
-	// MITM tab is in version 2 and has a "*".
+	// MITM rules are in version 2 and have a "*".
 	StarTexts []string `json:"-"`
 	// RulesMistake and TabMistake are what is wrong with the rules in version 2 and
-	// the MITM tab of a policy that is on (Mistake), after Runtime. "": nothing.
+	// the MITM rules of a policy that is on (Mistake), after Runtime. "": nothing.
 	RulesMistake, TabMistake string `json:"-"`
 	// MITMAuto also opens the sites that the policy's redirect: rules lead
 	// elsewhere, on the connections that they lead (see LedLines).
@@ -804,6 +809,7 @@ func (c *Config) merge(p Policy, h *carried) Policy {
 	q.CIDRs = dedup(q.CIDRs)
 	q.Lists = nil
 	q.MITM, q.MITMLists = c.SiteLines(p), nil
+	q.MITMTexts = c.tabTexts(said)
 	q.StarTexts, _ = c.starTexts(said) // with an error it is not saved
 	return q
 }
@@ -829,7 +835,7 @@ func (c *Config) Runtime() *Config {
 		if p.Enabled {
 			q.RulesMistake, q.TabMistake = c.Mistake(p)
 			if q.TabMistake != "" {
-				q.MITM, q.StarTexts, q.MITMAuto = nil, nil, false
+				q.MITM, q.MITMTexts, q.StarTexts, q.MITMAuto = nil, nil, nil, false
 			}
 		}
 		// The addresses that redirect: rules start from are the policy's, but
@@ -1332,6 +1338,9 @@ func (c *Config) NormalizeAfter(running *Config) {
 	if c.RuleLists == nil {
 		c.RuleLists = []RuleList{}
 	}
+	for i := range c.Policies {
+		c.keepMarks(&c.Policies[i])
+	}
 	// Empty lists serialise as [] rather than null for API clients.
 	if c.Policies == nil {
 		c.Policies = []Policy{}
@@ -1530,10 +1539,16 @@ func (c *Config) validate(had func(k textKind, text string) bool) error {
 		}
 		lists[l.Name] = true
 		if IsHiss(l.Domains) {
+			for _, err := range listMistakes(l) {
+				if !told[err] && !had(listText, hissText(l.Domains)) {
+					told[err] = true
+					add("%v", err)
+				}
+			}
 			// One that a policy in Hiss uses is looked at with that.
 			if len(l.ASNs)+len(l.CIDRs) > 0 || !slices.ContainsFunc(c.Policies, func(p Policy) bool { return slices.Contains(p.Lists, l.Name) && IsHiss(p.Domains) }) {
 				for _, err := range checkHissList(l) {
-					if err.Text == errInHiss || !had(listText, hissText(l.Domains)) {
+					if err.Text == errInHiss || !told[err] && !had(listText, hissText(l.Domains)) {
 						add("%v", err)
 					}
 				}
@@ -1646,7 +1661,7 @@ func (c *Config) validate(had func(k textKind, text string) bool) error {
 		default:
 			add(pre+"drop_mode %q invalid (reject or pretend)", p.DropMode)
 		}
-		if err := c.checkVersions(p); err != nil {
+		if err := c.checkVersions(p); err != nil && !(err == errTwoTexts && had(tabText, twoTexts(p))) {
 			add(pre+"%v", err)
 			continue
 		}

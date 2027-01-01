@@ -8,7 +8,7 @@ import (
 
 // A new version of Snake can find a mistake in rules in Hiss that an older one took.
 // They stay as they are then, instead of keeping all the settings from being used:
-// such a policy blocks what it is for (blockAll), and such a MITM tab opens nothing
+// such a policy blocks what it is for (blockAll), and such MITM rules open nothing
 // (package intercept of snake-core), until someone corrects them.
 
 // blockAll are the rules of a policy whose own have a mistake: one that is missing may
@@ -66,8 +66,11 @@ func (c *Config) ValidateSaved() error {
 // in Hiss that had one before, and is as it was, are not among the problems.
 func (c *Config) ValidateAfter(was *Config) error {
 	err := c.Validate()
-	if err == nil || was == nil {
+	if was == nil {
 		return err
+	}
+	if err == nil {
+		return c.refuseClashes(was)
 	}
 	type key struct {
 		kind textKind
@@ -75,7 +78,7 @@ func (c *Config) ValidateAfter(was *Config) error {
 	}
 	had := map[key]bool{}
 	for _, l := range was.RuleLists {
-		if IsHiss(l.Domains) && len(checkHissList(l)) > 0 {
+		if IsHiss(l.Domains) && len(checkHissList(l))+len(listMistakes(l)) > 0 {
 			had[key{listText, hissText(l.Domains)}] = true
 		}
 	}
@@ -89,22 +92,31 @@ func (c *Config) ValidateAfter(was *Config) error {
 				}
 			}
 		}
-		if IsHiss(p.MITM) && was.checkTab(p) != nil {
-			had[key{tabText, hissText(p.MITM)}] = true
+		if checkTabVersion(p) == errTwoTexts {
+			had[key{tabText, twoTexts(p)}] = true
+		}
+		for _, e := range was.tabErrors(p) {
+			had[key{tabText, was.tabKey(p, e)}] = true
+		}
+		if _, err := was.starTexts(p); err != nil {
+			had[key{tabText, was.tabKey(p, RuleError{})}] = true
 		}
 	}
-	return c.validate(func(k textKind, text string) bool { return had[key{k, text}] })
+	if err := c.validate(func(k textKind, text string) bool { return had[key{k, text}] }); err != nil {
+		return err
+	}
+	return c.refuseClashes(was)
 }
 
 // Mistake is what is wrong with the rules in Hiss of a policy, which then blocks what
-// it is for, and with its MITM tab, which then opens no site.
+// it is for, and with its MITM rules, which then open no site.
 func (c *Config) Mistake(p Policy) (rules, tab string) {
 	if IsHiss(p.Domains) {
 		if errs := c.carry(p).errs; len(errs) > 0 {
 			rules = errs[0].Error()
 		}
 	}
-	if IsHiss(p.MITM) {
+	if len(c.tabTexts(p)) > 0 {
 		if err := c.checkTab(p); err != nil {
 			tab = err.Error()
 		}

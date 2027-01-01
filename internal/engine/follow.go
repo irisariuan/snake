@@ -78,7 +78,7 @@ func followPolicies(cfg *config.Config, mac string, ip netip.Addr, scripts bool)
 	}
 	for _, l := range cfg.RuleLists {
 		if used[l.Name] {
-			out.Lists = append(out.Lists, follow.List{Name: l.Name, Description: l.Description, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
+			out.Lists = append(out.Lists, follow.List{Name: l.Name, Description: l.Description, Domains: config.WithoutMITM(l.Domains), ASNs: l.ASNs, CIDRs: l.CIDRs})
 		}
 	}
 	for _, p := range out.Policies {
@@ -121,17 +121,29 @@ func namesDevice(list []string, mac string, ip netip.Addr) bool {
 	})
 }
 
+// toldRules are the policy's rules as a device gets them. It is told that there are MITM
+// rules (follow.Policy.Content) but not which: they can hold a key for a site.
+func toldRules(cfg *config.Config, p config.Policy) []string {
+	if !config.HasMITM(p.Domains) {
+		return p.Domains
+	}
+	if mistake, _ := cfg.Mistake(p); mistake != "" { // it could be in what is not told
+		return config.BlockRules
+	}
+	return config.WithoutMITM(p.Domains)
+}
+
 func followPolicy(cfg *config.Config, p config.Policy) follow.Policy {
 	f := follow.Policy{
 		ID: p.ID, Name: p.Name, Enabled: p.Enabled, Tunnels: []follow.Tunnel{},
 		Selection: p.Selection, KillSwitch: p.KillSwitch, DropMode: p.DropMode, Country: p.ExpectedCountry,
-		Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists,
+		Domains: toldRules(cfg, p), ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists,
 		Leak: follow.Leak{
 			BlockDoT: cfg.Settings.DoTBlocked(p), BlockDoH: cfg.Settings.DoHBlocked(p), BlockQUIC: p.Leak.BlockQUIC,
 			WebRTC: p.Leak.WebRTC != config.WebRTCOff, BlockIPv6: p.Leak.IPv6 == config.IPv6Block,
 		},
 		Whole:   len(p.Devices) > 0 && !cfg.Expand(p).HasDestinations(),
-		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM)+len(p.MITMLists) > 0 || cfg.LedLines(p) != nil,
+		Offered: p.Enabled && p.Offered() && len(p.Devices) == 0, IgnoreCNAME: p.IgnoreCNAME, Content: p.HasContent() || len(p.MITM)+len(p.MITMLists)+len(cfg.TabTexts(p)) > 0 || cfg.LedLines(p) != nil,
 	}
 	for _, id := range p.Tunnels {
 		f.Tunnels = append(f.Tunnels, follow.Tunnel{ID: id, Name: shownTunnel(cfg, id)})
@@ -157,6 +169,9 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 			return errors.New("the router does not have this policy any more")
 		}
 		p := &c.Policies[i]
+		if !slices.Equal(ed.New.Domains, ed.Base.Domains) {
+			ed.New.Domains = config.AsSaved(ed.New.Domains) // what is looked at below is what is saved
+		}
 		// A device that is older than extensions does not know of these rules.
 		if is := followPolicy(c, *p); !is.Same(ed.Base) && !is.WithoutExtensions().Same(ed.Base) {
 			return errors.New("the policy was changed on the router meanwhile: look at it again and redo the change")
@@ -167,6 +182,9 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 			if !slices.ContainsFunc(seen.Lists, func(l follow.List) bool { return l.Name == n }) {
 				return fmt.Errorf("unknown rule list %q", n)
 			}
+		}
+		if !slices.Equal(ed.New.Domains, ed.Base.Domains) && (config.HasMITM(p.Domains) || config.HasMITM(ed.New.Domains)) {
+			return errors.New("this policy has MITM rules among its rules, and only the router's page can change those: change the rules there")
 		}
 		// Nor of extensions: also not when a rule of several lines is taken
 		// apart later, in the page's editor. A line break may also stand
@@ -216,6 +234,9 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 		}
 		return nil
 	})
+	if clash := (*config.Clash)(nil); errors.As(err, &clash) { // it tells the rules, which can be MITM rules
+		return errors.New("rules of the policy and of its rule lists can be for the same connection and say different things: make this change on the router's page, which names them")
+	}
 	var apply *ApplyError
 	if err == nil || errors.As(err, &apply) {
 		e.event(policy, "client", "device %q changed the policy", name)
@@ -332,6 +353,7 @@ func (e *Engine) SetConfigFrom(c *config.Config, revision string) (*config.Confi
 	defer e.cfgMu.Unlock()
 	cur := e.Config()
 	keepWaiting(c, cur)
+	c.KeepYes(cur)
 	if revision != "" && revision != PoliciesRevision(cur) {
 		same := cloneConfig(c)
 		same.ApplyDefaults()

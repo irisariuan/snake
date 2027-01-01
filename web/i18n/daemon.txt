@@ -1530,7 +1530,6 @@ takes a field of JSON or Protobuf out
 takes a header out
 takes a text out
 that a text is not in there is known only at the end, when all has passed: ask for one that is
-the MITM tab of policy "{0}" opens no site, because it has a mistake: {1}
 the Wi-Fi or other network the device is on
 the address or path to ask for
 the app that connects
@@ -1742,3 +1741,80 @@ write the name of the extension itself: a name with $ cannot stand for it here
 would answer {0} with {1} for {2}
 {0} must return a {1}, as it declares
 a router cannot ask the functions of an extension in a policy's rules yet: put this rule in a Snake App, or in the MITM tab
+a connection does not {0}: begin the line with on time(07:30) or on join("Home")
+a line above counted first for a part of this. That is written down now, but where a site is an alias of another one, the line above can count in one version and not in the other
+a line above counted first for a part of this: that is written down now
+a line above is for all of this too and stands first, so this one never counted: it is a comment now
+a night goes from noon to noon, and noon is in this time, so it is in two nights. For the day on the calendar write weekday in place of night_of
+a redirect goes by the name that was asked for, and so did what stands beside it. That stands in a line of its own now, which also goes by the names that this one is an alias of
+a request goes before its answer, and in both an extension is asked first, then come the headers and then the body. So line {0} of this sequence comes behind this line in any case: swap the two
+a router cannot lead to another port yet: write redirect without port:
+else between two sites goes only where redirect leads, as in redirect(x.example else y.example)
+from here on the order of lines counts, so they stand in a sequence { } now
+in one body a change of a text and one of a field do not wait for each other
+in version 2 this line looked at what line {0} had made of the text. In version 2.1 it looks at what came
+in version 2 this line saw what line {0} gave ${1} for the same request. In version 2.1 it sees what it was when the request began
+line {0} can block a part of this: {1}
+lines that are done one after the other, from top to bottom
+many lines above counted before this one. In version 2.1 the one for the smaller site counts: look through them by hand
+more than {0} actions wait for one another
+more than {0} lines can block a part of this, as {1}
+none is no site: leave it out, with its else
+on a router a drop comes before a redirect, whatever prioritize says: leave the site out of this drop, as in ~ads and not ads.example -> drop
+on a router a redirect comes before all that takes a site, whatever prioritize says, and these two can meet
+on a router a redirect of a name comes before one of an address, whatever prioritize says, and these two can meet
+on a router an address is taken or blocked whatever name leads to it: so prioritize only decides between lines for names, and these two can meet
+on a router prioritize does not decide about a line with for:, reverse_dns:, connected(...) or extension(...), and these two can meet
+on a router redirect takes one destination, without else: a router only says where a name leads, so it does not learn that a connection failed
+on a router too many lines have a prioritize that lifts them above others: write fewer of them, or for larger sites
+on leave turns no policy off: to keep a network from answering is enough to make it look as if the device had left
+only site goes with <>: the one thing that is tried in an order is where redirect leads. For several write {0}[]
+redirect takes up to {0} destinations
+say in: request or in: response: an extension is asked about both otherwise, and then goes on after one
+say on which network, as in on join("Home"): else any network that the device comes onto turns the policy off
+slow has a place of its own: behind the body of a request, and between the headers and the body of an answer. Write it in that order, or outside of the sequence
+the day on which the night began: that of fri goes from noon on Friday to noon on Saturday
+the next one only if this one succeeded
+the order counts here, and some of it goes by the answer: write these lines without if
+the order counts in this line, and it uses a function: write its actions one by one in a sequence { }
+the port to connect to there
+the site or address, and with else those to try if it fails
+there are too many lines here to find out which ones counted because they stand first: look through them by hand
+there is too much that {0} can be to tell whether this line and line {1} go together. Write both in one sequence { }, a condition that only one of them has, or prioritize(10) behind the one that counts
+there is too much that {0} can be to tell whether two changes of this line go together. Write a sequence { } with a line for each
+these lines are in a sequence already: take the inner one out
+these rules are not in version 2
+this is from the answer, which is not there yet when what stands in front of then succeeds
+this is passed on before what stands in front of then is done: first comes run, then the address, the headers, slow and the body
+this line and line {0} can both change the same text, and nothing says which one is made first. Write both in one sequence { }, a condition that only one of them has, or prioritize(10) behind the one that counts
+this line and line {0} do not go together unless it is sure what {1} is, and it can be anything. Write both in one sequence { }, a condition that only one of them has, or prioritize(10) behind the one that counts
+this line and line {0} do not go together unless it is sure what {1} is, and line {2} gives it a value that is known only later. Write both in one sequence { }, a condition that only one of them has, or prioritize(10) behind the one that counts
+this line and line {0} give ${1} a value, and in version 2 the one counted that came last while the request and its answer passed by
+this line can lift the block of line {0}: {1}
+this line can lift the blocks of more than {0} lines, as {1}
+this line can lift the blocks of {0} lines, as {1}
+this line never counts, as {0} is never so here
+two changes of this line do not go together unless it is sure what {0} is, and it can be anything. Write a sequence { } with a line for each
+two changes of this line do not go together unless it is sure what {0} is, and line {1} gives it a value that is known only later. Write a sequence { } with a line for each
+two changes of this line do not go together, as nothing says which one is made first. Write a sequence { } with a line for each
+weekday is the day on the calendar, and a time that goes past midnight stands in two days: that is written down now. For the night that begins on a day write night_of in place of weekday
+weekday is the day on the calendar, and {0} goes past midnight. For the night that begins on that day write night_of in place of weekday. For the day on the calendar write (time >= {1} or time <= {2})
+what a policy does cannot fail: write a comma in place of then
+what stands behind "and" counts only for {0}, not for what is in front of the comma. To have it for all, write a line for each, or (a.example|b.example) and ...
+where it leads if no connection to that one can be opened
+{0} cannot fail: write a comma in place of then
+{0} does not go with then: it is for the whole request
+{0} does not wait for anything: write a comma in place of then
+{0} does several things, so nothing goes behind it with then: write them here
+{0} lines can block a part of this, as {1}
+{0} never counts here: line {1} is for all of this too, and has the higher number
+{0} never counts here: line {1} is for all of this too, and {2} comes before it
+{0}: a whole number from 1 to {1} goes here
+the MITM rules of policy "{0}" open no site, because they have a mistake: {1}
+in version 2.1 a policy has one text: its MITM rules stand among its other rules, in @place mitm { }, and not in a tab of their own
+this policy has MITM rules among its rules, and only the router's page can change those: change the rules there
+the MITM rules of the rule list changed meanwhile: look at them again
+the policy does not use this rule list, or the list has no MITM rules any more
+policy "{0}" and its rule lists: "{1}" and "{2}" can be for the same connection and say different things. Take one of them out, or write a line with prioritize(...) for it in the rules of the policy: in a list it counts only among the lines of that list
+policy "{0}" and its rule lists: "{1}" is for too much to compare it with the other rules. Write it shorter, or use fewer rule lists
+rules of the policy and of its rule lists can be for the same connection and say different things: make this change on the router's page, which names them
