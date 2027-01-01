@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -445,5 +446,109 @@ func TestFollowTimeFor(t *testing.T) {
 	at("2027-01-01 21:00")
 	if !strings.Contains(rec.Joined(), "conntrack -D -f ipv4 --orig-src 192.168.50.23 --orig-dst 203.0.113.1") {
 		t.Error("the connection goes on")
+	}
+}
+
+// A range that a rule names is in the former set and in the new one until the kernel has the
+// new rules.
+func TestFollowTimeRanges(t *testing.T) {
+	_, rec, at := timeEngine(t, "2027-01-01 21:59",
+		config.Policy{Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "203.0.113.50 and time in 22:00..07:00 -> drop", "203.0.113.50 and not time in 22:00..07:00", "198.51.100.0/24"}})
+	n, z := netfilter.SetName(1, netfilter.KindNet, false), netfilter.SetName(1, netfilter.KindDropNet, false)
+	now := map[string]bool{n: true}
+	follow := func() (out []string) {
+		for _, c := range rec.Commands {
+			for _, s := range []string{n, z} {
+				if strings.Contains(c, "flush "+netfilter.TempName(s)+"\n") {
+					now[s] = strings.Contains(c, "203.0.113.50")
+				}
+			}
+			if strings.HasPrefix(c, "iptables-restore") {
+				out = append(out, "rules")
+			}
+			out = append(out, fmt.Sprint("route:", now[n], " drop:", now[z]))
+		}
+		rec.Commands = nil
+		return slices.Compact(out)
+	}
+	for _, x := range []struct{ at, want, end string }{
+		{"2027-01-01 22:00", "route:true drop:true, rules", "route:false drop:true"},
+		{"2027-01-02 07:01", "route:true drop:true, rules", "route:true drop:true"}, // no rule asks the drop set, which goes
+	} {
+		at(x.at)
+		got := strings.Join(follow(), ", ")
+		if !strings.Contains(got, x.want) || !strings.HasSuffix(got, x.end) || strings.Contains(got, "route:false drop:false") {
+			t.Errorf("%s: %s", x.at, got)
+		}
+		if i := strings.Index(got, x.end); i < strings.Index(got, "rules") && x.at == "2027-01-01 22:00" {
+			t.Errorf("before the rules: %s", got)
+		}
+	}
+	rec.Fail = map[string]bool{"iptables-restore": true}
+	at("2027-01-02 22:00")
+	if got := strings.Join(follow(), ", "); !strings.HasSuffix(got, "route:true drop:true") {
+		t.Errorf("the kernel did not take the rules: %s", got)
+	}
+}
+
+// What a device's session still says goes on, with its connections.
+func TestFollowTimeSessionGoesOn(t *testing.T) {
+	e, rec, at := timeEngine(t, "2027-01-01 16:59",
+		config.Policy{Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "c.example", "a.example and time in 09:00..16:59 -> route(for: 2h)"}})
+	e.caps.Conntrack = true
+	a := netip.MustParseAddr("203.0.113.1")
+	e.known.note(1, "", []string{"a.example"}, a)
+	rules := e.runtime().Policies[0].Domains
+	i := slices.IndexFunc(rules, func(l string) bool { return strings.Contains(l, "ttl=2h") })
+	if err := e.AddSessions(1, "192.168.50.23", []string{a.String()}, SessionRule, rules[i], "a.example", match.Opts{TTL: 2 * time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.conntrackPath, []byte(conn("192.168.50.23", a.String())+"\n"+conn("192.168.50.24", a.String())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at("2027-01-01 17:00")
+	if got := rec.Joined(); strings.Contains(got, "--orig-src 192.168.50.23 ") || !strings.Contains(got, "--orig-src 192.168.50.24 ") {
+		t.Error("not only the one without a session starts again")
+	}
+}
+
+type runnerThen struct {
+	system.Runner
+	then func(line string)
+}
+
+func (r runnerThen) RunInput(in, name string, args ...string) (string, error) {
+	defer r.then(in)
+	return r.Runner.RunInput(in, name, args...)
+}
+
+// dnsmasq put an address in by the former rules: what began by it starts again. And an
+// address that a device looked up for another site meanwhile stays.
+func TestSettleShift(t *testing.T) {
+	e, rec, at := timeEngine(t, "2027-01-01 22:10",
+		config.Policy{Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "a.example and time in 22:00..07:00", "ads.example -> drop", "b.example"}})
+	e.caps.Conntrack = true
+	a, b := netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("203.0.113.2")
+	e.known.note(1, "", []string{"a.example"}, a)
+	e.known.note(1, "", []string{"b.example"}, b)
+	at("2027-01-02 07:01")
+	d, x := netfilter.SetName(1, netfilter.KindDomain, false), netfilter.SetName(1, netfilter.KindDrop, false)
+	rec.Responses["ipset list "+d] = "Name: " + d + "\nMembers:\n203.0.113.1 timeout 300\n203.0.113.2\n"
+	if err := os.WriteFile(e.conntrackPath, []byte(conn("192.168.50.23", a.String())+"\n"+conn("192.168.50.23", b.String())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.R = runnerThen{rec, func(in string) {
+		if strings.Contains(in, "del "+x+" "+b.String()) {
+			e.known.note(1, "", []string{"ads.example"}, b)
+		}
+	}}
+	rec.Commands = nil
+	e.settleShift(e.again.Load().at.Add(6 * time.Second))
+	got := rec.Joined()
+	if !strings.Contains(got, "--orig-dst "+a.String()) || strings.Contains(got, "--orig-dst "+b.String()) {
+		t.Errorf("connections: %s", got)
+	}
+	if i, j := strings.Index(got, "del "+x+" "+b.String()), strings.Index(got, "add "+x+" "+b.String()); i < 0 || j < i {
+		t.Errorf("the address of ads.example: %s", got)
 	}
 }

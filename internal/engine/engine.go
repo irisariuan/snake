@@ -258,6 +258,7 @@ type Engine struct {
 	rtcErr       string     // why a WebRTC queue did not open (applyMu)
 	asnErrors    map[int]string
 	netHashes    map[string]string
+	netsNow      map[string][]string // ranges by set, of policies that ask for the time
 	rtcKey       string
 	started      time.Time
 	applyCount   int
@@ -961,24 +962,25 @@ func (e *Engine) Apply(reason string) error {
 	if caps.IPv6 {
 		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.DoHSet6, Type: "hash:net", V6: true}, v6, &errs)
 	}
+	nets := e.newNets(states)
 	for _, st := range states {
 		p := st.Policy
 		for _, k := range dropKinds(st) {
 			// The ranges of the rules that refuse, then of those that pretend.
 			asns, cidrs := e.domainSet(p).DropNets(k[1] == netfilter.KindHoldNet, p.Pretends())
 			d4, d6 := netfilter.SplitFamilies(e.netEntriesOf(asns, cidrs))
-			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
+			nets.put(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], false), Type: "hash:net", MaxElem: 262144}, d4, &errs)
 			if caps.IPv6 {
-				e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
+				nets.put(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], true), Type: "hash:net", V6: true, MaxElem: 262144}, d6, &errs)
 			}
 		}
 		if len(p.ASNs)+len(p.CIDRs) == 0 {
 			continue
 		}
 		n4, n6 := netfilter.SplitFamilies(e.netEntries(p))
-		e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, false), Type: "hash:net", MaxElem: 262144}, n4, &errs)
+		nets.put(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, false), Type: "hash:net", MaxElem: 262144}, n4, &errs)
 		if caps.IPv6 {
-			e.replaceIfChanged(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
+			nets.put(ips, counts, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, true), Type: "hash:net", V6: true, MaxElem: 262144}, n6, &errs)
 		}
 	}
 
@@ -1139,6 +1141,7 @@ func (e *Engine) Apply(reason string) error {
 		e.sni.Settled()
 	}
 	if applied { // else what the kernel goes by is still in its sets
+		nets.end(ips, counts, &errs)
 		e.endShift(cfg, moved)
 	}
 
@@ -1917,6 +1920,60 @@ func (e *Engine) replaceIfChanged(ips netfilter.IPSet, counts map[string]int, sp
 	e.mu.Lock()
 	e.netHashes[spec.Name] = hs
 	e.mu.Unlock()
+}
+
+// netsMove are the sets of address ranges while rules change. Of a policy whose rules ask
+// for the time both the former ranges and the new ones are in them until the kernel has the
+// new rules, so that no range is without a rule meanwhile.
+type netsMove struct {
+	e     *Engine
+	timed map[string]bool // the names of these policies' sets
+	now   map[string][]string
+	later []netfilter.SetSpec
+}
+
+func (e *Engine) newNets(states []netfilter.PolicyState) *netsMove {
+	m := &netsMove{e: e, timed: map[string]bool{}, now: map[string][]string{}}
+	for _, st := range states {
+		if st.Policy.Timely.Depends() {
+			for _, k := range []string{netfilter.KindNet, netfilter.KindDropNet, netfilter.KindHoldNet} {
+				m.timed[netfilter.SetName(st.Policy.ID, k, false)] = true
+				m.timed[netfilter.SetName(st.Policy.ID, k, true)] = true
+			}
+		}
+	}
+	return m
+}
+
+func (m *netsMove) put(ips netfilter.IPSet, counts map[string]int, spec netfilter.SetSpec, entries []string, errs *[]string) {
+	if m.timed[spec.Name] {
+		m.now[spec.Name] = entries
+		if was := m.e.netsNow[spec.Name]; len(was) > 0 {
+			in := make(map[string]bool, len(entries))
+			for _, x := range entries {
+				in[x] = true
+			}
+			both := slices.Clone(entries)
+			for _, x := range was {
+				if !in[x] {
+					both = append(both, x)
+				}
+			}
+			if len(both) > len(entries) && len(both) <= spec.MaxElem {
+				m.later = append(m.later, spec)
+				entries = both
+			}
+		}
+	}
+	m.e.replaceIfChanged(ips, counts, spec, entries, errs)
+}
+
+// end leaves only the new ones in the sets. The kernel has the new rules.
+func (m *netsMove) end(ips netfilter.IPSet, counts map[string]int, errs *[]string) {
+	for _, spec := range m.later {
+		m.e.replaceIfChanged(ips, counts, spec, m.now[spec.Name], errs)
+	}
+	m.e.netsNow = m.now
 }
 
 // netEntries returns static CIDRs plus cached ASN prefixes for a policy.

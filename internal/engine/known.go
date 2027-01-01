@@ -183,6 +183,26 @@ type places struct {
 	device            string // the rules that are for a device, not for an address
 }
 
+// in reports whether the address belongs in the set of this kind.
+func (w places) in(kind string) bool {
+	switch kind {
+	case netfilter.KindDomain:
+		return w.route
+	case netfilter.KindDrop:
+		return w.drop
+	}
+	return w.hold
+}
+
+// sameSets reports whether both are the same but for what is for a device.
+func (w places) sameSets(o places) bool {
+	w.device = o.device
+	return w == o
+}
+
+// placeKinds are the kinds of sets that hold addresses of sites.
+var placeKinds = [...]string{netfilter.KindDomain, netfilter.KindDrop, netfilter.KindHold}
+
 func placesOf(p config.Policy, set *match.Set, list []seen) (out places) {
 	for _, s := range list {
 		if s.Led != "" {
@@ -223,11 +243,22 @@ func (k *known) addrsOf(policy int) map[netip.Addr][]seen {
 	return out
 }
 
+// namesOf are the names that an address was seen with.
+func (k *known) namesOf(policy int, a netip.Addr) []seen {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if o := k.of[policy]; o != nil {
+		return slices.Clone(o.at[a])
+	}
+	return nil
+}
+
 // shift is what a change of the rules that count does to the known addresses of a policy.
 type shift struct {
 	policy   config.Policy
-	add, del map[string][]string // by set
-	cut      *cut                // nil: what counted before is not known, as when Snake starts
+	set      *match.Set
+	add, del map[string]map[netip.Addr]bool // by kind of set
+	cut      *cut                           // nil: what counted before is not known, as when Snake starts
 }
 
 // startShift puts the addresses of the policies whose rules ask for the time into the sets
@@ -237,21 +268,16 @@ func (e *Engine) startShift(now *config.Config) (out []shift) {
 	if e.DryRun || e.knownFor == now {
 		return nil
 	}
-	var counts map[string]int
 	before := map[int]config.Policy{}
 	if e.knownFor != nil {
 		for _, p := range e.knownFor.Policies {
 			before[p.ID] = p
 		}
 	}
-	ips := e.ipset()
 	for _, p := range now.Policies {
 		old, had := before[p.ID]
 		if !p.Enabled || p.ChoiceOf != 0 || !p.Timely.Depends() || had && old.Enabled && old.Timely.Depends() && !p.Timely.Changed(old.Timely) {
 			continue
-		}
-		if counts == nil {
-			counts = ips.Counts()
 		}
 		had = had && old.Enabled
 		set := e.domainSet(p)
@@ -259,41 +285,68 @@ func (e *Engine) startShift(now *config.Config) (out []shift) {
 		if had {
 			oldSet = old.DomainRules()
 		}
-		m := shift{policy: p, add: map[string][]string{}, del: map[string][]string{}}
+		m := newShift(p, set)
 		if had {
 			m.cut = &cut{policy: p, addrs: map[netip.Addr]bool{}, nets: changedNets(e.allNets(old, oldSet), e.allNets(p, set))}
 		}
 		for a, list := range e.known.addrsOf(p.ID) {
 			want := placesOf(p, set, list)
 			if had {
-				if is := placesOf(old, oldSet, list); is == want {
+				is := placesOf(old, oldSet, list)
+				if is == want {
 					continue
 				}
-				m.cut.addrs[a] = true
+				m.cut.addrs[a] = !is.sameSets(want)
 			}
-			for _, x := range []struct {
-				kind string
-				in   bool
-			}{{netfilter.KindDomain, want.route}, {netfilter.KindDrop, want.drop}, {netfilter.KindHold, want.hold}} {
-				n := netfilter.SetName(p.ID, x.kind, a.Is6())
-				if _, there := counts[n]; !there {
-					continue
-				}
-				if x.in {
-					m.add[n] = append(m.add[n], a.String())
-				} else {
-					m.del[n] = append(m.del[n], a.String())
-				}
-			}
+			m.put(a, want)
 		}
-		for n, list := range m.add {
-			if err := ips.AddMany(n, list); err != nil {
-				logx.Warnf("policy %s: addresses for the rules that count now: %v", p.Name, err)
+		if len(m.add) > 0 {
+			counts := e.ipset().Counts()
+			for kind, addrs := range m.add {
+				e.putIn(p, kind, addrs, counts)
 			}
 		}
 		out = append(out, m)
 	}
 	return out
+}
+
+func newShift(p config.Policy, set *match.Set) shift {
+	return shift{policy: p, set: set, add: map[string]map[netip.Addr]bool{}, del: map[string]map[netip.Addr]bool{}}
+}
+
+// put says in which sets an address belongs and in which not.
+func (m *shift) put(a netip.Addr, want places) {
+	for _, k := range placeKinds {
+		to := m.del
+		if want.in(k) {
+			to = m.add
+		}
+		if to[k] == nil {
+			to[k] = map[netip.Addr]bool{}
+		}
+		to[k][a] = true
+	}
+}
+
+// inSets sorts addresses by the set of this kind that they go in, of those that there are.
+func inSets(policy int, kind string, addrs map[netip.Addr]bool, counts map[string]int) map[string][]string {
+	out := map[string][]string{}
+	for a := range addrs {
+		n := netfilter.SetName(policy, kind, a.Is6())
+		if _, there := counts[n]; there {
+			out[n] = append(out[n], a.String())
+		}
+	}
+	return out
+}
+
+func (e *Engine) putIn(p config.Policy, kind string, addrs map[netip.Addr]bool, counts map[string]int) {
+	for n, list := range inSets(p.ID, kind, addrs, counts) {
+		if err := e.ipset().AddMany(n, list); err != nil {
+			logx.Warnf("policy %s: addresses for the rules that count now: %v", p.Name, err)
+		}
+	}
 }
 
 // endShift takes the addresses out of the other sets, when the kernel has the rules that
@@ -324,12 +377,47 @@ func (e *Engine) endShift(now *config.Config, moves []shift) {
 }
 
 func (e *Engine) takeOut(m shift) {
-	for n, list := range m.del {
-		if err := e.ipset().Del(n, list); err != nil {
-			logx.Warnf("policy %s: addresses of rules that do not count now: %v", m.policy.Name, err)
-		}
-		e.dns.Forget(n, list)
+	if len(m.del) == 0 {
+		return
 	}
+	counts := e.ipset().Counts()
+	for kind, addrs := range m.del {
+		for n, list := range inSets(m.policy.ID, kind, addrs, counts) {
+			if err := e.ipset().Del(n, list); err != nil {
+				logx.Warnf("policy %s: addresses of rules that do not count now: %v", m.policy.Name, err)
+			}
+			e.dns.Forget(n, list)
+		}
+		// Meanwhile a device may have looked up another site at one of them. Its name is
+		// known before its address goes in the set.
+		back := map[netip.Addr]bool{}
+		for a := range addrs {
+			if placesOf(m.policy, m.set, e.known.namesOf(m.policy.ID, a)).in(kind) {
+				back[a] = true
+			}
+		}
+		e.putIn(m.policy, kind, back, counts)
+	}
+}
+
+// stillIn are the addresses that are in the sets they are to be taken out of.
+func (e *Engine) stillIn(m shift) map[netip.Addr]bool {
+	out := map[netip.Addr]bool{}
+	counts := e.ipset().Counts()
+	for kind, addrs := range m.del {
+		for n := range inSets(m.policy.ID, kind, addrs, counts) {
+			if counts[n] == 0 {
+				continue
+			}
+			for _, x := range e.ipset().Members(n, 0) {
+				x, _, _ = strings.Cut(x, " ") // behind it is how long it stays
+				if a, err := netip.ParseAddr(x); err == nil && addrs[a] {
+					out[a] = false
+				}
+			}
+		}
+	}
+	return out
 }
 
 // takeAgain says for which policies the addresses are taken out once more. dnsmasq fills
@@ -357,28 +445,20 @@ func (e *Engine) settleShift(now time.Time) {
 	}
 	e.applyMu.Lock()
 	if cfg := e.knownFor; cfg != nil {
+		var cuts []cut
 		for _, p := range cfg.Policies {
 			if !t.policies[p.ID] || !p.Enabled || p.ChoiceOf != 0 {
 				continue
 			}
-			set, m := e.domainSet(p), shift{policy: p, del: map[string][]string{}}
+			m := newShift(p, e.domainSet(p))
 			for a, list := range e.known.addrsOf(p.ID) {
-				want := placesOf(p, set, list)
-				for k, in := range map[string]bool{netfilter.KindDomain: want.route, netfilter.KindDrop: want.drop, netfilter.KindHold: want.hold} {
-					if !in {
-						n := netfilter.SetName(p.ID, k, a.Is6())
-						m.del[n] = append(m.del[n], a.String())
-					}
-				}
+				m.put(a, placesOf(p, m.set, list))
 			}
-			counts := e.ipset().Counts()
-			for n := range m.del {
-				if _, there := counts[n]; !there {
-					delete(m.del, n)
-				}
-			}
+			// A connection that began by the former rules since then starts again too.
+			cuts = append(cuts, cut{policy: p, addrs: e.stillIn(m)})
 			e.takeOut(m)
 		}
+		e.cutConns(cfg, cuts)
 	}
 	e.applyMu.Unlock()
 	if e.settled.n++; e.settled.n == len(takeAgainAfter) {
@@ -443,16 +523,21 @@ func saysHowLong(rule string) bool {
 // cut says which connections of a policy's devices start again.
 type cut struct {
 	policy config.Policy
-	addrs  map[netip.Addr]bool
-	nets   []netip.Prefix
-	pairs  [][2]string // device, address
+	// addrs: false is one where a device that has a session goes on, as the session does.
+	addrs map[netip.Addr]bool
+	nets  []netip.Prefix
+	pairs [][2]string // device, address
 }
 
 func (c *cut) empty() bool { return len(c.addrs)+len(c.nets)+len(c.pairs) == 0 }
 
-func (c *cut) has(src, dst netip.Addr) bool {
-	return c.addrs[dst] || slices.ContainsFunc(c.nets, func(n netip.Prefix) bool { return n.Contains(dst) }) ||
-		slices.ContainsFunc(c.pairs, func(p [2]string) bool { return p[0] == src.String() && p[1] == dst.String() })
+// has reports whether a connection is one of them. goesOn are the sessions of the policy.
+func (c *cut) has(src, dst netip.Addr, goesOn map[[2]string]bool) bool {
+	pair := [2]string{src.String(), dst.String()}
+	if all, ok := c.addrs[dst]; ok && (all || !goesOn[pair]) {
+		return true
+	}
+	return slices.ContainsFunc(c.nets, func(n netip.Prefix) bool { return n.Contains(dst) }) || slices.Contains(c.pairs, pair)
 }
 
 // cutConns has open connections start again: the kernel goes by the rules only when one
@@ -467,10 +552,14 @@ func (e *Engine) cutConns(cfg *config.Config, cuts []cut) {
 		macs, notMACs map[string]bool
 		nets, notNets []netip.Prefix
 		all           bool
+		goesOn        map[[2]string]bool
 	}
 	var list []who
 	for _, c := range cuts {
-		w := who{cut: c}
+		w := who{cut: c, goesOn: map[[2]string]bool{}}
+		for _, se := range e.Sessions(c.policy.ID) {
+			w.goesOn[[2]string{se.Client, se.Addr}] = true
+		}
 		in := cfg.ResolveDevices(c.policy)
 		w.all = len(in) == 0
 		w.macs, w.nets = splitClients(in)
@@ -500,7 +589,7 @@ func (e *Engine) cutConns(cfg *config.Config, cuts []cut) {
 			continue // the router's own
 		}
 		for _, w := range list {
-			if !w.has(src, dst) {
+			if !w.has(src, dst, w.goesOn) {
 				continue
 			}
 			mac := strings.ToLower(macs(src))

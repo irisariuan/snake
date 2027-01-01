@@ -112,8 +112,9 @@ and again at the minute when others count:
   are ended, and programs open them again by the new rules. With `flush_conntrack` off, a
   connection that is open keeps its way until it ends; a blocked address is blocked at once.
 - A rule with `for:` or `connected(...)` counts for a device from its next lookup of the site. Its
-  open connections to the site are ended as well when such a rule starts or ends, but a program
-  that remembers the address can connect again without a lookup, until that is too old.
+  open connections to the site are ended as well when such a rule starts or ends (not those of a
+  device for which a `for:` still goes on), but a program that remembers the address can connect
+  again without a lookup, until that is too old.
 - A kernel without NFQUEUE does not show Snake the lookups: an address that was looked up before
   such a rule starts or ends can go on by the other one. A warning says so.
 - A program can keep the address of a site for which a `redirect` starts or ends until its own
