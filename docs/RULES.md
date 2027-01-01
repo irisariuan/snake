@@ -249,6 +249,25 @@ connection takes the policy's tunnel, or stops at its kill switch
   and other redirects for a site do not help it at such an address. The policy's own `drop:`
   rules for names and addresses do; drop sessions (`drop[...]:`) do not. A changed rule restarts
   the policy's open connections.
+- To another port: in version 2.1 of the rules, `old.example.com -> redirect(new.example.com,
+  port: 8443)`. TCP and UDP move there from every port. What the policy refuses by its port
+  (DoT, DoH, QUIC) stays refused.
+
+  ```
+  device ── new address, port 443 ──► router ── new address, port 8443 ──► new server
+  ```
+
+  - The firewall goes by the device and the address: once a device was led there, it gets that
+    port for every site at the address, for 6 hours after its last lookup. If two redirects
+    lead it to one address, the last lookup counts. For a new site with IPv6 addresses only, it
+    is every device of the policy.
+  - So all redirects to one place need the same port, in two policies too if a device can be in
+    both.
+  - Only to internet addresses: devices in your own network reach each other without passing the
+    router's firewall. If the new site is your router's own internet address, the port stays as
+    it was, for the router's port forwards.
+  - A program that keeps the address while Snake restarts gets its old port until it asks again.
+    So do the oldest when there are more than 1024 pairs of device and address.
 - Not in rule lists, which may come from elsewhere.
 - It works on lookups that Snake can read: block DoT and DoH in the policy's leak protection. A
   lookup over TCP is reset. While the daemon is not running, or without NFQUEUE and the raw

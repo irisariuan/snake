@@ -68,6 +68,9 @@ type PolicyState struct {
 	TakenIfaces []string
 	// Leads are the redirect: rules that start from an address, in order.
 	Leads []Lead
+	// Moves: the policy has redirect: rules that start from a name and lead to
+	// another port (ChainMove).
+	Moves bool
 	// ReverseDNS: the policy has rules for reverse DNS names
 	// (matchreversedns=1).
 	ReverseDNS bool
@@ -169,6 +172,8 @@ type Options struct {
 	// [source match ("-s IP", "-m mac --mac-source MAC", "" = any device
 	// of the policy), address].
 	SessionPairs func(id int, v6 bool) [][2]string
+	// Moves returns what ChainMove holds in a family, nil: there is none.
+	Moves func(v6 bool) []Move
 	// DropPairs returns the policy's drop sessions in a family:
 	// connections from the device to the address are rejected, or held
 	// when the session pretends.
@@ -190,6 +195,37 @@ type Options struct {
 type Lead struct {
 	From netip.Prefix
 	To   netip.Addr // of the same family; invalid: not known (yet)
+	Port uint16     // where TCP and UDP connections go there; 0: to the port they had
+}
+
+// Move is where a redirect: rule that starts from a name led a device, and to
+// which port.
+type Move struct {
+	Client netip.Addr // invalid: any device, on connections of Policies
+	Addr   netip.Addr
+	Port   uint16
+	// Policies are the one with the rule and its choices.
+	Policies []int
+}
+
+// MoveRules are the rules of ChainMove.
+func MoveRules(s config.Settings, moves []Move) []string {
+	var out []string
+	for _, m := range moves {
+		if m.Client.IsValid() {
+			out = append(out, toPort("-s "+m.Client.String()+" -d "+m.Addr.String(), m.Addr, m.Port)...)
+			continue
+		}
+		for _, id := range m.Policies {
+			out = append(out, toPort("-m connmark --mark "+hex(s.ConnMark(id))+"/"+hex(s.ConnMarkMask)+" -d "+m.Addr.String(), m.Addr, m.Port)...)
+		}
+	}
+	return out
+}
+
+func toPort(at string, to netip.Addr, port uint16) []string {
+	dnat := " -j DNAT --to-destination " + netip.AddrPortFrom(to, port).String()
+	return []string{at + " -p tcp" + dnat, at + " -p udp" + dnat}
 }
 
 // LeadRules are the rules of a policy's LeadChain: which of its connections
@@ -203,6 +239,9 @@ func LeadRules(leads []Lead, v6 bool) []string {
 		}
 		at := "-d " + l.From.String()
 		if l.To.IsValid() {
+			if l.Port > 0 {
+				out = append(out, toPort(at, l.To, l.Port)...)
+			}
 			out = append(out, at+" -j DNAT --to-destination "+l.To.String())
 		}
 		out = append(out, at+" -j RETURN") // the first rule for an address counts
@@ -384,7 +423,11 @@ func (o Options) decide(v6 bool) bool { return o.DecideQueue > 0 && o.raw(v6) }
 
 // quicRefuseJump is the rule of ChainFwd that leads to ChainQUIC.
 func quicRefuseJump(v6 bool) string {
-	return "-p udp --dport 443 -m set --match-set " + QUICRefuseSet(v6) + " src,src,dst -j " + ChainQUIC
+	return quicRefused(v6) + " -j " + ChainQUIC
+}
+
+func quicRefused(v6 bool) string {
+	return "-p udp --dport 443 -m set --match-set " + QUICRefuseSet(v6) + " src,src,dst"
 }
 
 func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) (raw, mangle, nat, filter *table) {
@@ -628,8 +671,11 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
-	var leadJumps [][]string // to the lead chains, after all else in nat
-	sinks := false           // a policy redirects to the drop sink in this family
+	var leadJumps [][]string     // to the lead chains, after all else in nat
+	moves, named := false, false // a redirect: rule leads to another port; one that starts from a name
+	noQUIC := false              // QUIC that no policy claimed is refused
+	var takenQUIC []string       // the QUIC refused for the TakenChains
+	sinks := false               // a policy redirects to the drop sink in this family
 	// Client tags: a connection whose first packet carries a policy's DSCP
 	// value, or that the device's app registered over the API, belongs to
 	// that policy. Checked before any policy's own matches: the app's
@@ -948,6 +994,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			filter.add(ChainFwd, "-m connmark --mark", hex(s.ConnMark(id))+"/"+cmask, "-j REJECT --reject-with icmp6-adm-prohibited")
 		}
 
+		named = named || st.Moves
+		moves = moves || st.Moves || slices.ContainsFunc(st.Leads, func(l Lead) bool { return l.Port > 0 })
+
 		// Redirect: rules that start from an address: by the policy's mark, so
 		// only what it takes, in the order of the policies and without the
 		// excluded devices. What cannot be led elsewhere (the other site's
@@ -1255,7 +1304,9 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			mine += " ! -s " + opt.HelperAddr
 		}
 		for _, ifc := range ifs {
-			filter.add(ChainFwd, "-i", ifc, "-p udp --dport 443", mine, "-m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)
+			of := "-i " + ifc + " -p udp --dport 443 " + mine
+			takenQUIC = append(takenQUIC, of)
+			filter.add(ChainFwd, of, "-m set --match-set", SNIAliveSet(v6), "dst -j REJECT --reject-with", reject)
 		}
 		exempt(nat, tc)
 		refused(tc)
@@ -1337,6 +1388,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			// QUIC cannot be read here: unclaimed QUIC is rejected so
 			// browsers fall back to TCP, which is sniffed. QUIC to policy
 			// destinations (connmark set) still goes through the tunnel.
+			noQUIC = true
 			emit(filter, ChainFwd, "sni", "sniq", rules(filter, []string{"-p udp --dport 443 -m connmark --mark 0/" + cmask, "-j REJECT --reject-with", reject}))
 			for _, ifc := range sniIfaces {
 				filter.add(ChainFwd, "-i", ifc, "-p udp --dport 443 -m connmark --mark 0/"+cmask, "-j REJECT --reject-with", reject)
@@ -1404,6 +1456,53 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		}
 	}
 
+	// Redirect: rules that lead to another port. What the filter table refuses by
+	// its port keeps that. So does what goes to the router's own WAN address, for
+	// the firmware's port forwards, which come after these chains.
+	if moves && (!v6 || opt.IPv6NAT) {
+		nat.chain(ChainPorts)
+		for _, addr := range opt.WANAddrs {
+			if ip := net.ParseIP(addr); ip != nil && !ip.IsUnspecified() && (ip.To4() == nil) == v6 {
+				nat.add(ChainPorts, "-d", ip.String(), "-j RETURN")
+			}
+		}
+		const quic = "-p udp --dport 443"
+		emit(nat, ChainPorts, "dot", "dot", rules(nat, []string{"-p tcp --dport 853 -j ACCEPT"}, []string{"-p udp --dport 853 -j ACCEPT"}))
+		emit(nat, ChainPorts, "doh", "doh", rules(nat,
+			[]string{"-p tcp --dport 443 -m set --match-set", doh, "dst -j ACCEPT"},
+			[]string{quic, "-m set --match-set", doh, "dst -j ACCEPT"}))
+		emit(nat, ChainPorts, "quic", "quic", rules(nat, []string{quic, "-j ACCEPT"}))
+		alive := []string{"-m set --match-set", SNIAliveSet(v6), "dst -j ACCEPT"}
+		for _, st := range led {
+			nat.add(ChainPorts, append([]string{quic, "-m set --match-set", SetName(st.Policy.ID, KindLed, v6), "src,dst,dst"}, alive...)...)
+		}
+		for _, of := range takenQUIC {
+			nat.add(ChainPorts, append([]string{of}, alive...)...)
+		}
+		if noQUIC {
+			free := quic + " -m connmark --mark 0/" + cmask
+			emit(nat, ChainPorts, "sni", "sniq", rules(nat, []string{free, "-j ACCEPT"}))
+			for _, ifc := range sniIfaces {
+				nat.add(ChainPorts, "-i", ifc, free, "-j ACCEPT")
+			}
+		}
+		if opt.quic(v6) && opt.QUICRefuse {
+			nat.add(ChainPorts, "-m connmark --mark 0/"+cmask, quicRefused(v6), "-j ACCEPT")
+		}
+		// The new port for what such rules led a device to by a name. The address
+		// is the new one already. By the device and not by the policy's mark:
+		// another policy may have that address too, and come first.
+		if named {
+			nat.chain(ChainMove)
+			if opt.Moves != nil {
+				for _, r := range MoveRules(s, opt.Moves(v6)) {
+					nat.add(ChainMove, r)
+				}
+			}
+			nat.add(ChainPorts, "-j", ChainMove)
+		}
+		nat.add(ChainDNS, "-j", ChainPorts)
+	}
 	for _, r := range leadJumps {
 		nat.add(ChainDNS, r...)
 	}

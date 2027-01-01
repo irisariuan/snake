@@ -57,7 +57,8 @@ type carried struct {
 	domains []string
 	asns    []int
 	cidrs   []string
-	from    []place // of each of domains
+	from    []place        // of each of domains
+	ports   map[string]int // Policy.Ports
 	errs    []RuleError
 	lists   bool      // the lists in version 1 are among them
 	mixes   bool      // what its rules do depends on the lists in version 1
@@ -307,6 +308,7 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 	if len(errs) > 0 {
 		return out
 	}
+	refused := map[int]bool{}
 	lines := make([]counter, len(texts))
 	for i, t := range texts {
 		lines[i].text = t.text
@@ -321,11 +323,26 @@ func carry(texts []text, converted *text, onlyRead bool) *carried {
 			out.asns = append(out.asns, n)
 			continue
 		}
+		if r.Port > 0 {
+			if q, err := match.Parse(r.Line); err == nil {
+				if a, err := netip.ParseAddr(q.To); err == nil && Private(a) && !refused[r.Pos] {
+					refused[r.Pos] = true // once for all its sites
+					fail(r.Part, r.Pos, r.End, ErrPrivatePort)
+				}
+				if out.ports == nil {
+					out.ports = map[string]int{}
+				}
+				out.ports[q.To] = r.Port
+			}
+		}
 		out.domains = append(out.domains, r.Line)
 		out.from = append(out.from, place{texts[r.Part].list, texts[r.Part].line(lines[r.Part].line(r.Pos))})
 	}
 	return out
 }
+
+// ErrPrivatePort says why a redirect to another port cannot lead to a private network.
+const ErrPrivatePort = "a router cannot lead to another port in a private network: devices there reach each other without passing it, so the port would stay as it was. Write the redirect without port:"
 
 // counter counts lines, fast when it is asked from top to bottom.
 type counter struct {

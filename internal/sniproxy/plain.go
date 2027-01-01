@@ -39,7 +39,8 @@ func (p *Proxy) handlePlain(c *net.TCPConn, client netip.Addr, dst netip.AddrPor
 		wait /= 3
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	up, err := p.dialSite(ctx, d, "", dst)
+	site := p.moved(d, client, dst)
+	up, err := p.dialSite(ctx, d, "", site)
 	cancel()
 	if err != nil && v4 {
 		var req sni.Request
@@ -47,7 +48,7 @@ func (p *Proxy) handlePlain(c *net.TCPConn, client netip.Addr, dst netip.AddrPor
 		_ = c.SetReadDeadline(time.Now().Add(dialTimeout))
 		if req, _, from, _ = shared.SniffPlain(c, nil); req.Host != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-			up, err = p.dialV4(ctx, p.dialer(), d, req.Host, dst.Port())
+			up, err = p.dialV4(ctx, p.dialer(), d, req.Host, site.Port())
 			cancel()
 		}
 	}
@@ -95,7 +96,7 @@ func (p *Proxy) handlePlain(c *net.TCPConn, client netip.Addr, dst netip.AddrPor
 		r.Taker = d.taker()
 	}
 	if led {
-		l := &ledConn{lead: lead{client, mac, name, to}, sites: []net.Conn{up}}
+		l := &ledConn{lead: p.leadOf(client, mac, name, to, d.leader), sites: []net.Conn{up}}
 		p.track(c, l)
 		defer func() { p.track(c, nil); l.end() }()
 		r.Ours = l.ended

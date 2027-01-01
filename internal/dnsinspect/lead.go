@@ -146,7 +146,7 @@ func (b *Blocker) lead(client netip.Addr, mac string, h dnsmessage.Header, q dns
 			Questions: []dnsmessage.Question{q}}
 		// Of the others (HTTPS records) the old site's would lead back there.
 		if v6 := q.Type == dnsmessage.TypeAAAA; v6 || q.Type == dnsmessage.TypeA {
-			addrs, ttl, err := p.Lead(client.Unmap().String(), r.Raw, name, r.To, v6)
+			addrs, ttl, err := p.Lead(client.Unmap().String(), mac, r.Raw, name, r.To, v6)
 			if err != nil {
 				logx.Debugf("dns: %s, which %q leads elsewhere for %s: %v", name, r.Raw, client.Unmap(), err)
 				m.RCode = dnsmessage.RCodeServerFailure

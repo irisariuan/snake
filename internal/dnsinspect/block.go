@@ -65,9 +65,9 @@ type BlockPolicy struct {
 	// All: it takes everything of its devices, so no later policy redirects.
 	All bool
 	// Lead looks up the site to, where a redirect: rule leads name, for a
-	// device. Its addresses are routed by the policy when it returns
+	// device; mac is what its packet said. The addresses are routed by the policy when it returns
 	// without an error.
-	Lead func(client, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error)
+	Lead func(client, mac, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error)
 }
 
 // Devices are the devices a policy is for.

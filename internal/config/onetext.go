@@ -12,6 +12,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/decide"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/interception"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // From version 2.1 of the rules on ("@rules 2.1") a policy has one text, Policy.Domains. Its
@@ -51,14 +52,15 @@ func (k *memo[T]) get(text string, make_ func() T) T {
 	v = make_() // without the lock: it can take long
 	k.Lock()
 	defer k.Unlock()
-	if k.room > 0 && len(text) > k.room {
+	size := len(text) + 16*strings.Count(text, "\n") // each line by itself is a string
+	if k.room > 0 && size > k.room {
 		return v
 	}
-	if k.m == nil || len(k.m) >= memoMost || k.room > 0 && k.used+len(text) > k.room {
+	if k.m == nil || len(k.m) >= memoMost || k.room > 0 && k.used+size > k.room {
 		k.m, k.used = map[[sha256.Size]byte]T{}, 0
 	}
 	k.m[key] = v
-	k.used += len(text)
+	k.used += size
 	return v
 }
 
@@ -417,7 +419,78 @@ func (c *Config) refuseClashes(was *Config) error {
 	if err := decide.RefuseClashes(inHiss(c), inHiss(was)); err != nil {
 		return &Clash{err}
 	}
+	had := was.portClashes()
+	for k, err := range c.portClashes() {
+		if _, ok := had[k]; !ok {
+			return &Clash{err}
+		}
+	}
 	return nil
+}
+
+// portClashes are the places that two policies for the same device lead to with
+// different ports. The router goes by the device and the address.
+func (c *Config) portClashes() map[string]error {
+	type lead struct {
+		p    Policy
+		port int
+	}
+	out, all := map[string]error{}, map[string][]lead{}
+	var ps []Policy
+	ports := false
+	for _, p := range c.Policies {
+		if !p.Enabled || !IsNewer(p.Domains) && !slices.ContainsFunc(p.Domains, match.IsRedirect) && !IsHiss(p.Domains) {
+			continue
+		}
+		q := c.Expand(p)
+		ps = append(ps, q)
+		ports = ports || len(q.Ports) > 0
+	}
+	if !ports {
+		return out
+	}
+	for _, p := range ps {
+		leads := map[string]int{}
+		for _, d := range p.Domains {
+			if match.IsRedirect(d) {
+				if r, err := match.Parse(d); err == nil && r.To != "" {
+					leads[r.To] = p.Ports[r.To]
+				}
+			}
+		}
+		for to, port := range leads {
+			for _, o := range all[to] {
+				if o.port != port && c.mayShare(o.p, p) {
+					out[fmt.Sprint(o.p.ID, p.ID, to)] = fmt.Errorf("the policies %q and %q both redirect to %s, but to different ports: a router goes by the device and the address, so a device of both would get the wrong one", o.p.Name, p.Name, to)
+				}
+			}
+			all[to] = append(all[to], lead{p, port})
+		}
+	}
+	return out
+}
+
+// mayShare reports whether a device may be in both policies: only MAC addresses
+// tell devices apart for sure.
+func (c *Config) mayShare(a, b Policy) bool {
+	out := append(c.ResolveExcluded(a), c.ResolveExcluded(b)...)
+	left := func(p Policy) []string {
+		return slices.DeleteFunc(c.ResolveDevices(p), func(d string) bool {
+			return slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, d) })
+		})
+	}
+	as, bs := left(a), left(b)
+	switch {
+	case len(a.Devices) == 0 && len(b.Devices) == 0:
+		return true
+	case len(a.Devices) == 0:
+		return len(bs) > 0
+	case len(b.Devices) == 0:
+		return len(as) > 0
+	}
+	return slices.ContainsFunc(as, func(d string) bool {
+		return slices.ContainsFunc(bs, func(o string) bool { return !ClientMAC(d) || !ClientMAC(o) || strings.EqualFold(d, o) })
+	})
 }
 
 // Clash is an error that tells rules, also MITM rules, of a policy and its lists.

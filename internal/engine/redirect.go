@@ -189,7 +189,7 @@ func (l *leader) ask(r *lead, to string, v6 bool) {
 }
 
 // lead is dnsinspect.BlockPolicy.Lead.
-func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error) {
+func (l *leader) lead(client, mac, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error) {
 	ans, ttl, err := l.find(to, v6)
 	if err != nil || len(ans.IPs) == 0 {
 		return nil, ttl, err
@@ -204,20 +204,43 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 			return nil, ttl, nil
 		}
 	}
+	port := l.st.Policy.Ports[to]
+	if port > 0 && v6 {
+		if !l.e.Caps().IPv6NAT {
+			return nil, ttl, nil // the port cannot be changed
+		}
+		// The device's IPv6 addresses change: IPv4 alone, if the site has it.
+		if o, _, err := l.find(to, false); err == nil && len(o.IPs) > 0 {
+			return nil, ttl, nil
+		}
+	}
 	if err := l.e.dns.Led(l.st.Policy.ID, rule, name, net.ParseIP(client), ans); err != nil {
 		return nil, 0, err
 	}
 	var out []netip.Addr
 	for _, ip := range ans.IPs {
-		if a, ok := netip.AddrFromSlice(ip); ok {
+		if a, ok := netip.AddrFromSlice(ip); ok && !(port > 0 && config.Private(a.Unmap())) {
 			out = append(out, a.Unmap())
 		}
 	}
+	if len(out) == 0 {
+		return nil, 0, fmt.Errorf("%s is in a private network: %s", to, config.ErrPrivatePort)
+	}
+	out = out[:min(len(out), dnsinspect.LeadAddrs)] // more are not given
+	if err := l.noteMoves(from, mac, to, v6, out); err != nil {
+		return nil, 0, err
+	}
 	if wanted {
-		out = out[:min(len(out), dnsinspect.LeadAddrs)] // more are not given
 		l.noteLed(l.e.ledSources(from, v6), out)
 	}
 	return out, ttl, nil
+}
+
+// ownWAN reports whether an address is the router's own on the Internet, where
+// connections keep their port (netfilter.ChainPorts).
+func (e *Engine) ownWAN(a netip.Addr) bool {
+	own := e.wanSeen.Load()
+	return own != nil && slices.Contains(*own, a.String())
 }
 
 // testRedirect is TestDomain for a site that a redirect: rule leads elsewhere.
@@ -273,6 +296,20 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 				if !slices.ContainsFunc(ips, ip.Equal) {
 					ips = append(ips, ip)
 				}
+			}
+		}
+		if port := p.Ports[r.To]; port > 0 {
+			is := func(f func(netip.Addr) bool) func(net.IP) bool {
+				return func(ip net.IP) bool { a, _ := netip.AddrFromSlice(ip); return f(a.Unmap()) }
+			}
+			had := len(ips)
+			ips = slices.DeleteFunc(ips, is(config.Private))
+			switch {
+			case had > 0 && len(ips) == 0:
+				res.Error = config.ErrPrivatePort
+			case !slices.ContainsFunc(ips, is(e.ownWAN)):
+				res.port = port
+				res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: they get port %d there, whichever port they ask for", port))
 			}
 		}
 		res.Addrs = e.addrResults(cfg, ips, res, true)

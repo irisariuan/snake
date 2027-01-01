@@ -57,7 +57,7 @@ func TestLedFamilies(t *testing.T) {
 		}
 		rec.Commands = nil
 		e.led.m = nil
-		got, _, err := l.lead(c.client, "redirect:old.example;to:new.example", c.name, "new.example", c.ask6)
+		got, _, err := l.lead(c.client, "", "redirect:old.example;to:new.example", c.name, "new.example", c.ask6)
 		if err != nil {
 			t.Fatal(err)
 		}

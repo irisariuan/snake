@@ -195,6 +195,8 @@ const (
 	ChainDNS     = "SNAKE_DNS"
 	ChainSNI     = "SNAKE_SNI"    // nat: HTTPS -> SNI proxy (jumped to from SNAKE_DNS)
 	ChainLed     = "SNAKE_LED"    // nat: HTTPS that a redirect: rule leads elsewhere and that is intercepted -> SNI proxy
+	ChainPorts   = "SNAKE_PORTS"  // nat: redirect: rules with another port: what keeps its port, then ChainMove
+	ChainMove    = "SNAKE_MOVE"   // nat: what a redirect: rule led a device to by a name goes to another port
 	chainTaken   = "SNAKE_I"      // nat: HTTPS a policy claimed that may be intercepted -> SNI proxy (TakenChain)
 	chainKept    = "SNAKE_J"      // nat: what a drop session blocks stays with the filter rules (KeptChain)
 	ChainPortal  = "SNAKE_PORTAL" // nat: plain HTTP of devices without the authority -> join page

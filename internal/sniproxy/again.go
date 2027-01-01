@@ -41,7 +41,8 @@ func (p *Proxy) ledAgain(l *ledConn, dst netip.AddrPort, claimed bool) (mitm.Rou
 	if claimed {
 		name = ""
 	}
-	dial := func(ctx context.Context) (net.Conn, error) { return p.dialSite(ctx, by, name, dst) }
+	site := onPort(p.moved(by, l.client, dst), l.port)
+	dial := func(ctx context.Context) (net.Conn, error) { return p.dialSite(ctx, by, name, site) }
 	r.Dial = func(ctx context.Context) (net.Conn, error) { return l.site(dial(ctx)) }
 	l.mu.Lock()
 	l.dns = r.DNS
@@ -105,8 +106,9 @@ func (p *Proxy) again(pols []Policy, client netip.Addr, dst netip.AddrPort, name
 		}
 	}
 	d := decision{pol: by, routed: routed}
+	site := p.moved(d, client, dst)
 	r := mitm.Route{Policy: by.ID, DNS: p.mitmDNS(by, routed), Done: func() {},
-		Dial: func(ctx context.Context) (net.Conn, error) { return p.dialSite(ctx, d, name, dst) }}
+		Dial: func(ctx context.Context) (net.Conn, error) { return p.dialSite(ctx, d, name, site) }}
 	if routed {
 		p.open(by.ID, 1)
 		r.Done = func() { p.open(by.ID, -1) }
