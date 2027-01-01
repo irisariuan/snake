@@ -308,7 +308,8 @@ the list's MITM rules change   --> they wait again, in each policy
 - Comments and another name of the list are no change.
 - A rule that is not only for sites that it names, as `* -> record`, is for what the policy takes.
   So the MITM rules of such a list also wait again when another list brings other sites, or when a
-  device changes the policy. What you change on the router's page keeps your yes.
+  device changes the policy. Your own rule with `*`, in the policy itself, goes with the policy's
+  sites at once, also with those that a device adds. What you change on the router's page keeps your yes.
 - `mitm_agreed` in the policy is what you said yes to. `POST /api/lists/NAME/mitm` with
   `{"policy": ID, "mark": "..."}` says it. The marks are in the answer of `PUT /api/lists/NAME`
   (`waiting`) and of `POST /api/rulefile/parse` (`mitm_lists`).

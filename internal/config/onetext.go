@@ -33,6 +33,9 @@ func twoTexts(p Policy) string { return hissText(p.MITM) + "\x00\x00" + hissText
 type memo[T any] struct {
 	sync.Mutex
 	m map[[sha256.Size]byte]T
+	// room is how much text in bytes it may be about, where what is kept is as long as
+	// that (0: no matter), and used how much it is.
+	room, used int
 }
 
 const memoMost = 256
@@ -48,16 +51,20 @@ func (k *memo[T]) get(text string, make_ func() T) T {
 	v = make_() // without the lock: it can take long
 	k.Lock()
 	defer k.Unlock()
-	if k.m == nil || len(k.m) >= memoMost {
-		k.m = map[[sha256.Size]byte]T{}
+	if k.room > 0 && len(text) > k.room {
+		return v
+	}
+	if k.m == nil || len(k.m) >= memoMost || k.room > 0 && k.used+len(text) > k.room {
+		k.m, k.used = map[[sha256.Size]byte]T{}, 0
 	}
 	k.m[key] = v
+	k.used += len(text)
 	return v
 }
 
 var (
 	listMarks memo[ofList]
-	withouts  memo[[]string]
+	withouts  = memo[[]string]{room: 8 << 20}
 	traffics  memo[string]
 	tabErrs   memo[[]RuleError]
 	tabRules  memo[string]
@@ -116,6 +123,7 @@ type ListMITM struct {
 
 // ListsWithMITM are those of the policy's rule lists that have MITM rules.
 func (c *Config) ListsWithMITM(p Policy) (out []ListMITM) {
+	traffic := sync.OnceValue(func() string { return c.traffic(p) })
 	for _, n := range p.Lists {
 		if l, ok := c.List(n); ok {
 			of := inList(l)
@@ -123,7 +131,7 @@ func (c *Config) ListsWithMITM(p Policy) (out []ListMITM) {
 				continue
 			}
 			if of.wide && IsHiss(p.Domains) {
-				of.mark += "-" + c.traffic(p)
+				of.mark += "-" + traffic()
 			}
 			out = append(out, ListMITM{l.Name, of.mark, slices.Contains(p.ListMarks, of.mark)})
 		}
