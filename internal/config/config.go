@@ -225,6 +225,9 @@ type Policy struct {
 	// StarTexts are the policy's rules and lists in version 2, after Expand, if its
 	// MITM tab is in version 2 and has a "*".
 	StarTexts []string `json:"-"`
+	// RulesMistake and TabMistake are what is wrong with the rules in version 2 and
+	// the MITM tab of a policy that is on (Mistake), after Runtime. "": nothing.
+	RulesMistake, TabMistake string `json:"-"`
 	// MITMAuto also opens the sites that the policy's redirect: rules lead
 	// elsewhere, on the connections that they lead (see LedLines).
 	MITMAuto bool `json:"mitm_auto,omitempty"`
@@ -777,7 +780,9 @@ func (c *Config) Expand(p Policy) Policy {
 // merge is Expand. h are the policy's rules if they are in Hiss.
 func (c *Config) merge(p Policy, h *carried) Policy {
 	q, said := p, p
-	if h != nil {
+	if h != nil && len(h.errs) > 0 {
+		p.Domains, p.Lists = blockAll, nil
+	} else if h != nil {
 		p.Domains, p.ASNs, p.CIDRs = h.domains, append(slices.Clone(p.ASNs), h.asns...), append(slices.Clone(p.CIDRs), h.cidrs...)
 	}
 	q.Domains = append([]string(nil), p.Domains...)
@@ -821,6 +826,12 @@ func (c *Config) Runtime() *Config {
 			}
 		}
 		q := c.merge(p, h)
+		if p.Enabled {
+			q.RulesMistake, q.TabMistake = c.Mistake(p)
+			if q.TabMistake != "" {
+				q.MITM, q.StarTexts, q.MITMAuto = nil, nil, false
+			}
+		}
 		// The addresses that redirect: rules start from are the policy's, but
 		// not ranges that the person wrote.
 		for _, r := range q.RedirectNets() {
@@ -1404,7 +1415,11 @@ func countID(ps []Policy, id int) int {
 }
 
 // Validate returns all problems found in the configuration.
-func (c *Config) Validate() error {
+func (c *Config) Validate() error { return c.validate(func(textKind, string) bool { return false }) }
+
+// validate is Validate. had says whether a mistake in this text in Hiss is not
+// one of them, as it was there before (ValidateSaved).
+func (c *Config) validate(had func(k textKind, text string) bool) error {
 	var errs []string
 	add := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
 	s := c.Settings
@@ -1518,7 +1533,9 @@ func (c *Config) Validate() error {
 			// One that a policy in Hiss uses is looked at with that.
 			if len(l.ASNs)+len(l.CIDRs) > 0 || !slices.ContainsFunc(c.Policies, func(p Policy) bool { return slices.Contains(p.Lists, l.Name) && IsHiss(p.Domains) }) {
 				for _, err := range checkHissList(l) {
-					add("%v", err)
+					if err.Text == errInHiss || !had(listText, hissText(l.Domains)) {
+						add("%v", err)
+					}
 				}
 			}
 			continue
@@ -1637,16 +1654,21 @@ func (c *Config) Validate() error {
 		var lines []place // of rules in Hiss
 		if IsHiss(p.Domains) {
 			h := c.carry(p)
+			refused := false
 			for _, err := range h.errs {
+				if had(c.textWith(p, err)) {
+					continue
+				}
+				refused = true
 				if err.List == "" || !told[err] { // one of a list for one policy only
 					told[err] = true
 					add(pre+"%v", err)
 				}
 			}
-			if len(h.errs) > 0 {
+			if refused {
 				continue
 			}
-			own, lines = h.domains, h.from
+			own, lines = h.domains, h.from // none, if it has a mistake
 		}
 		for _, le := range compileErrs(own) {
 			add(pre+"rule %q: %s", le.Rule, le.Error)
@@ -1735,7 +1757,7 @@ func (c *Config) Validate() error {
 			ids[ct.ID] = true
 		}
 	}
-	c.validateExperiments(add)
+	c.validateExperiments(add, had)
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}

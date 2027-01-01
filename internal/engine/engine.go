@@ -342,7 +342,7 @@ func (e *Engine) Load() error {
 	}
 	was := e.runtime() // no policies at the first load
 	c.NormalizeAfter(e.Config())
-	if err := c.Validate(); err != nil {
+	if err := c.ValidateSaved(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	if old := c.MigratedMarkMask(); old != 0 {
@@ -438,7 +438,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 		old[p.ID] = true
 	}
 	c.NormalizeAfter(e.Config())
-	if err := c.Validate(); err != nil {
+	if err := c.ValidateAfter(e.Config()); err != nil {
 		return err
 	}
 	added := map[int]bool{}
@@ -2068,6 +2068,14 @@ func (e *Engine) Warnings() []string {
 	for _, p := range cfg.Policies {
 		if p.ForNobody && !e.Disabled() {
 			w = append(w, fmt.Sprintf("policy %q does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device", p.Name))
+		}
+	}
+	for _, p := range cfg.Policies {
+		if p.RulesMistake != "" && p.Enabled {
+			w = append(w, fmt.Sprintf("policy %q blocks the whole internet for its devices, because its rules have a mistake: %s", p.Name, p.RulesMistake))
+		}
+		if p.TabMistake != "" && p.Enabled {
+			w = append(w, fmt.Sprintf("the MITM tab of policy %q opens no site, because it has a mistake: %s", p.Name, p.TabMistake))
 		}
 	}
 	if ts := usedTunnels(cfg); len(ts) > 0 && !e.DryRun {
