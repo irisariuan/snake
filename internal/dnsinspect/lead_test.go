@@ -33,7 +33,7 @@ func TestLead(t *testing.T) {
 	var asked []string
 	var fail error
 	p := BlockPolicy{Name: "p", Set: match.MustCompile([]string{"redirect:old.example;to:new.example", "!keep.old.example", "drop:bad.old.example"}),
-		Lead: func(client, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error) {
+		Lead: func(client, mac, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error) {
 			asked = append(asked, client+" "+name+" "+to)
 			if v6 {
 				return nil, time.Hour, fail

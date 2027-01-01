@@ -189,7 +189,7 @@ func (l *leader) ask(r *lead, to string, v6 bool) {
 }
 
 // lead is dnsinspect.BlockPolicy.Lead.
-func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error) {
+func (l *leader) lead(client, mac, rule, name, to string, v6 bool) ([]netip.Addr, time.Duration, error) {
 	ans, ttl, err := l.find(to, v6)
 	if err != nil || len(ans.IPs) == 0 {
 		return nil, ttl, err
@@ -227,7 +227,7 @@ func (l *leader) lead(client, rule, name, to string, v6 bool) ([]netip.Addr, tim
 		return nil, 0, fmt.Errorf("%s is in a private network: %s", to, config.ErrPrivatePort)
 	}
 	out = out[:min(len(out), dnsinspect.LeadAddrs)] // more are not given
-	if err := l.noteMoves(from, to, v6, out); err != nil {
+	if err := l.noteMoves(from, mac, to, v6, out); err != nil {
 		return nil, 0, err
 	}
 	if wanted {

@@ -16,7 +16,6 @@ import (
 	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
-	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
 // Redirect: rules that start from a name and lead to another port. The device
@@ -253,18 +252,17 @@ func (m *moves) port(policy int, client, addr netip.Addr) uint16 {
 }
 
 // noteMoves is called when a device is led to addresses, before it is told
-// them: when it returns without an error the kernel knows the port.
-func (l *leader) noteMoves(from netip.Addr, to string, v6 bool, addrs []netip.Addr) error {
+// them. mac is what the packet with its question said: the table of neighbours may
+// still have who had the address before. When it returns without an error the kernel knows the port.
+func (l *leader) noteMoves(from netip.Addr, mac, to string, v6 bool, addrs []netip.Addr) error {
 	if l.e.DryRun || !l.e.isDaemon() {
 		return nil
 	}
 	// A device has several IPv6 addresses that change. And one that asks over
 	// IPv6 may not be known by its IPv4 address.
 	var clients []netip.Addr
-	mac := ""
 	if !v6 {
 		clients = l.e.ledSources(from, false)
-		mac = strings.ToLower(sniproxy.MAC(from))
 	}
 	tell, err := l.e.moves.note(l.st.Policy.ID, clients, mac, addrs, to, l.st.Policy.Ports[to], time.Now())
 	if err != nil || !tell {
