@@ -360,7 +360,90 @@ func TestKnownLimits(t *testing.T) {
 	for _, l := range o.at {
 		n += len(l)
 	}
+	// As after a start, when all are from the same hour.
+	same := &knownOf{at: map[netip.Addr][]seen{}}
+	for range maxKnown + 1 {
+		b = b.Next()
+		same.add(b, seen{Names: []string{"a"}, At: now})
+	}
+	if same.n < maxKnown*3/4-1 || same.n != len(same.at) {
+		t.Errorf("%d of the same time are kept", same.n)
+	}
+	b = netip.MustParseAddr("2001:db8::").Next()
+	for range maxKnown - 1 {
+		b = b.Next()
+	}
 	if n != o.n || n > maxKnown || n < maxKnown/2 || o.at[b] == nil || o.at[a] != nil {
 		t.Errorf("%d are kept, counted as %d", n, o.n)
+	}
+}
+
+// What is always blocked is at no moment in no set: into the new one before the kernel has
+// the rules, out of the old one after. If the kernel does not take them, nothing is taken out.
+// dnsmasq and answers on their way can put an address back: it is taken out again.
+func TestFollowTimeOrder(t *testing.T) {
+	e, rec, at := timeEngine(t, "2027-01-01 21:59",
+		config.Policy{Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "a.example and time in 22:00..07:00 -> drop(reply: pretend)", "a.example and not time in 22:00..07:00 -> drop"}})
+	e.known.note(1, "", []string{"a.example"}, netip.MustParseAddr("203.0.113.1"))
+	x, h := netfilter.SetName(1, netfilter.KindDrop, false), netfilter.SetName(1, netfilter.KindHold, false)
+	order := func() (out []string) {
+		for _, c := range rec.Commands {
+			switch {
+			case strings.Contains(c, "add "+x+" 203.0.113.1"), strings.Contains(c, "add "+h+" 203.0.113.1"):
+				out = append(out, "add")
+			case strings.Contains(c, "del "+x+" 203.0.113.1"), strings.Contains(c, "del "+h+" 203.0.113.1"):
+				out = append(out, "del")
+			case strings.HasPrefix(c, "iptables-restore"):
+				out = append(out, "rules")
+			}
+		}
+		return slices.Compact(out)
+	}
+	at("2027-01-01 22:00")
+	if got := strings.Join(order(), " "); got != "add rules del" {
+		t.Error(got)
+	}
+	again := func(after time.Duration) []string {
+		rec.Commands = nil
+		e.settleShift(e.again.Load().at.Add(after))
+		return order()
+	}
+	if got := again(4 * time.Second); got != nil {
+		t.Error("too soon")
+	}
+	for _, after := range []time.Duration{6 * time.Second, 31 * time.Second} {
+		if got := again(after); !slices.Equal(got, []string{"del"}) || strings.Contains(rec.Joined(), "del "+h+" ") {
+			t.Errorf("%v: %q", after, rec.Commands)
+		}
+	}
+	if e.again.Load() != nil {
+		t.Error("goes on for ever")
+	}
+	rec.Fail = map[string]bool{"iptables-restore": true}
+	at("2027-01-02 07:01")
+	if got := strings.Join(order(), " "); strings.Contains(got, "del") || !strings.HasPrefix(got, "add") {
+		t.Errorf("the kernel did not take the rules: %s", got)
+	}
+	rec.Commands, rec.Fail = nil, nil
+	if err := e.Apply("again"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order(), " "); got != "add rules del" {
+		t.Errorf("after that: %s", got)
+	}
+}
+
+// A rule that is for a device, as with for:, has the connections start again too.
+func TestFollowTimeFor(t *testing.T) {
+	e, rec, at := timeEngine(t, "2027-01-01 20:59",
+		config.Policy{Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "a.example and time in 21:00..07:00 -> drop(for: 2h)"}})
+	e.caps.Conntrack = true
+	e.known.note(1, "", []string{"a.example"}, netip.MustParseAddr("203.0.113.1"))
+	if err := os.WriteFile(e.conntrackPath, []byte(conn("192.168.50.23", "203.0.113.1")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at("2027-01-01 21:00")
+	if !strings.Contains(rec.Joined(), "conntrack -D -f ipv4 --orig-src 192.168.50.23 --orig-dst 203.0.113.1") {
+		t.Error("the connection goes on")
 	}
 }

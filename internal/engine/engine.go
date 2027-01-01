@@ -140,11 +140,16 @@ type Engine struct {
 	// none now). Set before Run.
 	AppKey func() string
 
-	mu          sync.Mutex
-	applyMu     sync.Mutex     // serialises kernel updates
-	clock       routerClock    // for rules that ask for the time
-	known       known          // and the addresses of their sites
-	knownFor    *config.Config // what followRules went by last (applyMu)
+	mu       sync.Mutex
+	applyMu  sync.Mutex     // serialises kernel updates
+	clock    routerClock    // for rules that ask for the time
+	known    known          // and the addresses of their sites
+	knownFor *config.Config // what the sets were filled for last (applyMu)
+	again    atomic.Pointer[takeAgain]
+	settled  struct { // see settleShift, the clock's loop only
+		at *takeAgain
+		n  int
+	}
 	manage      manage         // devices that manage the router (manage.go)
 	devSync     syncHome       // devices that sync through it (synchome.go)
 	cfgMu       sync.Mutex     // serialises read-modify-write config updates
@@ -1086,6 +1091,7 @@ func (e *Engine) Apply(reason string) error {
 		e.quicRefuse6.Store(false)
 	}
 	wan := e.noteWAN(e.wanAddrs())
+	moved := e.startShift(cfg)
 	e.moves.hold() // from here on lookups that need it wait, until the kernel has what they note
 	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PlainRest: rest, PlainSniffed: restSniffed, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
@@ -1132,7 +1138,9 @@ func (e *Engine) Apply(reason string) error {
 		e.led.settled()
 		e.sni.Settled()
 	}
-	e.followRules(cfg)
+	if applied { // else what the kernel goes by is still in its sets
+		e.endShift(cfg, moved)
+	}
 
 	// 5. dnsmasq
 	if !e.DryRun && e.isDaemon() {

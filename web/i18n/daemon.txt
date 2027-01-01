@@ -1833,3 +1833,4 @@ other rules count from now on, by the time of day
 the clock is not set: rules that ask for the time block until it is
 on a router on time(...) turns policies on and off, and nothing else yet: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop
 on a router the rules of a policy ask for too many different times for so many lines: use fewer times, or put these lines into a policy of their own
+policy "{0}" has rules that ask for the time, and this router's kernel cannot show Snake the lookups (NFQUEUE): an address that was looked up before such a rule starts or ends can go on by the other one

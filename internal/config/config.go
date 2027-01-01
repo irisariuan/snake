@@ -853,6 +853,7 @@ func (c *Config) RuntimeAt(clock Clock) *Config {
 			q.Timely = &Timely{times: h.times, Starts: h.timed}
 			if h.times != nil {
 				q.Timely.way, q.Timely.Ever = clock.way(h.times), c.Expand(p).Domains
+				q.Timely.rest(q.Domains)
 			}
 		}
 		if p.Enabled {

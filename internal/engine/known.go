@@ -3,7 +3,6 @@ package engine
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"maps"
 	"net"
 	"net/netip"
@@ -158,10 +157,18 @@ func (o *knownOf) sweep() {
 		}
 	}
 	slices.SortFunc(at, time.Time.Compare)
-	until := at[len(at)/4]
+	left := len(at)/4 + 1
+	until := at[left-1]
 	o.n = 0
 	for a, list := range o.at {
-		if list = slices.DeleteFunc(list, func(s seen) bool { return !s.At.After(until) }); len(list) == 0 {
+		list = slices.DeleteFunc(list, func(s seen) bool { // many can be as old as the last one of them
+			if left == 0 || s.At.After(until) {
+				return false
+			}
+			left--
+			return true
+		})
+		if len(list) == 0 {
 			delete(o.at, a)
 			continue
 		}
@@ -171,7 +178,10 @@ func (o *knownOf) sweep() {
 }
 
 // places are the sets that an address belongs in, by what its names say.
-type places struct{ route, drop, hold bool }
+type places struct {
+	route, drop, hold bool
+	device            string // the rules that are for a device, not for an address
+}
 
 func placesOf(p config.Policy, set *match.Set, list []seen) (out places) {
 	for _, s := range list {
@@ -184,7 +194,9 @@ func placesOf(p config.Policy, set *match.Set, list []seen) (out places) {
 			names = names[:1]
 		}
 		switch res := set.MatchAny(names...); {
-		case !res.Matched, res.Route, res.Session: // those are for a device, not for an address
+		case !res.Matched:
+		case res.Route, res.Session:
+			out.device += res.Rule + "\n"
 		case !res.Drop:
 			out.route = true
 		case match.Pretends(res.DropType, p.Pretends()):
@@ -211,34 +223,35 @@ func (k *known) addrsOf(policy int) map[netip.Addr][]seen {
 	return out
 }
 
-// followRules is moveKnown from what counted at the last apply; applyMu is held.
-func (e *Engine) followRules(now *config.Config) {
-	if e.knownFor != now {
-		e.moveKnown(e.knownFor, now)
-		e.knownFor = now
-	}
+// shift is what a change of the rules that count does to the known addresses of a policy.
+type shift struct {
+	policy   config.Policy
+	add, del map[string][]string // by set
+	cut      *cut                // nil: what counted before is not known, as when Snake starts
 }
 
-// moveKnown puts the addresses of the policies whose rules ask for the time where the rules
-// that count now say, and has the open connections start again that it is about. was is what
-// counted before; nil: that is not known, as when Snake starts.
-func (e *Engine) moveKnown(was, now *config.Config) {
-	if e.DryRun || e.Disabled() {
-		return
+// startShift puts the addresses of the policies whose rules ask for the time into the sets
+// that the rules that count now say. This is before the kernel has these rules, so that
+// nothing is in no set meanwhile, and endShift comes after. applyMu is held.
+func (e *Engine) startShift(now *config.Config) (out []shift) {
+	if e.DryRun || e.knownFor == now {
+		return nil
 	}
-	ips := e.ipset()
-	counts := ips.Counts()
+	var counts map[string]int
 	before := map[int]config.Policy{}
-	if was != nil {
-		for _, p := range was.Policies {
+	if e.knownFor != nil {
+		for _, p := range e.knownFor.Policies {
 			before[p.ID] = p
 		}
 	}
-	var cuts []cut
+	ips := e.ipset()
 	for _, p := range now.Policies {
 		old, had := before[p.ID]
 		if !p.Enabled || p.ChoiceOf != 0 || !p.Timely.Depends() || had && old.Enabled && old.Timely.Depends() && !p.Timely.Changed(old.Timely) {
 			continue
+		}
+		if counts == nil {
+			counts = ips.Counts()
 		}
 		had = had && old.Enabled
 		set := e.domainSet(p)
@@ -246,15 +259,17 @@ func (e *Engine) moveKnown(was, now *config.Config) {
 		if had {
 			oldSet = old.DomainRules()
 		}
-		add, del := map[string][]string{}, map[string][]string{}
-		c := cut{policy: p, addrs: map[netip.Addr]bool{}}
+		m := shift{policy: p, add: map[string][]string{}, del: map[string][]string{}}
+		if had {
+			m.cut = &cut{policy: p, addrs: map[netip.Addr]bool{}, nets: changedNets(e.allNets(old, oldSet), e.allNets(p, set))}
+		}
 		for a, list := range e.known.addrsOf(p.ID) {
 			want := placesOf(p, set, list)
 			if had {
 				if is := placesOf(old, oldSet, list); is == want {
 					continue
 				}
-				c.addrs[a] = true
+				m.cut.addrs[a] = true
 			}
 			for _, x := range []struct {
 				kind string
@@ -265,33 +280,110 @@ func (e *Engine) moveKnown(was, now *config.Config) {
 					continue
 				}
 				if x.in {
-					add[n] = append(add[n], a.String())
+					m.add[n] = append(m.add[n], a.String())
 				} else {
-					del[n] = append(del[n], a.String())
+					m.del[n] = append(m.del[n], a.String())
 				}
 			}
 		}
-		var errs []error
-		for n, list := range add { // first, so that none is nowhere meanwhile
-			errs = append(errs, ips.AddMany(n, list))
-		}
-		for n, list := range del {
-			errs = append(errs, ips.Del(n, list))
-			e.dns.Forget(n, list)
-		}
-		if err := errors.Join(errs...); err != nil {
-			logx.Warnf("policy %s: addresses for the rules that count now: %v", p.Name, err)
-		}
-		if had {
-			c.nets = changedNets(e.allNets(old, oldSet), e.allNets(p, set))
-			for _, se := range e.endResting(p) {
-				c.pairs = append(c.pairs, [2]string{se.Client, se.Addr})
+		for n, list := range m.add {
+			if err := ips.AddMany(n, list); err != nil {
+				logx.Warnf("policy %s: addresses for the rules that count now: %v", p.Name, err)
 			}
-			cuts = append(cuts, c)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// endShift takes the addresses out of the other sets, when the kernel has the rules that
+// count now, and has the open connections start again that it is about.
+func (e *Engine) endShift(now *config.Config, moves []shift) {
+	if e.DryRun {
+		return
+	}
+	e.knownFor = now
+	if len(moves) == 0 {
+		return
+	}
+	var cuts []cut
+	again := map[int]bool{}
+	for _, m := range moves {
+		e.takeOut(m)
+		again[m.policy.ID] = true
+		if m.cut != nil {
+			for _, se := range e.endResting(m.policy) {
+				m.cut.pairs = append(m.cut.pairs, [2]string{se.Client, se.Addr})
+			}
+			cuts = append(cuts, *m.cut)
 		}
 	}
 	e.sni.Forget()
 	e.cutConns(now, cuts)
+	e.again.Store(&takeAgain{again, time.Now()})
+}
+
+func (e *Engine) takeOut(m shift) {
+	for n, list := range m.del {
+		if err := e.ipset().Del(n, list); err != nil {
+			logx.Warnf("policy %s: addresses of rules that do not count now: %v", m.policy.Name, err)
+		}
+		e.dns.Forget(n, list)
+	}
+}
+
+// takeAgain says for which policies the addresses are taken out once more. dnsmasq fills
+// sets too, by itself, and goes by the former rules until it has started again; so does an
+// answer that was on its way.
+type takeAgain struct {
+	policies map[int]bool
+	at       time.Time
+}
+
+// takeAgainAfter is when: a restart of dnsmasq takes some seconds.
+var takeAgainAfter = [...]time.Duration{5 * time.Second, 30 * time.Second}
+
+// settleShift takes them out once more when it is time to.
+func (e *Engine) settleShift(now time.Time) {
+	t := e.again.Load()
+	if t == nil {
+		return
+	}
+	if e.settled.at != t {
+		e.settled.at, e.settled.n = t, 0
+	}
+	if now.Sub(t.at) < takeAgainAfter[e.settled.n] {
+		return
+	}
+	e.applyMu.Lock()
+	if cfg := e.knownFor; cfg != nil {
+		for _, p := range cfg.Policies {
+			if !t.policies[p.ID] || !p.Enabled || p.ChoiceOf != 0 {
+				continue
+			}
+			set, m := e.domainSet(p), shift{policy: p, del: map[string][]string{}}
+			for a, list := range e.known.addrsOf(p.ID) {
+				want := placesOf(p, set, list)
+				for k, in := range map[string]bool{netfilter.KindDomain: want.route, netfilter.KindDrop: want.drop, netfilter.KindHold: want.hold} {
+					if !in {
+						n := netfilter.SetName(p.ID, k, a.Is6())
+						m.del[n] = append(m.del[n], a.String())
+					}
+				}
+			}
+			counts := e.ipset().Counts()
+			for n := range m.del {
+				if _, there := counts[n]; !there {
+					delete(m.del, n)
+				}
+			}
+			e.takeOut(m)
+		}
+	}
+	e.applyMu.Unlock()
+	if e.settled.n++; e.settled.n == len(takeAgainAfter) {
+		e.again.CompareAndSwap(t, nil)
+	}
 }
 
 // allNets are the address ranges of a policy: 1 for those that it takes, 2 and 4 for those
@@ -328,28 +420,10 @@ func changedNets(a, b map[string]int) (out []netip.Prefix) {
 	return out
 }
 
-// resting are the rules of a policy that count at another time.
-func resting(p config.Policy) map[string]bool {
-	if !p.Timely.Depends() {
-		return nil
-	}
-	now := map[string]bool{}
-	for _, l := range p.Domains {
-		now[l] = true
-	}
-	out := map[string]bool{}
-	for _, l := range p.Timely.Ever {
-		if !now[l] {
-			out[l] = true
-		}
-	}
-	return out
-}
-
 // endResting ends the sessions of rules that do not count now, but for those that say how
 // long they hold (for:): these go on until that is over.
 func (e *Engine) endResting(p config.Policy) []*Session {
-	rest := resting(p)
+	rest := p.Timely.Resting()
 	if len(rest) == 0 {
 		return nil
 	}

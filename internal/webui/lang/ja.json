@@ -2702,6 +2702,7 @@
   "policy \"{0}\" blocks the whole internet for its devices, because its rules have a mistake: {1}": "ポリシー「{0}」はルールに誤りがあるため、対象デバイスのインターネット通信をすべてブロックします：{1}",
   "policy \"{0}\" does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device": "ポリシー「{0}」は、デバイスグループが空のため、現在は何もしません。グループにデバイスを追加してください。すべてのデバイスを対象にする場合は、ポリシーからグループを外してください",
   "policy \"{0}\" has a rule for this name too: {1}. What it does for its other devices was not tested": "ポリシー「{0}」にもこの名前のルールがあります：{1}。ほかのデバイスでの動作はテストしていません",
+  "policy \"{0}\" has rules that ask for the time, and this router's kernel cannot show Snake the lookups (NFQUEUE): an address that was looked up before such a rule starts or ends can go on by the other one": "ポリシー「{0}」には時刻を使うルールがありますが、このルーターのカーネルでは Snake が名前の問い合わせを見ることができません（NFQUEUE）。そのようなルールが始まる前や終わる前に調べたアドレスは、もう一方のルールのまま扱われることがあります",
   "policy \"{0}\" turns the policy \"{1}\" on or off, and no policy has this name": "ポリシー「{0}」はポリシー「{1}」をオンまたはオフにしますが、この名前のポリシーはありません",
   "policy \"{0}\" turns the policy \"{1}\" on or off, and several policies have this name, so none is": "ポリシー「{0}」はポリシー「{1}」をオンまたはオフにしますが、この名前のポリシーが複数あるため、どれも切り替えません",
   "policy \"{0}\" was turned off by a rule that goes by the clock": "時刻で動くルールがポリシー「{0}」をオフにしました",

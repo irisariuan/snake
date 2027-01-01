@@ -66,6 +66,33 @@ type carried struct {
 	lists   bool           // the lists in version 1 are among them
 	mixes   bool           // what its rules do depends on the lists in version 1
 	keys    []ruleKey      // in lately
+	at      wayed          // what counts of it at some time
+}
+
+// wayed are the last ones by convert.Times.Way: most rules with a time start and end every
+// day, and to write a long list again takes seconds.
+type wayed struct {
+	sync.Mutex
+	list []wayOf
+}
+
+type wayOf struct {
+	way   string
+	rules *carried
+}
+
+func (w *wayed) get(way string, make func() *carried) *carried {
+	w.Lock()
+	defer w.Unlock()
+	i := slices.IndexFunc(w.list, func(o wayOf) bool { return o.way == way })
+	if i < 0 {
+		i = len(w.list)
+		w.list = append(w.list, wayOf{way, make()})
+	}
+	x := w.list[i]
+	w.list = slices.Insert(slices.Delete(w.list, i, i+1), 0, x)
+	w.list = w.list[:min(len(w.list), 3)]
+	return x.rules
 }
 
 // place is where a rule stands: List and Line as in RuleError.
@@ -203,13 +230,12 @@ func (c *Config) translateAt(p Policy, clock *Clock, get func(key ruleKey, make 
 		return ruleKey(h.Sum(nil))
 	}
 	// now is what counts of all at this moment.
-	now := func(all *carried, of ruleKey, converted func() (*text, error)) *carried {
+	now := func(all *carried, converted func() (*text, error)) *carried {
 		if clock == nil || all.times == nil || len(all.errs) > 0 {
 			return all
 		}
 		way := clock.way(all.times)
-		at := ruleKey(sha256.Sum256(append(of[:], way...)))
-		return get(at, func() *carried {
+		return all.at.get(way, func() *carried {
 			lists, _ := converted()
 			out := carry(texts, lists, way)
 			if len(out.errs) > 0 { // only without a clock: all others were checked
@@ -218,7 +244,7 @@ func (c *Config) translateAt(p Policy, clock *Clock, get func(key ruleKey, make 
 				// Without any the policy would be for all that its devices do.
 				out.domains, out.from = append(out.domains, NoSite), append(out.from, place{})
 			}
-			out.times, out.timed, out.keys = all.times, all.timed, append(slices.Clone(all.keys), at)
+			out.times, out.timed, out.keys = all.times, all.timed, all.keys
 			return out
 		})
 	}
@@ -229,7 +255,7 @@ func (c *Config) translateAt(p Policy, clock *Clock, get func(key ruleKey, make 
 		return out
 	})
 	if len(old) == 0 || !alone.mixes && !slices.ContainsFunc(old, func(l RuleList) bool { return slices.ContainsFunc(l.Domains, remembers) }) {
-		return now(alone, one, func() (*text, error) { return nil, nil })
+		return now(alone, func() (*text, error) { return nil, nil })
 	}
 	// What a rule does depends on others: all of them have to be looked at together.
 	both := key(old)
@@ -242,7 +268,7 @@ func (c *Config) translateAt(p Policy, clock *Clock, get func(key ruleKey, make 
 		}
 		out.keys = []ruleKey{one, both}
 		return out
-	}), both, converted)
+	}), converted)
 }
 
 // convertedLists are lists in version 1 as one text in Hiss.
@@ -440,7 +466,7 @@ func (k *kept) expect(c *Config) {
 	k.room = 0
 	for _, p := range c.Policies {
 		if IsHiss(p.Domains) {
-			k.room += 4 // see translateAt
+			k.room += 2 // see translate
 		}
 	}
 	k.Unlock()

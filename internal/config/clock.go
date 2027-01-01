@@ -42,6 +42,30 @@ type Timely struct {
 	Ever []string
 	// Starts are the rules that start by the clock; nil: none.
 	Starts *ruleset.Rules
+	// resting are those of Ever that do not count now.
+	resting map[string]bool
+}
+
+// Resting are the rules that count at another time.
+func (t *Timely) Resting() map[string]bool {
+	if t == nil {
+		return nil
+	}
+	return t.resting
+}
+
+// rest notes the rules that count now.
+func (t *Timely) rest(now []string) {
+	counts := map[string]bool{}
+	for _, l := range now {
+		counts[l] = true
+	}
+	t.resting = map[string]bool{}
+	for _, l := range t.Ever {
+		if !counts[l] {
+			t.resting[l] = true
+		}
+	}
 }
 
 // Depends reports whether what the rules do depends on the time.

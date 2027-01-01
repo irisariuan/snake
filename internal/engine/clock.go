@@ -20,7 +20,7 @@ import (
 
 // Rules in Hiss that ask what time it is go by the clock of the router:
 //
-//	clock (ntp_ready, /etc/TZ) ---> other rules count ---> Runtime anew, Apply, moveKnown
+//	clock (ntp_ready, /etc/TZ) ---> other rules count ---> Runtime anew, Apply, startShift, endShift
 //	                           \--> on time(22:00)    ---> a policy is turned on or off
 //
 // Without a battery the clock of a router starts at some day long ago, until it has asked a
@@ -154,6 +154,7 @@ func (e *Engine) clockLoop(ctx context.Context) {
 			return
 		case <-tick.C:
 			e.followClock(w)
+			e.settleShift(time.Now())
 		}
 	}
 }
@@ -303,6 +304,9 @@ func (e *Engine) timeWarnings(cfg *config.Config) (out []string) {
 		if !p.Enabled || p.ChoiceOf != 0 || p.Timely == nil {
 			continue
 		}
+		if p.Timely.Depends() && !e.Caps().NFQueue {
+			out = append(out, fmt.Sprintf("policy %q has rules that ask for the time, and this router's kernel cannot show Snake the lookups (NFQUEUE): an address that was looked up before such a rule starts or ends can go on by the other one", p.Name))
+		}
 		switch {
 		case p.NoClock:
 			out = append(out, fmt.Sprintf("policy %q blocks the whole internet for its devices until the router knows what time it is, because its rules ask for it", p.Name))
@@ -329,7 +333,7 @@ func (e *Engine) restingRules() map[int]map[string]bool {
 	out := map[int]map[string]bool{}
 	for _, p := range e.runtime().Policies {
 		if p.Enabled && p.ChoiceOf == 0 {
-			if r := resting(p); len(r) > 0 {
+			if r := p.Timely.Resting(); len(r) > 0 {
 				out[p.ID] = r
 			}
 		}

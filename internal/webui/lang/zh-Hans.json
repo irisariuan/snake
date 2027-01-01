@@ -2702,6 +2702,7 @@
   "policy \"{0}\" blocks the whole internet for its devices, because its rules have a mistake: {1}": "策略“{0}”的规则有错误，因此会拦截其设备的所有互联网流量：{1}",
   "policy \"{0}\" does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device": "策略“{0}”现在不起作用，因为它的设备分组是空的。请向分组中添加设备；如果您想适用于所有设备，请从策略中移除这些分组",
   "policy \"{0}\" has a rule for this name too: {1}. What it does for its other devices was not tested": "策略“{0}”也有针对此域名的规则：{1}。未测试它对其他设备的作用",
+  "policy \"{0}\" has rules that ask for the time, and this router's kernel cannot show Snake the lookups (NFQUEUE): an address that was looked up before such a rule starts or ends can go on by the other one": "策略“{0}”中有需要知道时间的规则，而此路由器的内核无法让 Snake 看到 DNS 查询（NFQUEUE）：在这类规则开始或结束之前查询过的地址，可能仍按另一条规则处理",
   "policy \"{0}\" turns the policy \"{1}\" on or off, and no policy has this name": "策略“{0}”会开启或关闭策略“{1}”，但没有叫这个名称的策略",
   "policy \"{0}\" turns the policy \"{1}\" on or off, and several policies have this name, so none is": "策略“{0}”会开启或关闭策略“{1}”，但有多个策略叫这个名称，因此都不会被开启或关闭",
   "policy \"{0}\" was turned off by a rule that goes by the clock": "策略“{0}”已由按时钟执行的规则关闭",
