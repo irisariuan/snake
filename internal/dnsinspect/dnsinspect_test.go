@@ -3,6 +3,7 @@ package dnsinspect
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,5 +234,25 @@ func TestAnswered(t *testing.T) {
 	in.Remember(false)
 	if in.Answered(looked) {
 		t.Error("kept after it was turned off")
+	}
+}
+
+// Who asks is told of each answer, with the names of it, and of what was led elsewhere with
+// the rule.
+func TestSeen(t *testing.T) {
+	var got []string
+	in := &Inspector{IPSet: netfilter.IPSet{R: &system.Recorder{}}}
+	in.SetRules([]Rules{{ID: 1, Set: match.MustCompile([]string{"redirect:old.example;to:new.example"}), Set4: "SNK_1_d4",
+		Seen: func(led string, names []string, addrs []net.IP) {
+			got = append(got, led+" "+strings.Join(names, ",")+" "+addrs[0].String())
+		}}})
+	if w := in.handleMsg(net.ParseIP("192.168.50.23"), BuildAnswer(t, "www.example.com", []string{"cdn.example"}, "203.0.113.7"), false); w != nil {
+		w()
+	}
+	if err := in.Led(1, "redirect:old.example;to:new.example", "old.example", net.ParseIP("192.168.50.23"), Answer{Question: "new.example", IPs: []net.IP{net.ParseIP("203.0.113.8")}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{" www.example.com,cdn.example 203.0.113.7", " new.example 203.0.113.8", "redirect:old.example;to:new.example old.example 203.0.113.8"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
 	}
 }

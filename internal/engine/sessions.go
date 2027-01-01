@@ -688,10 +688,18 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 			}
 		}
 	}
+	// What counts at another time is not renewed: it ends when its for: is over.
+	rest, rests := e.restingRules(), map[sessionKey]bool{}
+	for k, se := range s.m {
+		if rest[k.Policy][se.Rule] {
+			rests[k] = true
+			delete(hits, k)
+		}
+	}
 	s.mu.Unlock()
-	ids, ok := e.scanOwn(live, byDst, hits, groups, now)
+	ids, ok := e.scanOwn(live, byDst, hits, rests, groups, now)
 	if !ok {
-		ids = e.scanCore(live, hits)
+		ids = e.scanCore(live, hits, rests)
 	}
 	if len(ids) == 0 {
 		return
@@ -701,7 +709,7 @@ func (e *Engine) refreshSessions(conntrack io.Reader, now time.Time) {
 }
 
 // scanOwn renews and ends the sessions; ok is false when snake-core keeps them.
-func (e *Engine) scanOwn(live map[[2]string]bool, byDst map[string][]string, hits map[sessionKey]bool, groups map[string][]string, now time.Time) (ids []int, ok bool) {
+func (e *Engine) scanOwn(live map[[2]string]bool, byDst map[string][]string, hits, rests map[sessionKey]bool, groups map[string][]string, now time.Time) (ids []int, ok bool) {
 	e.rem.mu.Lock()
 	defer e.rem.mu.Unlock()
 	if e.rem.on {
@@ -715,7 +723,7 @@ func (e *Engine) scanOwn(live map[[2]string]bool, byDst map[string][]string, hit
 		if se.Permanent {
 			continue // ends only by set=0 / set=toggle
 		}
-		renew := !se.OnLookup && se.Source != SessionDrop &&
+		renew := !rests[k] && !se.OnLookup && se.Source != SessionDrop &&
 			(live[[2]string{k.Client, k.Addr}] || (len(se.Share) > 0 && sharedLive(se, byDst[k.Addr], groups)))
 		if !se.OnLookup && se.Source == SessionDrop && hits[k] {
 			renew = true // a blocked attempt

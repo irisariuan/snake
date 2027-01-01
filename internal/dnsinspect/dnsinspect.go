@@ -59,6 +59,10 @@ type Rules struct {
 	// Cond receives the addresses of answers matching if: atoms (which are
 	// routed like plain rules too).
 	Cond func(addrs []string, hits []match.CondHit)
+	// Seen is told of every answer, before its addresses are in the sets. led is the
+	// redirect: rule for a site that leads to these addresses; then names is that site.
+	// nil: nobody asks.
+	Seen func(led string, names []string, addrs []net.IP)
 }
 
 // Answer is the relevant content of a DNS response.
@@ -531,6 +535,9 @@ func (i *Inspector) Led(policy int, rule, name string, dst net.IP, ans Answer) e
 	}
 	r := rules[at]
 	recordConds(rules, Answer{Question: name, IPs: ans.IPs}) // if: rules about the site in front
+	if r.Seen != nil {
+		r.Seen(rule, []string{name}, ans.IPs)
+	}
 	i.tell(dst, Answer{Question: name, IPs: ans.IPs})
 	for _, ip := range ans.IPs {
 		if v6 := ip.To4() == nil; v6 && r.Set6 == "" || !v6 && r.Set4 == "" {
@@ -562,6 +569,11 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 	// Addresses of route: rules' if: atoms count for their conditions,
 	// whatever routes the answer (negated atoms are not routed at all).
 	recordConds(rules, ans)
+	for _, r := range rules {
+		if r.Seen != nil {
+			r.Seen("", append([]string{ans.Question}, ans.Chain...), ans.IPs)
+		}
+	}
 	// Every policy whose rules match gets the answer: each has its own
 	// sets, which only its own devices are matched against, so a rule
 	// shared by two device policies must fill both. (Only the first one

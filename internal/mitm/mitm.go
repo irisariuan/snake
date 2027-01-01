@@ -103,6 +103,10 @@ type Proxy struct {
 	isFire  func(hello []byte) bool // for tests (nil: isFirefox)
 }
 
+// SetClock says what rules are told of the time; ok false: it is not known. Set it before
+// use.
+func (m *Proxy) SetClock(f func() (now time.Time, ok bool)) { m.engine.Sessions.Clock = f }
+
 // New returns a proxy that keeps its authority in dir. roots verify the
 // sites' certificates (nil: the system's).
 func New(dir string, roots *x509.CertPool) *Proxy {

@@ -48,7 +48,9 @@ mangle OUTPUT SNAKE_DNSO: dnsmasq's UDP and TCP answers → NFQUEUE → DNS insp
 Only new connections are matched against policies. A connection that started on WAN stays on WAN
 when its destination later joins a policy set (shared CDN addresses are answered for many
 names), because moving it would send its WAN NAT binding into the tunnel and stall it. The next
-connection to that address follows the policy. Failover clears policy connections so they move
+connection to that address follows the policy. Where a rule starts or ends [by the
+clock](RULES.md#rules-by-the-clock), the connections it is about are deleted from conntrack, for the
+policy's devices only, so that they start again by the new rules. Failover clears policy connections so they move
 to the new tunnel. A connection that went into a tunnel is recognised by its NAT address (the
 tunnel's own address), so it stays in the tunnel even if another firmware component rewrites its
 conntrack mark. Accelerated packets reported as INVALID or UNTRACKED keep their existing route

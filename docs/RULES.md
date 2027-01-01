@@ -87,6 +87,47 @@ version 1 --choose version 2--> the daemon writes your rules in Hiss --> the edi
   wins](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md#on-a-router). The MITM
   rules stand [in the same text](HTTPS.md#one-text-version-21).
 
+### Rules by the clock
+
+```
+@rules 2.1
+game.example and time in 21:00..07:00 -> drop
+school.example and weekday in [mon, tue, wed, thu, fri]
+on time(22:00) -> turn_off("Streaming")
+on time(07:00) -> turn_on("Streaming")
+```
+
+The firewall does not know what time it is. So the daemon writes the rules for the present moment,
+and again at the minute when others count:
+
+```
+20:59  school.example goes through the tunnel
+21:00  game.example is blocked as well: the addresses that are known already, and open connections
+07:01  game.example is open again
+```
+
+- The times are those of the router's own clock and time zone (*Administration → System*).
+- The daemon remembers which address belongs to which site of such a policy (at most 65,536, in
+  `known.json`), so no device has to look the name up again. Connections that the change is about
+  are ended, and programs open them again by the new rules. With `flush_conntrack` off, a
+  connection that is open keeps its way until it ends; a blocked address is blocked at once.
+- A program can keep the address of a site for which a `redirect` starts or ends until its own
+  lookup is too old, mostly a few minutes.
+- What `for:` remembered holds for as long as it says, also after the time of the rule, and then
+  ends even if it is in use. Without `for:` it ends with the rule.
+- Each of these rules also names a site. To block everything at night, make a policy for the
+  devices and turn it on and off with `on time(...)`. A rule list cannot do that.
+- `turn_on` and `turn_off` do what the switch of the policy does. If you use the switch yourself,
+  that holds until the next time. What was due while the router was off is not made up for. A
+  warning says so if no policy, or more than one, has the name.
+- **After a start** the router does not know the time until it reached a time server. Until then a
+  rule that blocks at some time blocks, one that routes at some time routes if nothing blocks the
+  site, one that redirects at some time blocks its site, and `on time(...)` does nothing. Where
+  rules for different times cannot count together, the policy blocks the whole internet for its
+  devices. A warning says both.
+- Devices that follow this router by [its own policies](APPS.md) get the rules as they are, and go
+  by their own clock. A policy that asks for the time cannot be copied as rules of version 1.
+
 ## In which order rules count
 
 1. `!` leaves a name out. A later policy can still take it.

@@ -54,7 +54,8 @@ counts.
 Only new connections are matched. One that began directly stays direct, also when its address
 belongs to a policy later: moving it would break it. The next connection follows the policy.
 When a policy changes to another tunnel, its connections are ended, so that programs open them
-again in the new one (unless `flush_conntrack` is off). [How this is
+again in the new one (unless `flush_conntrack` is off). The same happens to those that a rule [by
+the clock](RULES.md#rules-by-the-clock) is about, when it starts or ends. [How this is
 done](HOW-IT-WORKS.md#connections-keep-their-route).
 
 ## Limits

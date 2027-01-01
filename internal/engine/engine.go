@@ -142,6 +142,9 @@ type Engine struct {
 
 	mu          sync.Mutex
 	applyMu     sync.Mutex     // serialises kernel updates
+	clock       routerClock    // for rules that ask for the time
+	known       known          // and the addresses of their sites
+	knownFor    *config.Config // what followRules went by last (applyMu)
 	manage      manage         // devices that manage the router (manage.go)
 	devSync     syncHome       // devices that sync through it (synchome.go)
 	cfgMu       sync.Mutex     // serialises read-modify-write config updates
@@ -290,6 +293,7 @@ func New(p Paths, r system.Runner) *Engine {
 		sharedKick:  make(chan struct{}, 1),
 	}
 	e.sni.MayReach = e.mayLeadTo
+	mp.SetClock(func() (time.Time, bool) { c := e.clock.now(r); return c.Now, c.Set })
 	e.sks.Host = e.snakeyHost
 	e.sks.Next = e.snakeyOnward
 	e.sk.OnInvite = e.saveSnakeyInvite
@@ -351,7 +355,7 @@ func (e *Engine) Load() error {
 		e.migrateMarks(c, old)
 	}
 	c = e.readSettings(c)
-	rt := c.Runtime()
+	rt := c.RuntimeAt(e.clock.now(e.R))
 	e.applyMu.Lock() // as in setConfig
 	e.mu.Lock()
 	e.cfg, e.rt = c, rt
@@ -457,7 +461,7 @@ func (e *Engine) setConfig(c *config.Config) error {
 	var dropped []int
 	// No apply of the new configuration before movePicks: it removes the
 	// sets the connections are moved from.
-	rt := c.Runtime()
+	rt := c.RuntimeAt(e.clock.now(e.R))
 	e.applyMu.Lock()
 	e.mu.Lock()
 	was := e.rt
@@ -777,6 +781,11 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		st.Sessions = p.HasSessions() || st.WebRTCMode == netfilter.RTCQueue
 		st.DropSessions = rs.HasDropSessions()
 		st.HoldSessions = st.DropSessions && rs.SessionsPretend(p.Pretends())
+		if ever := e.known.set(p.ID); ever != nil { // those with for: outlast the time of their rule
+			st.Sessions = st.Sessions || config.Policy{Domains: p.Timely.Ever}.HasSessions()
+			st.DropSessions = st.DropSessions || ever.HasDropSessions()
+			st.HoldSessions = st.HoldSessions || ever.HasDropSessions() && ever.SessionsPretend(p.Pretends())
+		}
 		out = append(out, st)
 	}
 	return out
@@ -862,6 +871,7 @@ func (e *Engine) Apply(reason string) error {
 		e.configureSync(cfg)
 	}
 	if e.Disabled() {
+		e.knownFor = nil
 		logx.Infof("apply (%s) skipped: snake is disabled", reason)
 		return nil
 	}
@@ -888,6 +898,7 @@ func (e *Engine) Apply(reason string) error {
 			}
 		}
 	}
+	e.learnKnown(cfg, e.known.configure(cfg))
 	states := e.states(cfg, caps)
 	keptFlows(states, ips)
 
@@ -1121,6 +1132,7 @@ func (e *Engine) Apply(reason string) error {
 		e.led.settled()
 		e.sni.Settled()
 	}
+	e.followRules(cfg)
 
 	// 5. dnsmasq
 	if !e.DryRun && e.isDaemon() {
@@ -1542,6 +1554,9 @@ func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState,
 				sp.HoldSet6 = netfilter.SetName(p.ID, netfilter.KindHold, true)
 			}
 		}
+		if p.Timely.Depends() {
+			sp.Seen = func(name string, dst netip.Addr) { e.known.note(p.ID, "", []string{name}, dst) }
+		}
 		if st.DropSessions {
 			id := p.ID
 			sp.SessionHold = func(client, dst netip.Addr) bool {
@@ -1831,6 +1846,17 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 				r.HoldSet6 = netfilter.SetName(p.ID, netfilter.KindHold, true)
 			}
 		}
+		if p.Timely.Depends() {
+			r.Seen = func(led string, names []string, addrs []net.IP) {
+				var list []netip.Addr
+				for _, a := range addrs {
+					if a, ok := netip.AddrFromSlice(a); ok {
+						list = append(list, a.Unmap())
+					}
+				}
+				e.known.note(p.ID, led, names, list...)
+			}
+		}
 		if st.Sessions {
 			id := p.ID
 			r.Session = func(client string, addrs []string, rule, name string, opts match.Opts) error {
@@ -2082,6 +2108,7 @@ func (e *Engine) Warnings() []string {
 			w = append(w, fmt.Sprintf("policy %q does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device", p.Name))
 		}
 	}
+	w = append(w, e.timeWarnings(cfg)...)
 	for _, p := range cfg.Policies {
 		if p.RulesMistake != "" && p.Enabled {
 			w = append(w, fmt.Sprintf("policy %q blocks the whole internet for its devices, because its rules have a mistake: %s", p.Name, p.RulesMistake))
