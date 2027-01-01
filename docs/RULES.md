@@ -72,6 +72,9 @@ version 1 --choose version 2--> the daemon writes your rules in Hiss --> the edi
 - What a router cannot do is refused when you save, with the line and the reason. The table is in
   LANGUAGE.md under [On a router](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md#on-a-router).
   No rule is left out silently.
+- A new version of Snake can find a mistake in rules that an older one took. They stay as they
+  are, and a warning says so: until you correct them, such a policy blocks the whole internet for
+  its devices (the home network stays open), and such a MITM tab opens no site.
 - Addresses and networks stand among the rules, as `203.0.113.0/24` and `AS2906`.
 - A list has what its rules need: one with `connected(a.example)` also has a line for `a.example`.
 - The policy's MITM tab is in version 2 as well: see [MITM rules in version

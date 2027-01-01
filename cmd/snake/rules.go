@@ -139,7 +139,8 @@ func rulesImport(src, name string, convert bool) error {
 			return err
 		}
 		cfg.Normalize()
-		if err := cfg.Validate(); err != nil {
+		was, _ := config.Load(paths().Config)
+		if err := cfg.ValidateAfter(was); err != nil {
 			return err
 		}
 		if err := config.Save(paths().Config, cfg); err != nil {
