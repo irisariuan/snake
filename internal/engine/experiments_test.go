@@ -1,10 +1,14 @@
 package engine
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/irisariuan/snake-core/shared/extension"
+	hiss "github.com/irisariuan/snake-hiss"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/fwnet"
@@ -82,6 +86,42 @@ func TestMITMInHiss(t *testing.T) {
 		if e.MITM().Wants(netip.MustParseAddr("192.168.50.9"), []int{3}, 3, name) != want {
 			t.Errorf("%s: want %v", name, want)
 		}
+	}
+}
+
+// The rules of a MITM tab ask the functions of the saved extensions, about the device
+// and the site.
+func TestMITMAsksFunctions(t *testing.T) {
+	old := Version
+	defer func() { Version = old }()
+	Version = "v1.3.25-exp.1"
+	cfg := config.Default()
+	cfg.Policies = []config.Policy{{ID: 3, Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "a.example"},
+		MITM: []string{"@rules 2.1", "@place mitm", `use late from extension "Kids"`, "a.example and late(22) -> drop"}}}
+	cfg.Extensions = []config.Extension{{Name: "Kids", Code: "// @function late(hour: number): boolean"}}
+	cfg.Experiments = map[string]config.FlagScope{config.FlagMITM: {Policies: []int{3}}}
+	cfg.MITM.ECHOnly = false
+	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
+	defer e.Extensions().Close()
+	wants := func() bool {
+		return e.MITM().Wants(netip.MustParseAddr("192.168.50.9"), []int{3}, 3, "www.a.example")
+	}
+	if !e.configureMITM(cfg.Runtime(), nil) {
+		t.Fatal("it is off")
+	}
+	if wants() {
+		t.Error("opened by a function that may not run")
+	}
+	var asked []string
+	e.asks.SetFunctions(func(name, function string, c extension.Connection, args []extension.Given) (extension.Called, error) {
+		asked = append(asked, fmt.Sprint(name, " ", function, " ", c.Names, " ", c.Port, " ", c.Protocol, " ", c.Device, " ", len(args)))
+		return extension.Called{Value: hiss.Yes(true)}, nil
+	})
+	if !wants() {
+		t.Error("the answer does not count")
+	}
+	if want := "Kids late [www.a.example] 443 tcp 192.168.50.9 1"; len(asked) != 1 || asked[0] != want {
+		t.Errorf("asked %q, want %q", asked, want)
 	}
 }
 

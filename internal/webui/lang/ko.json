@@ -2063,7 +2063,7 @@
   "a request is sent": "요청을 보낼 때",
   "a request with this method has no body": "이 메서드의 요청에는 본문이 없습니다",
   "a router cannot ask for {0} yet": "라우터는 아직 {0}을(를) 조건으로 쓸 수 없습니다",
-  "a router cannot ask the functions of an extension in a policy's rules yet: put this rule in a Snake App, or in the MITM tab": "라우터는 아직 정책의 규칙에서 확장 기능의 함수에 물을 수 없습니다. 이 규칙은 Snake 앱이나 MITM 탭에 넣으세요",
+  "a router cannot ask the functions of an extension in a policy's rules yet: put this rule in a Snake App, or in the MITM tab": "라우터는 아직 정책의 규칙에서 확장 기능의 함수에 물을 수 없습니다. 이 규칙은 Snake 앱이나 MITM 탭에 넣으십시오",
   "a router cannot do on {0} yet: put this rule in a Snake App": "라우터는 아직 on {0}을(를) 지원하지 않습니다. 이 규칙은 Snake 앱에 넣으십시오",
   "a router cannot do this: {0}": "라우터가 할 수 없습니다: {0}",
   "a router cannot do {0} yet: put this rule in a Snake App": "라우터는 아직 {0}을(를) 지원하지 않습니다. 이 규칙은 Snake 앱에 넣으십시오",

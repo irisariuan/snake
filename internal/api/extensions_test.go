@@ -133,12 +133,17 @@ func TestExtensionNamesInTab(t *testing.T) {
 			t.Errorf("%s: %s", use, got)
 		}
 	}
+	// A rule with a function opens its site too.
+	only := "@rules 2.1\n@place mitm\nuse late from extension \"Kids\"\ngames.example and late(22) -> drop"
+	if got := call("POST", "/api/rulefile/parse", m{"text": only, "sites": true, "name": "games.example", "of": m{"domains": []string{}}}); !strings.Contains(got, `"matched":true`) {
+		t.Error(got)
+	}
 	e.Hub().SetContent(true)
 	sub := e.Hub().Subscribe()
 	defer sub.Close()
 	e.Hub().Remote(inspect.Event{ID: 5, Client: "192.168.50.9", Host: "games.example", Method: "GET", Path: "/", HasContent: true, Done: true})
 	try := m{"id": e.Hub().Has(nil)[0], "lines": strings.Split(tab(`late from extension "Kids"`), "\n")}
-	if got := call("POST", "/api/mitm/try", try); !strings.Contains(got, `{"state":"unused"`) && !strings.Contains(got, `"state":"other"`) {
+	if got := call("POST", "/api/mitm/try", try); strings.Contains(got, `"state":"matched"`) || !strings.Contains(got, `"lines"`) {
 		t.Errorf("not allowed yet: %s", got)
 	}
 	call("POST", "/api/extensions/kids/allow", m{"code": code})

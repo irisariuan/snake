@@ -21,7 +21,9 @@ func (s scripts) Says(name string, c extension.Connection, _ bool) (ruleset.Says
 	return s(name, c), nil
 }
 
-func (s scripts) Told(*hiss.Call, extension.Connection) ruleset.Told { return ruleset.Told{Failed: true} }
+func (s scripts) Told(*hiss.Call, extension.Connection) ruleset.Told {
+	return ruleset.Told{Failed: true}
+}
 
 // asked is a Decider whose extensions answer with what is in says, by name.
 func asked(answers map[string]ruleset.Says, ps ...Policy) (*Decider, *[]extension.Connection) {

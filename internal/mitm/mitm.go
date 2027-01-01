@@ -263,7 +263,8 @@ func (m *Proxy) EndFakes() { m.engine.EndFakes() }
 // Wants reports whether a connection from client (a client of the given
 // policies), taken by the policy taker (0: by none; config.Led of it for one
 // that its rule leads elsewhere), to name is a candidate for
-// interception. It does no I/O.
+// interception. It does no I/O, but may wait a moment for the function of an
+// extension that a rule asks.
 func (m *Proxy) Wants(client netip.Addr, policies []int, taker int, name string) bool {
 	if !m.onFor(client, policies) {
 		return false

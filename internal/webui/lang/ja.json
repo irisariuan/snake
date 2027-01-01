@@ -2063,7 +2063,7 @@
   "a request is sent": "リクエストが送られるとき",
   "a request with this method has no body": "このメソッドのリクエストに本文はありません",
   "a router cannot ask for {0} yet": "ルーターはまだ {0} を条件にできません",
-  "a router cannot ask the functions of an extension in a policy's rules yet: put this rule in a Snake App, or in the MITM tab": "ルーターはまだポリシーのルールで拡張機能の関数に問い合わせできません。このルールは Snake App か MITM タブに入れてください",
+  "a router cannot ask the functions of an extension in a policy's rules yet: put this rule in a Snake App, or in the MITM tab": "ルーターはまだポリシーのルールで拡張機能の関数に問い合わせできません。このルールは Snake アプリか MITM タブに入れてください",
   "a router cannot do on {0} yet: put this rule in a Snake App": "ルーターは on {0} にまだ対応していません。このルールは Snake アプリに入れてください",
   "a router cannot do this: {0}": "ルーターではできません: {0}",
   "a router cannot do {0} yet: put this rule in a Snake App": "ルーターは {0} にまだ対応していません。このルールは Snake アプリに入れてください",
