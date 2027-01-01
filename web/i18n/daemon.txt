@@ -1817,3 +1817,4 @@ the MITM rules of the rule list changed meanwhile: look at them again
 the policy does not use this rule list, or the list has no MITM rules any more
 policy "{0}" and its rule lists: "{1}" and "{2}" can be for the same connection and say different things. Take one of them out, or write a line with prioritize(...) for it in the rules of the policy: in a list it counts only among the lines of that list
 policy "{0}" and its rule lists: "{1}" is for too much to compare it with the other rules. Write it shorter, or use fewer rule lists
+rules of the policy and of its rule lists can be for the same connection and say different things: make this change on the router's page, which names them

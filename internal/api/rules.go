@@ -496,7 +496,10 @@ func (s *Server) putList(w http.ResponseWriter, r *http.Request) {
 	c, err := s.E.UpdateConfig(func(c *config.Config) error {
 		before = engine.PoliciesRevision(c)
 		var err error
-		res, err = SaveList(c, orig, req.Text, req.Convert)
+		was := s.E.Config()
+		if res, err = SaveList(c, orig, req.Text, req.Convert); err == nil {
+			c.KeepYes(was)
+		}
 		return err
 	})
 	name := res.File.Name
@@ -611,7 +614,7 @@ func (s *Server) refreshList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Of the downloaded text: a line with an error was left out of the list.
-	writeChanged(w, r, c, map[string]any{"before": before, "warnings": res.Warnings, "skipped": len(res.Errors)})
+	writeChanged(w, r, c, map[string]any{"before": before, "warnings": res.Warnings, "skipped": len(res.Errors), "waiting": c.WaitingFor(name)})
 }
 
 // hissDrop finds a rule in Hiss that drops.

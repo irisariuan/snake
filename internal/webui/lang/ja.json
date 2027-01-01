@@ -2780,6 +2780,7 @@
   "rule list {0}: rule \"{1}\": {2}": "ルールリスト {0}：ルール「{1}」：{2}",
   "rule list {0}: {1}": "ルールリスト {0}：{1}",
   "rules in version 1 begin without this line: take it out, or write @rules 2.1": "バージョン 1 のルールにはこの行がありません。この行を消すか、@rules 2.1 と書いてください",
+  "rules of the policy and of its rule lists can be for the same connection and say different things: make this change on the router's page, which names them": "ポリシーとそのルールリストのルールが同じ接続に当てはまることがあり、内容が異なります。この変更はルーターのページで行ってください。そこにどのルールかが表示されます",
   "rules that count only while something is so": "条件が成り立つ間だけ有効なルール",
   "rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: and fake:": "リダイレクトするルール、記憶するルール、ほかのサイトに左右されるルールはポリシーに書いてください。ここに書けるのはサイトと drop:、record:、replace:、remove:、append:、header:、rewrite:、slow:、extension:、fake: です",
   "same tunnel as the connected devices": "接続中のデバイスと同じトンネル",

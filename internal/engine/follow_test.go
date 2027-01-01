@@ -373,7 +373,7 @@ func TestEditFollowedExtensions(t *testing.T) {
 // told them, and can neither change them nor bring some in.
 func TestFollowWithoutMITM(t *testing.T) {
 	c := followConfig()
-	mitm := "@place mitm {\n  site.example -> replace('a', 's3cret')\n}"
+	mitm := "@place mitm {\n  const example = 's3cret' # s3cret\n  site.example -> replace('a', 's3cret')\n}"
 	c.RuleLists[0].Domains = strings.Split("@rules 2.1\nvideo.example\n"+strings.Replace(mitm, "site", "video", 1), "\n")
 	c.Policies[0].Domains = strings.Split("@rules 2.1\nsite.example\n"+mitm, "\n")
 	c.Policies[2].Domains = []string{"@rules 2.1", "mine.example"}
@@ -400,6 +400,17 @@ func TestFollowWithoutMITM(t *testing.T) {
 			t.Errorf("%q: %v", rules, err)
 		}
 	}
+	// What makes a line of its own only when it is saved.
+	for _, rules := range [][]string{
+		{"@rules 2.1", "mine.example # x\r@place mitm {\r  ** -> record\r}"},
+		{"@rules 2.1\rmine.example\r@place mitm {\r  ** -> record\r}"},
+		{"@rules 2.1", "mine.example", "@pl\ufefface mi\ufefftm {", "** -> record", "}"},
+		{"@rules 2.1", "mine.example", "@place mitm {", "** -> record"},
+	} {
+		if err := edit(1, func(p *follow.Policy) { p.Domains = rules }); err == nil || !strings.Contains(err.Error(), "only the router's page") {
+			t.Errorf("%q: %v", rules, err)
+		}
+	}
 	if err := edit(0, func(p *follow.Policy) { p.Name = "New" }); err != nil {
 		t.Error(err)
 	}
@@ -412,5 +423,37 @@ func TestFollowWithoutMITM(t *testing.T) {
 	}
 	if w := now.WaitingFor("Video"); len(w) != 2 {
 		t.Error("a device brought the MITM rules of a list in", w)
+	}
+}
+
+// Where a change of a device makes MITM rules clash, it is not told which.
+func TestFollowClash(t *testing.T) {
+	c := followConfig()
+	block := func(v string) string {
+		return "\n@place mitm {\n  video.example/x -> fake('" + v + "')\n}"
+	}
+	c.RuleLists[0].Domains = strings.Split("@rules 2.1\nvideo.example"+block("s3cret1"), "\n")
+	c.Policies[0].Domains = []string{"@rules 2.1", "site.example"}
+	c.Policies[2].Domains = strings.Split("@rules 2.1\nmine.example"+block("s3cret2"), "\n")
+	c.Policies[2].ListMarks = []string{"x"}
+	e := overrideEngine(t)
+	c.Settings = e.Config().Settings
+	if err := e.SetConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	// The yes stays in the settings only with the list, so it is put in as the list comes.
+	mark := e.Config().WaitingFor("Video")[0].Mark
+	base := e.FollowPolicies(followMAC, followIP).Policies[1]
+	n := base
+	n.Lists = []string{"Video"}
+	edit := func() error {
+		return e.EditFollowed(follow.Edit{Base: base, New: n}, followMAC, followIP, "Phone", func(config.Policy) error { return nil })
+	}
+	if err := edit(); err != nil {
+		t.Fatal(err) // they wait, so there is no clash
+	}
+	_, err := e.UpdateConfig(func(c *config.Config) error { return c.TakeListMITM("Video", mark, 3) })
+	if clash := (*config.Clash)(nil); !errors.As(err, &clash) {
+		t.Error(err)
 	}
 }

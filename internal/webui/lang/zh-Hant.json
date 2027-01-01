@@ -2780,6 +2780,7 @@
   "rule list {0}: rule \"{1}\": {2}": "規則列表 {0}：規則「{1}」：{2}",
   "rule list {0}: {1}": "規則列表 {0}：{1}",
   "rules in version 1 begin without this line: take it out, or write @rules 2.1": "版本 1 的規則開頭沒有這一行：請刪去它，或寫 @rules 2.1",
+  "rules of the policy and of its rule lists can be for the same connection and say different things: make this change on the router's page, which names them": "策略及其規則清單中的規則可能適用於同一個連線，但內容不同：請在路由器的頁面上進行此變更，那裡會指出是哪些規則",
   "rules that count only while something is so": "僅在滿足某個條件期間生效的規則",
   "rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: and fake:": "重新導向、帶記憶或取決於其他網站的規則請寫在策略中：這裡只寫網站，以及 drop:、record:、replace:、remove:、append:、header:、rewrite:、slow:、extension: 和 fake:",
   "same tunnel as the connected devices": "與已連線的裝置使用同一通道",

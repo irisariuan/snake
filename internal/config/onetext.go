@@ -56,20 +56,51 @@ func (k *memo[T]) get(text string, make_ func() T) T {
 }
 
 var (
-	listMarks memo[string]
+	listMarks memo[ofList]
+	withouts  memo[[]string]
+	traffics  memo[string]
 	tabErrs   memo[[]RuleError]
 	tabRules  memo[string]
 )
 
-// listMark names the MITM rules of a rule list. "": it has none.
-func listMark(l RuleList) string {
+// ofList are the MITM rules of a rule list.
+type ofList struct {
+	mark string // names them; "": it has none
+	// wide: they are also for sites that they do not name, as with "*". Then a yes to them
+	// is one for what the policy takes.
+	wide bool
+}
+
+func inList(l RuleList) ofList {
 	text := hissText(l.Domains)
 	if !config.IsNewer(text) || !strings.Contains(text, "mitm") {
-		return ""
+		return ofList{}
 	}
-	return listMarks.get(text, func() string {
+	return listMarks.get(text, func() ofList {
 		s := &config.Config{RuleLists: []config.RuleList{{Name: "l", Domains: l.Domains}}}
-		return s.TabMark(config.Policy{Domains: []string{newerHead}, Lists: []string{"l"}})
+		in := func(site string) string {
+			return s.TabMark(config.Policy{Domains: []string{newerHead, site}, Lists: []string{"l"}})
+		}
+		a := in("a.example")
+		return ofList{a, a != in("b.example")}
+	})
+}
+
+// traffic names the connections that a policy takes, by its rules and lists.
+func (c *Config) traffic(p Policy) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q", hissText(p.Domains))
+	for _, n := range p.Lists {
+		if l, ok := c.List(n); ok {
+			fmt.Fprintf(h, "%q %v %q ", l.Name, l.ASNs, l.CIDRs)
+			for _, d := range l.Domains {
+				fmt.Fprintf(h, "%d ", len(d))
+				h.Write([]byte(d))
+			}
+		}
+	}
+	return traffics.get(string(h.Sum(nil)), func() string {
+		return c.withLists(p).Traffic(config.Policy{Domains: p.Domains, Lists: p.Lists})[:16]
 	})
 }
 
@@ -87,12 +118,38 @@ type ListMITM struct {
 func (c *Config) ListsWithMITM(p Policy) (out []ListMITM) {
 	for _, n := range p.Lists {
 		if l, ok := c.List(n); ok {
-			if m := listMark(l); m != "" {
-				out = append(out, ListMITM{l.Name, m, slices.Contains(p.ListMarks, m)})
+			of := inList(l)
+			if of.mark == "" {
+				continue
 			}
+			if of.wide && IsHiss(p.Domains) {
+				of.mark += "-" + c.traffic(p)
+			}
+			out = append(out, ListMITM{l.Name, of.mark, slices.Contains(p.ListMarks, of.mark)})
 		}
 	}
 	return out
+}
+
+// KeepYes is for a change that the person makes at the router: what they said yes to in
+// was stays so where only the connections of the policy are others now. The MITM rules are
+// still the same then.
+func (c *Config) KeepYes(was *Config) {
+	rules := func(mark string) string { r, _, _ := strings.Cut(mark, "-"); return r }
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		k := slices.IndexFunc(was.Policies, func(o Policy) bool { return o.ID == p.ID && p.ID > 0 })
+		if k < 0 || len(p.ListMarks) == 0 {
+			continue
+		}
+		for _, l := range c.ListsWithMITM(*p) {
+			if !l.Yes && slices.ContainsFunc(was.ListsWithMITM(was.Policies[k]), func(o ListMITM) bool {
+				return o.Yes && rules(o.Mark) == rules(l.Mark) && slices.Contains(p.ListMarks, o.Mark)
+			}) {
+				p.ListMarks = append(slices.Clone(p.ListMarks), l.Mark)
+			}
+		}
+	}
 }
 
 // PolicyMITM is a policy that uses a rule list with MITM rules.
@@ -166,7 +223,8 @@ func (c *Config) mitmTexts(p Policy) (out []text) {
 		out = append(out, text{text: t})
 	}
 	for _, l := range c.ListsWithMITM(p) {
-		if l, _ := c.List(l.List); slices.Contains(p.ListMarks, listMark(l)) {
+		if l.Yes {
+			l, _ := c.List(l.List)
 			out = append(out, textOf(l))
 		}
 	}
@@ -192,18 +250,41 @@ func (c *Config) tabTexts(p Policy) []string {
 // none, and for one in version 1.
 func (c *Config) TabTexts(p Policy) []string { return c.tabTexts(p) }
 
+// BlockRules stand for rules in version 2.1 with a mistake.
+var BlockRules = []string{newerHead, "** or 0.0.0.0/0 or ::/0 -> drop"}
+
 // WithoutMITM are rules without the MITM rules that stand among them (version 2.1), and
-// without the comments there.
+// without the comments there. With a mistake in them it cannot be told which those are:
+// then they are BlockRules.
 func WithoutMITM(lines []string) []string {
-	if !IsNewer(lines) {
+	text := hissText(lines)
+	if !config.IsNewer(text) || !strings.Contains(text, "mitm") { // only so is that place named
 		return lines
 	}
-	return strings.Split(hiss.Only(hissText(lines), hiss.Connections), "\n")
+	return withouts.get(text, func() []string {
+		out, ok := hiss.Only(text, hiss.Connections)
+		if !ok {
+			return BlockRules
+		}
+		return strings.Split(out, "\n")
+	})
 }
 
 // HasMITM reports whether something stands among the rules that is not for connections.
 func HasMITM(lines []string) bool {
-	return IsNewer(lines) && (!slices.Equal(WithoutMITM(lines), lines) || len((&config.Config{}).TabTexts(config.Policy{Domains: lines})) > 0)
+	return !slices.Equal(WithoutMITM(lines), lines) || len((&config.Config{}).TabTexts(config.Policy{Domains: lines})) > 0
+}
+
+// AsSaved are rules as they are saved, in either version.
+func AsSaved(lines []string) []string {
+	for range 4 { // what is taken out can bring together what is then read in another way
+		now := normalizeLines(lines)
+		if slices.Equal(now, lines) {
+			break
+		}
+		lines = now
+	}
+	return lines
 }
 
 // TabRules is the same for policies with the same MITM rules, whatever else they say. ""
@@ -265,7 +346,7 @@ func tabMistakes(t text) []RuleError {
 
 // listMistakes is what is wrong with the MITM rules in a rule list.
 func listMistakes(l RuleList) []RuleError {
-	if listMark(l) == "" {
+	if inList(l).mark == "" {
 		return nil
 	}
 	return tabMistakes(textOf(l))
@@ -315,13 +396,34 @@ func (c *Config) tabKey(p Policy, e RuleError) string {
 func (c *Config) refuseClashes(was *Config) error {
 	inHiss := func(c *Config) *config.Config {
 		s := &config.Config{}
-		for _, l := range c.RuleLists {
-			s.RuleLists = append(s.RuleLists, config.RuleList{Name: l.Name, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
-		}
 		for _, p := range c.Policies {
-			s.Policies = append(s.Policies, config.Policy{Name: p.Name, Domains: p.Domains, Lists: p.Lists, MITM: p.MITM})
+			q := config.Policy{Name: p.Name, Domains: p.Domains, MITM: p.MITM}
+			for _, l := range c.forPolicy(p).RuleLists {
+				l.Name = fmt.Sprintf("%d %s", p.ID, l.Name) // for this policy only
+				s.RuleLists, q.Lists = append(s.RuleLists, l), append(q.Lists, l.Name)
+			}
+			s.Policies = append(s.Policies, q)
 		}
 		return s
 	}
-	return decide.RefuseClashes(inHiss(c), inHiss(was))
+	if err := decide.RefuseClashes(inHiss(c), inHiss(was)); err != nil {
+		return &Clash{err}
+	}
+	return nil
+}
+
+// Clash is an error that tells rules, also MITM rules, of a policy and its lists.
+type Clash struct{ err error }
+
+func (e *Clash) Error() string { return e.err.Error() }
+
+// forPolicy is withLists without the MITM rules that wait for a yes.
+func (c *Config) forPolicy(p Policy) *config.Config {
+	s := c.withLists(p)
+	for _, l := range c.ListsWithMITM(p) {
+		if i := slices.IndexFunc(s.RuleLists, func(r config.RuleList) bool { return r.Name == l.List }); i >= 0 && !l.Yes {
+			s.RuleLists[i].Domains = WithoutMITM(s.RuleLists[i].Domains)
+		}
+	}
+	return s
 }

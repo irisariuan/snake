@@ -33,7 +33,7 @@ func (s *Server) oneText(req parseReq, errs []config.RuleError) oneText {
 		}
 	}
 	if !req.List {
-		out.lists = append(out.lists, s.E.Config().ListsWithMITM(config.Policy{Lists: req.Lists})...)
+		out.lists = append(out.lists, s.E.Config().ListsWithMITM(config.Policy{Domains: strings.Split(req.Text, "\n"), Lists: req.Lists})...)
 	}
 	if len(out.errs) > 0 {
 		return out

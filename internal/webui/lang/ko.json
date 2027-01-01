@@ -2780,6 +2780,7 @@
   "rule list {0}: rule \"{1}\": {2}": "규칙 목록 {0}: 규칙 “{1}”: {2}",
   "rule list {0}: {1}": "규칙 목록 {0}: {1}",
   "rules in version 1 begin without this line: take it out, or write @rules 2.1": "버전 1 규칙에는 이 줄이 없습니다. 이 줄을 지우거나 @rules 2.1이라고 쓰십시오",
+  "rules of the policy and of its rule lists can be for the same connection and say different things: make this change on the router's page, which names them": "정책과 그 규칙 목록의 규칙이 같은 연결에 해당할 수 있는데 내용이 다릅니다. 이 변경은 공유기 페이지에서 하십시오. 그곳에 어떤 규칙인지 표시됩니다",
   "rules that count only while something is so": "조건이 맞는 동안에만 적용되는 규칙",
   "rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: and fake:": "리디렉션하거나 기억하거나 다른 사이트에 따라 달라지는 규칙은 정책에 쓰세요. 여기에는 사이트와 drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension:, fake:를 씁니다",
   "same tunnel as the connected devices": "연결된 기기와 같은 터널",

@@ -128,7 +128,7 @@ func toldRules(cfg *config.Config, p config.Policy) []string {
 		return p.Domains
 	}
 	if mistake, _ := cfg.Mistake(p); mistake != "" { // it could be in what is not told
-		return []string{p.Domains[0], "** or 0.0.0.0/0 or ::/0 -> drop"}
+		return config.BlockRules
 	}
 	return config.WithoutMITM(p.Domains)
 }
@@ -169,6 +169,9 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 			return errors.New("the router does not have this policy any more")
 		}
 		p := &c.Policies[i]
+		if !slices.Equal(ed.New.Domains, ed.Base.Domains) {
+			ed.New.Domains = config.AsSaved(ed.New.Domains) // what is looked at below is what is saved
+		}
 		// A device that is older than extensions does not know of these rules.
 		if is := followPolicy(c, *p); !is.Same(ed.Base) && !is.WithoutExtensions().Same(ed.Base) {
 			return errors.New("the policy was changed on the router meanwhile: look at it again and redo the change")
@@ -231,6 +234,9 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 		}
 		return nil
 	})
+	if clash := (*config.Clash)(nil); errors.As(err, &clash) { // it tells the rules, which can be MITM rules
+		return errors.New("rules of the policy and of its rule lists can be for the same connection and say different things: make this change on the router's page, which names them")
+	}
 	var apply *ApplyError
 	if err == nil || errors.As(err, &apply) {
 		e.event(policy, "client", "device %q changed the policy", name)
@@ -347,6 +353,7 @@ func (e *Engine) SetConfigFrom(c *config.Config, revision string) (*config.Confi
 	defer e.cfgMu.Unlock()
 	cur := e.Config()
 	keepWaiting(c, cur)
+	c.KeepYes(cur)
 	if revision != "" && revision != PoliciesRevision(cur) {
 		same := cloneConfig(c)
 		same.ApplyDefaults()

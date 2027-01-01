@@ -149,6 +149,12 @@ func TestClashesAtSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	was := hissConfig("")
+	if err := c.ValidateAfter(was); err != nil {
+		t.Errorf("the list waits: %v", err)
+	}
+	if err := c.TakeListMITM("L", c.WaitingFor("L")[0].Mark, p.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.ValidateAfter(was); err == nil || !strings.Contains(err.Error(), "say different things") {
 		t.Error(err)
 	}
@@ -166,5 +172,45 @@ func TestWithoutMITM(t *testing.T) {
 		if HasMITM(l) || !slices.Equal(WithoutMITM(l), l) {
 			t.Errorf("%q", l)
 		}
+	}
+}
+
+// A yes to rules for "*" is one for the connections that the policy takes then.
+func TestYesToStar(t *testing.T) {
+	c := hissConfig("")
+	c.RuleLists = []RuleList{{Name: "L", Domains: lines("@rules 2.1\n@place mitm {\n* -> record\n}")}, {Name: "M", Domains: []string{"m.example"}}}
+	p := &c.Policies[0]
+	p.Domains, p.Lists = lines("@rules 2.1\na.example"), []string{"L", "M"}
+	c.Normalize()
+	if err := c.TakeListMITM("L", c.WaitingFor("L")[0].Mark, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	copied := func() *Config {
+		n := *c
+		n.Policies, n.RuleLists = slices.Clone(c.Policies), slices.Clone(c.RuleLists)
+		return &n
+	}
+	n := copied()
+	n.Policies[0].Domains = lines("@rules 2.1\na.example # the same")
+	if len(n.WaitingFor("L")) > 0 {
+		t.Error("a comment took the yes away")
+	}
+	for name, change := range map[string]func(n *Config){
+		"its rules":    func(n *Config) { n.Policies[0].Domains = lines("@rules 2.1\na.example\nbank.example") },
+		"another list": func(n *Config) { n.RuleLists[1].Domains = []string{"m.example", "bank.example"} },
+	} {
+		n := copied()
+		change(n)
+		if len(n.WaitingFor("L")) != 1 {
+			t.Errorf("%s: the yes still counts", name)
+		}
+		if n.KeepYes(c); len(n.WaitingFor("L")) > 0 {
+			t.Errorf("%s, by the person: the yes is gone", name)
+		}
+	}
+	n = copied()
+	n.RuleLists[0].Domains = lines("@rules 2.1\n@place mitm {\n* -> drop\n}")
+	if n.KeepYes(c); len(n.WaitingFor("L")) != 1 {
+		t.Error("other rules got the yes")
 	}
 }
