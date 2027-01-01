@@ -218,13 +218,16 @@ except OSError as x: print(type(x).__name__)`
 	}
 
 	// To another port: what the device was led to, and an address.
-	c.Policies[0].Domains = []string{"@rules 2.1", "old.example.org, 198.51.100.7 -> redirect(new.example.org, port: 8443)", "gone.example.org -> redirect(203.0.113.90)"}
+	c.Policies[0].Domains = []string{"@rules 2.1", "old.example.org, 198.51.100.7 -> redirect(new.example.org, port: 8443)", "gone.example.org -> redirect(203.0.113.90), prioritize(1)"}
 	c.Normalize()
 	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Load(); err != nil {
 		t.Fatal(err)
+	}
+	if why := e.runtime().Policies[0].RulesMistake; why != "" {
+		t.Fatal(why)
 	}
 	if err := e.Apply("redirect to a port"); err != nil {
 		t.Fatal(err)
