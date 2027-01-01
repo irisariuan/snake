@@ -12,10 +12,11 @@ import (
 // (package intercept of snake-core), until someone corrects them.
 
 // blockAll are the rules of a policy whose own have a mistake: one that is missing may
-// be what blocks a site. They are all names, and all addresses on the internet. The
-// home's own networks stay open, so that devices there and on a VPN reach each other.
+// be what blocks a site. They are all addresses on the internet. The home's own networks
+// stay open, so that devices there and on a VPN reach each other and the router's page:
+// so no drop:** here, which would also block the address of a name at home.
 var blockAll = func() []string {
-	out := []string{"drop:**", "drop:cidr:2000::/3", "drop:cidr:64:ff9b::/96"}
+	out := []string{"drop:cidr:2000::/3", "drop:cidr:64:ff9b::/96"}
 	// split adds the parts of p that are not at home.
 	var split func(p netip.Prefix)
 	split = func(p netip.Prefix) {
@@ -38,47 +39,61 @@ var blockAll = func() []string {
 
 func hissText(lines []string) string { return strings.Join(lines, "\n") }
 
+// textKind is where a text in Hiss stands.
+type textKind int
+
+const (
+	rulesText textKind = iota
+	listText
+	tabText
+)
+
 // textWith is the text of a policy's rules, or of its list, that has the mistake.
-func (c *Config) textWith(p Policy, err RuleError) string {
+func (c *Config) textWith(p Policy, err RuleError) (textKind, string) {
 	if l, ok := c.List(err.List); ok && err.List != "" {
-		return hissText(l.Domains)
+		return listText, hissText(l.Domains)
 	}
-	return hissText(p.Domains)
+	return rulesText, hissText(p.Domains)
 }
 
 // ValidateSaved is Validate for settings that were saved before. Mistakes in the text
 // of rules in Hiss are not among the problems: Mistake tells them.
-func (c *Config) ValidateSaved() error { return c.validate(func(string, error) bool { return true }) }
+func (c *Config) ValidateSaved() error {
+	return c.validate(func(textKind, string) bool { return true })
+}
 
-// ValidateAfter is Validate for a change of settings that are in use. A mistake in
-// Hiss that was there before, in the same text, is not among the problems.
+// ValidateAfter is Validate for a change of settings that are in use. Mistakes in a text
+// in Hiss that had one before, and is as it was, are not among the problems.
 func (c *Config) ValidateAfter(was *Config) error {
 	err := c.Validate()
 	if err == nil || was == nil {
 		return err
 	}
-	type mistake struct{ text, err string }
-	had := map[mistake]bool{}
+	type key struct {
+		kind textKind
+		text string
+	}
+	had := map[key]bool{}
 	for _, l := range was.RuleLists {
-		if IsHiss(l.Domains) {
-			for _, err := range checkHissList(l) {
-				had[mistake{hissText(l.Domains), err.Error()}] = true
-			}
+		if IsHiss(l.Domains) && len(checkHissList(l)) > 0 {
+			had[key{listText, hissText(l.Domains)}] = true
 		}
 	}
 	for _, p := range was.Policies {
-		if IsHiss(p.Domains) {
-			for _, err := range was.carry(p).errs {
-				had[mistake{was.textWith(p, err), err.Error()}] = true
+		if IsHiss(p.Domains) && len(was.carry(p).errs) > 0 {
+			// The mistakes of one text can hide those of the others.
+			had[key{rulesText, hissText(p.Domains)}] = true
+			for _, n := range p.Lists {
+				if l, ok := was.List(n); ok && IsHiss(l.Domains) {
+					had[key{listText, hissText(l.Domains)}] = true
+				}
 			}
 		}
-		if IsHiss(p.MITM) {
-			if err := was.checkTab(p); err != nil {
-				had[mistake{hissText(p.MITM), err.Error()}] = true
-			}
+		if IsHiss(p.MITM) && was.checkTab(p) != nil {
+			had[key{tabText, hissText(p.MITM)}] = true
 		}
 	}
-	return c.validate(func(text string, err error) bool { return had[mistake{text, err.Error()}] })
+	return c.validate(func(k textKind, text string) bool { return had[key{k, text}] })
 }
 
 // Mistake is what is wrong with the rules in Hiss of a policy, which then blocks what

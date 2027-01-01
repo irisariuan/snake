@@ -2071,10 +2071,10 @@ func (e *Engine) Warnings() []string {
 		}
 	}
 	for _, p := range cfg.Policies {
-		if p.RulesMistake != "" {
+		if p.RulesMistake != "" && p.Enabled {
 			w = append(w, fmt.Sprintf("policy %q blocks the whole internet for its devices, because its rules have a mistake: %s", p.Name, p.RulesMistake))
 		}
-		if p.TabMistake != "" {
+		if p.TabMistake != "" && p.Enabled {
 			w = append(w, fmt.Sprintf("the MITM tab of policy %q opens no site, because it has a mistake: %s", p.Name, p.TabMistake))
 		}
 	}

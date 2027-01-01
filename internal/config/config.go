@@ -828,6 +828,9 @@ func (c *Config) Runtime() *Config {
 		q := c.merge(p, h)
 		if p.Enabled {
 			q.RulesMistake, q.TabMistake = c.Mistake(p)
+			if q.TabMistake != "" {
+				q.MITM, q.StarTexts, q.MITMAuto = nil, nil, false
+			}
 		}
 		// The addresses that redirect: rules start from are the policy's, but
 		// not ranges that the person wrote.
@@ -1412,11 +1415,11 @@ func countID(ps []Policy, id int) int {
 }
 
 // Validate returns all problems found in the configuration.
-func (c *Config) Validate() error { return c.validate(func(string, error) bool { return false }) }
+func (c *Config) Validate() error { return c.validate(func(textKind, string) bool { return false }) }
 
-// validate is Validate. had says whether a text in Hiss had this mistake before
-// (ValidateSaved).
-func (c *Config) validate(had func(text string, err error) bool) error {
+// validate is Validate. had says whether a mistake in this text in Hiss is not
+// one of them, as it was there before (ValidateSaved).
+func (c *Config) validate(had func(k textKind, text string) bool) error {
 	var errs []string
 	add := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
 	s := c.Settings
@@ -1530,7 +1533,7 @@ func (c *Config) validate(had func(text string, err error) bool) error {
 			// One that a policy in Hiss uses is looked at with that.
 			if len(l.ASNs)+len(l.CIDRs) > 0 || !slices.ContainsFunc(c.Policies, func(p Policy) bool { return slices.Contains(p.Lists, l.Name) && IsHiss(p.Domains) }) {
 				for _, err := range checkHissList(l) {
-					if !had(hissText(l.Domains), err) {
+					if !had(listText, hissText(l.Domains)) {
 						add("%v", err)
 					}
 				}
@@ -1651,16 +1654,21 @@ func (c *Config) validate(had func(text string, err error) bool) error {
 		var lines []place // of rules in Hiss
 		if IsHiss(p.Domains) {
 			h := c.carry(p)
+			refused := false
 			for _, err := range h.errs {
-				if !had(c.textWith(p, err), err) && (err.List == "" || !told[err]) { // one of a list for one policy only
+				if had(c.textWith(p, err)) {
+					continue
+				}
+				refused = true
+				if err.List == "" || !told[err] { // one of a list for one policy only
 					told[err] = true
 					add(pre+"%v", err)
 				}
 			}
-			if len(h.errs) > 0 {
+			if refused {
 				continue
 			}
-			own, lines = h.domains, h.from
+			own, lines = h.domains, h.from // none, if it has a mistake
 		}
 		for _, le := range compileErrs(own) {
 			add(pre+"rule %q: %s", le.Rule, le.Error)

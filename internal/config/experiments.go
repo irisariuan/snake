@@ -521,7 +521,7 @@ func opensSites(lines []string) bool {
 
 // validateExperiments checks what a build of any channel can check: the
 // shapes. Unknown flag names are kept (another build may know them).
-func (c *Config) validateExperiments(add func(string, ...any), had func(text string, err error) bool) {
+func (c *Config) validateExperiments(add func(string, ...any), had func(k textKind, text string) bool) {
 	ids := map[int]bool{}
 	for _, p := range c.Policies {
 		ids[p.ID] = true
@@ -549,7 +549,7 @@ func (c *Config) validateExperiments(add func(string, ...any), had func(text str
 		}
 	}
 	for _, p := range c.Policies {
-		if err := c.checkTab(p); err != nil && !(IsHiss(p.MITM) && had(hissText(p.MITM), err)) {
+		if err := c.checkTab(p); err != nil && !(IsHiss(p.MITM) && had(tabText, hissText(p.MITM))) {
 			add("policy %s: interception rules: %v", p.Name, err)
 		}
 	}

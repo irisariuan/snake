@@ -24,6 +24,8 @@ func TestKeepsRefusedHiss(t *testing.T) {
 		"list":                     {hissConfig("a.example", list("l", "b.example -> dorp")), hissConfig("c.example", list("l", "b.example -> dorp")), true},
 		"the policy, not its list": {hissConfig("a.example -> dorp", list("l", "b.example -> dorp")), hissConfig("a.example", list("l", "b.example -> dorp")), true},
 		"the list, not the policy": {hissConfig("a.example -> dorp", list("l", "b.example -> dorp")), hissConfig("a.example -> dorp", list("l", "b.example")), true},
+		"list renamed":             {hissConfig("a.example", list("l", "b.example -> dorp")), hissConfig("a.example", list("m", "b.example -> dorp")), true},
+		"one hides the other's":    {hissConfig("a.example -> dorp", list("l", "b.example and port == 443 -> drop")), hissConfig("a.example", list("l", "b.example and port == 443 -> drop")), true},
 		"new rules":                {hissConfig("a.example"), hissConfig("a.example -> dorp"), false},
 		"another mistake":          {hissConfig("a.example -> dorp"), hissConfig("a.example -> dorp\nb.example -> dorp"), false},
 		"from the rules to the tab": {hissConfig("a.example and port == 443 -> drop"),
@@ -64,7 +66,23 @@ func TestKeepsRefusedHiss(t *testing.T) {
 	if p.RulesMistake != "" || p.TabMistake == "" || !slices.Equal(p.Domains, []string{"a.example"}) {
 		t.Errorf("%+v", p)
 	}
+	// What one that only the router finds says is not used either.
+	p = tab(hissConfig("a.example"), "b.example and port == 443").Runtime().Policies[0]
+	if p.TabMistake == "" || len(p.MITM) > 0 {
+		t.Errorf("%+v", p)
+	}
+	// A content rule that leads a site into the policy still fits.
+	r := hissConfig("a.example -> dorp")
+	r.Policies[0].Content = []ContentRule{{Direction: ContentDownload, Where: ContentBody, Pattern: "x", Action: ContentRoute}}
+	if err := r.ValidateSaved(); err != nil {
+		t.Error(err)
+	}
 	// Other mistakes still count.
+	c.Policies[0].Devices = []string{"group:gone"}
+	if c.ValidateSaved() == nil || c.ValidateAfter(c) == nil {
+		t.Error("a group that is gone is taken")
+	}
+	c.Policies[0].Devices = nil
 	c.Policies[0].Name = "?"
 	if c.ValidateSaved() == nil || c.ValidateAfter(c) == nil {
 		t.Error("a wrong name is taken")
