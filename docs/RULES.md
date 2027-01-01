@@ -74,7 +74,7 @@ version 1 --choose version 2--> the daemon writes your rules in Hiss --> the edi
   No rule is left out silently.
 - A new version of Snake can find a mistake in rules that an older one took. They stay as they
   are, and a warning says so: until you correct them, such a policy blocks the whole internet for
-  its devices (the home network stays open), and such a MITM tab opens no site.
+  its devices (IPv4 addresses at home and private IPv6 addresses stay open), and such a MITM tab opens no site.
   Names that such a policy would look up through its tunnel are looked up in the normal way then.
 - Addresses and networks stand among the rules, as `203.0.113.0/24` and `AS2906`.
 - A list has what its rules need: one with `connected(a.example)` also has a line for `a.example`.

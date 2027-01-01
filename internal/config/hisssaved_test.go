@@ -26,6 +26,7 @@ func TestKeepsRefusedHiss(t *testing.T) {
 		"the list, not the policy": {hissConfig("a.example -> dorp", list("l", "b.example -> dorp")), hissConfig("a.example -> dorp", list("l", "b.example")), true},
 		"list renamed":             {hissConfig("a.example", list("l", "b.example -> dorp")), hissConfig("a.example", list("m", "b.example -> dorp")), true},
 		"one hides the other's":    {hissConfig("a.example -> dorp", list("l", "b.example and port == 443 -> drop")), hissConfig("a.example", list("l", "b.example and port == 443 -> drop")), true},
+		"numbers beside the list":  {hissConfig("a.example", list("l", "b.example -> dorp")), hissConfig("a.example", RuleList{Name: "l", Domains: list("l", "b.example -> dorp").Domains, ASNs: []int{13335}}), false},
 		"new rules":                {hissConfig("a.example"), hissConfig("a.example -> dorp"), false},
 		"another mistake":          {hissConfig("a.example -> dorp"), hissConfig("a.example -> dorp\nb.example -> dorp"), false},
 		"from the rules to the tab": {hissConfig("a.example and port == 443 -> drop"),
@@ -37,7 +38,7 @@ func TestKeepsRefusedHiss(t *testing.T) {
 		if err := x.now.ValidateAfter(x.was); (err == nil) != x.ok {
 			t.Errorf("%s: %v", name, err)
 		}
-		if err := x.now.ValidateSaved(); err != nil {
+		if err := x.now.ValidateSaved(); err != nil && !strings.Contains(err.Error(), errInHiss) {
 			t.Errorf("%s: saved: %v", name, err)
 		}
 	}

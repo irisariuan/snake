@@ -181,7 +181,8 @@ func (c *Config) validateContent(add func(string, ...any)) {
 					at("the pattern matches the empty text")
 				}
 			}
-			if rules, _ := c.Mistake(p); r.Action == ContentRoute && (len(p.Tunnels) == 0 || rules == "" && !c.Expand(p).HasDomains() && len(p.Lists) == 0) {
+			if r.Action == ContentRoute && (len(p.Tunnels) == 0 ||
+				!(IsHiss(p.Domains) && len(c.carry(p).errs) > 0) && !c.Expand(p).HasDomains() && len(p.Lists) == 0) {
 				at("action %q needs a policy with a tunnel and domain rules (the site's address joins the policy's learned addresses)", ContentRoute)
 			}
 			if len(r.Replace) > 64<<10 {

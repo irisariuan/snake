@@ -1533,7 +1533,7 @@ func (c *Config) validate(had func(k textKind, text string) bool) error {
 			// One that a policy in Hiss uses is looked at with that.
 			if len(l.ASNs)+len(l.CIDRs) > 0 || !slices.ContainsFunc(c.Policies, func(p Policy) bool { return slices.Contains(p.Lists, l.Name) && IsHiss(p.Domains) }) {
 				for _, err := range checkHissList(l) {
-					if !had(listText, hissText(l.Domains)) {
+					if err.Text == errInHiss || !had(listText, hissText(l.Domains)) {
 						add("%v", err)
 					}
 				}
