@@ -2,6 +2,7 @@ package webrtc
 
 import (
 	"encoding/binary"
+	"fmt"
 	"testing"
 )
 
@@ -117,6 +118,20 @@ func TestClassify(t *testing.T) {
 		}
 		if got := Classify(c.msg); got != c.want {
 			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPorts(t *testing.T) {
+	for line, want := range map[string]string{
+		"ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.50.2 dst=203.0.113.9 sport=51000 dport=443 src=203.0.113.9 dst=198.51.100.2 sport=443 dport=51001 [ASSURED] mark=0 use=2": "tcp 51000 443 true",
+		"ipv4     2 udp      17 29 src=192.168.50.2 dst=203.0.113.9 sport=51000 dport=5000 [UNREPLIED] src=203.0.113.9 dst=198.51.100.2 sport=5000 dport=51000 mark=0 use=2":            "udp 51000 5000 true",
+		"ipv4     2 icmp     1 29 src=192.168.50.2 dst=203.0.113.9 type=8 code=0 id=7":                                                                                                  "icmp 0 0 false",
+		"": " 0 0 false",
+	} {
+		proto, s, d, ok := Ports(line)
+		if got := fmt.Sprint(proto, " ", s, " ", d, " ", ok); got != want {
+			t.Errorf("%q: %s", line, got)
 		}
 	}
 }

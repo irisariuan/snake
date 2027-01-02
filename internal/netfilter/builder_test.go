@@ -1462,3 +1462,31 @@ func TestTakenToProxy(t *testing.T) {
 		t.Error("IPv6 that is blocked")
 	}
 }
+
+// What was cut is refused before all else, in both directions, but a new TCP connection
+// is not. Rules that leave open what is open are about what begins.
+func TestBuildCut(t *testing.T) {
+	c, st := states(t)
+	st[0].Drops, st[0].KeepsOpen = true, true
+	st[1].Drops, st[1].Holds, st[1].DropSessions = true, true, true
+	pairs := func(id int, v6 bool) []DropPair { return []DropPair{{Src: "-s 192.168.50.23", Addr: "203.0.113.9"}} }
+	plan := Build(c.Settings, st, Options{IPv6: true, Cuts: true, DropPairs: pairs})
+	f4, f6 := plan.Restore["4/filter"], plan.Restore["6/filter"]
+	first := "-A SNAKE_FWD -p tcp ! --syn -m set --match-set SNK_CUT4 src,src,dst -j REJECT --reject-with tcp-reset"
+	mustContain(t, f4, first,
+		"-A SNAKE_FWD -p udp -m set --match-set SNK_CUT4 src,src,dst -j REJECT --reject-with icmp-port-unreachable",
+		"-A SNAKE_FWD -p tcp ! --syn -m set --match-set SNK_CUT4 dst,dst,src -j REJECT --reject-with tcp-reset",
+		"-A SNAKE_FWD -i br+ -m conntrack --ctstate NEW -p tcp -m set --match-set SNK_1_x4 dst -j REJECT --reject-with tcp-reset",
+		"-A SNAKE_FWD -i br+ -m mac --mac-source aa:bb:cc:00:00:01 -p tcp -m set --match-set SNK_2_x4 dst -j REJECT --reject-with tcp-reset",
+		"-A SNAKE_D2 -s 192.168.50.23 -d 203.0.113.9 -p tcp -j REJECT --reject-with tcp-reset")
+	mustContain(t, f6, "-A SNAKE_FWD -p udp -m set --match-set SNK_CUT6 src,src,dst -j REJECT --reject-with icmp6-port-unreachable")
+	if strings.Index(f4, "-A SNAKE_FWD") != strings.Index(f4, first) {
+		t.Error("something comes before it")
+	}
+	if got := DropSessionRules(nil, pairs(1, false), false, true)[0]; got != "-s 192.168.50.23 -m conntrack --ctstate NEW -d 203.0.113.9 -p tcp -j REJECT --reject-with tcp-reset" {
+		t.Error(got)
+	}
+	if plan := Build(c.Settings, st, Options{IPv6: true}); strings.Contains(plan.Restore["4/filter"], "SNK_CUT") {
+		t.Error("the sets are not there")
+	}
+}

@@ -464,6 +464,32 @@ func LiveFlow(line string) (src, dst string, ok bool) {
 	return c.Src, c.Dst, live && c.Src != "" && c.Dst != ""
 }
 
+// Ports returns the protocol ("tcp", "udp") and the ports, as the device sent them,
+// of a conntrack line in the extended format.
+func Ports(line string) (proto string, src, dst uint16, ok bool) {
+	n := 0
+	for f := range strings.FieldsSeq(line) {
+		if n++; n == 3 {
+			if proto = f; proto != "tcp" && proto != "udp" {
+				return proto, 0, 0, false
+			}
+		}
+		s, from := strings.CutPrefix(f, "sport=")
+		d, to := strings.CutPrefix(f, "dport=")
+		if !from && !to {
+			continue
+		}
+		if from {
+			port, _ := strconv.ParseUint(s, 10, 16)
+			src = uint16(port)
+			continue
+		}
+		port, _ := strconv.ParseUint(d, 10, 16)
+		return proto, src, uint16(port), src != 0 && port != 0
+	}
+	return proto, 0, 0, false
+}
+
 // parseConn parses any conntrack line. marked: it carries a policy mark;
 // live: it is not a closing TCP connection.
 //

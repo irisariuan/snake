@@ -48,3 +48,9 @@ func (l *link) Close() {
 		l.fd = -1
 	}
 }
+
+// Link is a link for others.
+type Link = link
+
+// OpenLink opens one.
+func OpenLink() (*Link, error) { return openLink() }

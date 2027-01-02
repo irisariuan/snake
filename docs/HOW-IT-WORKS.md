@@ -11,7 +11,7 @@ LAN client ──► mangle PREROUTING -i br+/wgs+/tun2+ ─► SNAKE
             ─► ip rule  pref 5200+id  fwmark id<<16/0xc0ff0000 → table 1000+id
                table 1000+id: default dev <active tunnel> | unreachable (kill switch) | empty (→ main/WAN)
             ─► nat POSTROUTING SNAKE_NAT: MASQUERADE marked traffic out of tunnels
-filter FORWARD SNAKE_FWD: DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
+filter FORWARD SNAKE_FWD: connections open when a rule began to block them (SNK_CUT4/6) → REJECT, then DoT/DoH/QUIC/IPv6 rejects, then accept LAN⇄tunnel
 nat PREROUTING SNAKE_DNS: port-53 REDIRECT; TCP 443 → SNAKE_SNI: unclaimed → REDIRECT to the SNI proxy
                  TCP 443 claimed by a policy with sites to intercept → SNAKE_I<id> → SNI proxy, a port per policy
                  TCP 443 of device + address in SNK_<id>_m4/6 (redirect: rule, intercepted) → SNAKE_LED → SNI proxy

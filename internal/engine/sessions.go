@@ -113,6 +113,8 @@ type sessionChains struct {
 	Sink [2]int
 	// Kept: its drop sessions are also in a netfilter.KeptChain.
 	Kept [2]bool
+	// KeepsOpen: see netfilter.PolicyState.
+	KeepsOpen bool
 }
 
 func (s *sessionStore) init() {
@@ -586,6 +588,8 @@ func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 			writing = append(writing, se)
 		}
 	}
+	// What of it begins to block now.
+	blocks := slices.ContainsFunc(writing, func(se *Session) bool { return se.Source == SessionDrop && !se.loaded })
 	s.mu.Unlock()
 	var errs []string
 	var failed [2]bool // per family
@@ -608,7 +612,7 @@ func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 				dc := netfilter.DropSessionChain(id)
 				fl.WriteString(":" + dc + " - [0:0]\n")
 				pairs := e.dropPairs(id, v6)
-				for _, r := range netfilter.DropSessionRules(ch.Excluded, pairs, v6) {
+				for _, r := range netfilter.DropSessionRules(ch.Excluded, pairs, v6, ch.KeepsOpen) {
 					fl.WriteString("-A " + dc + " " + r + "\n")
 				}
 				if port := ch.Sink[b2i(v6)]; port > 0 {
@@ -660,6 +664,9 @@ func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 		err := fmt.Errorf("sessions: %s", strings.Join(errs, "; "))
 		logx.Warnf("%v", err)
 		return err
+	}
+	if blocks {
+		e.cutSoon()
 	}
 	return nil
 }

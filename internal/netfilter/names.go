@@ -74,6 +74,26 @@ func DecideFlowSet(v6 bool) string {
 	return DecideFlowSet4
 }
 
+// Cut sets (global, hash:ip,port,ip: device, its port, destination): connections
+// that were open when a rule began to block them, or that a rule cuts. What still
+// comes of them is refused. A new connection is another one: it has another port,
+// and over TCP its first packet is let through also from the same one.
+const (
+	CutSet4 = "SNK_CUT4"
+	CutSet6 = "SNK_CUT6"
+	// CutTimeout is for how long (seconds). Nothing tells a program that its UDP
+	// flow ended, and QUIC would go on where it was: by then it has given up.
+	CutTimeout = 60
+)
+
+// CutSet returns the cut set of a family.
+func CutSet(v6 bool) string {
+	if v6 {
+		return CutSet6
+	}
+	return CutSet4
+}
+
 // Sets of what the devices of extensions connect to (global, hash:ip,port,ip,
 // but server, its port, device) when the kernel forgot a connection there: for
 // a moment its UDP packets are queued although its flow is in the decide flow

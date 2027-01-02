@@ -288,3 +288,68 @@ func TestFakeWhereLed(t *testing.T) {
 		}
 	}
 }
+
+// End resets the connections it is asked to, and the one to the site with them.
+func TestEnd(t *testing.T) {
+	site, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer site.Close()
+	dst := netip.MustParseAddrPort("203.0.113.9:443")
+	p := &Proxy{origDst: func(*net.TCPConn) (netip.AddrPort, error) { return dst, nil },
+		dial: func(ctx context.Context, _ uint32, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp4", site.Addr().String())
+		}}
+	if err := p.Configure(Config{KeepRunning: true}); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	open := func() (c, s net.Conn) {
+		c, err := net.Dial("tcp4", p.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		_, _ = io.WriteString(c, "not TLS at all")
+		if s, err = site.Accept(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		b := make([]byte, 14)
+		_ = s.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.ReadFull(s, b); err != nil {
+			t.Fatal(err)
+		}
+		return c, s
+	}
+	goesOn := func(c net.Conn) bool {
+		_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, err := c.Read(make([]byte, 1))
+		return isTimeout(err)
+	}
+	c1, s1 := open()
+	c2, s2 := open()
+	n := p.End(func(client netip.AddrPort, to netip.Addr, name string) bool {
+		if to != dst.Addr() || name != "" {
+			t.Errorf("%s %q", to, name)
+		}
+		return client.String() == c1.LocalAddr().String()
+	})
+	if n != 1 || goesOn(c1) || goesOn(s1) || !goesOn(c2) || !goesOn(s2) {
+		t.Errorf("%d ended, or the wrong one, or one side only", n)
+	}
+	c2.Close()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		s2.Close()
+		p.openMu.Lock()
+		left := len(p.opens)
+		p.openMu.Unlock()
+		if left == 0 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("they are kept although they are over")
+		}
+	}
+}
