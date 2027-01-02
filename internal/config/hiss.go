@@ -379,7 +379,9 @@ func carry(texts, converted []text, way string) *carried {
 	set, apps := withoutApps(set)
 	for _, r := range set.Rules {
 		out.mixes = out.mixes || r.Trigger == "lookup" || asks(r, "connected") ||
-			slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.Arg("for") != nil || d.Name == "drop" && d.Arg("cut") != nil && !r.Cuts() })
+			slices.ContainsFunc(r.Do, func(d *hiss.Do) bool {
+				return d.Arg("for") != nil || d.Name == "drop" && d.Arg("cut") != nil && !r.Cuts()
+			})
 	}
 	if len(out.errs) > 0 || way == onlyRead {
 		return out
