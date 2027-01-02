@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/ruleset"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -155,6 +154,7 @@ func (e *Engine) clockLoop(ctx context.Context) {
 		case <-tick.C:
 			e.followClock(w)
 			e.settleShift(time.Now())
+			e.followAllVars()
 		}
 	}
 }
@@ -214,7 +214,8 @@ func (e *Engine) followTime(c config.Clock) {
 	go e.PreResolve()
 }
 
-// due are the policies that rules turn on and off from then till now, each once.
+// due are the policies that rules turn on and off from then till now, each once. What they
+// set has its value then.
 func (e *Engine) due(from, to time.Time) (out []ruleset.Turn) {
 	type one struct {
 		ruleset.Moment
@@ -230,13 +231,12 @@ func (e *Engine) due(from, to time.Time) (out []ruleset.Turn) {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b one) int { return a.Compare(b.Moment) })
-	nothing := func(string, map[string]*hiss.Node) (v hiss.Value, ok bool) { return v, false }
 	for i := 0; i < len(all); {
 		// Those of one moment count together: if one of them turns a policy on, it is.
 		var now []ruleset.Turn
 		j := i
 		for ; j < len(all) && all[j].Compare(all[i].Moment) == 0; j++ {
-			for _, t := range all[j].rules.Clock(nil, all[j].policy, all[j].Moment, nothing) {
+			for _, t := range all[j].rules.Clock(e.mitm.Sessions(), all[j].policy, all[j].Moment, nothingKnown) {
 				if k := slices.IndexFunc(now, func(o ruleset.Turn) bool { return o.Policy == t.Policy }); k >= 0 {
 					now[k].On = now[k].On || t.On
 				} else {

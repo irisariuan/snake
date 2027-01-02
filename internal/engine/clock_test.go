@@ -243,6 +243,15 @@ func TestFollowTime(t *testing.T) {
 }
 
 // Until the clock is set what blocks at some time does.
+// A plain rule beside one for a device puts the address in the policy's set.
+func TestPlacesOfPlain(t *testing.T) {
+	p := config.Policy{ID: 1, Domains: []string{"example.com", "if:a.example;then:drop:b.example.com"}}
+	got := placesOf(p, match.MustCompile(p.Domains), []seen{{Names: []string{"b.example.com"}}})
+	if !got.route || got.drop || got.device == "" {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestFollowUnsetClock(t *testing.T) {
 	e, _, at := timeEngine(t, "",
 		config.Policy{Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "a.example and time in 22:00..07:00 -> drop", "b.example", "on time(12:00) -> turn_off(\"p\")", "on time(12:00) -> turn_off(\"nobody\")"}},

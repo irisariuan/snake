@@ -217,6 +217,7 @@ func placesOf(p config.Policy, set *match.Set, list []seen) (out places) {
 		case !res.Matched:
 		case res.Route, res.Session:
 			out.device += res.Rule + "\n"
+			out.route = out.route || res.Plain != ""
 		case !res.Drop:
 			out.route = true
 		case match.Pretends(res.DropType, p.Pretends()):

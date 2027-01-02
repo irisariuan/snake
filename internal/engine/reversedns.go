@@ -236,21 +236,18 @@ func (e *Engine) reverseAction(policy int, client, addr string, names []string) 
 		return false, nil
 	}
 	var set *match.Set
+	var ask *asking
 	for _, p := range cfg.Policies {
 		if p.ID == policy && p.Enabled {
-			set = e.domainSet(p)
+			set, ask = e.domainSet(p), e.asking(p, client, "")
 		}
 	}
 	if set == nil {
 		return false, nil
 	}
-	var live map[string]bool
 	var errs []error
 	for _, st := range match.ReverseSteps(set.Steps, names...) {
-		if st.Route.If != nil && live == nil {
-			live = e.liveDsts(client)
-		}
-		holds := e.condHolds(policy, st.Route, live)
+		holds := ask.holds(st.Route)
 		for _, n := range names {
 			if a := st.Route.PickReverse(holds, n); a != nil {
 				_, err := e.putSessions(policy, client, []string{addr}, SessionRule, st.Raw(), n, a.Opts)

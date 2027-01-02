@@ -57,8 +57,8 @@ type BlockPolicy struct {
 	Name string
 	Set  *match.Set
 	Devices
-	// Holds evaluates the if: part of a rule for a device.
-	Holds func(client string, r *match.Route) bool
+	// Holds evaluates the if: part of a rule for a device's lookup of name.
+	Holds func(client, name string, r *match.Route) bool
 	// Refused, if set, is told of each lookup that rule refused, before it
 	// is answered.
 	Refused func(client, rule, name string)
@@ -126,7 +126,7 @@ func (b *Blocker) blocks(client netip.Addr, mac, name string) (p *BlockPolicy, r
 			continue
 		}
 		if rule, ok := p.Set.BlocksLookup(name, func(r *match.Route) bool {
-			return p.Holds != nil && p.Holds(client.String(), r)
+			return p.Holds != nil && p.Holds(client.String(), name, r)
 		}); ok {
 			return p, rule, true
 		}

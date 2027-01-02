@@ -203,6 +203,7 @@ type Engine struct {
 	sniStats    func() sniproxy.Stats
 	sessWriteMu sync.Mutex // serialises writeSessionChains
 	cond        condStore  // addresses of route: rules' if: atoms
+	vars        varStore   // lookups that rules with variables are about
 	rem         rememberStore
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
@@ -1462,12 +1463,13 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 			continue
 		}
 		id := p.ID
-		bp := dnsinspect.BlockPolicy{ID: id, Name: p.Name, Set: e.domainSet(p), Holds: func(client string, r *match.Route) bool {
-			return e.condHolds(id, r, e.liveDsts(client))
+		bp := dnsinspect.BlockPolicy{ID: id, Name: p.Name, Set: e.domainSet(p), Holds: func(client, name string, r *match.Route) bool {
+			return e.condHolds(id, r, client, name)
 		}, Refused: func(client, rule, name string) {
 			if err := e.refusedLookup(id, client, rule, name); err != nil {
 				logx.Warnf("refused lookup of a blockdns name: %v", err)
 			}
+			e.lookedUp(id, client, []string{name})
 		}}
 		bp.All = len(st.Clients) > 0 && !p.HasDestinations()
 		if st.Redirects {
@@ -1593,6 +1595,9 @@ func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState,
 			id := p.ID
 			sp.Route = func(client, dst netip.Addr, rule, name string) (string, error) {
 				return e.RouteAction(id, client.Unmap().String(), []string{dst.Unmap().String()}, rule, name, name)
+			}
+			sp.Acts = func(client, dst netip.Addr, name string) bool {
+				return e.acts(id, client.Unmap().String(), dst.Unmap().String(), name)
 			}
 		}
 		sp.MACs, sp.Nets = splitClients(st.Clients)
@@ -1835,7 +1840,7 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 	var out []dnsinspect.Rules
 	for _, st := range states {
 		p := st.Policy
-		if !p.HasDomains() && !p.HasDrops() {
+		if !p.HasDomains() && !p.HasDrops() && p.Vars == nil {
 			continue
 		}
 		r := dnsinspect.Rules{ID: p.ID, Name: p.Name, Set: e.domainSet(p), FollowCNAME: !p.IgnoreCNAME, DropPretend: p.Pretends()}
@@ -1881,9 +1886,42 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 				return e.RouteAction(id, client, addrs, rule, name, matched, all...)
 			}
 		}
+		r.For = forDevices(st)
+		if p.Vars != nil {
+			id := p.ID
+			r.LookedUp = func(client string, names []string) { e.lookedUp(id, client, names) }
+		}
 		out = append(out, r)
 	}
 	return out
+}
+
+// forDevices tells whether a policy is for a device, so that what it remembers of
+// devices is not about others. nil: it is for every one, or what one of them does
+// counts for those that share a session with it (share=). A device that is not
+// known counts as one of them.
+func forDevices(st netfilter.PolicyState) func(client net.IP) bool {
+	if len(st.Clients)+len(st.Excluded) == 0 || slices.ContainsFunc(st.Policy.Domains, func(d string) bool { return strings.Contains(d, "share=") }) {
+		return nil
+	}
+	var d dnsinspect.Devices
+	d.MACs, d.Nets = splitClients(st.Clients)
+	d.ExcludeMACs, d.ExcludeNets = splitClients(st.Excluded)
+	nobody := len(st.Clients) > 0 && len(d.MACs)+len(d.Nets) == 0 // no usable entry
+	return func(client net.IP) bool {
+		a, ok := netip.AddrFromSlice(client)
+		if !ok || nobody {
+			return !nobody
+		}
+		a = a.Unmap()
+		mac := ""
+		if len(d.MACs)+len(d.ExcludeMACs) > 0 {
+			if mac = sniproxy.MAC(a); mac == "" {
+				return true
+			}
+		}
+		return d.Covers(a, mac)
+	}
 }
 
 func (e *Engine) isDaemon() bool {
@@ -2174,6 +2212,7 @@ func (e *Engine) Warnings() []string {
 		}
 	}
 	w = append(w, e.timeWarnings(cfg)...)
+	w = append(w, e.varWarnings(cfg)...)
 	for _, p := range cfg.Policies {
 		if p.RulesMistake != "" && p.Enabled {
 			w = append(w, fmt.Sprintf("policy %q blocks the whole internet for its devices, because its rules have a mistake: %s", p.Name, p.RulesMistake))

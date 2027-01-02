@@ -267,7 +267,7 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 		res.Notes = append(res.Notes, fmt.Sprintf("redirect: rule: the policy's devices connect to %s instead, and nobody is asked for this name", r.To))
 		for _, s := range set.StepsFor(name) { // an if: may block it for a device
 			if s.Route != nil && s.Route.If != nil {
-				res.Notes = append(res.Notes, stepNotes(s, e.sessionTTL(), name)...)
+				res.Notes = append(res.Notes, stepNotes(s, e.sessionTTL(), p.Vars.Show, name)...)
 			}
 		}
 		// What the policy itself, or one for every device, says of the other site.
@@ -329,7 +329,7 @@ func (e *Engine) testRedirect(cfg *config.Config, name string, res *DomainTest) 
 			pretends = match.Pretends(mr.DropType, o.Pretends())
 			if mr.Route {
 				for _, s := range set.StepsOf(mr.Names, mr.Name, r.To) {
-					res.Notes = append(res.Notes, stepNotes(s, e.sessionTTL(), mr.Name, r.To)...)
+					res.Notes = append(res.Notes, stepNotes(s, e.sessionTTL(), o.Vars.Show, mr.Name, r.To)...)
 				}
 			}
 			return mr.Drop

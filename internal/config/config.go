@@ -239,8 +239,10 @@ type Policy struct {
 	RulesMistake, TabMistake string `json:"-"`
 	// Timely is set by Runtime for rules that ask what time it is. NoClock: until that
 	// is known the policy blocks as with a mistake.
-	Timely  *Timely `json:"-"`
-	NoClock bool    `json:"-"`
+	Timely *Timely `json:"-"`
+	// Vars is set by Runtime for rules with variables.
+	Vars    *Vars `json:"-"`
+	NoClock bool  `json:"-"`
 	// MITMAuto also opens the sites that the policy's redirect: rules lead
 	// elsewhere, on the connections that they lead (see LedLines).
 	MITMAuto bool `json:"mitm_auto,omitempty"`
@@ -813,8 +815,8 @@ func (c *Config) merge(p Policy, h *carried) Policy {
 	}
 	q.blockBrowserRules()
 	q.Domains = dedupKeepComments(q.Domains)
-	if h != nil && h.timed != nil && len(q.Domains)+len(q.ASNs)+len(q.CIDRs)+len(q.Devices) == 0 {
-		q.Domains = []string{NoSite} // it only turns policies on and off
+	if h != nil && (h.timed != nil || h.vars != nil) && len(q.Domains)+len(q.ASNs)+len(q.CIDRs)+len(q.Devices) == 0 {
+		q.Domains = []string{NoSite} // it only turns policies on and off, or sets variables
 	}
 	sort.Ints(q.ASNs)
 	q.ASNs = dedupInt(q.ASNs)
@@ -855,6 +857,9 @@ func (c *Config) RuntimeAt(clock Clock) *Config {
 				q.Timely.way, q.Timely.Ever = clock.way(h.times), c.Expand(p).Domains
 				q.Timely.rest(q.Domains)
 			}
+		}
+		if h != nil && len(h.errs) == 0 {
+			q.Vars = h.vars
 		}
 		if p.Enabled {
 			q.RulesMistake, q.TabMistake = c.Mistake(p)
@@ -1861,7 +1866,7 @@ func normalizeRule(s string) string {
 // not count: they block, they do not decide what the policy routes).
 func (p Policy) HasDomains() bool {
 	for _, d := range p.Domains {
-		if r := match.StripComment(d); r != "" && !isDrop(r) {
+		if r := match.StripComment(d); r != "" && !isDrop(r) && !onlyBlocks(r) {
 			return true
 		}
 	}
@@ -1882,7 +1887,7 @@ func (p Policy) HasSessions() bool {
 // HasDrops reports whether the policy has drop: rules.
 func (p Policy) HasDrops() bool {
 	for _, d := range p.Domains {
-		if isDrop(match.StripComment(d)) {
+		if r := match.StripComment(d); isDrop(r) || onlyBlocks(r) {
 			return true
 		}
 	}

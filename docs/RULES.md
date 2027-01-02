@@ -134,6 +134,55 @@ and again at the minute when others count:
 - Devices that follow this router by [its own policies](APPS.md) get the rules as they are, and go
   by their own clock. A policy that asks for the time cannot be copied as rules of version 1.
 
+### Variables
+
+```
+@rules 2.1
+var work = false
+start.example -> set($work, true, for: 8h)
+stop.example -> set($work, false)
+chat.example and $work -> drop
+```
+
+Each device has values of its own. The router sees what a device looks up, not which name a
+connection is for:
+
+```
+phone looks start.example up --> $work is true for the phone, for 8 hours
+                             \--> chat.example, which it looked up before, is blocked at once
+phone looks chat.example up  --> blocked while $work is true, for this phone only
+```
+
+- A variable is set when a device looks the site up, before it gets the answer. The site need not
+  exist, so a made-up name can be a switch. A site whose address the device still remembers sets
+  nothing. Devices that hide their lookups (encrypted DNS that is not blocked) set nothing either.
+- What a lookup sets counts for the site itself two seconds later, so that the first connection
+  still goes by the value from before.
+- For the other sites it counts for the next connections at once. What the MITM rules or
+  `on time(...)` set, and the end of `for:`, count within about two seconds.
+- The daemon remembers for a day what each device looked up that such a rule is about: 256 names
+  of a device, 4096 in all. The oldest make room. For them the rule ends about ten minutes after
+  the last use, and both the rule and a new value count again from the next lookup.
+- A policy has at most 4096 sessions (a device and an address). For what is over that, the oldest
+  end and the rule does nothing until the next lookup. A rule for `**` can get there, so name
+  sites where you can, or route the whole device.
+- An address that gets blocked is blocked at once, for open connections too. One that gets
+  another way goes it when the connection is opened again.
+- The rule holds as long as the variable has its value. With `for:` it starts at a lookup only,
+  and holds as long as `for:` says, also when the variable has another value by then.
+- A device's IPv4 address and its IPv6 addresses count as different devices. The values are gone
+  after a restart of Snake.
+- `redirect` cannot ask a variable, and for a site that a `redirect` leads elsewhere a new value
+  counts from the next lookup.
+- Where several policies for a device have such rules for one name, the first that does something
+  at the lookup acts, as for other rules that act for one device. When it stops, the next policy
+  takes over at the next lookup, not before.
+- A kernel without NFQUEUE does not show Snake the lookups, so these rules do nothing there. A
+  warning says so.
+- *Learned addresses* and the domain test show such a rule with its condition, as in
+  `if:$work;then:drop:chat.example`. `snake rules export --expand` writes it as a comment, and a
+  policy with variables cannot be copied to a device as rules of version 1.
+
 ## In which order rules count
 
 1. `!` leaves a name out. A later policy can still take it.
@@ -604,7 +653,9 @@ Options are those of `session[...]`: `ttl`, `onlookup`, `share`.
   - Condition does not hold: `else:` names get `else:`'s action.
   - Either way, `finally:` names get `finally:`'s action, checked after the branch: a name in
     both uses the branch.
-  - A name no applicable part has is not routed by this rule.
+  - A name no applicable part has is not routed by this rule. A plain rule that matches it
+    too (`netflix.com` and `if:disneyplus.com;then:drop:www.netflix.com`) then counts, for
+    every device.
 - The latest decision for a device and address wins: a route session replaces a drop session for
   the same address and vice versa (e.g. when the device opens the `if:` site after a blocked
   lookup).

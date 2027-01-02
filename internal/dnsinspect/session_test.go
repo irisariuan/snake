@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
@@ -94,6 +96,91 @@ func TestRouteAnswer(t *testing.T) {
 	}
 	if i.Stats().Dropped != dropped+1 || i.Stats().Added != added {
 		t.Fatalf("drop branch: stats %+v", i.Stats())
+	}
+}
+
+// A plain rule counts where no branch acts, for every device.
+func TestPlainBesideRoute(t *testing.T) {
+	rec := &system.Recorder{}
+	i := &Inspector{IPSet: netfilter.IPSet{R: rec}, CacheTTL: time.Hour}
+	asked := ""
+	route := func(id string) func(string, []string, string, string, string, []string) (string, error) {
+		return func(string, []string, string, string, string, []string) (string, error) {
+			asked += id
+			return "", nil
+		}
+	}
+	set := match.MustCompile([]string{"**", "if:a.example;then:drop:b.example"})
+	i.SetRules([]Rules{{ID: 1, Name: "p", Set: set, Set4: "SNK_1_d4", Route: route("1")}, {ID: 2, Name: "q", Set: set, Set4: "SNK_2_d4", Route: route("2")}})
+	w := i.handle(answerPacket("b.example", net.IPv4(203, 0, 113, 9)))
+	if w == nil {
+		t.Fatal("answer released before the address was added")
+	}
+	w()
+	// The next policy is asked where no branch of the first acts; plain rules count in each.
+	if s := i.Stats(); asked != "12" || s.Added != 2 || s.Matched != 2 {
+		t.Fatalf("asked %q, stats %+v", asked, s)
+	}
+}
+
+// A rule for one device is asked for the devices of its policy, and the first
+// that does something counts.
+func TestRouteForDevices(t *testing.T) {
+	asked := ""
+	act := map[string]string{}
+	rules := func(id int, name, device string) Rules {
+		return Rules{ID: id, Name: name, Set: match.MustCompile([]string{"if:a.example;then:drop:b.example"}), For: func(c net.IP) bool { return device == "" || c.String() == device },
+			Route: func(string, []string, string, string, string, []string) (string, error) {
+				asked += name
+				return act[name], nil
+			},
+			LookedUp: func(string, []string) { asked += " " + name }}
+	}
+	i := &Inspector{}
+	i.SetRules([]Rules{rules(1, "x", "192.168.50.99"), rules(2, "y", "192.168.50.10"), rules(3, "z", "")})
+	for _, c := range []struct{ act, want string }{{"", "yz y z"}, {match.ActDrop, "y y z"}} {
+		asked, act["y"] = "", c.act
+		if w := i.handle(answerPacket("b.example", net.IPv4(203, 0, 113, 9))); w != nil {
+			w()
+		}
+		if asked != c.want {
+			t.Errorf("%q: %q, want %q", c.act, asked, c.want)
+		}
+	}
+}
+
+// A site without an address was looked up too.
+func TestLookedUpWithoutAddress(t *testing.T) {
+	var got []string
+	i := &Inspector{}
+	i.SetRules([]Rules{{ID: 1, Set: match.MustCompile([]string{"x.example"}), FollowCNAME: true, LookedUp: func(c string, names []string) { got = append(got, c+" "+strings.Join(names, ",")) }}})
+	ask := func(typ dnsmessage.Type, rcode dnsmessage.RCode) []byte {
+		m := dnsmessage.Message{Header: dnsmessage.Header{Response: true, RCode: rcode}, Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("Start.example."), Type: typ, Class: dnsmessage.ClassINET}}}
+		b, err := m.Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, c := range []struct {
+		msg    []byte
+		client string
+		want   bool
+	}{
+		{ask(dnsmessage.TypeA, dnsmessage.RCodeNameError), "192.168.50.10", true},
+		{ask(dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess), "192.168.50.10", true},
+		{BuildAnswer(t, "start.example", nil, "0.0.0.0"), "192.168.50.10", true},
+		{ask(dnsmessage.TypeA, dnsmessage.RCodeServerFailure), "192.168.50.10", false},
+		{ask(dnsmessage.TypeTXT, dnsmessage.RCodeNameError), "192.168.50.10", false},
+		{ask(dnsmessage.TypeA, dnsmessage.RCodeNameError), "127.0.0.1", false},
+	} {
+		got = nil
+		if w := i.handleMsg(net.ParseIP(c.client), c.msg, false); w != nil {
+			w()
+		}
+		if ok := len(got) == 1 && got[0] == "192.168.50.10 start.example"; ok != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
 	}
 }
 

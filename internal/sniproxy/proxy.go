@@ -109,6 +109,10 @@ type Policy struct {
 	// client's sessions now do with the destination (match.ActRoute,
 	// match.ActDrop, or "": not routed by this policy).
 	Route func(client, dst netip.Addr, rule, name string) (string, error)
+	// Acts reports whether one of those rules does anything for the client now, or did and
+	// it goes on for the destination, without doing it. Where none does, a plain rule or a
+	// later policy takes the connection. nil: not known.
+	Acts func(client, dst netip.Addr, name string) bool
 	// Cond receives destinations of connections matching if: atoms.
 	Cond func(dst netip.Addr, hits []match.CondHit)
 	// ECH is what happens to the policy's clients' Encrypted Client Hello
@@ -679,20 +683,32 @@ func reset(c *net.TCPConn) {
 
 // match finds the first policy whose rules match name and that applies to
 // the client.
-func (p *Proxy) match(name string, client netip.Addr, v6 bool) (Policy, match.Result, bool) {
-	return matchIn(name, p.applicable(client), v6)
+func (p *Proxy) match(name string, client, dst netip.Addr) (Policy, match.Result, bool) {
+	return matchIn(name, p.applicable(client), client, dst)
+}
+
+// matchFor is what the policy's rules say of a client's connection to name at dst.
+func (pol *Policy) matchFor(client, dst netip.Addr, name string) match.Result {
+	res := pol.Set.MatchAny(name)
+	if !res.Route || pol.Acts == nil || pol.Acts(client, dst, name) {
+		return res
+	}
+	if res.Plain == "" {
+		return match.Result{}
+	}
+	return match.Result{Matched: true, Rule: res.Plain, Name: res.PlainName}
 }
 
 // matchIn finds the first of pols whose rules match name. On IPv6, a
 // V6Off policy only enforces its drop: rules, leaving routing to later
 // policies or WAN (matching 6/mangle).
-func matchIn(name string, pols []Policy, v6 bool) (Policy, match.Result, bool) {
+func matchIn(name string, pols []Policy, client, dst netip.Addr) (Policy, match.Result, bool) {
 	if name == "" {
 		return Policy{}, match.Result{}, false
 	}
 	for _, pol := range pols {
-		if res := pol.Set.MatchAny(name); res.Matched {
-			if v6 && pol.V6Off && !res.Drop && !res.Route {
+		if res := pol.matchFor(client, dst, name); res.Matched {
+			if dst.Is6() && pol.V6Off && !res.Drop && !res.Route {
 				continue
 			}
 			return pol, res, true
@@ -791,7 +807,7 @@ const (
 // policies take every ECH connection (route after its own rules). A route
 // policy's destination is not learned, since it is a CDN address that
 // many unrelated sites share.
-func matchECH(name string, pols []Policy, v6 bool) (pol Policy, res match.Result, outcome int) {
+func matchECH(name string, pols []Policy, client, dst netip.Addr) (pol Policy, res match.Result, outcome int) {
 	for _, pol := range pols {
 		switch pol.ECH {
 		case ECHDrop:
@@ -799,10 +815,10 @@ func matchECH(name string, pols []Policy, v6 bool) (pol Policy, res match.Result
 		case ECHPassthrough:
 			return pol, match.Result{}, echPassed
 		}
-		if pol, res, ok := matchIn(name, []Policy{pol}, v6); ok {
+		if pol, res, ok := matchIn(name, []Policy{pol}, client, dst); ok {
 			return pol, res, echByRule
 		}
-		if pol.ECH == ECHRoute && !(v6 && pol.V6Off) {
+		if pol.ECH == ECHRoute && !(dst.Is6() && pol.V6Off) {
 			return pol, match.Result{Matched: true}, echRouteAll
 		}
 	}
@@ -867,11 +883,11 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 		p.ech.Add(1)
 		var outcome int
 		pols := p.applicable(client)
-		d.pol, d.res, outcome = matchECH(hello.ServerName, pols, v6)
+		d.pol, d.res, outcome = matchECH(hello.ServerName, pols, client, dst.Addr())
 		if outcome == echReset || outcome == echPassed || outcome == echRouteAll {
 			// A made-up extension must not decide: then the connection is
 			// matched by its name, like any other.
-			pol, res, matched := matchIn(hello.ServerName, pols, v6)
+			pol, res, matched := matchIn(hello.ServerName, pols, client, dst.Addr())
 			var plain *Policy
 			if matched {
 				plain = &pol
@@ -937,7 +953,7 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 			ok = true
 		}
 	} else {
-		d.pol, d.res, ok = p.match(hello.ServerName, client, v6)
+		d.pol, d.res, ok = p.match(hello.ServerName, client, dst.Addr())
 	}
 	// Destinations of route: rules' if: atoms count for their conditions.
 	if hello.ServerName != "" {
@@ -963,7 +979,10 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 			d.res.Drop, routeDrop = true, true // drop session started by Route
 		case match.ActRoute:
 		default:
-			ok = false // no branch for this client: not routed by this policy
+			// No branch for this client: as a plain rule beside it says, or not
+			// routed by this policy.
+			ok = d.res.Plain != ""
+			d.res = match.Result{Matched: true, Rule: d.res.Plain, Name: d.res.PlainName}
 		}
 	}
 	switch {
