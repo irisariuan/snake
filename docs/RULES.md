@@ -440,8 +440,8 @@ converted:
 
 Invalid lines are skipped and reported. On *Library → Rule lists*, a file whose lines fit the
 [MITM card](HTTPS.md) better opens as a list for that card. *Used in* changes it
-before you save. The rules take a line such as `! bank.example` for a comment, as block lists do;
-the MITM card leaves that site alone.
+before you save. An import as rules takes a line with `!` and more than one word, such as
+`!bank.example # never`, for a comment, as block lists do; the MITM card leaves that site alone.
 
 **Export** a list or a policy (with or without its lists inlined) as a `.rules` file. A policy in
 version 2 with its lists inlined is written in version 1, as the router works with it.

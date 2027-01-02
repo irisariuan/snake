@@ -53,6 +53,9 @@ test('a list that was read keeps what each kind makes of it', () => {
   assert.equal(staysRules(le, renamedText), '');
   const d = toMITM(le, renamedText);
   assert.deepEqual([d.name, d.text, d.left.left_out_count], ['Mine', '*\n!bank.example # never', 3]);
+  // The address it was read from counts, not one that the file names.
+  const named = text.replace('\n\n', '\n@source https://other.example/x\n\n');
+  assert.equal(toMITM({ ...le, text: named, read: named, mitm: { ...mitm, source: 'https://a.example/x' } }, named).source, 'https://a.example/x');
   const back = toRules({ ...d, name: 'Ads' }, d.text);
   assert.match(back.text, /@name Ads\n[^]*\n\n\*\n$/);
   assert.equal(staysRules(back, back.text), '');
@@ -65,4 +68,8 @@ test('what was read as rules and lost lines never becomes a MITM list', () => {
   assert.match(staysRules({ text, read: text, mitm: { text: 'a.example' } }, text + 'b.example\n'), /Import it again/);
   assert.match(staysRules({ text, read: text, refused: 'line 2 cannot be read' }, text), /line 2 cannot be read/);
   assert.match(staysRules({ text, read: '', mitm: null }, text), /Import it again/);
+  // All taken out by hand: it begins again.
+  const empty = text.replace('a.example', '');
+  assert.equal(staysRules({ text, read: text, refused: 'no' }, empty), '');
+  assert.equal(toMITM({ text, read: text, refused: 'no' }, empty).text, '');
 });

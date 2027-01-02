@@ -338,7 +338,7 @@ test('An imported list opens as the kind that leaves out fewer lines', async ({ 
   await expect(page.locator('#mitm-list-name')).toHaveValue('fix');
   await page.getByRole('button', { name: 'Back' }).click();
   await page.getByRole('button', { name: 'Discard' }).click();
-  // The rules take "! …" for a comment: the MITM card still gets that line.
+  // An import as rules takes "!… # …" for a comment: the MITM card still gets that line.
   await bring('all.txt', '*\n!bank.example # never\n');
   await expect(page.locator('#list-kind')).toHaveAttribute('data-value', '');
   await choose(page.locator('#list-kind'), 'mitm');
@@ -351,6 +351,9 @@ test('An imported list opens as the kind that leaves out fewer lines', async ({ 
   await page.locator('#snake .dd-pop [role=option][data-value="mitm"]').click();
   await expect(page.locator('#snake')).toContainText('This cannot be a list for the MITM card');
   await expect(page.locator('#list-kind')).toHaveAttribute('data-value', '');
+  // The refusal is the answer that was asked for.
+  expect(problems.filter((p) => !p.includes('/api/mitm/lists/read'))).toEqual([]);
+  problems.length = 0;
 });
 
 // Settings from before the switch for ECH: only sites with ECH until the

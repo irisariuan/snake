@@ -77,19 +77,25 @@ function fileText(d, body) {
 
 /* A new list can change its kind in the editor, with what was typed so far. What the daemon
  * read from a file as rules (le.read) has lost lines that mean something in the MITM card,
- * such as "! bank.example": only the daemon's own reading for that card (le.mitm, or
+ * such as "!bank.example # never": only the daemon's own reading for that card (le.mitm, or
  * le.refused: why there is none) may become a list for it, and only while the rules are
  * as they were read (le.read: their text). */
 
 /** Why the rule list le cannot become one for the MITM card; '': it can. */
 export function staysRules(le, text) {
   if (le.read == null) return '';
-  if (apart(text).body !== apart(le.read).body || !(le.mitm || le.refused)) return tx`This list was read as rules for sites, and then changed. Import it again to use it in the MITM card.`;
+  const now = apart(text).body, was = apart(le.read).body;
+  if (!now && was) return ''; // begun again: nothing is left to lose
+  if (now !== was || !(le.mitm || le.refused)) return tx`This list was read as rules for sites, and then changed. Import it again to use it in the MITM card.`;
   return le.refused ? tx`This cannot be a list for the MITM card: ${said(le.refused)}` : '';
 }
 export function toMITM(le, text) {
   const { body, ...meta } = apart(text), changed = le.changed || false;
-  if (le.read != null) return { ...le.mitm, ...meta, changed, rules: { ...le, text } };
+  if (le.read != null && body === apart(le.read).body) {
+    // An address that the file names by itself does not take the place of its own.
+    if (meta.source === apart(le.read).source) meta.source = le.mitm.source;
+    return { ...le.mitm, ...meta, changed, rules: { ...le, text } };
+  }
   return { old: '', ...meta, text: body.split('\n').map((l) => l.trim()).filter(Boolean).join('\n'), changed };
 }
 export function toRules(d, text) {
