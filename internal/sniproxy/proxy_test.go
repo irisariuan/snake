@@ -187,6 +187,28 @@ func TestProxyPlainBesideRoute(t *testing.T) {
 	}
 }
 
+// A policy whose branches do nothing for the device leaves the site to the next.
+func TestProxyNextPolicy(t *testing.T) {
+	first := netflix()
+	first.ID, first.Name, first.Mark, first.Set = 9, "first", 0x90000, match.MustCompile([]string{"if:a.example;then:drop:b.example"})
+	acts := false
+	first.Acts = func(netip.Addr, string) bool { return acts }
+	first.Route = func(netip.Addr, netip.Addr, string, string) (string, error) { return match.ActDrop, nil }
+	next := netflix()
+	next.Set = match.MustCompile([]string{"b.example"})
+	h := newHarness(t, []Policy{first, next})
+	if _, err := h.send(t, snitest.Hello(snitest.Name("b.example"))); err != nil {
+		t.Fatal(err)
+	}
+	if m := h.mark(t); m != 0x10000 {
+		t.Errorf("mark %#x", m)
+	}
+	acts = true
+	if got, _ := h.send(t, snitest.Hello(snitest.Name("b.example"))); len(got) != 0 {
+		t.Errorf("relayed %d bytes", len(got))
+	}
+}
+
 func TestProxyRefusesDrop(t *testing.T) {
 	h := newHarness(t, []Policy{netflix()})
 	got, _ := h.send(t, snitest.Hello(snitest.Name("ads.netflix.com")))

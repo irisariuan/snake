@@ -23,7 +23,7 @@ import (
 //	$work has another value     ---> what the device looked up before is decided again (followVars)
 //
 // A rule with for: starts by a lookup only, and goes on until that is over. Without it the
-// session is there as long as the value and the lookup are (renewEvery), not session_ttl.
+// session is there as long as the value and the lookup are (renewVars), not session_ttl.
 
 const (
 	// ownLook is how long a lookup, and the first connection after it, go by the values
@@ -33,8 +33,9 @@ const (
 	// a name, and how long.
 	maxVarNames, maxVarLooks, maxVarAddrs = 256, 4096, 64
 	varLookTTL                            = 24 * time.Hour
-	// renewEvery is how often sessions that ended by session_ttl begin again.
-	renewEvery = 20 * time.Second
+	// A session of such a rule without for: holds for varHold, and begins anew long before
+	// that is over.
+	varHold, renewEvery, renewAt = 10 * time.Minute, 20 * time.Second, 5 * time.Minute
 )
 
 // varStore has the lookups that rules with a condition on a variable are about.
@@ -194,14 +195,21 @@ func (e *Engine) rememberLook(p config.Policy, set *match.Set, a *asking, steps 
 	s := &e.vars
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	next.n = s.version(p)
 	d := varDevice{p.ID, a.client}
 	l := s.looks[d][a.name]
 	if l == nil {
 		if len(s.looks[d]) >= maxVarNames {
 			s.forgetOldest(d)
 		}
-		if s.n >= maxVarLooks {
-			s.forgetOldest(slices.Collect(maps.Keys(s.looks))...)
+		if s.n >= maxVarLooks { // of the device with the most, so that none takes the place of others
+			most := d
+			for o, names := range s.looks {
+				if len(names) > len(s.looks[most]) {
+					most = o
+				}
+			}
+			s.forgetOldest(most)
 		}
 		if s.looks == nil {
 			s.looks = map[varDevice]map[string]*varLook{}
@@ -212,8 +220,12 @@ func (e *Engine) rememberLook(p config.Policy, set *match.Set, a *asking, steps 
 		l = &varLook{addrs: map[string]time.Time{}}
 		s.looks[d][a.name] = l
 		s.n++
+	} else if l.values != next.values || l.n != next.n {
+		// A session of what it was decided before may go on: followVars ends it.
+		next.n = 0
+		maps.Copy(next.rules, l.rules)
 	}
-	next.addrs, next.n = l.addrs, s.version(p)
+	next.addrs = l.addrs
 	*l = next
 	for _, v := range addrs {
 		if x, err := netip.ParseAddr(v); err == nil {
@@ -254,6 +266,11 @@ func (a *asking) picks(st match.Step, matched string) (kind string, opts match.O
 	if st.Route == nil {
 		return match.ActDrop, st.Drop.Opts, true
 	}
+	defer func() {
+		if ok && holdsByVar(st.Raw()) {
+			opts.TTL = varHold
+		}
+	}()
 	x := st.Route.Pick(a.holds(st.Route), matched, a.name)
 	if x == nil {
 		return "", opts, false
@@ -261,21 +278,15 @@ func (a *asking) picks(st match.Step, matched string) (kind string, opts match.O
 	return x.Kind, x.Opts, true
 }
 
-// forgetOldest takes the oldest sixteenth of these devices' names out. s.mu is held.
-func (s *varStore) forgetOldest(devices ...varDevice) {
-	type one struct {
-		varLookKey
-		at time.Time
-	}
-	var all []one
-	for _, d := range devices {
-		for name, l := range s.looks[d] {
-			all = append(all, one{varLookKey{d, name}, l.at})
-		}
-	}
-	slices.SortFunc(all, func(a, b one) int { return a.at.Compare(b.at) })
-	for _, x := range all[:min(len(all), len(all)/16+1)] {
-		s.forget(x.varDevice, x.name)
+// holdsByVar: a rule of version 1 holds while a condition on a variable does.
+func holdsByVar(rule string) bool { return config.AsksVar(rule) && !saysHowLong(rule) }
+
+// forgetOldest takes the oldest sixteenth of a device's names out. Their sessions go on
+// while the rules say so (endForgotten). s.mu is held.
+func (s *varStore) forgetOldest(d varDevice) {
+	names := slices.SortedFunc(maps.Keys(s.looks[d]), func(a, b string) int { return s.looks[d][a].at.Compare(s.looks[d][b].at) })
+	for _, name := range names[:min(len(names), len(names)/16+1)] {
+		s.forget(d, name)
 	}
 }
 
@@ -340,6 +351,11 @@ func (e *Engine) followAllVars() {
 	s.mu.Unlock()
 	if renew {
 		e.renewVars(list)
+		for id, on := range with {
+			if on {
+				e.endForgotten(id, "")
+			}
+		}
 	}
 	for id, rules := range gone {
 		if len(e.endSessions(id, func(se *Session) bool { return rules[se.Rule] && !saysHowLong(se.Rule) })) > 0 {
@@ -351,7 +367,66 @@ func (e *Engine) followAllVars() {
 	}
 }
 
-// renewVars has followVars do again what these devices have no session for any more.
+// endForgotten ends the sessions of a policy, or of one device, that no lookup stands for
+// any more and whose rule does not do that now.
+func (e *Engine) endForgotten(policy int, client string) {
+	p, ok := e.runtimePolicy(policy)
+	if !ok || p.Vars == nil {
+		return
+	}
+	var own []Session
+	for _, se := range e.Sessions(policy) {
+		if (client == "" || se.Client == client) && se.Source != SessionWebRTC && holdsByVar(se.Rule) {
+			own = append(own, se)
+		}
+	}
+	if len(own) == 0 {
+		return
+	}
+	s := &e.vars
+	known := map[sessionKey]bool{}
+	s.mu.Lock()
+	for _, se := range own {
+		d := varDevice{policy, se.Client}
+		if known[sessionKey{policy, se.Client, ""}] {
+			continue
+		}
+		known[sessionKey{policy, se.Client, ""}] = true
+		for _, l := range s.looks[d] {
+			for x := range l.addrs {
+				known[sessionKey{policy, se.Client, x}] = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	steps := map[string]match.Step{}
+	for _, st := range e.domainSet(p).Steps {
+		steps[st.Raw()] = st
+	}
+	over := map[sessionKey]bool{}
+	for _, se := range own {
+		k := sessionKey{policy, se.Client, se.Addr}
+		if known[k] {
+			continue
+		}
+		st, ok := steps[se.Rule]
+		if ok {
+			var kind string
+			kind, _, ok = e.asking(p, se.Client, se.Name).picks(st, se.Name)
+			ok = ok && (kind == match.ActDrop) == (se.Source == SessionDrop)
+		}
+		over[k] = !ok
+	}
+	if len(e.endSessions(policy, func(se *Session) bool {
+		return over[sessionKey{policy, se.Client, se.Addr}] && holdsByVar(se.Rule)
+	})) > 0 {
+		if err := e.writeSessionChains(policy); err != nil {
+			logx.Warnf("rules with variables: %v", err)
+		}
+	}
+}
+
+// renewVars has followVars do again what these devices soon have no session for any more.
 func (e *Engine) renewVars(list []varDevice) {
 	has, full := map[sessionKey]bool{}, map[int]bool{}
 	for _, d := range list {
@@ -361,6 +436,9 @@ func (e *Engine) renewVars(list []varDevice) {
 		all := e.Sessions(d.policy)
 		full[d.policy] = len(all) >= maxSessions // those that gave way do not come back each time
 		for _, se := range all {
+			if !se.Permanent && se.Expires.Sub(e.rem.time()) < renewAt {
+				continue
+			}
 			has[sessionKey{d.policy, se.Client, se.Addr}] = true
 		}
 	}
@@ -370,7 +448,7 @@ func (e *Engine) renewVars(list []varDevice) {
 	for _, d := range list {
 		for _, l := range s.looks[d] {
 			for x := range l.addrs {
-				if !full[d.policy] && l.act != nil && isV6(x) == isV6(d.client) && !has[sessionKey{d.policy, d.client, x}] {
+				if !full[d.policy] && l.act != nil && holdsByVar(l.act.rule) && isV6(x) == isV6(d.client) && !has[sessionKey{d.policy, d.client, x}] {
 					l.n = 0
 					break
 				}
@@ -488,6 +566,7 @@ func (e *Engine) followVars(policy int, client string) {
 			logx.Warnf("rules with variables: %v", err)
 		}
 	}
+	e.endForgotten(policy, client)
 	logx.Debugf("policy %s: %d sites that %s looked up go by other values of variables", p.Name, len(names), client)
 }
 

@@ -1596,6 +1596,7 @@ func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState,
 			sp.Route = func(client, dst netip.Addr, rule, name string) (string, error) {
 				return e.RouteAction(id, client.Unmap().String(), []string{dst.Unmap().String()}, rule, name, name)
 			}
+			sp.Acts = func(client netip.Addr, name string) bool { return e.acts(id, client.Unmap().String(), name) }
 		}
 		sp.MACs, sp.Nets = splitClients(st.Clients)
 		sp.ExcludeMACs, sp.ExcludeNets = splitClients(st.Excluded)
@@ -1883,6 +1884,7 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 				return e.RouteAction(id, client, addrs, rule, name, matched, all...)
 			}
 		}
+		r.For = forDevices(st)
 		if p.Vars != nil {
 			id := p.ID
 			r.LookedUp = func(client string, names []string) { e.lookedUp(id, client, names) }
@@ -1890,6 +1892,34 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 		out = append(out, r)
 	}
 	return out
+}
+
+// forDevices tells whether a policy is for a device, so that what it remembers of
+// devices is not about others. nil: it is for every one, or what one of them does
+// counts for those that share a session with it (share=). A device that is not
+// known counts as one of them.
+func forDevices(st netfilter.PolicyState) func(client net.IP) bool {
+	if len(st.Clients)+len(st.Excluded) == 0 || slices.ContainsFunc(st.Policy.Domains, func(d string) bool { return strings.Contains(d, "share=") }) {
+		return nil
+	}
+	var d dnsinspect.Devices
+	d.MACs, d.Nets = splitClients(st.Clients)
+	d.ExcludeMACs, d.ExcludeNets = splitClients(st.Excluded)
+	nobody := len(st.Clients) > 0 && len(d.MACs)+len(d.Nets) == 0 // no usable entry
+	return func(client net.IP) bool {
+		a, ok := netip.AddrFromSlice(client)
+		if !ok || nobody {
+			return !nobody
+		}
+		a = a.Unmap()
+		mac := ""
+		if len(d.MACs)+len(d.ExcludeMACs) > 0 {
+			if mac = sniproxy.MAC(a); mac == "" {
+				return true
+			}
+		}
+		return d.Covers(a, mac)
+	}
 }
 
 func (e *Engine) isDaemon() bool {

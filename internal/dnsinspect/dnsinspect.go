@@ -66,6 +66,9 @@ type Rules struct {
 	// LookedUp is told of what a device looks up, before it gets the answer and
 	// after the rules did what they do with it. nil: nobody asks.
 	LookedUp func(client string, names []string)
+	// For reports whether the policy is for a device. What its rules remember of
+	// one is left out for others. nil: it is for every one.
+	For func(client net.IP) bool
 }
 
 // Answer is the relevant content of a DNS response.
@@ -508,11 +511,47 @@ func routable(ips []net.IP) []net.IP {
 // handleMsg inspects one DNS message sent to dst.
 func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
 	ans, ok := ParseAnswer(msg)
+	ans.IPs = routable(ans.IPs)
+	if !ok || len(ans.IPs) == 0 {
+		return i.withoutAddr(dst, ans, msg)
+	}
 	w := i.handleAnswer(dst, ans, ok, tcp)
 	if w == nil {
 		return nil
 	}
 	return func() { _ = w() } // counted and logged
+}
+
+// withoutAddr is for a lookup of a site that has no address: the device looked
+// it up all the same.
+func (i *Inspector) withoutAddr(dst net.IP, ans Answer, msg []byte) func() {
+	if dst.IsLoopback() {
+		return nil
+	}
+	i.mu.Lock()
+	rules := i.rules
+	i.mu.Unlock()
+	if !slices.ContainsFunc(rules, func(r Rules) bool { return r.LookedUp != nil }) {
+		return nil
+	}
+	var p dnsmessage.Parser
+	h, err := p.Start(msg)
+	if err != nil || !h.Response || h.RCode != dnsmessage.RCodeSuccess && h.RCode != dnsmessage.RCodeNameError {
+		return nil
+	}
+	q, err := p.Question()
+	if err != nil || q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA {
+		return nil
+	}
+	told := lookedUp(rules, dst, Answer{Question: clean(q.Name.String()), Chain: ans.Chain})
+	if len(told) == 0 {
+		return nil
+	}
+	return func() {
+		for _, tell := range told {
+			tell()
+		}
+	}
 }
 
 // Led takes an answer that Snake itself gives the device at dst for name,
@@ -587,22 +626,32 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 	// shared by two device policies must fill both. (Only the first one
 	// got it once, and the second policy's devices then went via WAN, or
 	// past its drop: rule.) Session and route/drop session rules act for
-	// the asking device, so those stay with the first policy that has one.
+	// the asking device, so those stay with the first policy for it where
+	// one acts.
 	var works []func() error
-	perDevice := false
-	for _, d := range DecideAll(rules, ans) {
-		device := d.Result.Route || (d.Result.Session && d.Rules.Session != nil)
-		if device {
-			if perDevice {
-				if d.Result.Plain == "" {
-					continue
-				}
-				d.Result = Plain(d.Result)
-			}
-			perDevice = true
-		}
-		if w := i.apply(d.Rules, d.Result, ans, dst); w != nil {
+	add := func(w func() error) {
+		if w != nil {
 			works = append(works, w)
+		}
+	}
+	acted := false // by the works until then
+	for _, d := range DecideAll(rules, ans) {
+		if !d.Result.Route && !(d.Result.Session && d.Rules.Session != nil) {
+			add(i.apply(d.Rules, d.Result, ans, dst))
+			continue
+		}
+		if d.Rules.For == nil || d.Rules.For(dst) {
+			if w := i.forDevice(d.Rules, d.Result, ans, dst, &acted); w != nil {
+				add(func() error {
+					if acted {
+						return nil
+					}
+					return w()
+				})
+			}
+		}
+		if d.Result.Plain != "" { // for every device, where none acts
+			add(i.apply(d.Rules, match.Result{Matched: true, Rule: d.Result.Plain, Name: d.Result.PlainName}, ans, dst))
 		}
 	}
 	told := lookedUp(rules, dst, ans)
@@ -630,7 +679,7 @@ func lookedUp(rules []Rules, dst net.IP, ans Answer) (out []func()) {
 		return nil
 	}
 	for _, r := range rules {
-		if r.LookedUp == nil {
+		if r.LookedUp == nil || r.For != nil && !r.For(dst) {
 			continue
 		}
 		names := []string{ans.Question}
@@ -642,25 +691,13 @@ func lookedUp(rules []Rules, dst net.IP, ans Answer) (out []func()) {
 	return out
 }
 
-// Plain is the plain rule of a result with Route, which counts where none of
-// its steps acts.
-func Plain(res match.Result) match.Result {
-	return match.Result{Matched: true, Rule: res.Plain, Name: res.PlainName}
-}
-
-// apply does what one policy's matching rule asks for an answer sent to
-// dst. It returns the work that must finish before the answer is released
-// (nil: none).
-func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) func() error {
+// forDevice is apply for a rule that acts for the asking device only: no sets,
+// no records. acted: it did something.
+func (i *Inspector) forDevice(r Rules, res match.Result, ans Answer, dst net.IP, acted *bool) func() error {
 	if res.Route {
-		// Route or drop sessions for the asking device, by its condition.
-		// The sets, for every device, only by a plain rule beside it.
-		var plain func() error
-		if res.Plain != "" {
-			plain = i.apply(r, Plain(res), ans, dst)
-		}
+		// Route or drop sessions, by the device's condition.
 		if r.Route == nil || dst.IsLoopback() {
-			return plain
+			return nil
 		}
 		client := dst.String()
 		addrs := make([]string, 0, len(ans.IPs))
@@ -682,35 +719,37 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 			if act != "" && res.Plain == "" { // else counted with the plain rule
 				atomic.AddUint64(&i.stats.Matched, 1)
 			}
-			if plain != nil {
-				err = errors.Join(err, plain())
-			}
+			*acted = act != ""
 			return err
 		}
 	}
-	if res.Session && r.Session != nil {
-		// Routed for the asking device only: no sets, no records. The
-		// router's own lookups (pre-resolving) start no session.
-		if dst.IsLoopback() {
-			return nil
-		}
-		atomic.AddUint64(&i.stats.Matched, 1)
-		atomic.AddUint64(&i.stats.Sessions, 1)
-		client := dst.String()
-		addrs := make([]string, 0, len(ans.IPs))
-		for _, ip := range ans.IPs {
-			addrs = append(addrs, ip.String())
-		}
-		logx.Debugf("dns: %s matched %q -> session of %s in policy %s", ans.Question, res.Rule, client, r.Name)
-		return func() error {
-			err := r.Session(client, addrs, res.Rule, ans.Question, res.Opts)
-			if err != nil {
-				atomic.AddUint64(&i.stats.Errors, 1)
-				logx.Warnf("dns inspector: session: %v", err)
-			}
-			return err
-		}
+	// The router's own lookups (pre-resolving) start no session.
+	if dst.IsLoopback() {
+		return nil
 	}
+	atomic.AddUint64(&i.stats.Matched, 1)
+	atomic.AddUint64(&i.stats.Sessions, 1)
+	client := dst.String()
+	addrs := make([]string, 0, len(ans.IPs))
+	for _, ip := range ans.IPs {
+		addrs = append(addrs, ip.String())
+	}
+	logx.Debugf("dns: %s matched %q -> session of %s in policy %s", ans.Question, res.Rule, client, r.Name)
+	return func() error {
+		*acted = true
+		err := r.Session(client, addrs, res.Rule, ans.Question, res.Opts)
+		if err != nil {
+			atomic.AddUint64(&i.stats.Errors, 1)
+			logx.Warnf("dns inspector: session: %v", err)
+		}
+		return err
+	}
+}
+
+// apply does what one policy's matching rule asks for an answer sent to
+// dst, in the policy's sets. It returns the work that must finish before the
+// answer is released (nil: none).
+func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) func() error {
 	if res.Drop {
 		// Blocked: the addresses go to the drop sets instead.
 		r.Set4, r.Set6 = r.DropSet4, r.DropSet6

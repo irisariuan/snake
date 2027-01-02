@@ -153,13 +153,15 @@ phone looks start.example up --> $work is true for the phone, for 8 hours
 phone looks chat.example up  --> blocked while $work is true, for this phone only
 ```
 
-- A variable is set when a device looks the site up, before it gets the answer. A site whose
+- A variable is set when a device looks the site up, before it gets the answer. The site need not
+  exist, so a made-up name can be a switch. A site whose
   address the device still remembers sets nothing. Devices that hide their lookups (encrypted
   DNS that is not blocked) set nothing either.
 - What a lookup sets counts for the site itself two seconds later, so that the first connection
   still goes by the value from before.
 - For the other sites it counts for the next connections at once. The daemon remembers for a day
-  what each device looked up that such a rule is about (256 names of a device, 4096 in all). What
+  what each device looked up that such a rule is about (256 names of a device, 4096 in all; the
+  oldest make room, and for them a new value counts from the next lookup). What
   the MITM rules or `on time(...)` set, and the end of `for:`, count within about two seconds.
 - An address that gets blocked is blocked at once, for open connections too. One that gets
   another way goes it when the connection is opened again.
@@ -169,8 +171,8 @@ phone looks chat.example up  --> blocked while $work is true, for this phone onl
   after a restart of Snake.
 - `redirect` cannot ask a variable, and for a site that a `redirect` leads elsewhere a new value
   counts from the next lookup.
-- Where several policies have such rules for one name, only the first of them acts, as for other
-  rules that act for one device.
+- Where several policies for a device have such rules for one name, the first that does something
+  at the lookup acts, as for other rules that act for one device.
 - A kernel without NFQUEUE does not show Snake the lookups, so these rules do nothing there. A
   warning says so.
 - *Learned addresses* and the domain test show such a rule with its condition, as in

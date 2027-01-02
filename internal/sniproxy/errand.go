@@ -88,6 +88,7 @@ func forErrands(kernel []Policy) []Policy {
 		pol.MACs, pol.Nets, pol.ExcludeMACs, pol.ExcludeNets = nil, nil, nil, nil
 		if pol.Route != nil { // by what a device did before; blocksName has the rest
 			pol.Route = func(_, _ netip.Addr, _, _ string) (string, error) { return match.ActRoute, nil }
+			pol.Acts = nil
 		}
 		if pol.Whole {
 			claims, script := pol.Claims, pol.Script

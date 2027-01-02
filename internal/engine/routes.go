@@ -195,6 +195,19 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 	return err
 }
 
+// acts reports whether RouteAction would do something for a connection to name.
+func (e *Engine) acts(policy int, client, name string) bool {
+	p, ok := e.runtimePolicy(policy)
+	if !ok {
+		return false
+	}
+	a := e.asking(p, client, name)
+	return slices.ContainsFunc(e.domainSet(p).StepsOf([]string{name, name}, name, name), func(st match.Step) bool {
+		_, _, ok := a.picks(st, name)
+		return ok
+	})
+}
+
 // RouteAction handles a lookup matching route/drop session rules (if:,
 // route: and drop[...]: rules): every rule matching name or matched (the
 // name the rules matched: name or a CNAME of it) applies, top to bottom,

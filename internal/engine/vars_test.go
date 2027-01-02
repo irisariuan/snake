@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -157,28 +159,93 @@ func varWithoutLookup(t *testing.T, core bool) {
 	}
 }
 
-// Without for: it holds as long as the value does, also if the device does not try.
+// Without for: it holds as long as the value does, without a gap, also if the device does not
+// try, and not longer.
 func TestVarHolds(t *testing.T) { bothEngines(t, varHolds) }
 
 func varHolds(t *testing.T, core bool) {
-	e, look, pass := varEngine(t, core, "var x = false", "s.example -> set($x, true)", "b.example and $x -> drop", "c.example and $x -> drop(for: 1h)")
+	e, look, pass := varEngine(t, core, "var x = false", "s.example -> set($x, true, for: 2h)", "b.example and $x -> drop", "r.example and $x -> route", "c.example and $x -> drop(for: 1h)")
 	look(varDev, "s.example", "203.0.113.79")
 	look(varDev, "b.example", "203.0.113.80")
-	look(varDev, "c.example", "203.0.113.81")
+	look(varDev, "r.example", "203.0.113.81")
+	look(varDev, "c.example", "203.0.113.82")
 	state := func(addr string) string { return e.sessionState(1, varDev, []string{addr}) }
-	for range 5 {
-		pass(16 * time.Minute)
+	for i := range 7180 / 10 {
+		pass(10 * time.Second)
 		e.refreshSessions(strings.NewReader(""), e.rem.time())
-		pass(time.Minute)
+		if state("203.0.113.80") != match.ActDrop || state("203.0.113.81") != match.ActRoute {
+			t.Fatalf("after %d s: %+v", i*10, e.Sessions(1))
+		}
 	}
-	if state("203.0.113.80") != match.ActDrop || state("203.0.113.81") != "" {
-		t.Errorf("%+v", e.Sessions(1))
+	if state("203.0.113.82") != "" {
+		t.Error("for: 1h is not over")
+	}
+	// A lookup between the end of the value and the next look at it does not hide that.
+	now := e.rem.time().Add(21 * time.Second)
+	e.rem.now = func() time.Time { return now }
+	e.mitm.Sessions().Now = e.rem.now
+	look(varDev, "b.example", "203.0.113.80")
+	e.followAllVars()
+	if s := e.Sessions(1); len(s) != 0 {
+		t.Errorf("after it: %+v", s)
+	}
+}
+
+// A lookup is remembered for a day.
+func TestVarForgets(t *testing.T) { bothEngines(t, varForgets) }
+
+func varForgets(t *testing.T, core bool) {
+	e, look, pass := varEngine(t, core, "var x = false", "s.example -> set($x, true)", "off.example -> set($x, false)", "** and $x and not (s|off).example -> drop")
+	look(varDev, "s.example", "203.0.113.1")
+	for i := range maxVarNames + 50 {
+		look(varDev, fmt.Sprintf("n%d.test", i), fmt.Sprintf("198.51.%d.%d", i/200, 1+i%200))
+	}
+	if n := len(e.Sessions(1)); n != maxVarNames+50 {
+		t.Errorf("%d sessions", n)
+	}
+	look(varDev, "off.example", "203.0.113.2")
+	if n := len(e.Sessions(1)); n != 0 {
+		t.Errorf("%d sessions of forgotten names stay", n)
 	}
 	pass(25 * time.Hour)
-	e.refreshSessions(strings.NewReader(""), e.rem.time())
-	pass(time.Minute)
-	if s := e.Sessions(1); len(s) != 0 || e.vars.n != 0 {
-		t.Errorf("after a day: %+v", s)
+	if e.vars.n != 0 {
+		t.Errorf("%d names after a day", e.vars.n)
+	}
+}
+
+// Other devices do not take the place of what one looked up.
+func TestVarManyDevices(t *testing.T) {
+	e, look, pass := varEngine(t, false, "var x = false", "s.example -> set($x, true)", "** and $x and not s.example -> drop")
+	look(varDev, "chat.example", "203.0.113.80")
+	for d := range 17 {
+		pass(time.Second)
+		for i := range maxVarNames {
+			look(fmt.Sprintf("192.168.50.%d", 100+d), fmt.Sprintf("n%d.test", i), "198.51.100.1")
+		}
+	}
+	look(varDev, "s.example", "203.0.113.1")
+	if a := e.sessionState(1, varDev, []string{"203.0.113.80"}); a != match.ActDrop {
+		t.Errorf("%q", a)
+	}
+}
+
+func TestForDevices(t *testing.T) {
+	st := func(rule string, in, out []string) netfilter.PolicyState {
+		return netfilter.PolicyState{Policy: config.Policy{Domains: []string{rule}}, Clients: in, Excluded: out}
+	}
+	a, b := net.ParseIP(varDev), net.ParseIP(varOther)
+	if forDevices(st("a.example", nil, nil)) != nil || forDevices(st("session[share=global]:a.example", []string{varDev}, nil)) != nil {
+		t.Error("for every device")
+	}
+	for _, c := range []struct {
+		in, out []string
+		a, b    bool
+	}{{[]string{varDev}, nil, true, false}, {nil, []string{varDev}, false, true}, {[]string{"192.168.50.0/24"}, []string{varOther}, true, false},
+		{[]string{"AA:BB:CC:DD:EE:FF"}, nil, true, true}} { // not in the table: it may be this one
+		f := forDevices(st("a.example", c.in, c.out))
+		if f(a) != c.a || f(b) != c.b {
+			t.Errorf("%v %v: %v %v", c.in, c.out, f(a), f(b))
+		}
 	}
 }
 
