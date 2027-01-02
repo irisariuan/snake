@@ -53,8 +53,8 @@ It gets the site, port 443 and the device. Without an answer the line does not c
 cannot use functions or triggers of extensions yet, and say so: the firewall does not wait for
 a script.
 
-Once the page offers version 2.1, a new extension can begin with *Functions for rules*, which has
-such a function and the lines for it.
+A new extension can begin with *Functions for rules*, which has such a function and the lines for
+it.
 
 ## Permission
 

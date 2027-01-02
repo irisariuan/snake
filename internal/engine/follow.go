@@ -183,7 +183,9 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 				return fmt.Errorf("unknown rule list %q", n)
 			}
 		}
-		if !slices.Equal(ed.New.Domains, ed.Base.Domains) && (config.HasMITM(p.Domains) || config.HasMITM(ed.New.Domains)) {
+		// In version 2.1 those of a MITM tab would have to move there too.
+		tab := len(p.MITM) > 0 && config.IsNewer(ed.New.Domains)
+		if !slices.Equal(ed.New.Domains, ed.Base.Domains) && (tab || config.HasMITM(p.Domains) || config.HasMITM(ed.New.Domains)) {
 			return errors.New("this policy has MITM rules among its rules, and only the router's page can change those: change the rules there")
 		}
 		// Nor of extensions: also not when a rule of several lines is taken

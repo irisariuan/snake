@@ -375,7 +375,7 @@ func TestRulesState(t *testing.T) {
 	}
 	var s state
 	call("GET", "/api/rulefile/state", "", &s)
-	if s.Offer || len(s.Waiting) != 1 || s.Waiting[0].List != "M" || s.Waiting[0].Policy != 3 || s.Waiting[0].Name != "p" {
+	if !s.Offer || len(s.Waiting) != 1 || s.Waiting[0].List != "M" || s.Waiting[0].Policy != 3 || s.Waiting[0].Name != "p" {
 		t.Fatalf("%+v", s)
 	}
 	var l struct {

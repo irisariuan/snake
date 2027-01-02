@@ -32,7 +32,8 @@ out before you go back.
 > Only on the `experiment` branch.
 
 The rules above are version 1. A policy or a rule list is in version 2, called **Hiss**, when
-its first line is `@rules 2`. [LANGUAGE.md of
+its first line is `@rules 2`, or `@rules 2.1` for the newest form of it, which is the one that the
+page offers. [LANGUAGE.md of
 snake-hiss](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md) explains it.
 
 ```
@@ -49,7 +50,7 @@ You choose the version for each policy and each list: *Version of the rules* abo
 the first line. What you have stays in version 1 until you change it.
 
 ```
-version 1 --choose version 2--> the daemon writes your rules in Hiss --> the editor shows them
+version 1 --choose version 2.1-> the daemon writes your rules in Hiss --> the editor shows them
                                       |                                       |
                                       +-- something is not the same:          +-- saved only with
                                           you see it and say yes or no            Update policy, Save & apply
@@ -58,13 +59,14 @@ version 1 --choose version 2--> the daemon writes your rules in Hiss --> the edi
 - Nothing turns version 2 into version 1. While the editor is open you can go back to the rules as
   they were before; later you begin again with an empty one.
 - Colors, suggestions (Ctrl+Space), *Tidy* and the errors come from snake-hiss, as in the Snake Apps.
-- When only the policy's rules or only its MITM rules are in version 2, choose version 2 again: it
-  changes the other ones.
-- A file in version 1 that you import into rules in version 2 is changed to version 2 first.
+- When only the policy's rules or only its MITM rules are in version 2, choose version 2.1: it
+  changes both and makes one text of them.
+- A file in version 1 that you import into rules in version 2 or 2.1 is changed to that version
+  first.
 
 | Policy | Rule lists it can use |
 |---|---|
-| version 2 | both versions |
+| version 2 or 2.1 | all versions |
 | version 1 | version 1 only |
 
 - The firewall goes by addresses, so the router turns Hiss into rules of version 1 and works with
@@ -81,8 +83,9 @@ version 1 --choose version 2--> the daemon writes your rules in Hiss --> the edi
 - The policy's MITM tab is in version 2 as well: see [MITM rules in version
   2](HTTPS.md#mitm-rules-in-version-2-hiss).
 - *Activity → Diagnostics* and *learned addresses* show the rule of version 1 that was used.
-- Devices that follow this router get the text as it is: update the Snake Apps first. Of a text in
-  version 2.1 they get all but the MITM rules.
+- Devices that follow this router get the text as it is, and of one in version 2.1 all but the MITM
+  rules. Update the Snake Apps first: one that does not know a policy's version keeps **all**
+  policies of this router as they were, until it is updated.
 - In version 2.1 (`@rules 2.1`) the order of lines does not count: see [Who
   wins](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md#on-a-router). The MITM
   rules stand [in the same text](HTTPS.md#one-text-version-21), which also says how the page shows it.
