@@ -346,12 +346,15 @@ func inSets(policy int, kind string, addrs map[netip.Addr]bool, counts map[strin
 	return out
 }
 
-func (e *Engine) putIn(p config.Policy, kind string, addrs map[netip.Addr]bool, counts map[string]int) {
+func (e *Engine) putIn(p config.Policy, kind string, addrs map[netip.Addr]bool, counts map[string]int) (ok bool) {
+	ok = counts != nil
 	for n, list := range inSets(p.ID, kind, addrs, counts) {
 		if err := e.ipset().AddMany(n, list); err != nil {
 			logx.Warnf("policy %s: addresses for the rules that count now: %v", p.Name, err)
+			ok = false
 		}
 	}
+	return ok
 }
 
 // endShift takes the addresses out of the other sets, when the kernel has the rules that

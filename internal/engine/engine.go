@@ -304,6 +304,7 @@ func New(p Paths, r system.Runner) *Engine {
 	}
 	e.sni.MayReach = e.mayLeadTo
 	e.dns.SetAnswered(e.cuts.looked)
+	e.dns.Blocked = e.cutLater
 	mp.SetClock(func() (time.Time, bool) { c := e.clock.now(r); return c.Now, c.Set })
 	e.sks.Host = e.snakeyHost
 	e.sks.Next = e.snakeyOnward

@@ -291,20 +291,22 @@ a rule a drop session: it still blocks for every device.
 #### Connections that are open already
 
 When a `drop:` rule starts to block a site, connections to it that are open end at once: when you
-save the rule, when its time begins, and when a drop session starts.
+save the rule, when its time begins, and when a drop session starts. When a blocked site turns out
+to have another address, connections to that one end about a second later.
 
 | What is open | What the device sees |
 |---|---|
 | TCP, also when it is silent or handled by the router's hardware | a reset |
-| UDP, such as QUIC | no more answers, and "unreachable" for what it still sends |
+| UDP, such as QUIC | no more answers, and "unreachable" for what it still sends from that port in the next minute |
 | HTTPS that Snake intercepts or reads the name of | a reset |
 
 - A new rule also blocks the addresses that devices looked up before it. The daemon remembers the
   last 16,384 lookups for this, in memory only, so those from before its last start do not count:
-  these addresses are blocked from the next lookup of the site on.
+  these addresses are blocked from the next lookup of the site on (`pre_resolve` does one for
+  plain names when you save).
 - A connection goes by its address. Where a blocked site and another one share an address, both
   end, as both are blocked.
-- This needs the `conntrack` tool and sets of type `hash:ip,port,ip`, which the supported firmware
+- This needs sets of type `hash:ip,port,ip`, which the supported firmware
   has. Without them a connection ends when the device sends its next packet.
 
 ### Another server (`redirect:`)

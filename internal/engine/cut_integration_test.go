@@ -117,8 +117,10 @@ func TestIntegrationCut(t *testing.T) {
 	}()
 
 	dir := t.TempDir()
+	lan := ""
 	with := func(rules ...string) *config.Config {
 		c := config.Default()
+		c.Settings.LANInterfaces = lan
 		c.Policies = []config.Policy{{Name: "p", Enabled: true, Domains: rules, Tunnels: []string{"wgc1"}, Leak: config.Leak{IPv6: "off", WebRTC: "off"}}}
 		c.Settings.PreResolve = false
 		c.Normalize()
@@ -199,8 +201,21 @@ func TestIntegrationCut(t *testing.T) {
 	said, ready := run("snakelan", cutDevice, all...)
 	ready("open")
 	check("nothing blocks them", said)
+	// Where the policies are not for the device's network, nothing is blocked.
+	lan = "br5"
+	save("nobody.test", "drop:cidr:203.0.113.20/32")
+	check("another network", said)
+	lan = ""
+	save("nobody.test")
 	save("nobody.test", "drop:nobody.test", "drop:bank.test")
 	check("a rule was saved", said, "reset 203.0.113.20", "silent u203.0.113.20")
+
+	if out := sh(t, "conntrack -L -d 203.0.113.20 2>/dev/null"); out != "" {
+		t.Errorf("the kernel still has it: %s", out)
+	}
+	if r := e.dns.Records("SNK_1_x4")["203.0.113.20"]; r == nil || r.Rule != "drop:bank.test" || r.Name != "bank.test" {
+		t.Errorf("record: %+v", r)
+	}
 
 	// A session that blocks.
 	save("nobody.test", "drop[ttl=1h]:game.test")
@@ -218,6 +233,27 @@ func TestIntegrationCut(t *testing.T) {
 	}
 	said, ready = run("snakelan", cutDevice, "other.test", "203.0.113.40", "u203.0.113.40")
 	ready("open") // nothing is blocked
+
+	// From the same port, too, as nothing is blocked.
+	again := `
+import socket, sys
+for _ in 1, 2:
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 40000)); s.settimeout(5)
+    s.connect(("203.0.113.30", 80)); print("open", flush=True)
+    try: s.recv(1)
+    except ConnectionResetError: print("reset", flush=True)
+    except OSError: pass
+    s.close()
+`
+	save("nobody.test", "drop:nobody.test")
+	port, next := run("snakelan", again)
+	next("open")
+	if n := e.Cut(Cut{Policy: 1, Fits: func(_ []string, a netip.Addr) bool { return a.String() == "203.0.113.30" }}); n == 0 {
+		t.Error("nothing to end")
+	}
+	next("reset")
+	next("open")
+	check("once", port)
 
 	// Rules for what begins (drop(cut: false)) leave it open.
 	rules := ""

@@ -660,13 +660,13 @@ func (e *Engine) writeSessionChainsUnless(done func() bool, ids ...int) error {
 		}
 	}
 	s.mu.Unlock()
+	if blocks {
+		e.cutSoon()
+	}
 	if len(errs) > 0 {
 		err := fmt.Errorf("sessions: %s", strings.Join(errs, "; "))
 		logx.Warnf("%v", err)
 		return err
-	}
-	if blocks {
-		e.cutSoon()
 	}
 	return nil
 }

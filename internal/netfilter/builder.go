@@ -499,9 +499,10 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// Before all that accepts. Also what the server still sends: where no
 		// address is translated it would reach the device.
 		cs := CutSet(v6)
-		filter.add(ChainFwd, "-p tcp ! --syn -m set --match-set", cs, "src,src,dst -j REJECT --reject-with tcp-reset")
+		filter.add(ChainFwd, "-p tcp --syn -m set --match-set", cs, "src,src,dst -j SET --del-set", cs, "src,src,dst")
+		filter.add(ChainFwd, "-p tcp -m set --match-set", cs, "src,src,dst -j REJECT --reject-with tcp-reset")
 		filter.add(ChainFwd, "-p udp -m set --match-set", cs, "src,src,dst -j REJECT --reject-with", reject)
-		filter.add(ChainFwd, "-p tcp ! --syn -m set --match-set", cs, "dst,dst,src -j REJECT --reject-with tcp-reset")
+		filter.add(ChainFwd, "-p tcp -m set --match-set", cs, "dst,dst,src -j REJECT --reject-with tcp-reset")
 		filter.add(ChainFwd, "-p udp -m set --match-set", cs, "dst,dst,src -j DROP")
 	}
 

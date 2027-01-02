@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-hiss/match"
+	"golang.org/x/sys/unix"
 
 	"github.com/irisariuan/snake/internal/config"
 	"github.com/irisariuan/snake/internal/dnsinspect"
@@ -28,6 +29,7 @@ import (
 //
 //	settings saved, the time of day    Apply ----------------> cutFor  --\
 //	a session that blocks starts       writeSessionChains ---> cutSoon ---> cutBlocked ---> endConns
+//	a blocked site has a new address   Inspector.Blocked ----> cutLater -/                     |
 //	a rule with cut(...)               Cut --------------------------------------------------^
 //
 // endConns has the kernel forget the connection, which takes it from the hardware
@@ -42,6 +44,8 @@ type openCuts struct {
 	list []cutPolicy // those that block, as the kernel has them
 	sets bool        // the cut sets are there
 	note string
+	// later: cutSoon follows (cutLater).
+	later bool
 	// running: cutBlocked runs or is about to; more: once more after that.
 	running, more bool
 
@@ -62,6 +66,7 @@ type cutPolicy struct {
 	// Those it is not for.
 	notMACs map[string]bool
 	notNets []netip.Prefix
+	filled  bool // fillDrops did all
 }
 
 func newCutPolicy(st netfilter.PolicyState, set *match.Set) cutPolicy {
@@ -145,22 +150,26 @@ func (e *Engine) cutFor(states []netfilter.PolicyState) {
 	}
 	e.cuts.mu.Lock()
 	was := e.cuts.list
-	e.cuts.list = list
 	e.cuts.mu.Unlock()
-	for _, c := range list {
+	for n := range list {
+		c := &list[n]
 		i := slices.IndexFunc(was, func(w cutPolicy) bool { return w.Policy.ID == c.Policy.ID })
-		if i < 0 || !sameRules(was[i].Policy.Domains, c.Policy.Domains) || !slices.Equal(was[i].Clients, c.Clients) || !slices.Equal(was[i].Excluded, c.Excluded) || was[i].Policy.Pretends() != c.Policy.Pretends() {
-			e.fillDrops(c)
+		c.filled = true
+		if i < 0 || !was[i].filled || !sameRules(was[i].Policy.Domains, c.Policy.Domains) || !slices.Equal(was[i].Clients, c.Clients) || !slices.Equal(was[i].Excluded, c.Excluded) || was[i].Policy.Pretends() != c.Policy.Pretends() {
+			c.filled = e.fillDrops(*c)
 		}
 	}
+	e.cuts.mu.Lock()
+	e.cuts.list = list
+	e.cuts.mu.Unlock()
 	e.cutSoon()
 }
 
 // fillDrops puts the addresses of the sites that a policy blocks, as far as devices
-// looked them up before, in its drop sets.
-func (e *Engine) fillDrops(c cutPolicy) {
+// looked them up before, in its drop sets. false: not all of them.
+func (e *Engine) fillDrops(c cutPolicy) bool {
 	if !c.Drops && !c.Holds {
-		return
+		return true
 	}
 	life := 24 * time.Hour
 	if cfg := e.runtime(); cfg != nil && cfg.Settings.DomainSetTimeout > 0 {
@@ -178,6 +187,7 @@ func (e *Engine) fillDrops(c cutPolicy) {
 	}
 	e.cuts.seenMu.Unlock()
 	add := map[string]map[netip.Addr]bool{}
+	var recs []dnsinspect.Record // as if they were looked up now
 	for a, list := range all {
 		for _, s := range list {
 			w := placesOf(c.Policy, c.set, []seen{s})
@@ -190,17 +200,26 @@ func (e *Engine) fillDrops(c cutPolicy) {
 						add[k] = map[netip.Addr]bool{}
 					}
 					add[k][a] = true
+					names := s.Names
+					if c.Policy.IgnoreCNAME {
+						names = names[:1]
+					}
+					res := c.set.MatchAny(names...)
+					recs = append(recs, dnsinspect.Record{Set: netfilter.SetName(c.Policy.ID, k, a.Is6()), Addr: a.String(), Name: s.Names[0], Matched: res.Name,
+						Rule: res.Rule, Client: s.By.String(), FirstSeen: s.At, LastSeen: s.At, Hits: 1})
 				}
 			}
 		}
 	}
 	if len(add) == 0 {
-		return
+		return true
 	}
-	counts := e.ipset().Counts()
+	e.dns.LoadRecords(recs)
+	ok, counts := true, e.ipset().Counts()
 	for k, addrs := range add {
-		e.putIn(c.Policy, k, addrs, counts)
+		ok = e.putIn(c.Policy, k, addrs, counts) && ok
 	}
+	return ok
 }
 
 // cutGap is the least time between two looks at all open connections.
@@ -238,6 +257,23 @@ func (e *Engine) cutSoon() {
 	}()
 }
 
+// cutLater is cutSoon for what comes often, as lookups do.
+func (e *Engine) cutLater() {
+	o := &e.cuts
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.later || len(o.list) == 0 {
+		return
+	}
+	o.later = true
+	time.AfterFunc(time.Second, func() {
+		o.mu.Lock()
+		o.later = false
+		o.mu.Unlock()
+		e.cutSoon()
+	})
+}
+
 // openConn is a connection of a device, as the device sees it.
 type openConn struct {
 	src, dst netip.AddrPort
@@ -245,7 +281,8 @@ type openConn struct {
 }
 
 // openConns are the open connections between devices and sites that fits says yes to.
-// It is asked once for each pair.
+// It is asked once for each pair. Those that the router itself answers in place of the
+// site, as the SNI proxy and the drop sink do, are not among them.
 func (e *Engine) openConns(fits func(src, dst netip.Addr) bool) (out []openConn) {
 	f, ok := e.conntrackTable()
 	if !ok {
@@ -277,6 +314,9 @@ func (e *Engine) openConns(fits func(src, dst netip.Addr) bool) (out []openConn)
 		if !yes {
 			continue
 		}
+		if slices.Contains(own, answeredBy(sc.Text())) {
+			continue
+		}
 		if proto, sp, dp, ok := webrtc.Ports(sc.Text()); ok {
 			out = append(out, openConn{netip.AddrPortFrom(src, sp), netip.AddrPortFrom(dst, dp), proto})
 		}
@@ -293,7 +333,7 @@ func (e *Engine) cutBlocked() int {
 	if len(list) == 0 || e.Disabled() {
 		return 0
 	}
-	ips, macs := e.ipset(), sniproxy.MACTable()
+	ips, macs, near := e.ipset(), sniproxy.MACTable(), e.nearby()
 	// Without netlink each question to a set would start a program.
 	canAsk := ips.NL.Usable()
 	refused := map[netip.Addr][]bool{} // by address, for each of list: whether it is in a drop set
@@ -309,6 +349,9 @@ func (e *Engine) cutBlocked() int {
 		}
 	}
 	isBlocked := func(src, dst netip.Addr) bool {
+		if !near.covered(src) {
+			return false // the kernel's rules are not for its network
+		}
 		in, ok := refused[dst]
 		if !ok {
 			in = make([]bool, len(list))
@@ -343,7 +386,7 @@ func (e *Engine) cutBlocked() int {
 		}
 		return isBlocked(client.Addr(), dst)
 	})
-	n += e.endConns(e.openConns(isBlocked))
+	n += e.endConns(e.openConns(isBlocked), near)
 	if n > 0 {
 		logx.Debugf("%d open connections ended: a rule blocks them now", n)
 	}
@@ -381,7 +424,8 @@ type Cut struct {
 	Fits func(names []string, addr netip.Addr) bool
 }
 
-// Cut ends open connections, once: nothing is blocked. It returns how many ended.
+// Cut ends open connections, once: nothing is blocked. It returns how many ended. It
+// needs the cut sets: the policy's state says Cuts.
 func (e *Engine) Cut(c Cut) int {
 	cfg := e.runtime()
 	if cfg == nil || e.DryRun || e.Disabled() {
@@ -393,13 +437,13 @@ func (e *Engine) Cut(c Cut) int {
 	}
 	p := cfg.Policies[i]
 	who := newCutPolicy(netfilter.PolicyState{Policy: p, Clients: cfg.ResolveDevices(p), Excluded: cfg.ResolveExcluded(p)}, nil)
-	macs := sniproxy.MACTable()
+	macs, near := sniproxy.MACTable(), e.nearby()
 	var device []netip.Addr
 	if c.Device.IsValid() {
 		device = e.deviceOf(c.Device).addrs
 	}
 	isOf := func(src netip.Addr) bool {
-		return (device == nil || slices.Contains(device, src)) && who.isFor(src, strings.ToLower(macs(src)))
+		return near.covered(src) && (device == nil || slices.Contains(device, src)) && who.isFor(src, strings.ToLower(macs(src)))
 	}
 	fits := func(src, dst netip.Addr) bool {
 		if !isOf(src) {
@@ -427,11 +471,28 @@ func (e *Engine) Cut(c Cut) int {
 	conns := slices.DeleteFunc(e.openConns(fits), func(o openConn) bool {
 		return started(o.src, o.dst.Addr()) || named[[2]netip.AddrPort{o.src, netip.AddrPortFrom(o.dst.Addr(), 0)}]
 	})
-	return n + e.endConns(conns)
+	return n + e.endConns(conns, near)
 }
 
+// answeredBy is where what comes back of a conntrack line's connection is from.
+func answeredBy(line string) netip.Addr {
+	_, back, ok := strings.Cut(line, " src=")
+	if ok {
+		_, back, ok = strings.Cut(back, " src=")
+	}
+	if !ok {
+		return netip.Addr{}
+	}
+	back, _, _ = strings.Cut(back, " ")
+	a, _ := netip.ParseAddr(back)
+	return a
+}
+
+// cutBatch is how many connections are taken on before their devices are told.
+const cutBatch = 32
+
 // endConns ends connections that the kernel has, and returns how many.
-func (e *Engine) endConns(list []openConn) int {
+func (e *Engine) endConns(list []openConn, near *nearby) int {
 	if len(list) == 0 {
 		return 0
 	}
@@ -439,83 +500,138 @@ func (e *Engine) endConns(list []openConn) int {
 	sets := e.cuts.sets
 	e.cuts.mu.Unlock()
 	ips := e.ipset()
-	forget := e.Caps().Conntrack
-	for _, o := range list {
-		if sets {
-			if err := ips.AddFlow(netfilter.CutSet(o.dst.Addr().Is6()), o.src.Addr(), o.proto, int(o.src.Port()), o.dst.Addr(), 0); err != nil {
-				logx.Warnf("cut: %v", err)
-				sets = false
+	ct, err := netfilter.OpenConntrack()
+	if err == nil {
+		defer ct.Close()
+	}
+	link, err := dnsinspect.OpenLink()
+	if err != nil {
+		link = nil // the next packet of the device tells it
+	} else {
+		defer link.Close()
+	}
+	for batch := range slices.Chunk(list, cutBatch) {
+		for _, o := range batch {
+			num, keep := uint8(unix.IPPROTO_UDP), netfilter.CutTimeout
+			if o.proto == "tcp" {
+				num, keep = unix.IPPROTO_TCP, netfilter.CutTCPTimeout
+			}
+			if sets {
+				if err := ips.AddFlow(netfilter.CutSet(o.dst.Addr().Is6()), o.src.Addr(), o.proto, int(o.src.Port()), o.dst.Addr(), keep); err != nil {
+					logx.Warnf("cut: %v", err)
+					sets = false
+				}
+			}
+			if ct != nil && ct.Delete(num, o.src, o.dst) == nil {
+				continue
+			}
+			if e.Caps().Conntrack {
+				family := "ipv4"
+				if o.src.Addr().Is6() {
+					family = "ipv6"
+				}
+				_, _ = e.R.Run("conntrack", "-D", "-f", family, "-p", o.proto, "--orig-src", o.src.Addr().String(), "--orig-dst", o.dst.Addr().String(),
+					"--sport", fmt.Sprint(o.src.Port()), "--dport", fmt.Sprint(o.dst.Port()))
 			}
 		}
-		if forget {
-			family := "ipv4"
-			if o.src.Addr().Is6() {
-				family = "ipv6"
-			}
-			_, _ = e.R.Run("conntrack", "-D", "-f", family, "-p", o.proto, "--orig-src", o.src.Addr().String(), "--orig-dst", o.dst.Addr().String(),
-				"--sport", fmt.Sprint(o.src.Port()), "--dport", fmt.Sprint(o.dst.Port()))
+		if link != nil {
+			near.poke(link, batch)
 		}
 	}
-	poke(list)
 	return len(list)
+}
+
+// nearby is where the router reaches devices.
+type nearby struct {
+	at      map[netip.Addr]way
+	names   map[int]string // of interfaces
+	nets    map[netip.Prefix]int
+	clients []string // config.Settings.ClientInterfaces
+}
+
+type way struct {
+	ifindex int
+	hw      net.HardwareAddr // nil: it has none, or that is not known
+}
+
+func (e *Engine) nearby() *nearby {
+	n := &nearby{at: map[netip.Addr]way{}, names: map[int]string{}, nets: map[netip.Prefix]int{}}
+	if cfg := e.runtime(); cfg != nil {
+		n.clients = cfg.Settings.ClientInterfaces()
+	}
+	bare := map[int]bool{} // without hardware addresses, as the router's VPN servers
+	all, _ := net.Interfaces()
+	for _, i := range all {
+		n.names[i.Index] = i.Name
+		if i.Flags&net.FlagLoopback != 0 || i.Flags&net.FlagUp == 0 {
+			continue
+		}
+		bare[i.Index] = len(i.HardwareAddr) == 0
+		addrs, _ := i.Addrs()
+		for _, a := range addrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				n.nets[p.Masked()] = i.Index
+			}
+		}
+	}
+	list, _ := sniproxy.Neighbors()
+	for _, x := range list {
+		if bare[x.Ifindex] {
+			continue
+		}
+		w := way{ifindex: x.Ifindex}
+		if hw, err := net.ParseMAC(x.MAC); err == nil && !x.Stale {
+			w.hw = hw
+		}
+		n.at[x.IP.Unmap().WithZone("")] = w
+	}
+	return n
+}
+
+// wayTo is how the router reaches a device; ifindex is 0 if that is not known.
+func (n *nearby) wayTo(a netip.Addr) way {
+	w, ok := n.at[a]
+	if !ok {
+		best := -1
+		for p, i := range n.nets {
+			if p.Contains(a) && p.Bits() > best {
+				w.ifindex, best = i, p.Bits()
+			}
+		}
+		n.at[a] = w
+	}
+	return w
+}
+
+// covered reports whether a device is on a network that the policies are for.
+func (n *nearby) covered(a netip.Addr) bool {
+	name := n.names[n.wayTo(a).ifindex]
+	return name != "" && slices.ContainsFunc(n.clients, func(p string) bool {
+		start, any := strings.CutSuffix(p, "+")
+		return name == p || any && strings.HasPrefix(name, start)
+	})
 }
 
 // poke sends the device a packet of each TCP connection that it answers, whatever it
 // says: a SYN, which a host with that connection open answers by telling where it is
 // (RFC 9293, 3.10.7.4). That answer is refused with the reset that fits it. The router
 // does not know where the connection is, so it cannot send the reset itself.
-func poke(list []openConn) {
-	list = slices.DeleteFunc(slices.Clone(list), func(o openConn) bool { return o.proto != "tcp" })
-	if len(list) == 0 {
-		return
-	}
-	link, err := dnsinspect.OpenLink()
-	if err != nil {
-		return // the next packet of the device tells it
-	}
-	defer link.Close()
-	near, _ := sniproxy.Neighbors()
-	type way struct {
-		ifindex int
-		hw      net.HardwareAddr
-	}
-	ways := map[netip.Addr]way{}
-	for _, n := range near {
-		if hw, err := net.ParseMAC(n.MAC); err == nil && !n.Stale {
-			ways[n.IP.Unmap().WithZone("")] = way{n.Ifindex, hw}
-		}
-	}
+func (n *nearby) poke(link *dnsinspect.Link, list []openConn) {
 	for _, o := range list {
-		w, ok := ways[o.src.Addr()]
-		if !ok { // as on the router's VPN servers, which have no hardware addresses
-			w.ifindex = pointToPoint(o.src.Addr())
-			ways[o.src.Addr()] = w
-		}
-		if w.ifindex == 0 {
+		w := n.wayTo(o.src.Addr())
+		if o.proto != "tcp" || w.ifindex == 0 {
 			continue
+		}
+		if w.hw == nil {
+			if i, err := net.InterfaceByIndex(w.ifindex); err != nil || len(i.HardwareAddr) > 0 {
+				continue
+			}
 		}
 		// One of the two is ahead of where the connection is, and one behind.
 		for _, seq := range []uint32{1, 1 << 31} {
 			_ = link.Send(w.ifindex, w.hw, synPacket(o.dst, o.src, seq))
 		}
 	}
-}
-
-// pointToPoint is the interface without hardware addresses whose network a is in, 0: none.
-func pointToPoint(a netip.Addr) int {
-	all, _ := net.Interfaces()
-	for _, i := range all {
-		if len(i.HardwareAddr) > 0 || i.Flags&net.FlagLoopback != 0 || i.Flags&net.FlagUp == 0 {
-			continue
-		}
-		addrs, _ := i.Addrs()
-		for _, n := range addrs {
-			if p, err := netip.ParsePrefix(n.String()); err == nil && p.Contains(a) {
-				return i.Index
-			}
-		}
-	}
-	return 0
 }
 
 // synPacket is an IP packet with a TCP SYN.

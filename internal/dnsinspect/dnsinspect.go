@@ -184,6 +184,10 @@ type Inspector struct {
 	queue   uint16
 	tcp     tcpTracker
 
+	// Blocked, if set before Start, is told when an address that a drop: rule blocks
+	// was added to a set.
+	Blocked func()
+
 	// answered are the addresses devices were answered, until when they
 	// count (Remember); nil: not kept.
 	answered map[netip.Addr]time.Time
@@ -834,6 +838,9 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 	return func() error {
 		var failed []string
 		var errs []error
+		if res.Drop && len(add) > 0 && i.Blocked != nil {
+			defer i.Blocked()
+		}
 		for set, ips := range add {
 			if err := i.IPSet.AddMany(set, ips); err != nil {
 				atomic.AddUint64(&i.stats.Errors, 1)
