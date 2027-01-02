@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -22,6 +23,24 @@ import (
 type IPSet struct {
 	R  system.Runner
 	NL *NL
+	// Room makes room in sets that are full (nil: nobody does).
+	Room *Room
+}
+
+// ErrSetFull is the error of AddMany for a set that takes no new entry. Newer
+// kernels (ahash_region in ip_set_hash_gen.h) give each part of a set its own
+// share of the maximum: it can be full for one address and not for another,
+// and a little before the maximum.
+var ErrSetFull = errors.New("the set is full")
+
+// Room makes room in full sets, and keeps what is added from being taken out
+// by it.
+type Room struct {
+	// Make takes old entries out of a set that is full (see TakeOut) and
+	// reports whether an add can be tried again.
+	Make func(set string) bool
+
+	mu sync.RWMutex // adds hold it for reading, TakeOut for writing
 }
 
 // SetSpec describes a set to create.
@@ -132,10 +151,36 @@ func (x IPSet) Replace(s SetSpec, members []string) error {
 	return err
 }
 
-// AddMany adds entries (with -exist) in one call.
+// AddMany adds entries (with -exist) in one call. In a full set old entries
+// make room if they can; else the error is ErrSetFull.
 func (x IPSet) AddMany(name string, entries []string) error {
 	if len(entries) == 0 {
 		return nil
+	}
+	err := x.addMany(name, entries)
+	if errors.Is(err, ErrSetFull) && x.Room != nil && x.Room.Make != nil && x.Room.Make(name) {
+		err = x.addMany(name, entries)
+	}
+	return err
+}
+
+// TakeOut removes entries from a set to make room. Meanwhile nothing is added
+// by AddMany: still is asked then which of the entries may go, so one that
+// somebody just asked for stays, and one asked for later is added again. It
+// returns those that went.
+func (x IPSet) TakeOut(name string, entries []string, still func([]string) []string) ([]string, error) {
+	if x.Room != nil {
+		x.Room.mu.Lock()
+		defer x.Room.mu.Unlock()
+	}
+	entries = still(entries)
+	return entries, x.Del(name, entries)
+}
+
+func (x IPSet) addMany(name string, entries []string) error {
+	if x.Room != nil {
+		x.Room.mu.RLock()
+		defer x.Room.mu.RUnlock()
 	}
 	if x.NL.Usable() {
 		if ips := parseIPs(entries); ips != nil {
@@ -151,7 +196,10 @@ func (x IPSet) AddMany(name string, entries []string) error {
 	for _, e := range entries {
 		b.WriteString("add " + name + " " + e + "\n")
 	}
-	_, err := x.R.RunInput(b.String(), "ipset", "-exist", "restore")
+	out, err := x.R.RunInput(b.String(), "ipset", "-exist", "restore")
+	if err != nil && strings.Contains(out, "Hash is full") { // lib/errcode.c of ipset
+		return fmt.Errorf("ipset add %s: %w", name, ErrSetFull)
+	}
 	return err
 }
 
@@ -245,7 +293,7 @@ func addAnswer(name string, err error) (done bool, out error, fault bool) {
 	case en == syscall.ENOENT:
 		return true, fmt.Errorf("ipset add %s: the set does not exist", name), false
 	case en == ipsetErrHashFull:
-		return true, fmt.Errorf("ipset add %s: the set is full", name), false
+		return true, fmt.Errorf("ipset add %s: %w", name, ErrSetFull), false
 	case en == ipsetErrHashElem:
 		return true, fmt.Errorf("ipset add %s: an entry the set cannot hold (a zero address?)", name), false
 	case en >= ipsetErrTypeSpecific:

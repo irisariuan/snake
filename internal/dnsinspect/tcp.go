@@ -49,6 +49,10 @@ type tcpFlow struct {
 	next uint32 // sequence number of the next byte expected
 	buf  []byte // bytes of the message being collected
 	seen time.Time
+	// held counts the segments that wait for the sets, refused: one of them
+	// was not let go on, ended: the connection closed meanwhile.
+	held           int
+	refused, ended bool
 }
 
 // tcpLimits bounds what a tracker keeps.
@@ -144,9 +148,53 @@ func (t *tcpTracker) feed(pk packet.Packet) (msgs [][]byte, lost bool) {
 		}
 	}
 	if pk.Flags&(packet.FlagFIN|packet.FlagRST) != 0 {
-		delete(t.flows, k)
+		if f.held > 0 || f.refused {
+			f.ended = true // what it held can come again
+		} else {
+			delete(t.flows, k)
+		}
 	}
 	return msgs, false
+}
+
+// hold notes that a segment, which feed just read, waits for the sets.
+func (t *tcpTracker) hold(pk packet.Packet) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f := t.flows[keyOf(pk)]
+	if f == nil { // it was the last one
+		f = &tcpFlow{next: pk.Seq + uint32(len(pk.Payload)), ended: true, seen: time.Now()}
+		t.flows[keyOf(pk)] = f
+	}
+	f.held++
+}
+
+// settle ends a hold: the segment goes on, or it does not.
+func (t *tcpTracker) settle(pk packet.Packet, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f := t.flows[keyOf(pk)]
+	if f == nil || f.held == 0 {
+		return
+	}
+	f.held--
+	f.refused = f.refused || !ok
+	if f.ended && f.held == 0 && !f.refused {
+		delete(t.flows, keyOf(pk))
+	}
+}
+
+// again reports whether a segment must not go on because it brings again what
+// is held, or comes after what was refused. (The sender repeats a segment that
+// was not acknowledged after 200 ms.)
+func (t *tcpTracker) again(pk packet.Packet) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f := t.flows[keyOf(pk)]
+	if f == nil || len(pk.Payload) == 0 || pk.Flags&packet.FlagSYN != 0 {
+		return false
+	}
+	return f.refused || f.held > 0 && !seqLess(f.next, pk.Seq+uint32(len(pk.Payload)))
 }
 
 // forget stops following a segment's connection.
@@ -196,25 +244,32 @@ func (t *tcpTracker) len() int {
 	return len(t.flows)
 }
 
+// refuse is the work for a packet that must not go on.
+func refuse() bool { return false }
+
 // handleTCP inspects one segment of a DNS-over-TCP answer stream.
-func (i *Inspector) handleTCP(pk packet.Packet) func() {
-	var works []func()
+func (i *Inspector) handleTCP(pk packet.Packet) func() bool {
+	if i.tcp.again(pk) {
+		return refuse
+	}
+	var works []func() bool
 	msgs, _ := i.tcp.feed(pk)
 	for _, msg := range msgs {
 		if w := i.handleMsg(pk.Dst, msg, true); w != nil {
 			works = append(works, w)
 		}
 	}
-	switch len(works) {
-	case 0:
+	if len(works) == 0 {
 		return nil
-	case 1:
-		return works[0]
 	}
-	return func() {
+	i.tcp.hold(pk)
+	return func() bool {
+		ok := true
 		for _, w := range works {
-			w()
+			ok = w() && ok
 		}
+		i.tcp.settle(pk, ok)
+		return ok
 	}
 }
 

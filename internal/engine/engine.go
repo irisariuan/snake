@@ -196,6 +196,7 @@ type Engine struct {
 	// the last syncSnakey (its invite names it).
 	skHost atomic.Value
 	sess   sessionStore // device sessions (session: rules, WebRTC peers)
+	room   roomMaker    // for new addresses in full sets
 	idle   idleState    // tunnels disconnected while their policies are idle
 	// ifaceTx reads an interface's sent bytes (tests replace it).
 	ifaceTx func(iface string) (uint64, bool)
@@ -285,8 +286,8 @@ func New(p Paths, r system.Runner) *Engine {
 		R:           r,
 		mon:         health.NewMonitor(r),
 		rtc:         webrtc.NewTracker(netfilter.IPSet{R: r}, 0),
-		dns:         &dnsinspect.Inspector{IPSet: netfilter.IPSet{R: r}},
-		sni:         &sniproxy.Proxy{Sets: netfilter.IPSet{R: r}, MITM: mp},
+		dns:         &dnsinspect.Inspector{},
+		sni:         &sniproxy.Proxy{MITM: mp},
 		sink:        &sink.Sink{},
 		wg:          NewWireGuard(r),
 		ovpn:        NewOpenVPN(r),
@@ -301,6 +302,8 @@ func New(p Paths, r system.Runner) *Engine {
 		kick:        make(chan struct{}, 1),
 		sharedKick:  make(chan struct{}, 1),
 	}
+	e.room.Make = e.makeRoom
+	e.dns.IPSet, e.sni.Sets = e.ipset(), e.ipset()
 	e.sni.MayReach = e.mayLeadTo
 	mp.SetClock(func() (time.Time, bool) { c := e.clock.now(r); return c.Now, c.Set })
 	e.sks.Host = e.snakeyHost
@@ -540,7 +543,7 @@ func (e *Engine) DetectCaps() {
 				e.nl = nl
 				e.mu.Unlock()
 				e.dns.IPSet.NL = nl
-				e.sni.Sets = netfilter.IPSet{R: e.R, NL: nl}
+				e.sni.Sets = e.ipset()
 				e.rtc.IPSet.NL = nl
 			} else {
 				logx.Infof("ipset over netlink unavailable, using the ipset tool: %v", err)
@@ -569,7 +572,7 @@ func (e *Engine) event(policy, kind, format string, a ...any) {
 func (e *Engine) ipset() netfilter.IPSet {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return netfilter.IPSet{R: e.R, NL: e.nl}
+	return netfilter.IPSet{R: e.R, NL: e.nl, Room: &e.room.Room}
 }
 
 // usedTunnels lists tunnels referenced by enabled policies: they are
@@ -815,7 +818,7 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 		}
 		for _, f := range fams {
 			if p.HasDomains() {
-				specs = append(specs, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDomain, f), Type: "hash:net", V6: f, Timeout: s.DomainSetTimeout, MaxElem: 131072})
+				specs = append(specs, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindDomain, f), Type: "hash:net", V6: f, Timeout: s.DomainSetTimeout, MaxElem: siteSetMax})
 			}
 			if len(p.ASNs)+len(p.CIDRs) > 0 {
 				specs = append(specs, netfilter.SetSpec{Name: netfilter.SetName(p.ID, netfilter.KindNet, f), Type: "hash:net", V6: f, MaxElem: 262144})
@@ -827,7 +830,7 @@ func setSpecs(cfg *config.Config, states []netfilter.PolicyState, v6 bool) []net
 			}
 			for _, k := range dropKinds(st) {
 				specs = append(specs,
-					netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[0], f), Type: "hash:net", V6: f, Timeout: s.DomainSetTimeout, MaxElem: 131072},
+					netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[0], f), Type: "hash:net", V6: f, Timeout: s.DomainSetTimeout, MaxElem: siteSetMax},
 					netfilter.SetSpec{Name: netfilter.SetName(p.ID, k[1], f), Type: "hash:net", V6: f, MaxElem: 262144})
 			}
 			if st.WebRTCMode != netfilter.RTCOff {
