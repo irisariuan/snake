@@ -53,6 +53,9 @@ func TestMakeRoom(t *testing.T) {
 	// Looked up today, in use and a range stay. One without a record goes first.
 	e, rec := setup(48*time.Hour, all...)
 	e.keepRoom()
+	if e.room.made[set].IsZero() {
+		t.Error("an add that waited would make room once more")
+	}
 	if got := fmt.Sprint(out(rec)); got != "[10.0.0.4 10.0.0.2]" {
 		t.Errorf("taken out: %s", got)
 	}

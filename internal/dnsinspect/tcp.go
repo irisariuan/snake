@@ -49,10 +49,12 @@ type tcpFlow struct {
 	next uint32 // sequence number of the next byte expected
 	buf  []byte // bytes of the message being collected
 	seen time.Time
-	// held counts the segments that wait for the sets, refused: one of them
-	// was not let go on, ended: the connection closed meanwhile.
-	held           int
-	refused, ended bool
+	// held counts the segments that wait for the sets, ended: the connection
+	// closed meanwhile. refused are the messages of segments that were not let
+	// go on, by the sequence number after the segment.
+	held    int
+	ended   bool
+	refused map[uint32][][]byte
 }
 
 // tcpLimits bounds what a tracker keeps.
@@ -148,7 +150,7 @@ func (t *tcpTracker) feed(pk packet.Packet) (msgs [][]byte, lost bool) {
 		}
 	}
 	if pk.Flags&(packet.FlagFIN|packet.FlagRST) != 0 {
-		if f.held > 0 || f.refused {
+		if f.held > 0 || len(f.refused) > 0 {
 			f.ended = true // what it held can come again
 		} else {
 			delete(t.flows, k)
@@ -170,7 +172,7 @@ func (t *tcpTracker) hold(pk packet.Packet) {
 }
 
 // settle ends a hold: the segment goes on, or it does not.
-func (t *tcpTracker) settle(pk packet.Packet, ok bool) {
+func (t *tcpTracker) settle(pk packet.Packet, msgs [][]byte, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f := t.flows[keyOf(pk)]
@@ -178,23 +180,35 @@ func (t *tcpTracker) settle(pk packet.Packet, ok bool) {
 		return
 	}
 	f.held--
-	f.refused = f.refused || !ok
-	if f.ended && f.held == 0 && !f.refused {
+	if !ok {
+		if f.refused == nil {
+			f.refused = map[uint32][][]byte{}
+		}
+		f.refused[pk.Seq+uint32(len(pk.Payload))] = msgs
+	}
+	if f.ended && f.held == 0 && len(f.refused) == 0 {
 		delete(t.flows, keyOf(pk))
 	}
 }
 
 // again reports whether a segment must not go on because it brings again what
 // is held, or comes after what was refused. (The sender repeats a segment that
-// was not acknowledged after 200 ms.)
-func (t *tcpTracker) again(pk packet.Packet) bool {
+// was not acknowledged after 200 ms.) If it is one that was refused, its
+// messages are to be tried once more.
+func (t *tcpTracker) again(pk packet.Packet) (held bool, retry [][]byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f := t.flows[keyOf(pk)]
 	if f == nil || len(pk.Payload) == 0 || pk.Flags&packet.FlagSYN != 0 {
-		return false
+		return false, nil
 	}
-	return f.refused || f.held > 0 && !seqLess(f.next, pk.Seq+uint32(len(pk.Payload)))
+	f.seen = time.Now()
+	end := pk.Seq + uint32(len(pk.Payload))
+	if msgs := f.refused[end]; msgs != nil {
+		delete(f.refused, end)
+		return true, msgs
+	}
+	return len(f.refused) > 0 || f.held > 0 && !seqLess(f.next, end), nil
 }
 
 // forget stops following a segment's connection.
@@ -249,11 +263,14 @@ func refuse() bool { return false }
 
 // handleTCP inspects one segment of a DNS-over-TCP answer stream.
 func (i *Inspector) handleTCP(pk packet.Packet) func() bool {
-	if i.tcp.again(pk) {
+	held, msgs := i.tcp.again(pk)
+	if held && msgs == nil {
 		return refuse
 	}
+	if !held {
+		msgs, _ = i.tcp.feed(pk)
+	}
 	var works []func() bool
-	msgs, _ := i.tcp.feed(pk)
 	for _, msg := range msgs {
 		if w := i.handleMsg(pk.Dst, msg, true); w != nil {
 			works = append(works, w)
@@ -268,7 +285,7 @@ func (i *Inspector) handleTCP(pk packet.Packet) func() bool {
 		for _, w := range works {
 			ok = w() && ok
 		}
-		i.tcp.settle(pk, ok)
+		i.tcp.settle(pk, msgs, ok)
 		return ok
 	}
 }

@@ -509,7 +509,8 @@ that was taken out comes back with the next lookup.
 
 If nothing can be taken out, the device gets no answer for a new site of that policy, as it would
 otherwise connect past the tunnel (or past the `drop:` rule). The log says so. Snake tries again
-10 minutes later.
+10 minutes later. A lookup that comes while room is being made for another one may have to be
+repeated, which devices do by themselves.
 
 ### If Snake stops
 

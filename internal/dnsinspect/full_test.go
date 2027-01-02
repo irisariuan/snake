@@ -90,6 +90,30 @@ func TestFullSetTCP(t *testing.T) {
 	}
 }
 
+// What was refused goes on once there is room, in the same connection.
+func TestFullSetTCPRoomLater(t *testing.T) {
+	const isn = 1000
+	room := false
+	i, _ := fullInspector(func(rec *system.Recorder) bool {
+		if room {
+			rec.Fail = nil
+		}
+		return room
+	}, nil)
+	goesOn := func(raw []byte) bool { w := i.handle(raw); return w == nil || w() }
+	msg := framed(answerPacket("www.netflix.com", net.IPv4(203, 0, 113, 1))[28:])
+	goesOn(tcpSeg(false, isn, packet.FlagSYN|packet.FlagACK, nil))
+	seg := tcpSeg(false, isn+1, packet.FlagACK, msg)
+	both := tcpSeg(false, isn+1, packet.FlagACK, append(append([]byte(nil), msg...), 0, 1)) // repeated with more behind it
+	if goesOn(seg) || goesOn(seg) || goesOn(both) {
+		t.Fatal("goes on without room")
+	}
+	room = true
+	if goesOn(both) || !goesOn(seg) || !goesOn(seg) {
+		t.Error("wrong once there is room")
+	}
+}
+
 func TestForgetOld(t *testing.T) {
 	i := &Inspector{IPSet: netfilter.IPSet{R: &system.Recorder{}}}
 	now := time.Now()

@@ -48,6 +48,14 @@ type roomMaker struct {
 	wait map[string]time.Time // by set: until when it is left alone
 }
 
+// noteMade is for those that wait for mu, which is held.
+func (r *roomMaker) noteMade(set string) {
+	if r.made == nil {
+		r.made = map[string]time.Time{}
+	}
+	r.made[set] = time.Now()
+}
+
 // siteSet reports whether the set holds addresses of sites.
 func siteSet(name string) bool {
 	rest, ok := strings.CutPrefix(name, netfilter.SetPrefix)
@@ -66,11 +74,16 @@ func (e *Engine) keepRoom() {
 		}
 		e.room.mu.Lock()
 		taken, _, err := e.takeOldest(name)
-		e.room.mu.Unlock()
-		if err != nil {
-			logx.Warnf("make room in %s: %v", name, err)
+		if taken > 0 {
+			e.room.noteMade(name)
 		}
-		logx.Infof("%s is nearly full (%d addresses): %d not looked up for longest were taken out", name, n, taken)
+		e.room.mu.Unlock()
+		switch {
+		case err != nil:
+			logx.Warnf("make room in %s: %v", name, err)
+		case taken > 0:
+			logx.Infof("%s is nearly full (%d addresses): %d not looked up for longest were taken out", name, n, taken)
+		}
 	}
 }
 
@@ -94,8 +107,8 @@ func (e *Engine) makeRoom(set string, wait bool) bool {
 	if asked.Before(r.wait[set]) {
 		return false
 	}
-	if r.made == nil {
-		r.made, r.wait = map[string]time.Time{}, map[string]time.Time{}
+	if r.wait == nil {
+		r.wait = map[string]time.Time{}
 	}
 	n, none, err := e.takeOldest(set)
 	switch {
@@ -109,7 +122,7 @@ func (e *Engine) makeRoom(set string, wait bool) bool {
 		logx.Infof("%s was full: %d addresses not looked up for longest were taken out", set, n)
 	}
 	if n > 0 {
-		r.made[set] = time.Now()
+		r.noteMade(set)
 	}
 	return n > 0
 }
