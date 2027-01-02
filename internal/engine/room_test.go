@@ -61,15 +61,60 @@ func TestMakeRoom(t *testing.T) {
 	}
 	// Soon after a start, one without a record may be new.
 	e, rec = setup(time.Hour, all...)
-	if !e.makeRoom(set) || fmt.Sprint(out(rec)) != "[10.0.0.2]" {
+	if !e.makeRoom(set, true) || fmt.Sprint(out(rec)) != "[10.0.0.2]" {
 		t.Errorf("taken out after a start: %s", out(rec))
 	}
 	// Nothing can go: that is not looked at again for each new site.
 	e, rec = setup(48*time.Hour, "10.0.0.1", "10.0.0.3")
-	if e.makeRoom(set) || e.makeRoom(set) || len(out(rec)) != 0 || strings.Count(rec.Joined(), "ipset list "+set) != 1 {
+	if e.makeRoom(set, true) || e.makeRoom(set, true) || len(out(rec)) != 0 || strings.Count(rec.Joined(), "ipset list "+set) != 1 {
 		t.Errorf("nothing to take out:\n%s", rec.Joined())
 	}
-	if e.makeRoom("SNK_1_f4") {
+	if e.makeRoom("SNK_1_f4", true) {
 		t.Error("room in a set of connections")
+	}
+
+	// Added just now without a lookup, such as by the name in a connection: it stays.
+	e, rec = setup(48*time.Hour, all...)
+	if err := e.ipset().AddMany(set, []string{"10.0.0.4"}); err != nil {
+		t.Fatal(err)
+	}
+	if !e.makeRoom(set, true) || fmt.Sprint(out(rec)) != "[10.0.0.2]" {
+		t.Errorf("taken out after an add: %s", out(rec))
+	}
+	// Also when that is after the set was listed.
+	gone, err := e.ipset().TakeOut(set, []string{"10.0.0.4", "10.0.0.5"}, now.Add(-staysFor), func(a []string) []string { return a })
+	if err != nil || fmt.Sprint(gone) != "[10.0.0.5]" {
+		t.Errorf("TakeOut: %s %v", gone, err)
+	}
+	// An error is not "nothing can go": soon it is tried again.
+	for _, cmd := range []string{"ipset list " + set, "ipset -exist restore"} {
+		e, rec = setup(48*time.Hour, all...)
+		rec.Fail = map[string]bool{cmd: true}
+		if e.makeRoom(set, true) {
+			t.Errorf("%s failed, and there is room", cmd)
+		}
+		rec.Fail = nil
+		if e.makeRoom(set, true) {
+			t.Errorf("%s: tried again at once", cmd)
+		}
+		if w := time.Until(e.room.wait[set]); w > roomFailed {
+			t.Errorf("%s: left alone for %s", cmd, w)
+		}
+		e.room.wait[set] = time.Time{}
+		if !e.makeRoom(set, true) {
+			t.Errorf("%s: no room afterwards", cmd)
+		}
+	}
+	// A device's answer does not wait for what another does.
+	e.room.mu.Lock()
+	if e.dns.IPSet.MakeRoom(set) {
+		t.Error("room while it is being made")
+	}
+	e.room.mu.Unlock()
+	// The hourly check of a set with new addresses only leaves no pause.
+	e, _ = setup(48*time.Hour, "10.0.0.1")
+	e.keepRoom()
+	if len(e.room.wait) != 0 {
+		t.Error("a pause after the hourly check")
 	}
 }

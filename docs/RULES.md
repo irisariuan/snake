@@ -503,8 +503,9 @@ of names no policy routes:
 An address stays in a policy's set for good, unless *Domain set entry timeout* (**Settings →
 WebRTC & sets**) says otherwise. A set holds up to 131,072 addresses for each of IPv4 and IPv6.
 When it is nearly full (checked every hour), or refuses a new address, the quarter that was not
-looked up for longest is taken out. An address stays if it was looked up in the last 24 hours or
-if a connection to it is open. One that was taken out comes back with the next lookup.
+looked up for longest is taken out. An address stays if it was looked up, or added by the name in
+a connection or by a content rule, in the last 24 hours, or if a connection to it is open. One
+that was taken out comes back with the next lookup.
 
 If nothing can be taken out, the device gets no answer for a new site of that policy, as it would
 otherwise connect past the tunnel (or past the `drop:` rule). The log says so. Snake tries again

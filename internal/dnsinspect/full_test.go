@@ -12,12 +12,12 @@ import (
 	"github.com/irisariuan/snake/internal/system"
 )
 
-// fullInspector has a policy whose set is full; makeRoom is its Room.Make.
+// fullInspector has a policy whose set is full; makeRoom is its IPSet.MakeRoom.
 func fullInspector(makeRoom func(rec *system.Recorder) bool, forIt func(net.IP, []net.IP) bool) (*Inspector, *system.Recorder) {
 	rec := &system.Recorder{Fail: map[string]bool{"ipset -exist restore": true},
 		Responses: map[string]string{"ipset -exist restore": "ipset v7.6: Error in line 1: Hash is full, cannot add more elements"}}
-	i := &Inspector{IPSet: netfilter.IPSet{R: rec, Room: &netfilter.Room{Make: func(string) bool { return makeRoom(rec) }}}, CacheTTL: time.Hour}
-	i.SetRules([]Rules{{ID: 1, Name: "nf", Set: match.MustCompile([]string{"netflix.com"}), Set4: "SNK_1_d4", For: forIt}})
+	i := &Inspector{IPSet: netfilter.IPSet{R: rec, MakeRoom: func(string) bool { return makeRoom(rec) }}, CacheTTL: time.Hour}
+	i.SetRules([]Rules{{ID: 1, Name: "nf", Set: match.MustCompile([]string{"netflix.com"}), Set4: "SNK_1_d4", Takes: forIt}})
 	return i, rec
 }
 

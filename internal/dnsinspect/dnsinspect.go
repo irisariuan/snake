@@ -75,6 +75,9 @@ type Rules struct {
 	// it connects to addrs (none: anywhere). What its rules remember of one is left
 	// out for others. nil: it is for every one.
 	For func(client net.IP, addrs []net.IP) bool
+	// Takes is For without what devices share: whether the kernel matches the
+	// device's connections against the sets. nil: every one's.
+	Takes func(client net.IP, addrs []net.IP) bool
 }
 
 // Taken are addresses of the device that asked for which a policy did something
@@ -704,7 +707,7 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 			}
 			add(func() error {
 				err := w()
-				if keepsBack(err) && d.Rules.For != nil && !d.Rules.For(dst, ans.IPs) {
+				if keepsBack(err) && d.Rules.Takes != nil && !d.Rules.Takes(dst, ans.IPs) {
 					err = errors.New(err.Error()) // not about this device: it gets its answer
 				}
 				return err

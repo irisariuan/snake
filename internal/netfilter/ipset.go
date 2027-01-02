@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/system"
@@ -23,24 +24,67 @@ import (
 type IPSet struct {
 	R  system.Runner
 	NL *NL
-	// Room makes room in sets that are full (nil: nobody does).
-	Room *Room
+	// MakeRoom takes old entries out of a set that is full (see TakeOut) and
+	// reports whether an add can be tried again. nil: nobody does.
+	MakeRoom func(set string) bool
+	Room     *Room
 }
 
 // ErrSetFull is the error of AddMany for a set that takes no new entry. Newer
 // kernels (ahash_region in ip_set_hash_gen.h) give each part of a set its own
-// share of the maximum: it can be full for one address and not for another,
-// and a little before the maximum.
+// share of the maximum, and look at the whole only when that is used up: once
+// the maximum is reached, a set can be full for one address and not for
+// another, and hold a little more.
 var ErrSetFull = errors.New("the set is full")
 
-// Room makes room in full sets, and keeps what is added from being taken out
-// by it.
+// Room keeps what is added to sets from being taken out to make room.
 type Room struct {
-	// Make takes old entries out of a set that is full (see TakeOut) and
-	// reports whether an add can be tried again.
-	Make func(set string) bool
+	// Covers are the sets that room is made in.
+	Covers func(set string) bool
+	// Keep is how long the time of an add is kept.
+	Keep time.Duration
 
 	mu sync.RWMutex // adds hold it for reading, TakeOut for writing
+
+	amu   sync.Mutex
+	added map[string]time.Time // by set and entry
+	sweep int                  // at how many the old ones are dropped
+}
+
+func (r *Room) note(name string, entries []string) {
+	if r.Covers == nil || !r.Covers(name) {
+		return
+	}
+	now := time.Now()
+	r.amu.Lock()
+	defer r.amu.Unlock()
+	if r.added == nil {
+		r.added = map[string]time.Time{}
+	}
+	for _, e := range entries {
+		r.added[name+" "+e] = now
+	}
+	if len(r.added) <= max(r.sweep, 4096) {
+		return
+	}
+	left := map[string]time.Time{} // a new one: a map does not shrink
+	for k, t := range r.added {
+		if now.Sub(t) < r.Keep {
+			left[k] = t
+		}
+	}
+	r.added, r.sweep = left, 2*len(left)
+}
+
+// Added is when each entry was last added by AddMany (zero: not lately).
+func (r *Room) Added(name string, entries []string) []time.Time {
+	out := make([]time.Time, len(entries))
+	r.amu.Lock()
+	defer r.amu.Unlock()
+	for i, e := range entries {
+		out[i] = r.added[name+" "+e]
+	}
+	return out
 }
 
 // SetSpec describes a set to create.
@@ -158,29 +202,38 @@ func (x IPSet) AddMany(name string, entries []string) error {
 		return nil
 	}
 	err := x.addMany(name, entries)
-	if errors.Is(err, ErrSetFull) && x.Room != nil && x.Room.Make != nil && x.Room.Make(name) {
+	if errors.Is(err, ErrSetFull) && x.MakeRoom != nil && x.MakeRoom(name) {
 		err = x.addMany(name, entries)
 	}
 	return err
 }
 
-// TakeOut removes entries from a set to make room. Meanwhile nothing is added
-// by AddMany: still is asked then which of the entries may go, so one that
-// somebody just asked for stays, and one asked for later is added again. It
-// returns those that went.
-func (x IPSet) TakeOut(name string, entries []string, still func([]string) []string) ([]string, error) {
-	if x.Room != nil {
-		x.Room.mu.Lock()
-		defer x.Room.mu.Unlock()
+// TakeOut removes entries from a set to make room. Those added since then
+// stay. Meanwhile AddMany adds nothing: still is asked then which of the
+// others may go, so one that somebody just asked for stays, and one asked for
+// later is added again. It returns those that may have gone, also with an error.
+func (x IPSet) TakeOut(name string, entries []string, since time.Time, still func([]string) []string) ([]string, error) {
+	x.Room.mu.Lock()
+	defer x.Room.mu.Unlock()
+	var old []string
+	for i, at := range x.Room.Added(name, entries) {
+		if !at.After(since) {
+			old = append(old, entries[i])
+		}
 	}
-	entries = still(entries)
-	return entries, x.Del(name, entries)
+	old = still(old)
+	return old, x.Del(name, old)
 }
 
-func (x IPSet) addMany(name string, entries []string) error {
+func (x IPSet) addMany(name string, entries []string) (err error) {
 	if x.Room != nil {
 		x.Room.mu.RLock()
 		defer x.Room.mu.RUnlock()
+		defer func() {
+			if err == nil {
+				x.Room.note(name, entries)
+			}
+		}()
 	}
 	if x.NL.Usable() {
 		if ips := parseIPs(entries); ips != nil {
@@ -469,9 +522,15 @@ func (x IPSet) Counts() map[string]int {
 
 // Members lists up to limit members.
 func (x IPSet) Members(name string, limit int) []string {
+	m, _ := x.List(name, limit)
+	return m
+}
+
+// List is Members for who must not take a failure for an empty set.
+func (x IPSet) List(name string, limit int) ([]string, error) {
 	out, err := x.R.Run("ipset", "list", name)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var m []string
 	in := false
@@ -489,7 +548,7 @@ func (x IPSet) Members(name string, limit int) []string {
 			}
 		}
 	}
-	return m
+	return m, nil
 }
 
 // Destroy removes a set (fails silently when still referenced).

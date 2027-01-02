@@ -302,8 +302,10 @@ func New(p Paths, r system.Runner) *Engine {
 		kick:        make(chan struct{}, 1),
 		sharedKick:  make(chan struct{}, 1),
 	}
-	e.room.Make = e.makeRoom
+	e.room.Covers, e.room.Keep = siteSet, staysFor
 	e.dns.IPSet, e.sni.Sets = e.ipset(), e.ipset()
+	// Devices ask again: their answers need not wait for the room that another makes.
+	e.dns.IPSet.MakeRoom = func(set string) bool { return e.makeRoom(set, false) }
 	e.sni.MayReach = e.mayLeadTo
 	mp.SetClock(func() (time.Time, bool) { c := e.clock.now(r); return c.Now, c.Set })
 	e.sks.Host = e.snakeyHost
@@ -572,7 +574,7 @@ func (e *Engine) event(policy, kind, format string, a ...any) {
 func (e *Engine) ipset() netfilter.IPSet {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return netfilter.IPSet{R: e.R, NL: e.nl, Room: &e.room.Room}
+	return netfilter.IPSet{R: e.R, NL: e.nl, Room: &e.room.Room, MakeRoom: func(set string) bool { return e.makeRoom(set, true) }}
 }
 
 // usedTunnels lists tunnels referenced by enabled policies: they are
@@ -1895,6 +1897,9 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 		if covers != nil {
 			r.For = func(client net.IP, addrs []net.IP) bool { return e.coversLook(covers, client, addrs) }
 		}
+		if takes := devicesOf(st); takes != nil {
+			r.Takes = func(client net.IP, addrs []net.IP) bool { return e.coversLook(takes, client, addrs) }
+		}
 		if p.Vars != nil {
 			id := p.ID
 			r.LookedUp = func(client string, names []string) { e.deviceLookedUp(id, client, names, covers) }
@@ -1909,7 +1914,15 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 // counts for those that share a session with it (share=). A device that is not
 // known (its MAC address is "") counts as one of them.
 func forDevices(st netfilter.PolicyState) coversFunc {
-	if len(st.Clients)+len(st.Excluded) == 0 || slices.ContainsFunc(st.Policy.Domains, func(d string) bool { return strings.Contains(d, "share=") }) {
+	if slices.ContainsFunc(st.Policy.Domains, func(d string) bool { return strings.Contains(d, "share=") }) {
+		return nil
+	}
+	return devicesOf(st)
+}
+
+// devicesOf is forDevices without what devices share.
+func devicesOf(st netfilter.PolicyState) coversFunc {
+	if len(st.Clients)+len(st.Excluded) == 0 {
 		return nil
 	}
 	var d dnsinspect.Devices
