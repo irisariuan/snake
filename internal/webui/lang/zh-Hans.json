@@ -2741,6 +2741,7 @@
   "on a router connected(...) only goes with others of its kind and with variables": "在路由器上，connected(...) 只能与同类条件和变量组合",
   "on a router cut(...) counts when a device looks a site up: name the site, as in a.example -> cut": "在路由器上，cut(...) 在设备查询网站时生效：请写明网站，例如 a.example -> cut",
   "on a router dns: true does not go with for:": "在路由器上，dns: true 不能与 for: 一起使用",
+  "on a router either all lines with drop of a policy end open connections or none does: write cut: false at each of them, or put this line into a policy of its own": "在路由器上，一个策略中带 drop 的行要么全部断开已打开的连接，要么都不断开：请在每一行都写上 cut: false，或把这一行放进单独的策略",
   "on a router not only leaves something out of other sites: write ** and not ads.example.com for every other one": "在路由器上，not 只能从其他网站中排除一部分：要表示其余所有网站，请写 ** and not ads.example.com",
   "on a router on time(...) sets variables and turns policies on and off, and nothing else: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop": "在路由器上，on time(...) 只能设置变量以及开启和关闭策略：要限定一天中的时间，请写成条件，例如 ads.example and time in 22:00..07:00 -> drop",
   "on a router on time(...) sets variables, ends connections and turns policies on and off, and nothing else: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop": "在路由器上，on time(...) 只能设置变量、结束连接以及开启和关闭策略：要限定一天中的时间，请写成条件，例如 ads.example and time in 22:00..07:00 -> drop",

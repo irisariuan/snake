@@ -22,12 +22,13 @@ func TestHiss22(t *testing.T) {
 		"!a.example\nuse list \"Other\"":                                    "!a.example other.example",
 		"if device('tv') {\nuse list \"Other\"\n}":                          "",
 		"@place app {\nif app('Slack') {\na.example\n}\n}\nif app('Slack') {\nuse list \"Other\"\n}": "",
-		// Not yet, and never read as something else.
-		"a.example -> cut":                                "",
-		"a.example -> drop, cut(b.example)":               "",
-		"a.example -> drop(cut: false)":                   "",
-		"a.example -> drop(cut: true)":                    "drop:a.example",
-		"@place app {\napp('Slack') -> cut\n}\na.example": "a.example",
+		"a.example -> cut":                                 NoSite,
+		"on time(08:00) -> cut(a.example)":                 NoSite,
+		"a.example -> drop, cut(b.example)":                "drop:a.example",
+		"a.example -> drop(cut: false)":                    "drop:a.example",
+		"a.example -> drop(cut: false)\nb.example -> drop": "", // the kernel has one set for both
+		"a.example -> drop(cut: true)":                     "drop:a.example",
+		"@place app {\napp('Slack') -> cut\n}\na.example":  "a.example",
 	} {
 		p := Policy{ID: 1, Name: "p", Domains: strings.Split("@rules 2.2\n"+text, "\n"), Lists: []string{"Other"}}
 		rules, errs := c.CheckRules(p.Domains, p.Lists)
@@ -40,11 +41,6 @@ func TestHiss22(t *testing.T) {
 		if got := strings.Join(rules, " "); got != want || len(errs) > 0 {
 			t.Errorf("%s: %q %v", text, rules, errs)
 		}
-	}
-
-	// A list that no policy uses keeps nobody from saving.
-	if errs := checkHissList(RuleList{Name: "L", Domains: []string{"@rules 2.2", "a.example -> cut"}}); len(errs) > 0 {
-		t.Error(errs)
 	}
 
 	// "*" in the MITM rules stands for what the policy takes here.
@@ -64,5 +60,26 @@ func TestHiss22(t *testing.T) {
 	}
 	if got := c.RuleSource(c.Policies[0])["old.example"]; got != "list: Old" {
 		t.Errorf("%q", got)
+	}
+}
+
+// What ends open connections.
+func TestHiss22Cut(t *testing.T) {
+	for text, want := range map[string][2]bool{ // KeepsOpen, Ends
+		"a.example -> drop":                                      {},
+		"a.example -> drop(cut: false)":                          {true, false},
+		"a.example -> drop(cut: false)\nb.example":               {true, false},
+		"time in 08:00..09:00 and a.example -> drop(cut: false)": {true, false},
+		"a.example -> cut(b.example)":                            {false, true},
+		"on time(08:00) -> cut(b.example)":                       {false, true},
+		"var x = false\na.example -> set($x, true)":              {},
+	} {
+		c := Default()
+		c.Policies = []Policy{{ID: 1, Name: "p", Enabled: true, Domains: strings.Split("@rules 2.2\n"+text, "\n")}}
+		c.Normalize()
+		p := c.Runtime().Policies[0]
+		if p.RulesMistake != "" || p.KeepsOpen != want[0] || p.Ends() != want[1] {
+			t.Errorf("%s: %q keeps %v ends %v", text, p.RulesMistake, p.KeepsOpen, p.Ends())
+		}
 	}
 }

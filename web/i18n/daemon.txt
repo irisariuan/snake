@@ -2012,3 +2012,4 @@ write the name of the rule list itself: a name with $ cannot stand for it here
 | joins sites, or values that something is compared with: between conditions goes or
 this block is off on a router, which never knows which app connects: all else in these rules works
 the rules of this policy name its rule lists: change the lines with use list there
+on a router either all lines with drop of a policy end open connections or none does: write cut: false at each of them, or put this line into a policy of its own

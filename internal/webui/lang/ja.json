@@ -2741,6 +2741,7 @@
   "on a router connected(...) only goes with others of its kind and with variables": "ルーターでは、connected(...) は同じ種類のものか変数とだけ組み合わせられます",
   "on a router cut(...) counts when a device looks a site up: name the site, as in a.example -> cut": "ルーターでは、cut(...) はデバイスがサイトを問い合わせたときに働きます。a.example -> cut のようにサイトを書いてください",
   "on a router dns: true does not go with for:": "ルーターでは、dns: true と for: を一緒に使えません",
+  "on a router either all lines with drop of a policy end open connections or none does: write cut: false at each of them, or put this line into a policy of its own": "ルーターでは、ポリシー内の drop の行はすべて開いている接続を切るか、どれも切らないかのどちらかです。すべての行に cut: false と書くか、この行を別のポリシーに移してください",
   "on a router not only leaves something out of other sites: write ** and not ads.example.com for every other one": "ルーターでは、not はほかのサイトから一部を除くだけです。それ以外すべてには ** and not ads.example.com と書いてください",
   "on a router on time(...) sets variables and turns policies on and off, and nothing else: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop": "ルーターでは on time(...) は変数の設定とポリシーのオンとオフだけを行います。時間帯を限るには、ads.example and time in 22:00..07:00 -> drop のように条件を書いてください",
   "on a router on time(...) sets variables, ends connections and turns policies on and off, and nothing else: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop": "ルーターでは on time(...) は変数の設定、接続の終了、ポリシーのオンとオフだけを行います。時間帯を限るには、ads.example and time in 22:00..07:00 -> drop のように条件を書いてください",

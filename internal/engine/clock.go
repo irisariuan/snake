@@ -170,6 +170,7 @@ func (e *Engine) followClock(w *clockWatch) {
 	c := e.clock.now(e.R)
 	if from, to, ok := w.look(c); ok {
 		w.wait(e.due(from, to))
+		e.cutDue()
 	}
 	if len(w.turns) > 0 && !time.Now().Before(w.again) {
 		if err := e.turnPolicies(w.turns); err != nil {

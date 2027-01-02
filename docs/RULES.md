@@ -90,6 +90,10 @@ version 1 --choose version 2.1-> the daemon writes your rules in Hiss --> the ed
   wins](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md#on-a-router). The MITM
   rules stand [in the same text](HTTPS.md#one-text-version-21), which also says how the page shows it.
 
+- In version 2.2 (`@rules 2.2`) the text names its rule lists: `use list "Ads"`. The boxes of the
+  page write and remove these lines. An app block (`@place app { }`) is off on a router, which
+  never knows which app connects; all else in the policy works.
+
 ### Rules by the clock
 
 ```
@@ -308,6 +312,20 @@ to have another address, connections to that one end a few seconds later.
   end, as both are blocked.
 - This needs sets of type `hash:ip,port,ip`, which the supported firmware
   has. Without them a connection ends when the device sends its next packet.
+
+In version 2.2 of Hiss a rule can say more about open connections:
+
+| Rule | New connections | Open connections |
+|---|---|---|
+| `ads.example -> drop` | blocked | end at once |
+| `call.example -> drop(cut: false)` | blocked | go on |
+| `login.example -> cut(media.example)` | not blocked | those to media.example end, once, when the device looks login.example up |
+| `on time(22:00) -> cut(games.example)` | not blocked | end at 22:00, for every device of the policy |
+
+- The lines with `drop` of one policy, those of its rule lists too, all have `cut: false` or none
+  has: put the others into a policy of their own.
+- The connection that the device opens after the lookup goes on. An app that still remembers the
+  address looks nothing up, so nothing starts then.
 
 ### Another server (`redirect:`)
 

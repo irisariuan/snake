@@ -310,6 +310,7 @@ func New(p Paths, r system.Runner) *Engine {
 	e.sni.MayReach = e.mayLeadTo
 	e.dns.SetAnswered(e.cuts.looked)
 	e.dns.Blocked = e.cutLater
+	mp.Sessions().Cut = e.noteCut
 	mp.SetClock(func() (time.Time, bool) { c := e.clock.now(r); return c.Now, c.Set })
 	e.sks.Host = e.snakeyHost
 	e.sks.Next = e.snakeyOnward
@@ -780,6 +781,7 @@ func (e *Engine) states(cfg *config.Config, caps Caps) []netfilter.PolicyState {
 		}
 		rs := e.domainSet(p)
 		st.Drops, st.Holds = rs.DropKinds(p.Pretends())
+		st.KeepsOpen, st.Cuts = p.KeepsOpen, p.Ends()
 		st.BlockDNS = rs.BlocksDNS()
 		st.Redirects = slices.ContainsFunc(rs.Redirects, func(r match.Pattern) bool { return r.Kind != match.CIDR })
 		st.Led = mitmOn && st.Redirects && p.ChoiceOf == 0 && !p.TagOnly()

@@ -241,6 +241,31 @@ func TestIntegrationCut(t *testing.T) {
 	said, ready = run("snakelan", cutDevice, "other.test", "203.0.113.40", "u203.0.113.40")
 	ready("open") // nothing is blocked
 
+	// By a rule, when the device looks a site up.
+	look := func(name string) {
+		t.Helper()
+		sh(t, "ip netns exec snakelan python3 -c '"+strings.ReplaceAll(cutDevice[:strings.Index(cutDevice, "tcp, udp")], "'", "")+"' "+name)
+	}
+	save("@rules 2.2", "game.test -> cut(other.test)", "other.test -> cut", "bank.test -> drop(cut: false)")
+	look("bank.test")
+	check("a lookup that starts nothing", said)
+	look("game.test")
+	check("game.test -> cut(other.test)", said, "reset 203.0.113.40", "silent u203.0.113.40")
+	said, ready = run("snakelan", cutDevice, "other.test", "203.0.113.40", "u203.0.113.40")
+	ready("open")
+	check("it goes on itself", said)
+	// drop(cut: false) has those go on that are open.
+	save("@rules 2.2", "other.test -> drop(cut: false)")
+	check("drop(cut: false)", said)
+	if out, err := exec.Command("ip", "netns", "exec", "snakelan", "timeout", "2", "bash", "-c", "exec 3<>/dev/tcp/203.0.113.40/80").CombinedOutput(); err == nil || !strings.Contains(string(out), "refused") {
+		t.Errorf("a new one: %v %s", err, out)
+	}
+	save("@rules 2.2", "other.test -> drop")
+	check("drop", said, "reset 203.0.113.40", "silent u203.0.113.40")
+	save("nobody.test")
+	said, ready = run("snakelan", cutDevice, "other.test", "203.0.113.40", "u203.0.113.40")
+	ready("open")
+
 	// From the same port, too, as nothing is blocked.
 	again := `
 import socket, sys

@@ -240,9 +240,11 @@ type Policy struct {
 	// Timely is set by Runtime for rules that ask what time it is. NoClock: until that
 	// is known the policy blocks as with a mistake.
 	Timely *Timely `json:"-"`
-	// Vars is set by Runtime for rules with variables.
+	// Vars is set by Runtime for rules with variables, or with cut.
 	Vars    *Vars `json:"-"`
 	NoClock bool  `json:"-"`
+	// KeepsOpen is set by Expand where drop leaves open connections alone (cut: false).
+	KeepsOpen bool `json:"-"`
 	// MITMAuto also opens the sites that the policy's redirect: rules lead
 	// elsewhere, on the connections that they lead (see LedLines).
 	MITMAuto bool `json:"mitm_auto,omitempty"`
@@ -303,6 +305,11 @@ func (p Policy) choice(ct ClientTunnel) Policy {
 // keeps clear of the class selector and assured forwarding values and of
 // 1 (lower effort, RFC 8622).
 var ClientTags = []int{3, 5, 7, 25, 27, 29, 31}
+
+// Ends reports whether a rule ends open connections (cut), after Runtime.
+func (p Policy) Ends() bool {
+	return p.Vars != nil && p.Vars.Setters.Ends() || p.Timely != nil && p.Timely.Starts != nil && p.Timely.Starts.Ends()
+}
 
 // TagOnly reports whether the expanded policy matches nothing by itself:
 // only connections a client app chose for it belong to it.
@@ -816,8 +823,9 @@ func (c *Config) merge(p Policy, h *carried) Policy {
 	}
 	q.blockBrowserRules()
 	q.Domains = dedupKeepComments(q.Domains)
+	q.KeepsOpen = h != nil && h.keeps
 	if h != nil && (h.timed != nil || h.vars != nil) && len(q.Domains)+len(q.ASNs)+len(q.CIDRs)+len(q.Devices) == 0 {
-		q.Domains = []string{NoSite} // it only turns policies on and off, or sets variables
+		q.Domains = []string{NoSite} // it only turns policies on and off, sets variables, or ends connections
 	}
 	sort.Ints(q.ASNs)
 	q.ASNs = dedupInt(q.ASNs)

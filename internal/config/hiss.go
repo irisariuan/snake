@@ -64,6 +64,7 @@ type carried struct {
 	times   *convert.Times // what they ask of the time; nil: nothing
 	timed   *ruleset.Rules // those that start by the clock; nil: none
 	vars    *Vars          // nil: none
+	keeps   bool           // Policy.KeepsOpen
 	lists   bool           // the lists in version 1 are among them
 	mixes   bool           // what its rules do depends on the lists in version 1
 	keys    []ruleKey      // in lately
@@ -249,7 +250,7 @@ func (c *Config) translateAt(p Policy, clock *Clock, get func(key ruleKey, make 
 				// Without any the policy would be for all that its devices do.
 				out.domains, out.from = append(out.domains, NoSite), append(out.from, place{})
 			}
-			out.times, out.timed, out.vars, out.keys = all.times, all.timed, all.vars, all.keys
+			out.times, out.timed, out.vars, out.keys, out.keeps = all.times, all.timed, all.vars, all.keys, all.keeps
 			return out
 		})
 	}
@@ -383,20 +384,6 @@ func carry(texts, converted []text, way string) *carried {
 	if len(out.errs) > 0 || way == onlyRead {
 		return out
 	}
-	for _, r := range set.Rules {
-		cannot := ""
-		if r.Does("cut") != nil {
-			cannot = "cut"
-		} else if d := r.Does("drop"); d != nil && d.Arg("cut") != nil && !r.Cuts() {
-			cannot = "drop(cut: false)"
-		}
-		if cannot != "" {
-			fail(r.Part, r.Pos, r.End, fmt.Sprintf("a router cannot do %s yet: put this rule in a Snake App", cannot))
-		}
-	}
-	if len(out.errs) > 0 {
-		return out
-	}
 	var rules []convert.RouterRule
 	var errs []convert.RouterError
 	if way == "" {
@@ -413,6 +400,18 @@ func carry(texts, converted []text, way string) *carried {
 		fail(e.Part, e.Pos, e.End, e.Text)
 	}
 	if len(errs) > 0 {
+		return out
+	}
+	// The kernel has one set of what a policy blocks.
+	cuts := false
+	for _, r := range rules {
+		if strings.HasPrefix(r.Line, "drop:") || strings.HasPrefix(r.Line, "drop[") {
+			out.keeps, cuts = out.keeps || r.Keeps, cuts || !r.Keeps
+		}
+	}
+	if out.keeps && cuts && way == "" {
+		i := slices.IndexFunc(rules, func(r convert.RouterRule) bool { return r.Keeps })
+		fail(rules[i].Part, rules[i].Pos, rules[i].End, errSomeKeep)
 		return out
 	}
 	refused := map[int]bool{}
@@ -451,6 +450,8 @@ func carry(texts, converted []text, way string) *carried {
 	}
 	return out
 }
+
+const errSomeKeep = "on a router either all lines with drop of a policy end open connections or none does: write cut: false at each of them, or put this line into a policy of its own"
 
 // withoutApps is a set without the rules of its app block, which is off here: a router does
 // not see which app connects. apps: it had some.

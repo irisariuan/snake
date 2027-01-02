@@ -2741,6 +2741,7 @@
   "on a router connected(...) only goes with others of its kind and with variables": "라우터에서 connected(...)는 같은 종류나 변수와만 함께 쓸 수 있습니다",
   "on a router cut(...) counts when a device looks a site up: name the site, as in a.example -> cut": "라우터에서 cut(...)은 기기가 사이트를 조회할 때 적용됩니다. a.example -> cut처럼 사이트를 쓰십시오",
   "on a router dns: true does not go with for:": "라우터에서는 dns: true와 for:를 함께 쓸 수 없습니다",
+  "on a router either all lines with drop of a policy end open connections or none does: write cut: false at each of them, or put this line into a policy of its own": "라우터에서는 한 정책의 모든 drop 줄이 열린 연결을 끊거나, 모두 끊지 않아야 합니다. 각 줄에 cut: false를 쓰거나 이 줄을 별도의 정책으로 옮기세요",
   "on a router not only leaves something out of other sites: write ** and not ads.example.com for every other one": "라우터에서 not은 다른 사이트에서 일부만 뺍니다. 나머지 모두에는 ** and not ads.example.com으로 쓰십시오",
   "on a router on time(...) sets variables and turns policies on and off, and nothing else: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop": "라우터에서 on time(...)은 변수를 설정하고 정책을 켜고 끄는 일만 합니다. 하루 중 시간대를 정하려면 ads.example and time in 22:00..07:00 -> drop처럼 조건을 쓰십시오",
   "on a router on time(...) sets variables, ends connections and turns policies on and off, and nothing else: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop": "라우터에서 on time(...)은 변수를 설정하고, 연결을 끝내고, 정책을 켜고 끄는 일만 합니다. 하루 중 시간대를 정하려면 ads.example and time in 22:00..07:00 -> drop처럼 조건을 쓰십시오",
