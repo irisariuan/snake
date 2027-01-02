@@ -50,8 +50,10 @@ type tcpFlow struct {
 	buf  []byte // bytes of the message being collected
 	seen time.Time
 	// ended: the connection closed, and the flow goes once nothing of it
-	// waits. skipped: a segment from next on was not let go on unread.
+	// waits. skipped: segments from next on were not let go on unread, the
+	// last of them up to skipTo.
 	ended, skipped bool
+	skipTo         uint32
 	// waiting are the messages that may not go on (yet), by the sequence
 	// number after their last byte. Only a segment with that last byte is
 	// kept back: the client cannot read the message without it, however the
@@ -205,7 +207,10 @@ func (t *tcpTracker) take(pk packet.Packet) (msgs []*tcpMsg, refused bool) {
 		if more {
 			gap := seqLess(f.next, pk.Seq) && (f.skipped || len(f.waiting) > 0)
 			refused = refused || gap || len(f.waiting)-len(msgs) >= maxTCPWaiting
-			f.skipped = refused
+			if refused && (!f.skipped || seqLess(f.skipTo, end)) {
+				f.skipTo = end
+			}
+			f.skipped = refused || f.skipped && seqLess(end, f.skipTo)
 		}
 		if refused {
 			return nil, true

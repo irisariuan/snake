@@ -152,13 +152,21 @@ func TestFullSetTCPRoomLater(t *testing.T) {
 // One connection keeps a limited number of messages, and nothing unread gets by.
 func TestFullSetTCPManyRefused(t *testing.T) {
 	const isn = 1000
-	i, _ := fullInspector(func(*system.Recorder) bool { return false }, nil)
+	room := false
+	i, _ := fullInspector(func(rec *system.Recorder) bool {
+		if room {
+			rec.Fail = nil
+		}
+		return room
+	}, nil)
 	goesOn := func(raw []byte) bool { w := i.handle(raw); return w == nil || w() }
 	goesOn(tcpSeg(false, isn, packet.FlagSYN|packet.FlagACK, nil))
+	var segs [][]byte
 	seq := uint32(isn + 1)
 	for n := range 3 * maxTCPWaiting {
 		msg := framed(answerPacket(fmt.Sprintf("s%d.netflix.com", n), net.IPv4(203, 0, 113, byte(n)))[28:])
-		if goesOn(tcpSeg(false, seq, packet.FlagACK, msg)) {
+		segs = append(segs, tcpSeg(false, seq, packet.FlagACK, msg))
+		if goesOn(segs[n]) {
 			t.Fatalf("answer %d goes on", n)
 		}
 		seq += uint32(len(msg))
@@ -171,6 +179,20 @@ func TestFullSetTCPManyRefused(t *testing.T) {
 	}
 	if i.tcp.len() != 1 {
 		t.Error("forgotten, so what was not read would go on")
+	}
+	// With room they go on in order; the last one, repeated early, does not.
+	room = true
+	last := len(segs) - 1
+	for n, seg := range segs {
+		if n > maxTCPWaiting && n < last && goesOn(segs[last]) {
+			t.Fatalf("the last one goes on unread before answer %d", n)
+		}
+		if !goesOn(seg) {
+			t.Fatalf("answer %d is kept back with room", n)
+		}
+	}
+	if n := i.tcp.len(); n != 0 {
+		t.Errorf("%d still followed", n)
 	}
 }
 
