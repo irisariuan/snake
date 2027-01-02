@@ -56,24 +56,28 @@ func (s *Server) parseTab(req parseReq) map[string]any {
 	if req.Name == "" {
 		return out
 	}
-	res := match.Result{}
-	at := interception.Conn{Site: match.Normalize(req.Name)}
+	out["result"] = testSite(req.Text, d, req.Name)
+	return out
+}
+
+// testSite says which MITM rule of a text opens a site, or leaves it alone.
+func testSite(text string, d *interception.Rules, name string) match.Result {
+	at := interception.Conn{Site: match.Normalize(name)}
 	first := func(leaves bool) string {
 		for _, r := range d.Set().Rules {
 			if r.Out == leaves && r.Covers(at.Site) {
-				return oneLine(req.Text, r)
+				return oneLine(text, r)
 			}
 		}
 		return ""
 	}
 	switch {
 	case d.Excludes(at):
-		res.Excluded = first(true)
+		return match.Result{Excluded: first(true)}
 	case d.Opens(at):
-		res = match.Result{Matched: true, Name: at.Site, Rule: first(false)}
+		return match.Result{Matched: true, Name: at.Site, Rule: first(false)}
 	}
-	out["result"] = res
-	return out
+	return match.Result{}
 }
 
 // oneLine is a rule as it was written, on one line.

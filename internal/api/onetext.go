@@ -1,12 +1,15 @@
 package api
 
 import (
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/extension/ask"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/interception"
+	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/rulefile"
 	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake/internal/config"
@@ -20,26 +23,71 @@ type oneText struct {
 	errs     []config.RuleError
 	warnings []rulefile.Issue
 	notes    []rulefile.Issue
-	lists    []config.ListMITM // the policy's rule lists that have MITM rules too
+	test     *match.Result // what the MITM rules say of the name to test
+}
+
+// OfferNewer has the page offer version 2.1 of the rules. It is off until every Snake App
+// has it too. Rules that are in version 2.1 are shown and used in any case.
+var OfferNewer = false
+
+// rulesState is what the page asks for besides the settings: whether version 2.1 is
+// offered, and for which policies the MITM rules of a rule list wait for the person's yes.
+func (s *Server) rulesState(w http.ResponseWriter, r *http.Request) {
+	c := s.E.Config()
+	type waits struct {
+		List string `json:"list"`
+		config.PolicyMITM
+	}
+	waiting := []waits{}
+	for _, l := range c.RuleLists {
+		for _, p := range c.WaitingFor(l.Name) {
+			waiting = append(waiting, waits{l.Name, p})
+		}
+	}
+	writeJSON(w, map[string]any{"offer": OfferNewer, "waiting": waiting})
+}
+
+// showListMITM is a rule list as the person sees it before they say yes to its MITM rules.
+// rules is how the marks of these begin (ListMITM.Mark).
+func (s *Server) showListMITM(w http.ResponseWriter, r *http.Request) {
+	l, ok := s.E.Config().List(r.PathValue("name"))
+	rules := ""
+	if ok {
+		rules = config.ListMITMRules(l)
+	}
+	if rules == "" {
+		writeErr(w, 404, errors.New("there is no such rule list with MITM rules any more"))
+		return
+	}
+	text := strings.Join(l.Domains, "\n")
+	writeJSON(w, map[string]any{"rules": rules, "lines": l.Domains, "colours": colours(text, false)})
 }
 
 // oneText tells of req.Text. errs is what is known to be wrong with it.
 func (s *Server) oneText(req parseReq, errs []config.RuleError) oneText {
-	out := oneText{newer: true, errs: errs, notes: []rulefile.Issue{}, lists: []config.ListMITM{}}
+	out := oneText{newer: true, errs: errs, notes: []rulefile.Issue{}}
 	have := ask.Names(s.E.ExtensionCodes())
 	for _, e := range config.CheckTab(strings.Split(req.Text, "\n"), have) {
 		if !slices.Contains(out.errs, e) {
 			out.errs = append(out.errs, e)
 		}
 	}
-	if !req.List {
-		out.lists = append(out.lists, s.E.Config().ListsWithMITM(config.Policy{Domains: strings.Split(req.Text, "\n"), Lists: req.Lists})...)
-	}
 	if len(out.errs) > 0 {
 		return out
 	}
 	rules, _ := ruleset.CompileHiss(req.Text, nil)
 	tab, _ := interception.CompileWith([]string{req.Text}, nil, have)
+	if req.Name != "" {
+		taken := rules.Set() // the sites that "*" stands for
+		if !req.List {
+			if set, err := s.E.Config().HissSet(config.Policy{Domains: strings.Split(req.Text, "\n"), Lists: req.Lists}); err == nil {
+				taken = set
+			}
+		}
+		named, _ := interception.CompileWith([]string{req.Text}, taken, have)
+		res := testSite(req.Text, named, req.Name)
+		out.test = &res
+	}
 	line := func(pos int) int { return 1 + strings.Count(req.Text[:pos], "\n") }
 	names := s.E.ExtensionNames()
 	for _, r := range tab.Set().Rules {

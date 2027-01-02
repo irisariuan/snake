@@ -287,7 +287,7 @@ shop.example/ads -> drop
 ### One text: version 2.1
 
 With `@rules 2.1` as its first line a policy has one text. Its MITM rules stand in there, in a
-block, and its MITM tab is empty:
+block, and it has no MITM tab:
 
 ```
 @rules 2.1
@@ -309,6 +309,22 @@ rule list with @place mitm { } --> used in a policy --> its other rules count at
 the list's MITM rules change   --> they wait again, in each policy
 ```
 
+On the page:
+
+| Where | What you see |
+|---|---|
+| Policy, *Rules* | One text for both kinds of rules. Above it: *Opens HTTPS: 2 rules*. Below it: *Intercept sites that need it* and *Test on a request* |
+| Policy, *Version of the rules* | The change to version 2.1 and back. Where a rule no longer does the same, a dialog says which one and why before the text changes. Nothing is saved yet |
+| A policy saved in version 2 | The same single text. It is saved so only after you change a rule. Where it would not do the same, it stays in version 2 until you choose |
+| Policy, *Include rule lists* | *Review…* for a list whose MITM rules wait: you see the list and say yes, or later *Do not use them* |
+| *Policies* and *Library → Rule lists* | What waits, with the same button. After you save or refresh a list the page asks at once |
+
+The page does not offer version 2.1 yet: it waits until the Snake Apps have it as well
+(`OfferNewer` in `internal/api/onetext.go`). A policy that is in version 2.1 already is shown this way
+in any case.
+
+- Rules that you paste or append go in without their own first line. Where that says they are MITM
+  rules, they go in as a block.
 - Comments and another name of the list are no change.
 - A rule that is not only for sites that it names, as `* -> record`, is for what the policy takes.
   So the MITM rules of such a list also wait again when another list brings other sites, or when a
@@ -316,7 +332,8 @@ the list's MITM rules change   --> they wait again, in each policy
   sites at once, also with those that a device adds. What you change on the router's page keeps your yes.
 - `mitm_agreed` in the policy is what you said yes to. `POST /api/lists/NAME/mitm` with
   `{"policy": ID, "mark": "..."}` says it. The marks are in the answer of `PUT /api/lists/NAME`
-  (`waiting`) and of `POST /api/rulefile/parse` (`mitm_lists`).
+  (`waiting`), of `POST /api/rulefile/parse` (`mitm_lists`) and of `GET /api/rulefile/state`, which
+  has all that waits. `GET /api/lists/NAME/mitm` shows the list; the marks begin with its `rules`.
 - A device that follows the router is not told the MITM rules, only that there are some. It
   cannot change the rules of a policy that has MITM rules in its text.
 - `POST /api/rulefile/convert` with `"one": true` brings rules in version 1 or 2, and the MITM

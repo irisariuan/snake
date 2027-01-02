@@ -85,7 +85,7 @@ version 1 --choose version 2--> the daemon writes your rules in Hiss --> the edi
   version 2.1 they get all but the MITM rules.
 - In version 2.1 (`@rules 2.1`) the order of lines does not count: see [Who
   wins](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md#on-a-router). The MITM
-  rules stand [in the same text](HTTPS.md#one-text-version-21).
+  rules stand [in the same text](HTTPS.md#one-text-version-21), which also says how the page shows it.
 
 ### Rules by the clock
 

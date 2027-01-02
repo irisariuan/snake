@@ -2761,3 +2761,194 @@ test('A policy and a rule list change to version 2 of the rules and back', async
   await page.locator('.dlg').getByRole('button', { name: 'Delete' }).click();
   await expect(page.locator('#snake')).not.toContainText('Hiss list');
 });
+
+// Version 2.1 of the rules is not offered before every Snake App has it.
+test.describe('version 2.1 of the rules', () => {
+  const headers = { Authorization: 'Bearer ' + TOKEN };
+  let before;
+  const settings = async (request) => (await request.get('/api/settings', { headers })).json();
+  const save = async (request, policies) => {
+    const r = await request.put('/api/settings', { headers, data: { ...await settings(request), policies } });
+    expect(r.ok(), await r.text()).toBe(true);
+  };
+  const list = async (request, name, text) => expect((await request.put('/api/lists/' + name + '?new=1', { headers, data: { text } })).ok()).toBe(true);
+  test.beforeEach(async ({ request }) => {
+    before = (await settings(request)).policies;
+    await request.post('/harness/offer?on=1');
+  });
+  test.afterEach(async ({ request }) => {
+    await request.post('/harness/offer?on=0');
+    await save(request, before);
+    for (const l of (await settings(request)).rule_lists || []) if (/^M21/.test(l.name)) await request.delete('/api/lists/' + l.name, { headers });
+  });
+  const edit = async (page) => { await open(page); await go(page, 'Policies'); await page.getByRole('button', { name: 'Edit', exact: true }).first().click(); };
+  const rulesOf = (page) => page.locator('#snake textarea.redit-ta').first();
+  const pick = async (page, name) => { await page.locator('#snake [data-version]').click(); await page.getByRole('option', { name }).click(); };
+  const shot = async (page, name) => { if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/21-' + name + '.png', fullPage: true }); };
+
+  test('is not offered, but shown where the rules are in it', async ({ page, request }) => {
+    await request.post('/harness/offer?on=0');
+    await edit(page);
+    await page.locator('#snake [data-version]').click();
+    await expect(page.getByRole('option')).toHaveText(['Version 1', 'Version 2 (Hiss)']);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await go(page, 'Extensions');
+    await page.getByRole('button', { name: '+ New extension' }).click();
+    await page.getByLabel('Begin with').click();
+    await expect(page.getByRole('option')).toHaveCount(4);
+
+    await save(request, [{ ...before[0], domains: ['@rules 2.1', 'a.example', '@place mitm {', '  a.example', '}'], asns: [], cidrs: [], mitm: [] }, ...before.slice(1)]);
+    await page.reload();
+    await go(page, 'Policies');
+    await expect(page.locator('#snake table tr').nth(1)).toContainText('1 domain rules');
+    await expect(page.locator('#snake table tr').nth(1)).toContainText('MITM: 1 listed');
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await expect(page.locator('#snake [data-version]')).toContainText('Version 2.1');
+    await expect(page.locator('#mitm-card')).toHaveCount(0);
+  });
+
+  test('has the rules and the MITM rules in one text', async ({ page }) => {
+    const problems = watch(page);
+    await edit(page);
+    const rules = rulesOf(page);
+    await page.locator('#mitm-card summary').first().click();
+    await rules.fill('a.example\ndrop:ads.example');
+    await page.locator('#pol-mitm-rules').fill('shop.example\ndrop:shop.example/ads');
+    await pick(page, 'Version 2.1');
+    const box = page.locator('.dlg');
+    if (await box.count()) await box.getByRole('button', { name: 'Use version 2.1' }).click();
+    await expect(rules).toHaveValue(/^@rules 2\.1\n[^]*ads\.example -> drop[^]*@place mitm \{\n[^]*shop\.example\/ads -> drop\n\}\n$/);
+    await expect(page.locator('#mitm-card')).toHaveCount(0);
+    await expect(page.locator('#pol-opens')).toHaveText('Opens HTTPS: 2 rules');
+    await expect(page.locator('#pol-mitm-auto')).toBeVisible();
+    await shot(page, 'one');
+    await page.getByLabel('test a name against these rules').first().fill('shop.example');
+    await expect(page.locator('#snake')).toContainText('HTTPS opened by');
+
+    // Pasted rules with a first line of their own go in without it.
+    await rules.press('Control+End');
+    const paste = (t) => rules.evaluate((e, text) => { const d = new DataTransfer(); d.setData('text/plain', text); e.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); }, t);
+    await paste('@rules 2.1\n@place mitm\nb.example');
+    await expect(rules).toHaveValue(/\}\n@place mitm \{\nb\.example\n\}$/);
+    await expect(page.locator('#pol-opens')).toHaveText('Opens HTTPS: 3 rules');
+    // Back to version 1 as it was, and here again.
+    await pick(page, 'Version 1');
+    await page.locator('.dlg').getByRole('button', { name: 'Use version 1' }).click();
+    await expect(rules).toHaveValue('a.example\ndrop:ads.example');
+    await expect(page.locator('#pol-mitm-rules')).toHaveValue('shop.example\ndrop:shop.example/ads');
+    await pick(page, 'Version 2.1');
+    if (await box.count()) await box.getByRole('button', { name: 'Use version 2.1' }).click();
+    await expect(page.locator('#pol-opens')).toHaveText('Opens HTTPS: 2 rules');
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    const row = page.locator('#snake table tr').nth(1);
+    await expect(row).toContainText('2 domain rules');
+    await expect(row).toContainText('MITM: 2 listed');
+    await page.getByRole('button', { name: 'Save & apply' }).click();
+    await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
+    expect(problems).toEqual([]);
+  });
+
+  test('shows a policy in version 2 as one text, and saves it so only when it changed', async ({ page, request }) => {
+    await save(request, [{ ...before[0], domains: ['@rules 2', 'a.example'], asns: [], cidrs: [], mitm: ['@rules 2', 'a.example/x -> drop'] }, ...before.slice(1)]);
+    await edit(page);
+    const rules = rulesOf(page);
+    await expect(rules).toHaveValue(/@place mitm \{/);
+    await expect(page.locator('#pol-came')).toContainText('This policy is saved in version 2.');
+    await shot(page, 'came');
+    // Nothing was changed, so nothing is asked.
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.locator('#snake [data-version]')).toHaveCount(0);
+    const sent = async () => {
+      const put = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/api/settings'));
+      await page.getByRole('button', { name: 'Save & apply' }).click();
+      await put;
+      await expect(page.getByRole('button', { name: 'Save & apply' })).toBeHidden();
+      return (await settings(request)).policies[0];
+    };
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await expect(rules).toHaveValue(/@place mitm \{/);
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    let p = await sent();
+    expect([p.domains, p.mitm]).toEqual([['@rules 2', 'a.example'], ['@rules 2', 'a.example/x -> drop']]);
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await expect(rules).toHaveValue(/@place mitm \{/);
+    await rules.press('Control+End');
+    await rules.pressSequentially('b.example');
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    p = await sent();
+    expect(p.domains[0]).toBe('@rules 2.1');
+    expect(p.domains).toContain('b.example');
+    expect(p.mitm || []).toEqual([]);
+  });
+
+  test('asks each policy before the MITM rules of a rule list count', async ({ page, request }) => {
+    await list(request, 'M21', '@rules 2.1\n# @name M21\nlisted.example\n@place mitm {\nlisted.example/x -> drop\n}\n');
+    await save(request, [{ ...before[0], domains: ['@rules 2.1', 'a.example'], asns: [], cidrs: [], mitm: [], lists: ['M21'] }, ...before.slice(1)]);
+    await open(page);
+    await go(page, 'Policies');
+    const row = page.locator('#snake table tr').nth(1), box = page.locator('.dlg');
+    await expect(row.locator('[data-waits]')).toContainText('The MITM rules of the list M21 wait for your yes');
+    await row.getByRole('button', { name: 'Review…' }).click();
+    await expect(box).toContainText('listed.example/x -> drop');
+    await shot(page, 'ask');
+    await box.getByRole('button', { name: 'Not now' }).click();
+    await expect(row.locator('[data-waits]')).toBeVisible();
+
+    // In the editor: with the policy, and only when that is saved.
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    const asks = page.locator('#pol-list-mitm');
+    await asks.getByRole('button', { name: 'Review…' }).click();
+    await box.getByRole('button', { name: 'Use them' }).click();
+    await expect(asks).toContainText('are used in this policy');
+    // Other sites of the policy itself change nothing about the yes.
+    await rulesOf(page).fill('@rules 2.1\na.example\nc.example');
+    await expect(page.locator('#snake .redit-status').first()).toContainText('2 ');
+    await expect(asks).toContainText('are used in this policy');
+    await shot(page, 'yes');
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    await expect(row.locator('[data-waits]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Save & apply' }).click();
+    await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
+    await expect(row).toContainText('MITM: 1 listed');
+    expect((await settings(request)).policies[0].platform.mitm_agreed).toHaveLength(1);
+
+    // Another text of the list asks again, at once.
+    await go(page, 'Rule lists');
+    await page.locator('#snake table tr', { hasText: 'M21' }).first().getByRole('button', { name: 'Edit' }).click();
+    await rulesOf(page).fill('@rules 2.1\n# @name M21\n@place mitm {\nlisted.example/y -> drop\n}\n');
+    await rulesOf(page).press('ControlOrMeta+s');
+    await expect(box).toContainText('listed.example/y -> drop');
+    await box.getByRole('button', { name: 'Use them' }).click();
+    await expect(page.locator('#snake .toast', { hasText: 'The MITM rules of M21 are used now' })).toBeVisible();
+    await page.getByRole('button', { name: 'Back' }).click();
+    await expect(page.locator('#snake [data-waits]')).toHaveCount(0);
+
+    // And the yes can be taken back.
+    await go(page, 'Policies');
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await asks.getByRole('button', { name: 'Do not use them' }).click();
+    await expect(asks).toContainText('are not used until you say yes');
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    await page.getByRole('button', { name: 'Save & apply' }).click();
+    await expect(row.locator('[data-waits]')).toBeVisible();
+  });
+
+  test('has a beginning for an extension with a function', async ({ page, request }) => {
+    await open(page);
+    await go(page, 'Extensions');
+    await page.getByRole('button', { name: '+ New extension' }).click();
+    await page.getByLabel('Begin with').click();
+    await page.getByRole('option', { name: 'Functions for rules' }).click();
+    await expect(page.getByLabel('The code')).toHaveValue(/@function is_late/);
+    await expect(page.locator('#snake')).toContainText('The code runs. It has: is_late.');
+    await shot(page, 'extension');
+    await page.getByLabel('Name', { exact: true }).fill('Late');
+    await page.getByRole('button', { name: 'Save & apply' }).click();
+    await expect(page.locator('[data-extension=Late]')).toBeVisible();
+    // Its rules, as the code tells them, are right.
+    const r = await request.post('/api/rulefile/parse', { headers, data: { text: '@rules 2.1\n@place mitm {\n  use is_late from extension "Late"\n  games.example and is_late(22) -> drop\n}' } });
+    expect((await r.json()).errors).toEqual([]);
+    await request.delete('/api/extensions/Late', { headers });
+  });
+});

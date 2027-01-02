@@ -16,9 +16,9 @@ import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
 import { askColours, codeBox, coloured, typeOf } from './code.js';
 import { adding, addedTo, hissOf, askRule, askTry, changesView } from './tryrules.js';
-import { viewMITMLists, editMITMList, siteLines, choices } from './mitmlists.js';
+import { viewMITMLists, editMITMList, siteLines, listLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
-import { HEAD, isBlank, isHiss, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
+import { HEAD, NEWER, isBlank, isHiss, isNewer, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
 import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
@@ -230,8 +230,19 @@ function load() {
       if (!bootVersion) bootVersion = r[1].version || '';
       render();
       if (!state.exp && !state.expLoading) loadExperiments();
+      askRules();
     }).catch(function (e) { state.error = e.message; render(); });
 }
+// Whether version 2.1 of the rules is offered, and which MITM rules of rule lists wait
+// for a yes: [{ list, policy, name, mark }].
+function askRules() {
+  return api('GET', '/api/rulefile/state').then(function (r) {
+    var was = JSON.stringify(state.rules);
+    state.rules = r;
+    if (JSON.stringify(r) !== was && (state.tab === 'policies' || state.tab === 'lists') && !state.listEdit && !state.mitmEdit && !(state.edit && policyChanged())) render();
+  }).catch(function () {}); // asked again with the next load
+}
+function offersNewer() { return !!(state.rules && state.rules.offer); }
 // Text of the page is marked, to be copied: a redraw would take it away.
 function selecting() {
   var sel = window.getSelection();
@@ -1371,62 +1382,88 @@ var HISS_SITES = [
   ['var signed_in = false', tx`remembers a value for each device`],
   ['# text', tx`a comment`]
 ];
-// hissHelp is syntaxHelp for version 2.
-function hissHelp(sites) {
-  return el('details', { class: 'small tw:my-1' }, el('summary', { class: 'muted tw:cursor-pointer' }, tx`Rules in version 2`),
-    el('table', null, (sites ? HISS_SITES : HISS).map(function (r) { return el('tr', null, el('td', { class: 'mono' }, r[0]), el('td', null, r[1])); })),
+// In version 2.1 both kinds of rules stand in one text.
+var HISS_ONE = [['@rules 2.1', tx`the first line: these rules are in version 2.1 of Hiss`]].concat(HISS.slice(1, -1), [
+  ['a.example -> route, prioritize(10)', tx`wins where two rules are for the same connection. The order of the lines does not count`],
+  ['@place mitm { … }', tx`between the braces stand the MITM rules. They open the HTTPS traffic of their sites, such as these:`]], HISS_SITES.slice(1));
+// hissHelp is syntaxHelp for version 2 (of: '2' or '2.1').
+function hissHelp(sites, of) {
+  return el('details', { class: 'small tw:my-1' }, el('summary', { class: 'muted tw:cursor-pointer' }, of === '2.1' ? tx`Rules in version 2.1` : tx`Rules in version 2`),
+    el('table', null, (of === '2.1' ? HISS_ONE : sites ? HISS_SITES : HISS).map(function (r) { return el('tr', null, el('td', { class: 'mono' }, r[0]), el('td', null, r[1])); })),
     el('div', { class: 'muted' }, el('a', { href: 'https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md', target: '_blank', rel: 'noreferrer' }, tx`The whole language`),
       ' · ', tx`Ctrl+Space shows what can stand at the cursor. What the router cannot do is an error here.`));
 }
-// The choice of the version for the rules in an editor. how: note, and begin() and
-// back(), which change it and may ask first.
-function versionRow(inTwo, how) {
-  var now = how.now ? '2' : '1';
-  var sel = select({ 'aria-label': tx`Version of the rules`, 'data-version': '', onchange: function (e) {
-    var to = e.target.value;
-    if (to === now) return;
-    sel.value = now; // until it is done
-    (to === '2' ? how.begin() : how.back()).catch(function (e) { toast(e.message); });
-  } }, el('option', { value: '1', selected: now === '1' }, tx`Version 1`), el('option', { value: '2', selected: now === '2' }, tx`Version 2 (Hiss)`));
-  return { el: el('div', { class: 'tw:mb-1.5' }, el('div', { class: 'row' }, el('span', { class: 'small' }, tx`Version of the rules`), sel), el('div', { class: 'small muted' }, how.note)),
+// The choice of the version for the rules in an editor. now: what its text says ('1',
+// '2', '2.1'). how: note, had (the versions that it can go back to), and to(version),
+// which changes it and may ask first.
+function versionRow(now, how) {
+  var is = now(), names = { 1: tx`Version 1`, 2: tx`Version 2 (Hiss)`, '2.1': tx`Version 2.1 (Hiss)` };
+  // Version 2.1 takes the place of 2 once it is offered.
+  var all = ['1', '2', '2.1'].filter(function (v) { return v === '1' || v === is || (how.had || []).indexOf(v) >= 0 || (v === '2.1') === offersNewer() && !(v === '2' && is === '2.1'); });
+  var box = el('span'), sel;
+  function draw() {
+    sel = select({ 'aria-label': tx`Version of the rules`, 'data-version': '', onchange: function (e) {
+      var to = e.target.value;
+      if (to === is) return;
+      sel.value = is; // until it is done
+      how.to(to).catch(function (e) { toast(e.message); });
+    } }, all.map(function (v) { return el('option', { value: v, selected: v === is }, names[v]); }));
+    box.replaceChildren(sel);
+  }
+  draw();
+  return { el: el('div', { class: 'tw:mb-1.5' }, el('div', { class: 'row' }, el('span', { class: 'small' }, tx`Version of the rules`), box), el('div', { class: 'small muted' }, how.note)),
     // The first line says it, so typing can change it.
-    look: function () { var is = inTwo() ? '2' : '1'; if (is !== now) { now = is; sel.value = is; } } };
+    look: function () {
+      var v = now();
+      if (v === is) return;
+      is = v;
+      if (all.indexOf(v) < 0) { all = all.concat(v).sort(); draw(); } else sel.value = v;
+    } };
 }
-// toVersion2 has the daemon write rules in version 2 and shows what is not the
-// same. Gives null when the person does not want it.
-function toVersion2(q) {
+// What is not as it was in rules that the daemon wrote in a newer version (r: its answer).
+function changedRules(r, newer) {
+  function part(title, items, cls) {
+    if (!items.length) return null;
+    return el('div', { class: 'tw:block tw:w-full tw:my-1.5' }, el('b', { class: 'tw:block ' + cls }, title), items.slice(0, 50).map(function (n) {
+      return el('div', { class: 'small tw:my-1' }, n.rule || n.text ? el('div', { class: 'mono' }, shown((n.rule || n.text).slice(0, 200))) : null, el('div', { class: 'muted' }, n.message));
+    }), items.length > 50 ? el('div', { class: 'small muted' }, tx`and ${items.length - 50} more`) : null);
+  }
+  var lost = r.notes.filter(function (n) { return n.lost; }), other = r.notes.filter(function (n) { return !n.lost; });
+  return [part(newer ? tx`These no longer do the same` : tx`Not in version 2: only a comment stays`, lost, 'tw:text-bad'),
+    part(newer ? tx`The router refuses these in version 2.1` : tx`The router refuses these in version 2`, r.errors, 'tw:text-bad'), part(tx`Good to know`, other, '')];
+}
+// toVersion has the daemon write rules in version 2, or in 2.1 (q.one), and shows what
+// is not the same. Gives null when the person does not want it.
+function toVersion(q) {
   return api('POST', '/api/rulefile/convert', q).then(function (r) {
     if (!r.notes.length && !r.errors.length) return r;
-    function part(title, items, cls) {
-      if (!items.length) return null;
-      return el('div', { class: 'tw:w-full tw:my-1.5' }, el('b', { class: 'tw:block ' + cls }, title), items.slice(0, 50).map(function (n) {
-        return el('div', { class: 'small tw:my-1' }, n.rule || n.text ? el('div', { class: 'mono' }, shown((n.rule || n.text).slice(0, 200))) : null, el('div', { class: 'muted' }, n.message));
-      }), items.length > 50 ? el('div', { class: 'small muted' }, tx`and ${items.length - 50} more`) : null);
-    }
-    var lost = r.notes.filter(function (n) { return n.lost; }), other = r.notes.filter(function (n) { return !n.lost; });
-    return formBox(tx`Change to version 2?\n\nNothing is saved yet. You see the new rules in the editor, and can go back while it is open.`, [
-      part(tx`Not in version 2: only a comment stays`, lost, 'tw:text-bad'), part(tx`The router refuses these in version 2`, r.errors, 'tw:text-bad'), part(tx`Good to know`, other, '')
-    ], { ok: tx`Use version 2` }).then(function (yes) { return yes ? r : null; });
+    return formBox(q.one ? tx`Change to version 2.1?\n\nNothing is saved yet. You see the new rules in the editor, and can go back while it is open.`
+      : tx`Change to version 2?\n\nNothing is saved yet. You see the new rules in the editor, and can go back while it is open.`, changedRules(r, q.one),
+      { ok: q.one ? tx`Use version 2.1` : tx`Use version 2` }).then(function (yes) { return yes ? r : null; });
   });
 }
-// backToVersion1 asks before rules in version 2 are given up: nothing turns them
-// into version 1. old: the rules as they were before.
-function backToVersion1(old, empty, question) {
+// backTo asks before rules go back to an older version: nothing turns them into that.
+// old: the rules as they were in it. Without them it is version 1, and empty.
+function backTo(to, old, empty, question) {
   if (empty && old == null) return Promise.resolve(true);
-  return confirmBox(old != null ? tx`Go back to the rules in version 1?\n\nThey are as they were before you changed the version. What you wrote in version 2 is gone.`
-    : question + '\n\n' + tx`Rules in version 2 cannot be turned into version 1.`, { ok: tx`Use version 1`, danger: true });
+  var ok = { ok: to === '2' ? tx`Use version 2` : tx`Use version 1`, danger: true };
+  return confirmBox(old == null ? question + '\n\n' + tx`Rules in version 2 cannot be turned into version 1.`
+    : to === '2' ? tx`Go back to the rules in version 2?\n\nThey are as they were before you changed the version. What you wrote in version 2.1 is gone.`
+      : tx`Go back to the rules in version 1?\n\nThey are as they were before you changed the version. What you wrote in version 2 is gone.`, ok);
 }
-// inVersion has a file's rules in the version of the editor; null: not wanted.
-function inVersion(text, v2, list) {
-  if (v2 === isHiss(text)) return Promise.resolve(text);
-  if (!v2) { toast(tx`This file is in version 2 of the rules. Choose version 2 first.`); return Promise.resolve(null); }
-  return toVersion2({ rules: text, sites: '', list: list, lists: [] }).then(function (r) { return r && r.rules; });
+function opensText(n) { return n === 1 ? tx`Opens HTTPS: 1 rule` : n ? tx`Opens HTTPS: ${n} rules` : tx`Opens HTTPS: no rules`; }
+// inVersion has a file's rules in the version of the editor (to); null: not wanted.
+function inVersion(text, to, list) {
+  var is = versionOf(text);
+  if (is === to) return Promise.resolve(text);
+  if (is > to) { toast(is === '2' ? tx`This file is in version 2 of the rules. Choose version 2 first.` : tx`This file is in version 2.1 of the rules, and the rules here are not.`); return Promise.resolve(null); }
+  return toVersion({ rules: text, sites: '', list: list, lists: [], one: to === '2.1' }).then(function (r) { return r && r.rules; });
 }
 function appendBtn(ed, list) {
   return btn(tx`Append file…`, function () {
     pickFile(function (text) {
-      importText(text).then(function (r) { return inVersion(r.text, isHiss(ed.get()), list); }).then(function (t) {
-        if (t != null) ed.set(ed.get().replace(/\n*$/, '\n\n') + (isHiss(t) ? bodyOf(t) : stripMeta(t)));
+      importText(text).then(function (r) { return inVersion(r.text, versionOf(ed.get()), list); }).then(function (t) {
+        if (t != null) ed.set(isNewer(t) ? joined(ed.get(), t) : ed.get().replace(/\n*$/, '\n\n') + (isHiss(t) ? bodyOf(t) : stripMeta(t)));
       }).catch(function (e) { toast(e.message); });
     });
   });
@@ -1544,15 +1581,19 @@ function ruleEditor(opt) {
         el('span', { class: 'muted' }, (opt.sites ? [kinds || tx`no domain rules`] : [kinds || tx`no domain rules`, tx`${(f.asns || []).length} ASNs`, tx`${(f.cidrs || []).length} CIDRs`]).join(' · ') +
           (r.inspector ? tx` · needs DNS inspection` : ''))));
       issues.innerHTML = '';
-      (r.errors || []).concat(r.warnings || []).slice(0, 30).forEach(function (e) {
-        var isErr = !!errLines[e.line] && errLines[e.line] === e.message;
-        issues.appendChild(el('div', { class: 'redit-issue ' + (isErr ? 'tw:text-bad' : 'tw:text-warn'), onclick: function () { if (e.line) jump(e.line); } },
+      (r.errors || []).concat(r.warnings || [], r.notes || []).slice(0, 30).forEach(function (e) {
+        var isErr = (r.errors || []).indexOf(e) >= 0, isNote = (r.notes || []).indexOf(e) >= 0;
+        issues.appendChild(el('div', { class: 'redit-issue ' + (isErr ? 'tw:text-bad' : isNote ? 'muted' : 'tw:text-warn'), 'data-note': isNote ? '' : null, onclick: function () { if (e.line) jump(e.line); } },
           e.line ? tx`line ${e.line}: ${e.message}` : e.message));
       });
       testOut.innerHTML = '';
       if (r.result) {
         var x = r.result;
         testOut.appendChild(x.matched ? badge(tx`match: ${x.rule}`, 'ok') : x.excluded ? badge(tx`excluded by ${x.excluded}`, 'warn') : badge(tx`no match`));
+      }
+      if (r.mitm_result && r.mitm) {
+        var m = r.mitm_result;
+        add(testOut, [' ', m.matched ? badge(tx`HTTPS opened by ${m.rule}`, 'ok') : m.excluded ? badge(tx`HTTPS left alone by ${m.excluded}`, 'warn') : badge(tx`HTTPS not opened`)]);
       }
       if (opt.onCheck) opt.onCheck(r);
       return r;
@@ -1562,8 +1603,9 @@ function ruleEditor(opt) {
   // Suggestions for the rule at the cursor, from the daemon, which asks the
   // parser of the rules. SG_LINES lines above the cursor are enough for a
   // rule over several lines, so a long list is not sent at every key.
-  // One in Hiss is, up to HISS_MAX: names are made further up.
-  var SG_LINES = 100, SG_MAX = 10000, HISS_MAX = 50000;
+  // One in Hiss is, up to HISS_MAX: names are made further up, and in version 2.1
+  // further down too. There the place counts as well, so a part of it is never sent.
+  var SG_LINES = 100, SG_MAX = 10000, HISS_MAX = 50000, NEWER_MAX = 200000;
   var sgTimer = null, sgSeq = 0, asking = false, picking = false;
   var sg = suggestions(ta, {
     label: tx`Suggestions`,
@@ -1617,7 +1659,10 @@ function ruleEditor(opt) {
       from = i > SG_LINES ? from + 1 : 0;
       if (to < 0) to = text.length;
       var hiss = isHiss(text);
-      if (hiss && to <= HISS_MAX) from = 0;
+      if (isNewer(text)) {
+        if (text.length > NEWER_MAX) { sg.hide(); return; }
+        from = 0; to = text.length;
+      } else if (hiss && to <= HISS_MAX) from = 0;
       else if (to - from > SG_MAX) { // very long lines: this one alone
         from = text.lastIndexOf('\n', at - 1) + 1;
         if (at === 0) from = 0;
@@ -1639,6 +1684,18 @@ function ruleEditor(opt) {
     sg.narrow();
     if (/^insert(Composition)?Text$/.test(e.inputType) && /\S$/.test(e.data || '') || /^delete/.test(e.inputType) && open) suggest(120);
     else noSuggest();
+  });
+  // Rules with a first line of their own, or one that says where they go: in a text in
+  // version 2.1 they go where that says. In place of all of it they are a new text.
+  ta.addEventListener('paste', function (e) {
+    var t = e.clipboardData && e.clipboardData.getData('text/plain'), from = ta.selectionStart, to = ta.selectionEnd;
+    if (!t || !isNewer(ta.value) || versionOf(t) === '1' && !/^\s*@place\b/.test(t) || !(ta.value.slice(0, from) + ta.value.slice(to)).trim()) return;
+    e.preventDefault();
+    t = toAdd(t.replace(/\r\n?/g, '\n'));
+    if (!document.execCommand('insertText', false, t)) {
+      ta.setRangeText(t, from, to, 'end');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   });
   // The cursor went elsewhere.
   ta.addEventListener('pointerdown', noSuggest);
@@ -1742,8 +1799,78 @@ function adoptConfig(r) {
     state.cfg.mitm_lists = c.mitm_lists;
     var byId = {};
     c.policies.forEach(function (p) { byId[p.id] = p; });
-    state.cfg.policies.forEach(function (p) { if (byId[p.id]) p.lists = byId[p.id].lists; });
+    state.cfg.policies.forEach(function (p) {
+      var now = byId[p.id];
+      if (!now) return;
+      p.lists = now.lists;
+      keepYes(p, (now.platform.mitm_agreed || []).map(function (m) { return { mark: m }; }));
+    });
   } else state.cfg = c;
+}
+// What the person said yes to of the MITM rules of the policy's rule lists, as marks.
+function agreedOf(p) { return p.platform.mitm_agreed || []; }
+function setAgreed(p, marks) { if (marks.length) p.platform.mitm_agreed = marks; else delete p.platform.mitm_agreed; }
+// now: the marks of those rules as they are now (keptYes).
+function keepYes(p, now) { if (agreedOf(p).length) p.platform.mitm_agreed = keptYes(agreedOf(p), now); }
+// How the mark of rules begins: the rest is about the connections that they are for.
+function marked(mark) { return mark.split('-')[0]; }
+// The same for the policy in the editor: a yes stays while the person changes its other
+// rules. Not one that was none already when the policy was opened (ed.yes: those that were).
+function keepListYes(ed, lists) {
+  var p = ed.p, same = !policyChanged();
+  ed.yes = ed.yes || {};
+  lists.forEach(function (l) { if (agreedOf(p).indexOf(l.mark) >= 0) ed.yes[marked(l.mark)] = true; });
+  keepYes(p, lists.filter(function (l) { return ed.yes[marked(l.mark)]; }));
+  if (same && ed.was != null) ed.was = policyDraft(ed);
+}
+// The rule lists of a saved policy whose MITM rules wait for a yes.
+function waitingOf(p) {
+  return ((state.rules || {}).waiting || []).filter(function (w) { return w.policy === p.id && p.lists.indexOf(w.list) >= 0 && agreedOf(p).indexOf(w.mark) < 0; });
+}
+// Shows a rule list and asks whether its MITM rules are to be used. waiting: for which
+// policies, [{ policy, name, mark }]. Gives those with a yes.
+function askMITM(list, waiting) {
+  return api('GET', '/api/lists/' + encodeURIComponent(list) + '/mitm').then(function (r) {
+    // A yes is for what is shown here.
+    var fits = waiting.filter(function (w) { return w.mark.split('-')[0] === r.rules; });
+    if (!fits.length) throw new Error(tx`The MITM rules of this rule list changed meanwhile. Look at them again.`);
+    var ticks = fits.map(function (w) { return checkbox({ checked: fits.length === 1 }); });
+    var code = el('div', { class: 'xt-code', tabindex: '0', style: 'max-height:320px' }, r.lines.length > 3000 ? el('div', null, r.lines.map(shown).join('\n'))
+      : r.lines.map(function (l, i) {
+        var parts = r.colours && r.colours[i] || [];
+        return el('div', null, l ? pieces(l, parts).map(function (x) { return el('span', { class: x[0] ? 't-' + x[0] : null }, shown(x[1])); }) : ' ');
+      }));
+    return formBox((fits.length === 1 ? tx`Use the MITM rules of “${list}” in the policy “${fits[0].name}”?` : tx`Use the MITM rules of “${list}” in these policies?`) + '\n\n'
+      + tx`They stand in @place mitm below. With them the router opens the HTTPS traffic of sites: it can read and change it. Snake asks again when they change.`,
+    [fits.length === 1 ? null : el('div', { class: 'tw:w-full tw:mb-1.5' }, fits.map(function (w, i) { return el('label', { class: 'chk' }, ticks[i], ' ' + w.name); })), el('div', { class: 'tw:block tw:w-full' }, code)],
+    { ok: tx`Use them`, cancel: tx`Not now` }).then(function (yes) { return yes ? fits.filter(function (w, i) { return ticks[i].checked; }) : []; });
+  });
+}
+// askMITM for saved policies: the router notes the yes at once.
+function answerMITM(list, waiting) {
+  return askMITM(list, waiting).then(function (yes) {
+    return yes.reduce(function (before, w) {
+      return before.then(function () {
+        return api('POST', '/api/lists/' + encodeURIComponent(list) + '/mitm', { policy: w.policy, mark: w.mark }).then(function (r) {
+          adoptConfig(r);
+          // Also where the page has the policy with changes that are not saved.
+          var ed = state.edit, same = ed && !policyChanged();
+          [policyByID(w.policy), ed && ed.p.id === w.policy ? ed.p : null].forEach(function (p) {
+            if (p && agreedOf(p).indexOf(w.mark) < 0) setAgreed(p, agreedOf(p).concat(w.mark));
+          });
+          if (same && ed.was != null) ed.was = policyDraft(ed);
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      if (!yes.length) return;
+      render();
+      toast(tx`The MITM rules of ${list} are used now`);
+    });
+  }).catch(listFailed).then(askRules);
+}
+// What waits (text), with the button to look at it.
+function waitsFor(list, waiting, text) {
+  return el('div', { class: 'small tw:text-warn', 'data-waits': list }, text, ' ', btn(tx`Review…`, function () { answerMITM(list, waiting); }, 'btn-sm'));
 }
 // A failed change of a list may be saved all the same (it could not be
 // applied): the answer then has the new configuration.
@@ -1755,6 +1882,7 @@ function viewExt(b) {
   viewExtensions(b, { state: state, api: api, btn: btn, ask: ask, toast: toast, render: render, adopt: adoptConfig, failed: listFailed, pickFile: pickFile,
     check: function (label, fn, on) { return el('label', { class: 'chk' }, checkbox({ checked: !!on, onchange: function (e) { fn(e.target.checked); } }), ' ' + label); },
     goTo: openPage,
+    newer: offersNewer(),
     requests: function () { return live.events; } });
 }
 function viewLists(b) {
@@ -1763,6 +1891,10 @@ function viewLists(b) {
   if (state.mitmEdit) return editMITMList(b, h);
   viewRuleLists(b);
   if (state.expAvail || state.cfg.mitm_lists.length) viewMITMLists(b, h);
+}
+function listWaits(l) {
+  var w = state.cfg.policies.reduce(function (all, p) { return all.concat(waitingOf(p).filter(function (w) { return w.list === l.name; })); }, []);
+  return w.length ? waitsFor(l.name, w, tx`Its MITM rules wait for your yes: ${w.map(function (x) { return x.name; }).join(', ')}`) : null;
 }
 function viewRuleLists(b) {
   var lists = state.cfg.rule_lists;
@@ -1793,7 +1925,7 @@ function viewRuleLists(b) {
     lists.map(function (l) {
       return el('tr', null,
         el('td', null, el('b', null, l.name), l.description ? el('div', { class: 'small muted' }, l.description) : null),
-        el('td', { class: 'small' }, isHiss(l.domains) ? [tx`${ruleCount(l)} rules`, ' ', badge(tx`version 2`)] : tx`${ruleCount(l)} rules · ${l.asns.length} ASNs · ${l.cidrs.length} CIDRs`),
+        el('td', { class: 'small' }, isHiss(l.domains) ? [tx`${ruleCount(l)} rules`, ' ', badge(isNewer(l.domains) ? tx`version 2.1` : tx`version 2`), listWaits(l)] : tx`${ruleCount(l)} rules · ${l.asns.length} ASNs · ${l.cidrs.length} CIDRs`),
         el('td', { class: 'small' }, listUsers(l.name).join(', ') || el('span', { class: 'muted' }, tx`unused`)),
         el('td', { class: 'small mono' }, l.source || ''),
         el('td', { class: 'row' },
@@ -1806,6 +1938,7 @@ function viewRuleLists(b) {
               if (r.skipped) msg.push(tx`skipped ${r.skipped} invalid line(s)`);
               if (n) msg.push(tx`${n} line(s) with a warning`);
               toast(msg.join(', ')); render();
+              return r.waiting && r.waiting.length ? answerMITM(l.name, r.waiting) : askRules();
             }).catch(listFailed);
           }) : null,
           btn(tx`Delete`, function () {
@@ -1817,15 +1950,21 @@ function viewRuleLists(b) {
 }
 function viewListEditor(b) {
   var le = state.listEdit;
-  var v2 = isHiss(le.text);
-  var ed = ruleEditor({ value: le.text, height: 420, list: true, onChange: function (v) { le.text = v; le.changed = true; version.look(); }, onSave: save });
-  var version = versionRow(function () { return isHiss(ed.get()); }, {
-    now: v2, note: tx`A list in version 2 can only be used by policies in version 2.`,
-    begin: function () { return toVersion2({ rules: ed.get(), list: true }).then(function (r) { if (r) { le.old = ed.get(); put(r.rules); } }); },
-    back: function () {
-      var f = (ed.last() && ed.last().file) || {}, old = le.old;
-      return backToVersion1(old, isBlank(ed.get()), tx`Empty this list and begin again in version 1?`).then(function (yes) {
-        if (yes) put(old != null ? old : formatFile({ name: f.name || le.orig || 'New', description: f.description, source: f.source }));
+  var v = versionOf(le.text);
+  var mitm = el('div', { class: 'small muted', role: 'status' });
+  var ed = ruleEditor({ value: le.text, height: 420, list: true, onChange: function (v) { le.text = v; le.changed = true; version.look(); }, onSave: save,
+    onCheck: function (r) { mitm.textContent = !r.mitm ? '' : opensText(r.mitm) + '. ' + tx`Each policy that uses this list asks you once before these rules count.`; } });
+  le.had = le.had || {}; // the texts before the version was changed, by their version
+  var version = versionRow(function () { return versionOf(ed.get()); }, {
+    had: Object.keys(le.had), note: tx`A list in version 2 can only be used by policies in version 2.`,
+    to: function (to) {
+      var was = ed.get(), from = versionOf(was);
+      if (to > from) return toVersion({ rules: was, list: true, one: to === '2.1' }).then(function (r) { if (r) { le.had[from] = was; put(r.rules); } });
+      var f = (ed.last() && ed.last().file) || {}, old = le.had[to];
+      return backTo(to, old, isBlank(was), tx`Empty this list and begin again in version 1?`).then(function (yes) {
+        if (!yes) return;
+        delete le.had[to];
+        put(old != null ? old : formatFile({ name: f.name || le.orig || 'New', description: f.description, source: f.source }));
       });
     } });
   function put(text) { le.text = text; le.changed = true; render(); }
@@ -1840,6 +1979,8 @@ function viewListEditor(b) {
       le.changed = le.text !== sent; // typed on meanwhile, maybe in a redrawn editor
       toast(tx`Saved rule list ${le.orig} and applied`);
       le.saving = false;
+      if (r.waiting && r.waiting.length) return answerMITM(r.list, r.waiting);
+      askRules();
     }).catch(function (e) {
       le.saving = false;
       if (e.body && e.body.config) { le.orig = e.body.list; le.changed = le.text !== sent; }
@@ -1848,13 +1989,14 @@ function viewListEditor(b) {
   }
   b.appendChild(el('h3', null, le.orig ? tx`Edit rule list ${le.orig}` : tx`New rule list`));
   b.appendChild(version.el);
-  b.appendChild(v2 ? hissHelp(false) : syntaxHelp());
+  b.appendChild(v === '1' ? syntaxHelp() : hissHelp(false, v));
   b.appendChild(el('div', { class: 'row tw:mb-1.5' },
-    btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { return inVersion(r.text, isHiss(ed.get()) || isHiss(r.text), true); }).then(function (t) { if (t != null) put(mergeMeta(ed.last(), t)); }).catch(function (e) { toast(e.message); }); }); }),
+    btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { var is = versionOf(r.text), here = versionOf(ed.get()); return inVersion(r.text, is > here ? is : here, true); }).then(function (t) { if (t != null) put(mergeMeta(ed.last(), t)); }).catch(function (e) { toast(e.message); }); }); }),
     appendBtn(ed, true),
     btn(tx`Tidy`, function () { ed.tidy(); }),
     btn(tx`Export`, function () { var f = ed.last() && ed.last().file; download(fileName((f && f.name) || le.orig), ed.get()); }),
     el('span', { class: 'muted small' }, tx`Ctrl+S saves`)));
+  b.appendChild(mitm);
   b.appendChild(ed.el);
   b.appendChild(el('div', { class: 'row tw:mt-2.5' },
     btn(tx`Back`, function () {
@@ -1994,7 +2136,7 @@ function policyTable(b, pols) {
     el('tr', null, [unseen(tx`On`), tx`Name`, tx`Goes to`, tx`Matches`, tx`Protection`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
     pols.map(function (p, i) {
       var m = [];
-      var nRules = countRules(p.domains);
+      var nRules = isNewer(p.domains) ? countRules([NEWER].concat(partOf(p.domains, false))) : countRules(p.domains);
       if (nRules) m.push(tx`${nRules} domain rules`);
       if (p.asns.length) m.push(tx`${p.asns.length} ASNs`);
       if (p.cidrs.length) m.push(tx`${p.cidrs.length} CIDRs`);
@@ -2019,7 +2161,8 @@ function policyTable(b, pols) {
         el('td', null, el('b', null, p.name), p.expected_country ? el('div', { class: 'small muted' }, tx`expects ${p.expected_country}`) : null),
         el('td', { 'data-of': tx`Goes to` }, exitOf(own().exits, p) ? el('div', null, el('b', null, exitOf(own().exits, p).name)) : null, p.tunnels.map(tunLabel).join(p.selection && p.selection !== 'priority' ? ', ' : ' → '),
           p.selection && p.selection !== 'priority' ? el('div', { class: 'small muted' }, { latency: tx`auto: latency`, speed: tx`auto: speed`, balanced: tx`auto: balanced` }[p.selection] || p.selection) : null),
-        el('td', { class: 'small', 'data-of': tx`Matches` }, m.join(', '), p.enabled && forNobody(p) ? el('div', null, badge(tx`no devices`, 'warn')) : null),
+        el('td', { class: 'small', 'data-of': tx`Matches` }, m.join(', '), p.enabled && forNobody(p) ? el('div', null, badge(tx`no devices`, 'warn')) : null,
+          waitingOf(p).map(function (w) { return waitsFor(w.list, [w], tx`The MITM rules of the list ${w.list} wait for your yes`); })),
         el('td', { class: 'small muted', 'data-of': tx`Protection` }, prot.join(' · ')),
         el('td', { class: 'row' },
           btn('↑', function () { if (i > 0) { pols.splice(i - 1, 0, pols.splice(i, 1)[0]); markDirty(); render(); } }),
@@ -2285,7 +2428,8 @@ function viewEditor(b) {
   var ed = state.edit, p = ed.p;
   if (ed.was == null) ed.was = policyDraft(ed);
   b.appendChild(el('h3', null, ed.idx < 0 ? tx`New policy` : tx`Edit policy ${p.name}`));
-  var picks = clientTunnels(p), needs = neededSites(ed);
+  var picks = clientTunnels(p);
+  showAsOne(ed);
   ed.dns = ed.dns || dnsOf(p); // goes into the policy at "Update policy"
   // With an exit, that one says where the traffic goes.
   var way = exitOf(own().exits, p) ? {} : wayParts(p, ed.dns, 'pol', picks.redraw);
@@ -2300,35 +2444,63 @@ function viewEditor(b) {
   // typed in the edit state, so a redraw (status refresh, a toggle of
   // snake) does not put the old rules back.
   var rulesNow = ed.rules != null ? ed.rules : policyRulesText(p), sitesNow = ed.sites != null ? ed.sites : p.mitm.join('\n');
-  // Both have one version: * in the MITM card is what the rules name.
-  function inTwo(rules, sites) { return (isHiss(rules) || isHiss(sites)) && (isHiss(rules) || !rules.trim()) && (isHiss(sites) || !sites.trim()); }
-  var v2 = inTwo(rulesNow, sitesNow);
-  if (v2 && !rulesNow.trim()) rulesNow = HEAD + '\n';
-  if (v2 && !sitesNow.trim()) sitesNow = HEAD + '\n';
-  var version = versionRow(function () { return inTwo(rulesEd.get(), sitesEd.get()); }, {
-    now: v2, note: tx`It is for these rules and for the policy's MITM rules. A policy in version 2 can use rule lists of both versions, one in version 1 only those in version 1.`,
-    begin: function () {
-      if (p.mitm_lists.length) { toast(tx`Untick this policy's MITM rule lists first: they are in version 1, and a policy in version 2 cannot use them yet.`); return Promise.resolve(); }
-      var was = { rules: rulesEd.get(), sites: sitesEd.get() };
-      return toVersion2({ rules: was.rules, sites: was.sites, lists: p.lists }).then(function (r) { if (r) { ed.old = was; put(r); } });
-    },
-    back: function () {
-      var old = ed.old;
-      return backToVersion1(old, isBlank(rulesEd.get()) && isBlank(sitesEd.get()), tx`Empty the rules and the MITM rules of this policy and begin again in version 1?`).then(function (yes) {
-        if (yes) put(old || { rules: '', sites: '' });
+  // Both have one version: * in the MITM card is what the rules name. In version 2.1
+  // they are one text (one), and there is no MITM card.
+  function versionIn(rules, sites) { return isNewer(rules) ? '2.1' : (isHiss(rules) || isHiss(sites)) && (isHiss(rules) || !rules.trim()) && (isHiss(sites) || !sites.trim()) ? '2' : '1'; }
+  var v = versionIn(rulesNow, sitesNow), hiss = v !== '1', one = v === '2.1' && isBlank(sitesNow);
+  if (hiss && !rulesNow.trim()) rulesNow = HEAD + '\n';
+  if (v === '2' && !sitesNow.trim()) sitesNow = HEAD + '\n';
+  var needs = neededSites(ed, one), opensLine = el('div', { id: 'pol-opens', class: 'small muted tw:mb-1', role: 'status' }), listAsks = el('div', { id: 'pol-list-mitm' });
+  // Also before the editors are there: versionRow asks at once.
+  function typed() { return { rules: rulesEd ? rulesEd.get() : rulesNow, sites: sitesEd ? sitesEd.get() : sitesNow }; }
+  ed.had = ed.had || {}; // the texts before the version was changed, by their version
+  var version = versionRow(function () { return versionIn(typed().rules, typed().sites); }, {
+    had: Object.keys(ed.had),
+    note: one ? tx`In version 2.1 the policy's rules and its MITM rules are one text. A policy in version 2 or 2.1 can use rule lists of every version, one in version 1 only those in version 1.`
+      : tx`It is for these rules and for the policy's MITM rules. A policy in version 2 can use rule lists of both versions, one in version 1 only those in version 1.`,
+    to: function (to) {
+      var was = typed(), from = versionIn(was.rules, was.sites), old = ed.had[to];
+      if (to > from) {
+        if (p.mitm_lists.length) { toast(tx`Untick this policy's MITM rule lists first: they are in version 1, and a policy in version 2 cannot use them yet.`); return Promise.resolve(); }
+        return toVersion({ rules: was.rules, sites: was.sites, lists: p.lists, one: to === '2.1' }).then(function (r) { if (r) { ed.had[from] = was; put({ rules: r.rules, sites: to === '2.1' ? '' : r.sites }); } });
+      }
+      return backTo(to, old, isBlank(was.rules) && isBlank(was.sites), tx`Empty the rules and the MITM rules of this policy and begin again in version 1?`).then(function (yes) {
+        if (!yes) return;
+        delete ed.had[to];
+        put(old || { rules: '', sites: '' });
       });
     } });
   function put(r) { ed.rules = r.rules; ed.sites = r.sites; p.mitm = siteLinesOf(r.sites); render(); }
-  var rulesEd = ruleEditor({ value: rulesNow, height: 240, lists: function () { return p.lists; }, onChange: function (v) { ed.rules = v; needs.look(); version.look(); },
-    placeholder: v2 ? '' : 'netflix.com\n**.nflxvideo.net\n/^ipv4-c\\d+-.*\\.oca\\.nflxvideo\\.net$/\n!=ads.netflix.com\nasn:2906\ncidr:23.246.0.0/18' });
+  var rulesEd = ruleEditor({ value: rulesNow, height: one ? 340 : 240, lists: function () { return p.lists; }, onChange: function (v) { ed.rules = v; needs.look(); version.look(); },
+    onCheck: function (r) { opensLine.textContent = r.newer ? opensText(r.mitm) : ''; drawListAsks(r.mitm_lists || []); },
+    placeholder: hiss ? '' : 'netflix.com\n**.nflxvideo.net\n/^ipv4-c\\d+-.*\\.oca\\.nflxvideo\\.net$/\n!=ads.netflix.com\nasn:2906\ncidr:23.246.0.0/18' });
+  // The MITM rules of the policy's rule lists count after a yes of the person. What is
+  // said here is saved with the policy. lists: [{ list, mark }].
+  function drawListAsks(lists) {
+    keepListYes(ed, lists);
+    listAsks.replaceChildren.apply(listAsks, lists.map(function (l) {
+      var yes = agreedOf(p).indexOf(l.mark) >= 0;
+      function answer(agreed) { setAgreed(p, agreed); drawListAsks(lists); needs.look(); }
+      return el('div', { class: 'small tw:my-1 ' + (yes ? 'muted' : 'tw:text-warn'), 'data-list-mitm': l.list },
+        yes ? tx`The MITM rules of the list ${l.list} are used in this policy.` : tx`The MITM rules of the list ${l.list} are not used until you say yes.`, ' ',
+        yes ? btn(tx`Do not use them`, function () {
+          delete ed.yes[marked(l.mark)];
+          answer(agreedOf(p).filter(function (m) { return marked(m) !== marked(l.mark); }));
+        }, 'btn-sm') : btn(tx`Review…`, function () {
+          askMITM(l.list, [{ policy: p.id, name: p.name || tx`New policy`, mark: l.mark }]).then(function (to) {
+            if (to.length) answer(agreedOf(p).concat(l.mark));
+          }).catch(function (e) { toast(e.message); });
+        }, 'btn-sm'));
+    }));
+  }
   var listBox = el('div');
   mountState(listBox, ChecklistPicker, {
     initial: p.lists.slice(),
-    onChange: function (v) { p.lists = v; if (v2) rulesEd.check(); },
+    onChange: function (v) { p.lists = v; if (hiss) { rulesEd.check(); needs.look(); } },
     props: {
       label: tx`rule lists`,
       empty: tx`No rule lists yet: create or import them under Library → Rule lists.`,
-      items: state.cfg.rule_lists.map(function (l) { return { id: l.name, label: l.name, detail: isHiss(l.domains) ? tx`${ruleCount(l)} rules, version 2${l.description ? ' · ' + l.description : ''}`
+      items: state.cfg.rule_lists.map(function (l) { return { id: l.name, label: l.name, detail: isNewer(l.domains) ? tx`${ruleCount(l)} rules, version 2.1${l.description ? ' · ' + l.description : ''}` : isHiss(l.domains) ? tx`${ruleCount(l)} rules, version 2${l.description ? ' · ' + l.description : ''}`
         : tx`${ruleCount(l)} rules, ${l.asns.length} ASNs, ${l.cidrs.length} CIDRs${l.description ? ' · ' + l.description : ''}` }; }),
     },
   });
@@ -2338,15 +2510,17 @@ function viewEditor(b) {
   }, [
     el('div', { class: 'row tw:justify-end' },
       el('span', { class: 'row' },
-        btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { return inVersion(r.text, isHiss(rulesEd.get()), false); }).then(function (t) { if (t != null) rulesEd.set(isHiss(t) ? HEAD + '\n' + bodyOf(t) : stripMeta(t)); }).catch(function (e) { toast(e.message); }); }); }),
+        btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { return inVersion(r.text, versionIn(typed().rules, typed().sites), false); }).then(function (t) { if (t != null) rulesEd.set(isHiss(t) ? (isNewer(t) ? NEWER : HEAD) + '\n' + bodyOf(t) : stripMeta(t)); }).catch(function (e) { toast(e.message); }); }); }),
         appendBtn(rulesEd, false),
         btn(tx`Tidy`, function () { rulesEd.tidy(stripMeta); }),
         btn(tx`Export`, function () { download(fileName(p.name || 'policy'), isHiss(rulesEd.get()) ? fileOf({ name: p.name, domains: rulesEd.get().split('\n') }) : '# snake rules v1\n' + (p.name ? '@name ' + p.name + '\n' : '') + '\n' + rulesEd.get().replace(/\n*$/, '\n')); }))),
-    version.el, v2 ? hissHelp(false) : syntaxHelp(), rulesEd.el,
+    version.el, hiss ? hissHelp(false, v) : syntaxHelp(), cameText(ed), opensLine, rulesEd.el,
+    one ? [needs.el, more(tx`Rules in @place mitm open the HTTPS traffic of their sites, of the connections that this policy takes. Interception has to be on for the devices (Settings → Interception), and they have to trust the router's certificate. It is an experiment.`),
+      more(WITH_SITES()), tryRow(tryThis)] : null,
     el('label', { class: 'chk' }, checkbox({ checked: !p.platform.ignore_cname, onchange: function (e) { p.platform.ignore_cname = !e.target.checked; } }),
       el('span', null, tx`Match CNAME chains`, el('div', { class: 'small muted' }, tx`Also match when the queried name is an alias (CNAME) of a matching name.`))),
     dropMode(p),
-    el('label', { class: 'f' }, tx`Include rule lists`), listBox], true);
+    el('label', { class: 'f' }, tx`Include rule lists`), listBox, listAsks], true);
 
   b.appendChild(el('div', { class: 'cols' },
     group('pol-general', tx`Name and exit`, function () {
@@ -2366,23 +2540,29 @@ function viewEditor(b) {
       el('div', { class: 'small muted tw:mb-1.5' }, tx`Include nothing to cover every device. Included devices only (no rules) → those whole devices go through the tunnel; with rules → only the matching destinations, only for them. Excluded devices are never handled by this policy: not routed, not blocked by its drop: rules, not under its leak protection.`),
       devBox]));
   b.appendChild(rulesCard);
-  var sitesEd = siteRules({ id: 'pol-mitm-rules', hiss: v2, of: function () { return sitesOf(p, ed); }, text: sitesNow, onChange: function (text, list) { ed.sites = text; p.mitm = list; needs.look(); version.look(); } });
+  var sitesEd = one ? null : siteRules({ id: 'pol-mitm-rules', hiss: v === '2', of: function () { return sitesOf(p, ed); }, text: sitesNow, onChange: function (text, list) { ed.sites = text; p.mitm = list; needs.look(); version.look(); } });
   var siteLists = el('div', { id: 'pol-mitm-lists' });
-  mountState(siteLists, ChecklistPicker, {
+  if (!one) mountState(siteLists, ChecklistPicker, {
     initial: p.mitm_lists.slice(),
     onChange: function (v) { p.mitm_lists = v; needs.look(); },
     props: { label: tx`MITM rule lists`, empty: tx`No MITM rule lists yet: create or import them under Library → Rule lists.`, items: choices(state.cfg) },
   });
-  var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return policySites(p); }, [
-    needs.el,
-    el('div', { class: 'small muted tw:my-1.5' }, tx`The router opens the HTTPS traffic of the sites below, of the connections that this policy takes. Of the sites in the policy's other rules, only those above can be opened by themselves. The experiment has to be on for the devices (Settings → Interception), and they have to trust the router's certificate.`),
-    more(tx`With a site here, all HTTPS connections of this policy pass through the router's processor, which reads the site's name. Those to other sites are passed on unread. QUIC (HTTP/3) of this policy is refused, so that programs use the connections the router can open. Both can slow fast downloads down.`),
-    sitesEd.el,
-    el('label', { class: 'f' }, tx`Include MITM rule lists`), v2 && !p.mitm_lists.length ? el('div', { class: 'small muted' }, tx`MITM rule lists are in version 1. A policy in version 2 cannot use them yet.`) : siteLists,
-    v2 ? null : more(tx`Their rules count here like the ones above, and a line with ! in one of them leaves a site alone in all. Edit them under Library → Rule lists.`),
-    tryRow(function () { return { id: p.id, lines: siteLines(state.cfg, p), of: sitesOf(p, ed), content: p.platform.content }; })]);
-  sitesCard.id = 'mitm-card';
-  b.appendChild(sitesCard);
+  function tryThis() {
+    var of = sitesOf(p, ed);
+    return { id: p.id, lines: isNewer(of.domains) && !p.mitm.length ? of.domains : p.mitm.concat(listLines(state.cfg, p)), of: of, content: p.platform.content };
+  }
+  if (!one) {
+    var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return policySites(p); }, [
+      needs.el,
+      el('div', { class: 'small muted tw:my-1.5' }, tx`The router opens the HTTPS traffic of the sites below, of the connections that this policy takes. Of the sites in the policy's other rules, only those above can be opened by themselves. The experiment has to be on for the devices (Settings → Interception), and they have to trust the router's certificate.`),
+      more(WITH_SITES()),
+      sitesEd.el,
+      el('label', { class: 'f' }, tx`Include MITM rule lists`), hiss && !p.mitm_lists.length ? el('div', { class: 'small muted' }, tx`MITM rule lists are in version 1. A policy in version 2 cannot use them yet.`) : siteLists,
+      hiss ? null : more(tx`Their rules count here like the ones above, and a line with ! in one of them leaves a site alone in all. Edit them under Library → Rule lists.`),
+      tryRow(tryThis)]);
+    sitesCard.id = 'mitm-card';
+    b.appendChild(sitesCard);
+  }
   needs.look();
   b.appendChild(contentRulesCard(p));
 
@@ -2391,19 +2571,51 @@ function viewEditor(b) {
     btn(ed.idx < 0 ? tx`Add policy` : tx`Update policy`, function () {
       if (!p.name) { toast(tx`Name required`); return; }
       if (!wayReady(p, ed.dns)) return;
-      Promise.all([rulesEd.check(), sitesEd.check()]).then(function (rs) {
-        var r = rs[0];
+      Promise.all([rulesEd.check(), sitesEd ? sitesEd.check() : {}]).then(function (rs) {
+        var r = rs[0], now = typed();
         if (rs.some(function (x) { return !x || (x.errors || []).length; })) { toast(tx`Fix the rule errors first`); return; }
-        if (isHiss(rulesEd.get()) !== isHiss(sitesEd.get()) && rulesEd.get().trim() && sitesEd.get().trim()) {
+        if (isNewer(now.rules)) {
+          if (!isBlank(now.sites)) { toast(tx`In version 2.1 the MITM rules stand with the other rules, in @place mitm. Put them there and empty the MITM rules, or choose the version above the rules.`); return; }
+          if (p.mitm_lists.length) { toast(tx`Untick this policy's MITM rule lists first: they are in version 1, and a policy in version 2 cannot use them yet.`); return; }
+          p.mitm = [];
+        } else if (isHiss(now.rules) !== isHiss(now.sites) && now.rules.trim() && now.sites.trim()) {
           toast(tx`The rules and the MITM rules of a policy are in one version. Choose version 2 above the rules to change the other ones too.`); return;
         }
-        p.domains = r.version === 2 ? toSave(rulesEd.get()) : r.file.domains; p.asns = r.file.asns; p.cidrs = r.file.cidrs;
+        p.domains = r.version === 2 ? toSave(now.rules) : r.file.domains; p.asns = r.file.asns; p.cidrs = r.file.cidrs;
+        // Only shown in version 2.1, and nothing changed: it stays as it was.
+        if (ed.came && ed.came.rules === now.rules) { p.domains = ed.came.domains; p.mitm = ed.came.mitm; }
         setDNS(p, ed.dns);
         if (ed.idx < 0) state.cfg.policies.push(p); else state.cfg.policies[ed.idx] = p;
         state.edit = null; markDirty(); render();
       });
     }, 'pri'),
     el('span', { class: 'muted small' }, tx`Changes are applied when you press "Save & apply".`)));
+}
+function WITH_SITES() { return tx`With a site here, all HTTPS connections of this policy pass through the router's processor, which reads the site's name. Those to other sites are passed on unread. QUIC (HTTP/3) of this policy is refused, so that programs use the connections the router can open. Both can slow fast downloads down.`; }
+// Once version 2.1 is offered, a policy in version 2 is shown as one text too. It is
+// saved so only when that was changed (ed.came: the text, and the policy as it is saved).
+function showAsOne(ed) {
+  var p = ed.p, rules = policyRulesText(p), sites = p.mitm.join('\n');
+  if (ed.tried || !offersNewer() || policyChanged() || p.mitm_lists.length || isNewer(rules) || !(isHiss(rules) || !rules && isHiss(sites))) return;
+  ed.tried = true;
+  Promise.all([api('POST', '/api/rulefile/convert', { rules: rules, sites: sites, lists: p.lists, one: true }),
+    // A yes to the MITM rules of a list can be for the policy's rules as they are saved.
+    agreedOf(p).length ? api('POST', '/api/rulefile/parse', { text: rules, lists: p.lists }) : {}]).then(function (rs) {
+    var r = rs[0];
+    // Where it would not do the same, the person chooses version 2.1 by hand, and sees why.
+    if (state.edit !== ed || policyChanged() || r.errors.length || r.notes.some(function (n) { return n.lost; })) return;
+    keepListYes(ed, rs[1].mitm_lists || []);
+    ed.had = { 2: { rules: rules, sites: sites } };
+    ed.came = { rules: r.rules, domains: p.domains, mitm: p.mitm, notes: r.notes };
+    ed.rules = r.rules; ed.sites = ''; p.mitm = [];
+    ed.was = policyDraft(ed);
+    render();
+  }).catch(function () {}); // it stays in version 2
+}
+function cameText(ed) {
+  if (!ed.came || ed.rules == null || !isNewer(ed.rules)) return null;
+  return el('div', { class: 'small tw:my-1.5', id: 'pol-came' }, tx`This policy is saved in version 2. Here you see it in version 2.1: its rules and its MITM rules are one text. It is saved so once you change a rule.`,
+    ed.came.notes.length ? el('details', null, el('summary', { class: 'muted tw:cursor-pointer' }, tx`Good to know`), changedRules({ notes: ed.came.notes, errors: [] }, true)[2]) : null);
 }
 // Content rules of a policy (experimental builds): matched against what
 // the mitm experiment intercepts for the policy's devices.
@@ -3538,22 +3750,24 @@ function sitesSummary(list, ofPolicy) {
 // One from or to an address opens none.
 function opensByItself(p) {
   function name(s) { return !/^((\d+\.){3}\d+|[0-9a-f:.]*:[0-9a-f:.]*)(\/\d+)?$/i.test(s); }
-  return !!p.mitm_auto && p.domains.some(function (d) {
+  return !!p.mitm_auto && (isNewer(p.domains) ? partOf(p.domains, false) : p.domains).some(function (d) {
     if (isHiss(p.domains)) return /^[^#]*->.*\bredirect\s*\(/.test(d);
     var m = /^\s*redirect\s*(?:\[[^\]]*\])?\s*:\s*([^;\s]+)\s*;\s*to\s*:\s*([^;\s]+)/i.exec(d);
     return !!m && !/mode\s*=\s*browser/i.test(d) && name(m[1]) && name(m[2]);
   });
 }
-function opensSites(p) { return openedSites(siteLines(state.cfg, p)).length > 0 || opensByItself(p); }
+function sitesIn(p) { return siteLines(state.cfg, p, (state.rules || {}).waiting); }
+function opensSites(p) { return openedSites(sitesIn(p)).length > 0 || opensByItself(p); }
 // Which sites of a policy are opened, in a few words.
 function policySites(p) {
-  var lines = siteLines(state.cfg, p), s = sitesSummary(lines, true);
+  var lines = sitesIn(p), s = sitesSummary(lines, true);
   if (!opensByItself(p)) return s;
+  if (isHiss(p.domains)) return lines.length ? tx`${s}, and those that redirect rules need` : tx`those that redirect rules need`;
   return lines.length ? tx`${s}, and those that redirect: rules need` : tx`those that redirect: rules need`;
 }
 // The switch that opens the sites that need it, and the list of them, for the
 // policy as it is in the editor (ed). look() asks again.
-function neededSites(ed) {
+function neededSites(ed, one) {
   var p = ed.p, asked = 0, timer, most = 20;
   var list = el('div', { id: 'pol-mitm-needs', class: 'small', role: 'status' });
   function words(s) {
@@ -3578,7 +3792,8 @@ function neededSites(ed) {
     var mine = ++asked, sc = own().experiments.mitm || {};
     var on = !!state.expAvail && !!(sc.router || (sc.networks || []).length || (sc.policies || []).indexOf(p.id) >= 0);
     var domains = (ed.rules != null ? ed.rules : policyRulesText(p)).split('\n');
-    api('POST', '/api/mitm/needs', { on: on, policy: { domains: domains, mitm: p.mitm, mitm_lists: p.mitm_lists, mitm_auto: !!p.mitm_auto } })
+    api('POST', '/api/mitm/needs', { on: on, policy: { domains: domains, mitm: p.mitm, mitm_lists: p.mitm_lists, mitm_auto: !!p.mitm_auto,
+      lists: isHiss(domains) ? p.lists : undefined, mitm_agreed: isHiss(domains) ? agreedOf(p) : undefined } })
       .then(function (r) { return r; }, function (e) { return { error: e.message }; })
       .then(function (r) { if (mine === asked) { ed.needs = r; draw(); } });
   }
@@ -3587,8 +3802,8 @@ function neededSites(ed) {
     el: el('div', null,
       el('label', { class: 'chk' }, checkbox({ id: 'pol-mitm-auto', checked: !!p.mitm_auto, onchange: function (e) { p.mitm_auto = e.target.checked; ask(); } }),
         el('span', null, tx`Intercept sites that need it`)),
-      more(tx`A redirect: rule shows another site under the old name. The browser warns that such a page is not secure, unless Snake intercepts the old site and gives its own certificate.`),
-      more(tx`With the switch on, Snake does that by itself for the sites of this policy that need it, while interception is on for the devices. It can read everything sent to them. !name in the rules below still leaves a site alone.`),
+      one ? more(tx`A rule with redirect shows another site under the old name. The browser warns that such a page is not secure, unless Snake intercepts the old site and gives its own certificate.`) : more(tx`A redirect: rule shows another site under the old name. The browser warns that such a page is not secure, unless Snake intercepts the old site and gives its own certificate.`),
+      one ? more(tx`With the switch on, Snake does that by itself for the sites of this policy that need it, while interception is on for the devices. It can read everything sent to them. !name in @place mitm still leaves a site alone.`) : more(tx`With the switch on, Snake does that by itself for the sites of this policy that need it, while interception is on for the devices. It can read everything sent to them. !name in the rules below still leaves a site alone.`),
       el('label', { class: 'f' }, tx`Sites that need interception`), list) };
 }
 // The rules that say which sites * is in the MITM list of p, as they stand in the
@@ -3626,7 +3841,10 @@ function siteRules(opt) {
 function listsOfSites() {
   var ed = state.edit && state.edit.p;
   return state.cfg.policies.map(function (p) { return ed && ed.id === p.id ? ed : p; })
-    .map(function (p) { var of = sitesOf(p, state.edit); return { id: p.id, name: p.name, lines: p.mitm, of: of, hiss: isHiss(p.mitm) || isHiss(of.domains), more: siteLines(state.cfg, p).slice(p.mitm.length), content: p.platform.content }; })
+    .map(function (p) {
+      var of = sitesOf(p, state.edit), one = isNewer(of.domains) && !p.mitm.length; // one: all of it is one text
+      return { id: p.id, name: p.name, lines: one ? of.domains : p.mitm, of: of, hiss: isHiss(p.mitm) || isHiss(of.domains), more: one ? [] : listLines(state.cfg, p), content: p.platform.content };
+    })
     .concat({ id: 0, name: tx`No policy`, lines: mitmList(state.cfg.mitm), more: [], content: [] });
 }
 // Tries a list, saved or not, on a request of the live viewer.
@@ -3661,7 +3879,7 @@ function mitmSites(x) {
     el('div', { class: 'small muted' }, tx`Each policy has its own list, for the connections it takes.`),
     el('div', { class: 'scroll' }, el('table', { id: 'mitm-lists' },
       el('tr', null, el('th', null, tx`Policy`), el('th', null, tx`Sites`), el('th', null, unseen(tx`Actions`))),
-      state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, policySites(p), function () { toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
+      state.cfg.policies.map(function (p, i) { return row(p.enabled ? p.name : tx`${p.name} (off)`, policySites(p), function () { if (isHiss(p.domains)) state.open['pol-rules'] = true; toPolicies('pol-mitm', { idx: i, p: clone(p) }); }); }),
       row(tx`No policy`, sitesSummary(mitmList(m)), function () { toPolicies('mitm-rest', null); }))),
     more(tx`For a network ticked under Networks and certificate, its devices' HTTPS passes through the router's proxy (no policy needed); other networks are not touched. For "Whole router" or a policy, the connections of a policy with sites on its list pass through it. Connections that no policy takes do so only if the device belongs to a policy with "Route HTTPS by TLS server name (SNI proxy)" on. A connection is taken only if the device is not already using ECH itself.`));
   box.appendChild(el('div', null, el('label', { class: 'f', for: 'mitm-max-conns' }, tx`Intercepted connections at once (0 = 256)`),
@@ -4422,11 +4640,17 @@ function liveRule(id) {
       var put = function (lines) { return hiss ? addedTo(rule, lines).lines : adding(rule, lines); };
       m = state.cfg.mitm; p = policyByID(r.id);
       if (r.id && !p) { liveSay(id, tx`This policy is no longer there.`, true); return; }
-      if (p && state.edit && state.edit.p.id === p.id) { state.edit.p.mitm = put(state.edit.p.mitm); state.edit.sites = null; }
-      if (p) p.mitm = put(p.mitm);
+      var ed = p && state.edit && state.edit.p.id === p.id ? state.edit : null, one = false;
+      if (ed) {
+        var text = ed.rules != null ? ed.rules : policyRulesText(ed.p);
+        if (isNewer(text) && !ed.p.mitm.length) ed.rules = put(text.split('\n')).join('\n') + '\n';
+        else { ed.p.mitm = put(ed.p.mitm); ed.sites = null; }
+      }
+      if (p && isNewer(p.domains) && !p.mitm.length) { p.domains = put(p.domains); one = true; }
+      else if (p) p.mitm = put(p.mitm);
       else { m.site_rules = put(mitmList(m)); m.domains = []; own().mitm.quoted_sites = true; }
       markDirty();
-      liveSay(id, p ? tx`The rule is in the MITM list of ${p.name}. It counts when you press "Save & apply".` : tx`The rule is in the list for no policy. It counts when you press "Save & apply".`);
+      liveSay(id, one ? tx`The rule is in @place mitm in the rules of ${p.name}. It counts when you press "Save & apply".` : p ? tx`The rule is in the MITM list of ${p.name}. It counts when you press "Save & apply".` : tx`The rule is in the list for no policy. It counts when you press "Save & apply".`);
     });
   }).catch(function (e) { liveSay(id, e.message, true); });
 }

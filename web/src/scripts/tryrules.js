@@ -2,7 +2,7 @@
 // what rules changed. The router does all three (snake-core, shared/tryrule);
 // nothing is sent, and nothing is saved here.
 import { codeBox } from './code.js';
-import { HEAD, bodyOf, isHiss } from './hiss.js';
+import { HEAD, bodyOf, isHiss, isNewer, withMITM } from './hiss.js';
 import { el } from './dom.js';
 import { tx, said } from './i18n.js';
 import { checkbox, select, textInput, textArea, formBox } from './controls.js';
@@ -18,8 +18,10 @@ export async function hissOf(api, line) {
   return { lines: bodyOf(c.sites).trimEnd().split('\n'), first: adding(line, [''])[0] === line };
 }
 
-/** A list in Hiss with such a rule: { lines, at: where the rule is }. */
+/** A list in Hiss with such a rule: { lines, at: where the rule is }. In version 2.1, where
+ *  lines are all of a policy's rules, it goes with the MITM rules, and no order counts. */
 export function addedTo(rule, lines) {
+  if (isNewer(lines)) return withMITM(lines, rule.lines);
   const rest = lines.some((l) => l.trim()) ? bodyOf(lines.join('\n')).split('\n') : [];
   return { lines: [HEAD].concat(rule.first ? rule.lines : rest, rule.first ? rest : rule.lines), at: rule.first ? 1 : 1 + rest.length };
 }

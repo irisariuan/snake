@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { adding, typedFake } from './tryrules.js';
+import { addedTo, adding, typedFake } from './tryrules.js';
 
 test('a new fake: line goes before the others, which would answer first', () => {
   assert.deepEqual(adding('fake[status=404]:a.example', ['fake:a.example', 'b.example']), ['fake[status=404]:a.example', 'fake:a.example', 'b.example']);
@@ -14,4 +14,12 @@ test('a fake answer is read from the form', () => {
     headers: [{ name: 'X-A', value: '1:2' }, { name: 'X-B', value: '' }], body: ' as it is\n' });
   assert.equal(typeof typedFake(from, { ...typed, status: 'x' }), 'string');
   assert.equal(typeof typedFake(from, { ...typed, headers: 'none' }), 'string');
+});
+
+test('a rule for a policy in version 2.1 goes with its MITM rules', () => {
+  const rule = { lines: ['b.example/x -> fake(status: 404)'], first: true };
+  assert.deepEqual(addedTo(rule, ['@rules 2', 'a.example']).lines, ['@rules 2', ...rule.lines, 'a.example']);
+  const one = addedTo(rule, ['@rules 2.1', 'a.example', '@place mitm {', '  a.example', '}', 'c.example']);
+  assert.deepEqual(one.lines, ['@rules 2.1', 'a.example', '@place mitm {', '  a.example', '  ' + rule.lines[0], '}', 'c.example']);
+  assert.equal(one.lines[one.at], '  ' + rule.lines[0]);
 });
