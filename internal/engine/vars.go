@@ -195,6 +195,7 @@ func (e *Engine) rememberLook(p config.Policy, set *match.Set, a *asking, steps 
 	}
 	next := varLook{matched: matched, all: slices.Clone(all), at: e.rem.time(), values: a.value()}
 	next.decide(a, steps)
+	old := next.act == nil && e.sessionState(p.ID, a.client, addrs) != "" // maybe of this name, forgotten since
 	s := &e.vars
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -223,6 +224,9 @@ func (e *Engine) rememberLook(p config.Policy, set *match.Set, a *asking, steps 
 		l = &varLook{addrs: map[string]time.Time{}}
 		s.looks[d][a.name] = l
 		s.n++
+		if old {
+			next.n = 0 // followVars ends it
+		}
 	} else if l.values != next.values || l.n != next.n {
 		// A session of what it was decided before may go on: followVars ends it.
 		next.n = 0
@@ -439,6 +443,8 @@ func (e *Engine) endForgotten(policy int, client string) {
 // renewVars begins the sessions of these devices anew that are soon over, or missing, where
 // the rule still holds.
 func (e *Engine) renewVars(list []varDevice) {
+	e.vars.redo.Lock() // or followVars ends one meanwhile, and it begins again by the old value
+	defer e.vars.redo.Unlock()
 	type found struct {
 		Session
 		left time.Duration

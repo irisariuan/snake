@@ -296,12 +296,23 @@ func varForgetsAlias(t *testing.T, core bool) {
 	if _, err := e.RouteAction(1, varDev, []string{"203.0.113.80"}, res.Rule, "www.shop.test", res.Name, res.Names...); err != nil {
 		t.Fatal(err)
 	}
+	again := func() string {
+		if _, err := e.RouteAction(1, varDev, []string{"203.0.113.80"}, res.Rule, "www.shop.test", res.Name, res.Names...); err != nil {
+			t.Fatal(err)
+		}
+		pass(3 * time.Second)
+		return e.sessionState(1, varDev, []string{"203.0.113.80"})
+	}
 	for i := range maxVarNames + 20 {
 		look(varDev, fmt.Sprintf("n%d.cdn.example", i), fmt.Sprintf("198.51.%d.%d", i/200, 1+i%200))
 	}
 	pass(30 * time.Second)
 	if a := e.sessionState(1, varDev, []string{"203.0.113.80"}); a != match.ActDrop {
 		t.Errorf("%q", a)
+	}
+	look(varDev, "n.example", "203.0.113.1")
+	if a := again(); a != "" {
+		t.Errorf("looked up again without $x: %q", a)
 	}
 }
 
