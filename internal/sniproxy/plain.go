@@ -31,6 +31,8 @@ func (p *Proxy) handlePlain(c *net.TCPConn, client netip.Addr, dst netip.AddrPor
 		p.open(d.pol.ID, 1)
 		defer p.open(d.pol.ID, -1)
 	}
+	o, over := p.opened(c, client, dst.Addr(), "")
+	defer over()
 	// Before anything is read: the site may be the one that speaks first.
 	var from net.Conn = c
 	v4 := taken && dst.Addr().Is6() // possible, see dialSite
@@ -57,12 +59,17 @@ func (p *Proxy) handlePlain(c *net.TCPConn, client netip.Addr, dst netip.AddrPor
 		reset(c)
 		return
 	}
+	if !o.to(up) {
+		_ = up.Close()
+		return
+	}
 	if p.MITM == nil {
 		relay(c, from, up)
 		return
 	}
 	req, ok, in, out := shared.SniffPlain(from, up)
 	name := req.Host
+	o.called(name)
 	if !ok || name == "" {
 		relay(c, in, out)
 		return

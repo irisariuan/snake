@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net"
@@ -43,6 +44,7 @@ type knownOf struct {
 	any  *match.Set // what they are for at any time
 	at   map[netip.Addr][]seen
 	n    int // how many there are in at
+	max  int // of them, 0: maxKnown
 }
 
 // seen are names that an address was seen with.
@@ -51,6 +53,8 @@ type seen struct {
 	// Led is the redirect: rule that led a device there; then Names is the site in front.
 	Led string    `json:"led,omitempty"`
 	At  time.Time `json:"at"`
+	// By is the device that looked it up, where that is kept (openCuts).
+	By netip.Addr `json:"-"`
 }
 
 // maxKnown is how much is kept of a policy, and maxNames of an address.
@@ -118,14 +122,14 @@ func (k *known) note(policy int, led string, names []string, addrs ...netip.Addr
 	defer k.mu.Unlock()
 	if o := k.of[policy]; o != nil {
 		for _, a := range addrs {
-			o.add(a.Unmap(), seen{slices.Clone(names), led, time.Now()})
+			o.add(a.Unmap(), seen{Names: slices.Clone(names), Led: led, At: time.Now()})
 		}
 	}
 }
 
 func (o *knownOf) add(a netip.Addr, s seen) {
 	list := o.at[a]
-	if i := slices.IndexFunc(list, func(x seen) bool { return x.Led == s.Led && slices.Equal(x.Names, s.Names) }); i >= 0 {
+	if i := slices.IndexFunc(list, func(x seen) bool { return x.Led == s.Led && x.By == s.By && slices.Equal(x.Names, s.Names) }); i >= 0 {
 		if s.At.After(list[i].At) {
 			list[i].At = s.At
 		}
@@ -141,7 +145,7 @@ func (o *knownOf) add(a netip.Addr, s seen) {
 		list[i] = s
 		return
 	}
-	if o.n >= maxKnown {
+	if o.n >= cmp.Or(o.max, maxKnown) {
 		o.sweep()
 	}
 	o.at[a] = append(list, s)
@@ -342,12 +346,15 @@ func inSets(policy int, kind string, addrs map[netip.Addr]bool, counts map[strin
 	return out
 }
 
-func (e *Engine) putIn(p config.Policy, kind string, addrs map[netip.Addr]bool, counts map[string]int) {
+func (e *Engine) putIn(p config.Policy, kind string, addrs map[netip.Addr]bool, counts map[string]int) (ok bool) {
+	ok = counts != nil
 	for n, list := range inSets(p.ID, kind, addrs, counts) {
 		if err := e.ipset().AddMany(n, list); err != nil {
 			logx.Warnf("policy %s: addresses for the rules that count now: %v", p.Name, err)
+			ok = false
 		}
 	}
+	return ok
 }
 
 // endShift takes the addresses out of the other sets, when the kernel has the rules that

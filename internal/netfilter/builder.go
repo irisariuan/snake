@@ -43,6 +43,11 @@ type PolicyState struct {
 	// their TCP redirected to the drop sink).
 	Drops bool
 	Holds bool
+	// KeepsOpen: what its drop: rules block is refused only where it begins, and
+	// what was open before goes on (drop(cut: false)).
+	KeepsOpen bool
+	// Cuts: it has rules that end open connections (cut(...)).
+	Cuts bool
 	// Sessions: the policy routes device sessions (session: rules, WebRTC
 	// peers) through its session chain.
 	Sessions bool
@@ -89,6 +94,8 @@ type Options struct {
 	ClientFlows bool
 	IPv6        bool
 	IPv6NAT     bool
+	// Cuts: the cut sets exist, so what is in them is refused.
+	Cuts bool
 	// DNSQueue > 0 sends dnsmasq's UDP answers to LAN clients (and to the
 	// router itself) through the DNS inspector queue.
 	DNSQueue int
@@ -488,6 +495,17 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		reject = "icmp6-port-unreachable"
 	}
 
+	if opt.Cuts {
+		// Before all that accepts. Also what the server still sends: where no
+		// address is translated it would reach the device.
+		cs := CutSet(v6)
+		filter.add(ChainFwd, "-p tcp --syn -m set --match-set", cs, "src,src,dst -j SET --del-set", cs, "src,src,dst")
+		filter.add(ChainFwd, "-p tcp -m set --match-set", cs, "src,src,dst -j REJECT --reject-with tcp-reset")
+		filter.add(ChainFwd, "-p udp -m set --match-set", cs, "src,src,dst -j REJECT --reject-with", reject)
+		filter.add(ChainFwd, "-p tcp -m set --match-set", cs, "dst,dst,src -j REJECT --reject-with tcp-reset")
+		filter.add(ChainFwd, "-p udp -m set --match-set", cs, "dst,dst,src -j DROP")
+	}
+
 	// Networks that require the certificate come first: nothing below may
 	// accept a connection of a device that has not passed the join page.
 	// It applies to both families (a device passes with all its
@@ -738,6 +756,10 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 		// mode) fill the hold sets instead: connections to those are
 		// discarded unanswered, and TCP does not get this far while the
 		// drop sink runs, because the nat table redirected it there.
+		begins := ""
+		if st.KeepsOpen {
+			begins = newOnly
+		}
 		if st.Drops || st.Holds {
 			into := ChainFwd
 			if len(st.Excluded) > 0 {
@@ -748,15 +770,15 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			if st.Drops {
 				for _, set := range []string{SetName(p.ID, KindDrop, v6), SetName(p.ID, KindDropNet, v6)} {
 					for _, w := range who(st.Clients) {
-						filter.add(into, append(w, "-p tcp -m set --match-set", set, "dst -j REJECT --reject-with tcp-reset")...)
-						filter.add(into, append(w, "-m set --match-set", set, "dst -j REJECT --reject-with", reject)...)
+						filter.add(into, append(w, begins+"-p tcp -m set --match-set", set, "dst -j REJECT --reject-with tcp-reset")...)
+						filter.add(into, append(w, begins+"-m set --match-set", set, "dst -j REJECT --reject-with", reject)...)
 					}
 				}
 			}
 			if st.Holds {
 				for _, set := range []string{SetName(p.ID, KindHold, v6), SetName(p.ID, KindHoldNet, v6)} {
 					for _, w := range who(st.Clients) {
-						filter.add(into, append(w, "-m set --match-set", set, "dst -j DROP")...)
+						filter.add(into, append(w, begins+"-m set --match-set", set, "dst -j DROP")...)
 					}
 				}
 			}
@@ -772,7 +794,7 @@ func buildFamily(s config.Settings, states []PolicyState, v6 bool, opt Options) 
 			if opt.DropPairs != nil {
 				dropPairs = opt.DropPairs(p.ID, v6)
 			}
-			for _, r := range DropSessionRules(st.Excluded, dropPairs, v6) {
+			for _, r := range DropSessionRules(st.Excluded, dropPairs, v6, st.KeepsOpen) {
 				filter.add(dc, r)
 			}
 			for _, w := range who(st.Clients) {
@@ -1759,11 +1781,14 @@ type DropPair struct {
 	Pretend bool
 }
 
+// newOnly is the match of connections that begin.
+const newOnly = "-m conntrack --ctstate NEW "
+
 // DropSessionRules is the content of a drop session chain: a RETURN for
 // each excluded device, then per pair two REJECT rules (TCP reset, ICMP
 // for the rest), or one DROP rule for a pair that pretends: nothing is
-// answered.
-func DropSessionRules(excluded []string, pairs []DropPair, v6 bool) []string {
+// answered. keepsOpen: see PolicyState.KeepsOpen.
+func DropSessionRules(excluded []string, pairs []DropPair, v6, keepsOpen bool) []string {
 	reject := "icmp-port-unreachable"
 	if v6 {
 		reject = "icmp6-port-unreachable"
@@ -1778,6 +1803,9 @@ func DropSessionRules(excluded []string, pairs []DropPair, v6 bool) []string {
 		src := ""
 		if pr.Src != "" {
 			src = pr.Src + " "
+		}
+		if keepsOpen {
+			src += newOnly
 		}
 		if pr.Pretend {
 			out = append(out, src+"-d "+pr.Addr+" -j DROP")

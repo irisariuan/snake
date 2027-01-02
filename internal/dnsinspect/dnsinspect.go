@@ -189,11 +189,16 @@ type Inspector struct {
 	queue   uint16
 	tcp     tcpTracker
 
+	// Blocked, if set before Start, is told when an address that a drop: rule blocks
+	// was added to a set.
+	Blocked func()
+
 	// answered are the addresses devices were answered, until when they
 	// count (Remember); nil: not kept.
 	answered map[netip.Addr]time.Time
 
 	note func(client netip.Addr, names []string, addrs []net.IP) // SetNote
+	told func(client netip.Addr, names []string, addrs []net.IP) // SetAnswered
 }
 
 // SetNote has every answer to a device told to fn: the queried name, its
@@ -204,13 +209,25 @@ func (i *Inspector) SetNote(fn func(client netip.Addr, names []string, addrs []n
 	i.mu.Unlock()
 }
 
-// tell passes an answer to the SetNote function.
+// SetAnswered is SetNote for a second one who wants to know. It is for as long as
+// the inspector is there.
+func (i *Inspector) SetAnswered(fn func(client netip.Addr, names []string, addrs []net.IP)) {
+	i.mu.Lock()
+	i.told = fn
+	i.mu.Unlock()
+}
+
+// tell passes an answer to the SetNote and SetAnswered functions.
 func (i *Inspector) tell(dst net.IP, ans Answer) {
 	i.mu.Lock()
-	fn := i.note
+	fns := [...]func(netip.Addr, []string, []net.IP){i.note, i.told}
 	i.mu.Unlock()
-	if a, ok := netip.AddrFromSlice(dst); ok && fn != nil && !dst.IsLoopback() {
-		fn(a.Unmap(), append([]string{ans.Question}, ans.Chain...), ans.IPs)
+	if a, ok := netip.AddrFromSlice(dst); ok && !dst.IsLoopback() {
+		for _, fn := range fns {
+			if fn != nil {
+				fn(a.Unmap(), append([]string{ans.Question}, ans.Chain...), ans.IPs)
+			}
+		}
 	}
 }
 
@@ -901,6 +918,9 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 				continue
 			}
 			atomic.AddUint64(&i.stats.Added, uint64(len(ips)))
+		}
+		if res.Drop && len(errs) < len(add) && i.Blocked != nil {
+			i.Blocked()
 		}
 		i.mu.Lock()
 		for _, k := range keys {

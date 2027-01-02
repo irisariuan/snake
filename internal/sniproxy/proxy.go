@@ -365,6 +365,9 @@ type Proxy struct {
 	v4Mu    sync.Mutex
 	v4Cache map[string]v4CacheEntry
 
+	openMu sync.Mutex
+	opens  map[*net.TCPConn]*openConn // all that are open to a site (open.go)
+
 	ledMu sync.Mutex
 	led   map[*net.TCPConn]*ledConn // connections being intercepted that a rule leads elsewhere
 
@@ -1171,6 +1174,12 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		}
 		dst = netip.AddrPortFrom(a.Unmap(), 443)
 	}
+	named := hello.ServerName
+	if hello.ECH {
+		named = "" // it may not be the site's
+	}
+	o, done := p.opened(c, client, dst.Addr(), named) // from before the rules are asked
+	defer done()
 	if !claimed && taken == 0 {
 		d = p.decide(client, dst, hello, "sni proxy", true)
 	}
@@ -1256,6 +1265,10 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 		p.open(pol.ID, 1)
 		defer p.open(pol.ID, -1)
 	}
+	if !o.to(up) {
+		_ = up.Close()
+		return
+	}
 	// redial opens another connection to the site, the way up was.
 	upAddr := site.String()
 	if ra := up.RemoteAddr(); ra != nil {
@@ -1340,6 +1353,10 @@ func (p *Proxy) handle(c *net.TCPConn, taken int) {
 			return
 		}
 		up = nup
+		if !o.to(up) {
+			_ = up.Close()
+			return
+		}
 	}
 	if len(buf) > 0 {
 		if _, err := up.Write(buf); err != nil {

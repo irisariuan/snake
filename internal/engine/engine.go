@@ -143,6 +143,7 @@ type Engine struct {
 	mu       sync.Mutex
 	applyMu  sync.Mutex     // serialises kernel updates
 	clock    routerClock    // for rules that ask for the time
+	cuts     openCuts       // ends open connections that a rule blocks
 	known    known          // and the addresses of their sites
 	knownFor *config.Config // what the sets were filled for last (applyMu)
 	again    atomic.Pointer[takeAgain]
@@ -307,6 +308,8 @@ func New(p Paths, r system.Runner) *Engine {
 	// Devices ask again: their answers need not wait for the room that another makes.
 	e.dns.IPSet.MakeRoom = func(set string) bool { return e.makeRoom(set, false) }
 	e.sni.MayReach = e.mayLeadTo
+	e.dns.SetAnswered(e.cuts.looked)
+	e.dns.Blocked = e.cutLater
 	mp.SetClock(func() (time.Time, bool) { c := e.clock.now(r); return c.Now, c.Set })
 	e.sks.Host = e.snakeyHost
 	e.sks.Next = e.snakeyOnward
@@ -959,6 +962,7 @@ func (e *Engine) Apply(reason string) error {
 		flowsOK = true
 	}
 	e.ensureLed(ips, states, caps.IPv6, want)
+	cutsOK := e.ensureCut(ips, states, caps.IPv6, want)
 	e.mu.Lock()
 	e.clientFlows = flowsOK
 	e.mu.Unlock()
@@ -1070,7 +1074,7 @@ func (e *Engine) Apply(reason string) error {
 		if !st.Sessions && !st.DropSessions {
 			continue
 		}
-		ch := sessionChains{Excluded: st.Excluded}
+		ch := sessionChains{Excluded: st.Excluded, KeepsOpen: st.KeepsOpen}
 		if st.Sessions {
 			ch.Route = [2]bool{true, caps.IPv6 && st.IPv6Mode != netfilter.V6Off}
 		}
@@ -1103,7 +1107,7 @@ func (e *Engine) Apply(reason string) error {
 	wan := e.noteWAN(e.wanAddrs())
 	moved := e.startShift(cfg)
 	e.moves.hold() // from here on lookups that need it wait, until the kernel has what they note
-	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, DNSQueue: dnsQueue, Existing: existing,
+	plan := netfilter.Build(s, states, netfilter.Options{IPv6: caps.IPv6, IPv6NAT: caps.IPv6NAT, Cuts: cutsOK, DNSQueue: dnsQueue, Existing: existing,
 		TunnelAddrs: tunnelAddrs(used), TunnelMTUs: e.tunnelMTUs(used), WANAddrs: wan, SNIPort: sniPort, SNIIfaces: sniIfaces, PlainRest: rest, PlainSniffed: restSniffed, PortalPort: portalPort, PortalIfaces: portalIfaces, StrictIfaces: strictIfaces, HelperAddr: helperAddr, HelperPort: helperPort, HelperIfaces: helperIfaces, SinkPort: sinkPort, LANAddr: e.lanAddr(),
 		Raw: caps.Raw, Raw6: caps.IPv6 && caps.Raw6, QUICQueue: quicQueue, QUICRefuse: quicRefuse, DNSBlockQueue: dnsBlockQueue, ReverseDNSQueue: reverseQueue, ReverseDNSUDP: reverseUDP, DecideQueue: decideQueue, DecideUDP: decideUDP,
 		Moves: e.moves.rules, SessionPairs: e.sessionPairs, DropPairs: e.dropPairs, ClientFlows: flowsOK, Snakey: e.snakeyFirewall(cfg)})
@@ -1151,6 +1155,7 @@ func (e *Engine) Apply(reason string) error {
 	if applied { // else what the kernel goes by is still in its sets
 		nets.end(ips, counts, &errs)
 		e.endShift(cfg, moved)
+		e.cutFor(states)
 	}
 
 	// 5. dnsmasq
