@@ -26,9 +26,9 @@ type oneText struct {
 	test     *match.Result // what the MITM rules say of the name to test
 }
 
-// OfferNewer has the page offer version 2.1 of the rules. It is off until every Snake App
-// has it too. Rules that are in version 2.1 are shown and used in any case.
-var OfferNewer = false
+// OfferNewer has the page offer version 2.1 of the rules. Rules that are in version 2.1
+// are shown and used in any case.
+var OfferNewer = true
 
 // rulesState is what the page asks for besides the settings: whether version 2.1 is
 // offered, and for which policies the MITM rules of a rule list wait for the person's yes.

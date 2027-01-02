@@ -2702,6 +2702,10 @@ test('What is changed on the page is what the router has', async ({ page }) => {
 });
 
 // Colours, suggestions, the formatter and the conversion all come from the daemon.
+// Version 2 itself can be chosen only where version 2.1 is not offered.
+test.describe('version 2 of the rules', () => {
+test.beforeEach(({ request }) => request.post('/harness/offer?on=0'));
+test.afterEach(({ request }) => request.post('/harness/offer?on=1'));
 test('A policy and a rule list change to version 2 of the rules and back', async ({ page }) => {
   await open(page);
   await go(page, 'Policies');
@@ -2711,7 +2715,7 @@ test('A policy and a rule list change to version 2 of the rules and back', async
   await page.locator('#mitm-card summary').first().click();
   await rules.fill('a.example\ndrop:ads.example\nasn:13335');
   await sites.fill('shop.example\ndrop:shop.example/ads');
-  await pick('Version 2');
+  await pick('Version 2 (Hiss)');
   await expect(rules).toHaveValue('@rules 2\na.example\nads.example -> drop\nAS13335\n');
   await expect(sites).toHaveValue('@rules 2\nshop.example\nshop.example/ads -> drop\n');
   const row = (n) => page.locator('#snake .redit-hl >> nth=0').locator('div').nth(n);
@@ -2740,7 +2744,7 @@ test('A policy and a rule list change to version 2 of the rules and back', async
   await expect(version).toContainText('Version 1');
   // A rule that version 2 does not have is told before anything changes.
   await rules.fill('a.example\ndrop[ttl=-1;set=0]:a.example');
-  await pick('Version 2');
+  await pick('Version 2 (Hiss)');
   const box = page.locator('.dlg');
   await expect(box).toContainText('only a comment stays');
   await box.getByRole('button', { name: 'Cancel' }).click();
@@ -2751,7 +2755,7 @@ test('A policy and a rule list change to version 2 of the rules and back', async
   await go(page, 'Rule lists');
   await page.getByRole('button', { name: '+ New list' }).click();
   await rules.fill('# snake rules v1\n@name Hiss list\na.example\n');
-  await pick('Version 2');
+  await pick('Version 2 (Hiss)');
   await expect(rules).toHaveValue('@rules 2\n# @name Hiss list\n\na.example\n');
   await rules.press('ControlOrMeta+s');
   await expect(page.locator('#snake .toast')).toContainText('Saved rule list Hiss list');
@@ -2761,8 +2765,8 @@ test('A policy and a rule list change to version 2 of the rules and back', async
   await page.locator('.dlg').getByRole('button', { name: 'Delete' }).click();
   await expect(page.locator('#snake')).not.toContainText('Hiss list');
 });
+});
 
-// Version 2.1 of the rules is not offered before every Snake App has it.
 test.describe('version 2.1 of the rules', () => {
   const headers = { Authorization: 'Bearer ' + TOKEN };
   let before;
@@ -2774,10 +2778,9 @@ test.describe('version 2.1 of the rules', () => {
   const list = async (request, name, text) => expect((await request.put('/api/lists/' + name + '?new=1', { headers, data: { text } })).ok()).toBe(true);
   test.beforeEach(async ({ request }) => {
     before = (await settings(request)).policies;
-    await request.post('/harness/offer?on=1');
   });
   test.afterEach(async ({ request }) => {
-    await request.post('/harness/offer?on=0');
+    await request.post('/harness/offer?on=1');
     await save(request, before);
     for (const l of (await settings(request)).rule_lists || []) if (/^M21/.test(l.name)) await request.delete('/api/lists/' + l.name, { headers });
   });
@@ -2786,7 +2789,7 @@ test.describe('version 2.1 of the rules', () => {
   const pick = async (page, name) => { await page.locator('#snake [data-version]').click(); await page.getByRole('option', { name }).click(); };
   const shot = async (page, name) => { if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/21-' + name + '.png', fullPage: true }); };
 
-  test('is not offered, but shown where the rules are in it', async ({ page, request }) => {
+  test('can be switched off, and is shown where the rules are in it', async ({ page, request }) => {
     await request.post('/harness/offer?on=0');
     await edit(page);
     await page.locator('#snake [data-version]').click();

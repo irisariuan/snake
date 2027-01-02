@@ -319,10 +319,6 @@ On the page:
 | Policy, *Include rule lists* | *Review…* for a list whose MITM rules wait: you see the list and say yes, or later *Do not use them* |
 | *Policies* and *Library → Rule lists* | What waits, with the same button. After you save or refresh a list the page asks at once |
 
-The page does not offer version 2.1 yet: it waits until the Snake Apps have it as well
-(`OfferNewer` in `internal/api/onetext.go`). A policy that is in version 2.1 already is shown this way
-in any case.
-
 - Rules that you paste or append go in without their own first line. Where that says they are MITM
   rules, they go in as a block.
 - Comments and another name of the list are no change.
