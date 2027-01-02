@@ -214,3 +214,17 @@ func TestYesToStar(t *testing.T) {
 		t.Error("other rules got the yes")
 	}
 }
+
+// Another order of a rule list's MITM rules asks for a yes too.
+func TestListMITMOrder(t *testing.T) {
+	const two = "a.example -> replace(\"a\", \"b\")\na.example -> replace(\"b\", \"c\")\n"
+	mark := func(rules string) string {
+		return ListMITMRules(RuleList{Name: "l", Domains: strings.Split("@rules 2.1\n@place mitm {\n"+rules+"}", "\n")})
+	}
+	if free, ordered := mark(two), mark("sequence {\n"+two+"}\n"); free == "" || free == ordered {
+		t.Errorf("%q %q", free, ordered)
+	}
+	if mark("sequence {\n"+two+"}\n") != mark("# a word\nsequence {\n"+two+"}\n") {
+		t.Error("a comment asks")
+	}
+}
