@@ -42,6 +42,11 @@ func TestHiss22(t *testing.T) {
 		}
 	}
 
+	// A list that no policy uses keeps nobody from saving.
+	if errs := checkHissList(RuleList{Name: "L", Domains: []string{"@rules 2.2", "a.example -> cut"}}); len(errs) > 0 {
+		t.Error(errs)
+	}
+
 	// "*" in the MITM rules stands for what the policy takes here.
 	set, err := c.HissSet(Policy{Domains: []string{"@rules 2.2", "@place app {", "app('S') and a.example", "!(app('T') and b.example)", "}", "b.example"}})
 	if err != nil {
