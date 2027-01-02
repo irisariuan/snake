@@ -192,7 +192,7 @@ func TestProxyNextPolicy(t *testing.T) {
 	first := netflix()
 	first.ID, first.Name, first.Mark, first.Set = 9, "first", 0x90000, match.MustCompile([]string{"if:a.example;then:drop:b.example"})
 	acts := false
-	first.Acts = func(netip.Addr, string) bool { return acts }
+	first.Acts = func(netip.Addr, netip.Addr, string) bool { return acts }
 	first.Route = func(netip.Addr, netip.Addr, string, string) (string, error) { return match.ActDrop, nil }
 	next := netflix()
 	next.Set = match.MustCompile([]string{"b.example"})

@@ -229,6 +229,82 @@ func TestVarManyDevices(t *testing.T) {
 	}
 }
 
+// A block that goes on by for: counts for the SNI proxy too, for its address.
+func TestVarActs(t *testing.T) { bothEngines(t, varActs) }
+
+func varActs(t *testing.T, core bool) {
+	e, look, _ := varEngine(t, core, "var x = true", "off.example -> set($x, false)", "c.example and $x -> drop(for: 1h)")
+	look(varDev, "c.example", "203.0.113.82")
+	look(varDev, "off.example", "203.0.113.2")
+	if !e.acts(1, varDev, "203.0.113.82", "c.example") || e.acts(1, varDev, "203.0.113.83", "c.example") || !e.acts(1, varOther, "203.0.113.82", "c.example") {
+		t.Error("only what has a session, or a rule that holds")
+	}
+}
+
+// Where a rule with for: ends, another for the same address takes over without a gap.
+func TestVarTakesOver(t *testing.T) { bothEngines(t, varTakesOver) }
+
+func varTakesOver(t *testing.T, core bool) {
+	e, look, pass := varEngine(t, core, "var x = true", "var y = true", "n.example -> set($x, false), set($y, false)", "a.example and $y -> drop(for: 30m)", "b.example and $x -> drop")
+	look(varDev, "b.example", "203.0.113.80")
+	look(varDev, "a.example", "203.0.113.80")
+	for i := range 1200 {
+		pass(2 * time.Second)
+		e.refreshSessions(strings.NewReader(""), e.rem.time())
+		if e.sessionState(1, varDev, []string{"203.0.113.80"}) != match.ActDrop {
+			t.Fatalf("open after %d s", i*2)
+		}
+	}
+	look(varDev, "n.example", "203.0.113.1")
+	if s := e.Sessions(1); len(s) != 0 {
+		t.Errorf("after it: %+v", s)
+	}
+}
+
+// A policy with as many sessions as there may be keeps those in use.
+func TestVarFull(t *testing.T) {
+	e, _, pass := varEngine(t, false, "var x = true", "n.example -> set($x, false)", "** and $x and not n.example -> drop")
+	rule := e.runtime().Policies[0].Domains[0]
+	for d := range 6 {
+		for i := range 200 {
+			var addrs []string
+			for k := range 4 {
+				addrs = append(addrs, fmt.Sprintf("198.18.%d.%d", 4*d+k, i))
+			}
+			name := fmt.Sprintf("n%d.test", i)
+			if _, err := e.RouteAction(1, fmt.Sprintf("192.168.50.%d", 100+d), addrs, rule, name, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for range 50 {
+		pass(20 * time.Second)
+		e.refreshSessions(strings.NewReader(""), e.rem.time())
+		if n := len(e.Sessions(1)); n != maxSessions {
+			t.Fatalf("%d sessions", n)
+		}
+	}
+}
+
+// A forgotten site that a rule matched by another of its names keeps its session.
+func TestVarForgetsAlias(t *testing.T) { bothEngines(t, varForgetsAlias) }
+
+func varForgetsAlias(t *testing.T, core bool) {
+	e, look, pass := varEngine(t, core, "var x = true", "n.example -> set($x, false)", "cdn.example and $x -> drop")
+	p := e.runtime().Policies[0]
+	res := e.domainSet(p).MatchAny("www.shop.test", "www.cdn.example")
+	if _, err := e.RouteAction(1, varDev, []string{"203.0.113.80"}, res.Rule, "www.shop.test", res.Name, res.Names...); err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxVarNames + 20 {
+		look(varDev, fmt.Sprintf("n%d.cdn.example", i), fmt.Sprintf("198.51.%d.%d", i/200, 1+i%200))
+	}
+	pass(30 * time.Second)
+	if a := e.sessionState(1, varDev, []string{"203.0.113.80"}); a != match.ActDrop {
+		t.Errorf("%q", a)
+	}
+}
+
 func TestForDevices(t *testing.T) {
 	st := func(rule string, in, out []string) netfilter.PolicyState {
 		return netfilter.PolicyState{Policy: config.Policy{Domains: []string{rule}}, Clients: in, Excluded: out}

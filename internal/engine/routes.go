@@ -195,8 +195,12 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 	return err
 }
 
-// acts reports whether RouteAction would do something for a connection to name.
-func (e *Engine) acts(policy int, client, name string) bool {
+// acts reports whether RouteAction would do something for a connection to name at addr,
+// or did before and that goes on.
+func (e *Engine) acts(policy int, client, addr, name string) bool {
+	if e.sessionState(policy, client, []string{addr}) != "" {
+		return true
+	}
 	p, ok := e.runtimePolicy(policy)
 	if !ok {
 		return false

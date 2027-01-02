@@ -1596,7 +1596,9 @@ func (e *Engine) sniPolicies(cfg *config.Config, states []netfilter.PolicyState,
 			sp.Route = func(client, dst netip.Addr, rule, name string) (string, error) {
 				return e.RouteAction(id, client.Unmap().String(), []string{dst.Unmap().String()}, rule, name, name)
 			}
-			sp.Acts = func(client netip.Addr, name string) bool { return e.acts(id, client.Unmap().String(), name) }
+			sp.Acts = func(client, dst netip.Addr, name string) bool {
+				return e.acts(id, client.Unmap().String(), dst.Unmap().String(), name)
+			}
 		}
 		sp.MACs, sp.Nets = splitClients(st.Clients)
 		sp.ExcludeMACs, sp.ExcludeNets = splitClients(st.Excluded)

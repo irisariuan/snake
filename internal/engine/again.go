@@ -49,7 +49,9 @@ func (e *Engine) kernelPolicies(cfg *config.Config, states []netfilter.PolicySta
 			sp.Route = func(client, dst netip.Addr, rule, name string) (string, error) {
 				return e.RouteAction(id, client.String(), []string{dst.String()}, rule, name, name)
 			}
-			sp.Acts = func(client netip.Addr, name string) bool { return e.acts(id, client.Unmap().String(), name) }
+			sp.Acts = func(client, dst netip.Addr, name string) bool {
+				return e.acts(id, client.Unmap().String(), dst.Unmap().String(), name)
+			}
 		}
 		for _, l := range st.Leads {
 			sp.Leads = append(sp.Leads, l.From)

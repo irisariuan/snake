@@ -154,15 +154,18 @@ phone looks chat.example up  --> blocked while $work is true, for this phone onl
 ```
 
 - A variable is set when a device looks the site up, before it gets the answer. The site need not
-  exist, so a made-up name can be a switch. A site whose
-  address the device still remembers sets nothing. Devices that hide their lookups (encrypted
-  DNS that is not blocked) set nothing either.
+  exist, so a made-up name can be a switch. A site whose address the device still remembers sets
+  nothing. Devices that hide their lookups (encrypted DNS that is not blocked) set nothing either.
 - What a lookup sets counts for the site itself two seconds later, so that the first connection
   still goes by the value from before.
-- For the other sites it counts for the next connections at once. The daemon remembers for a day
-  what each device looked up that such a rule is about (256 names of a device, 4096 in all; the
-  oldest make room, and for them a new value counts from the next lookup). What
-  the MITM rules or `on time(...)` set, and the end of `for:`, count within about two seconds.
+- For the other sites it counts for the next connections at once. What the MITM rules or
+  `on time(...)` set, and the end of `for:`, count within about two seconds.
+- The daemon remembers for a day what each device looked up that such a rule is about: 256 names
+  of a device, 4096 in all. The oldest make room. For them the rule ends about ten minutes after
+  the last use, and both the rule and a new value count again from the next lookup.
+- A policy has at most 4096 sessions (a device and an address). For what is over that, the oldest
+  end and the rule does nothing until the next lookup. A rule for `**` can get there, so name
+  sites where you can, or route the whole device.
 - An address that gets blocked is blocked at once, for open connections too. One that gets
   another way goes it when the connection is opened again.
 - The rule holds as long as the variable has its value. With `for:` it starts at a lookup only,
@@ -172,7 +175,8 @@ phone looks chat.example up  --> blocked while $work is true, for this phone onl
 - `redirect` cannot ask a variable, and for a site that a `redirect` leads elsewhere a new value
   counts from the next lookup.
 - Where several policies for a device have such rules for one name, the first that does something
-  at the lookup acts, as for other rules that act for one device.
+  at the lookup acts, as for other rules that act for one device. When it stops, the next policy
+  takes over at the next lookup, not before.
 - A kernel without NFQUEUE does not show Snake the lookups, so these rules do nothing there. A
   warning says so.
 - *Learned addresses* and the domain test show such a rule with its condition, as in

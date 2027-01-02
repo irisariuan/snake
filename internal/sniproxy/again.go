@@ -74,7 +74,7 @@ func (p *Proxy) again(pols []Policy, client netip.Addr, dst netip.AddrPort, name
 				named = true
 				_, led = pol.Set.Redirect(name, netip.Addr{})
 			}
-			res = pol.matchFor(client, name)
+			res = pol.matchFor(client, dst.Addr(), name)
 			switch {
 			case !res.Matched:
 			case res.Drop:

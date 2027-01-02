@@ -36,6 +36,9 @@ const (
 	// A session of such a rule without for: holds for varHold, and begins anew long before
 	// that is over.
 	varHold, renewEvery, renewAt = 10 * time.Minute, 20 * time.Second, 5 * time.Minute
+	// How long before the end of a session with for: that of another rule takes over: more
+	// than it takes followAllVars to come again.
+	beforeEnd = 3 * time.Second
 )
 
 // varStore has the lookups that rules with a condition on a variable are about.
@@ -404,15 +407,22 @@ func (e *Engine) endForgotten(policy int, client string) {
 		steps[st.Raw()] = st
 	}
 	over := map[sessionKey]bool{}
+	live := map[string]map[string]bool{} // by device
 	for _, se := range own {
 		k := sessionKey{policy, se.Client, se.Addr}
 		if known[k] {
 			continue
 		}
 		st, ok := steps[se.Rule]
+		if ok && st.Route != nil && !st.Route.MatchName(se.Name) {
+			continue // by another name of the site, which is not known here: until it ends by itself
+		}
 		if ok {
 			var kind string
-			kind, _, ok = e.asking(p, se.Client, se.Name).picks(st, se.Name)
+			a := e.asking(p, se.Client, se.Name)
+			a.live = live[se.Client]
+			kind, _, ok = a.picks(st, se.Name)
+			live[se.Client] = a.live
 			ok = ok && (kind == match.ActDrop) == (se.Source == SessionDrop)
 		}
 		over[k] = !ok
@@ -426,9 +436,15 @@ func (e *Engine) endForgotten(policy int, client string) {
 	}
 }
 
-// renewVars has followVars do again what these devices soon have no session for any more.
+// renewVars begins the sessions of these devices anew that are soon over, or missing, where
+// the rule still holds.
 func (e *Engine) renewVars(list []varDevice) {
-	has, full := map[sessionKey]bool{}, map[int]bool{}
+	type found struct {
+		Session
+		left time.Duration
+	}
+	now := e.rem.time()
+	has, full := map[sessionKey]found{}, map[int]bool{}
 	for _, d := range list {
 		if _, had := full[d.policy]; had {
 			continue
@@ -436,25 +452,83 @@ func (e *Engine) renewVars(list []varDevice) {
 		all := e.Sessions(d.policy)
 		full[d.policy] = len(all) >= maxSessions // those that gave way do not come back each time
 		for _, se := range all {
-			if !se.Permanent && se.Expires.Sub(e.rem.time()) < renewAt {
-				continue
-			}
-			has[sessionKey{d.policy, se.Client, se.Addr}] = true
+			has[sessionKey{d.policy, se.Client, se.Addr}] = found{se, se.Expires.Sub(now)}
 		}
 	}
+	puts := map[varDevice]map[string]*varAct{}
 	s := &e.vars
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, d := range list {
 		for _, l := range s.looks[d] {
+			if l.act == nil || !holdsByVar(l.act.rule) {
+				continue
+			}
 			for x := range l.addrs {
-				if !full[d.policy] && l.act != nil && holdsByVar(l.act.rule) && isV6(x) == isV6(d.client) && !has[sessionKey{d.policy, d.client, x}] {
-					l.n = 0
-					break
+				if isV6(x) != isV6(d.client) {
+					continue
+				}
+				se, ok := has[sessionKey{d.policy, d.client, x}]
+				switch {
+				case !ok:
+					if !full[d.policy] {
+						l.n = 0
+					}
+					continue
+				case se.Permanent:
+					continue
+				case saysHowLong(se.Rule):
+					// Just before it is over, so that the address is not open until the next time.
+					if at := se.Expires.Add(-beforeEnd); se.left > beforeEnd {
+						if at.Before(s.next) {
+							s.next = at
+						}
+						continue
+					}
+				case se.left >= renewAt:
+					continue
+				}
+				if puts[d] == nil {
+					puts[d] = map[string]*varAct{}
+				}
+				if had := puts[d][x]; had == nil || l.act.kind == match.ActDrop && had.kind != match.ActDrop {
+					puts[d][x] = l.act
 				}
 			}
 		}
 	}
+	s.mu.Unlock()
+	write := map[int]bool{}
+	for d, acts := range puts {
+		write[d.policy] = e.putActs(d, acts) || write[d.policy]
+	}
+	for id, changed := range write {
+		if changed {
+			if err := e.writeSessionChains(id); err != nil {
+				logx.Warnf("rules with variables: %v", err)
+			}
+		}
+	}
+}
+
+// putActs starts or renews the sessions of a device for what rules do with addresses. It
+// reports whether the chains have to be written.
+func (e *Engine) putActs(d varDevice, acts map[string]*varAct) (changed bool) {
+	by := map[*varAct][]string{}
+	for x, act := range acts {
+		by[act] = append(by[act], x)
+	}
+	for act, addrs := range by {
+		source := SessionRule
+		if act.kind == match.ActDrop {
+			source = SessionDrop
+		}
+		did, err := e.putSessions(d.policy, d.client, addrs, source, act.rule, act.name, act.opts)
+		if err != nil {
+			logx.Warnf("rules with variables: %v", err)
+		}
+		changed = changed || did
+	}
+	return changed
 }
 
 // followVars decides again what rules do with the sites that a device looked up before,
@@ -544,24 +618,10 @@ func (e *Engine) followVars(policy int, client string) {
 	changed := len(e.endSessions(policy, func(se *Session) bool {
 		return se.Client == client && addrs[se.Addr] && acts[se.Addr] == nil && rules[se.Rule] && !saysHowLong(se.Rule)
 	})) > 0
-	by := map[*varAct][]string{}
-	for x, act := range acts {
-		if h := held[x]; h == "" || h == match.ActRoute && act.kind == match.ActDrop {
-			by[act] = append(by[act], x)
-		}
-	}
-	for act, list := range by {
-		source := SessionRule
-		if act.kind == match.ActDrop {
-			source = SessionDrop
-		}
-		did, err := e.putSessions(policy, client, list, source, act.rule, act.name, act.opts)
-		if err != nil {
-			logx.Warnf("rules with variables: %v", err)
-		}
-		changed = changed || did
-	}
-	if changed {
+	maps.DeleteFunc(acts, func(x string, act *varAct) bool {
+		return held[x] == match.ActDrop || held[x] == act.kind
+	})
+	if e.putActs(d, acts) || changed {
 		if err := e.writeSessionChains(policy); err != nil {
 			logx.Warnf("rules with variables: %v", err)
 		}
