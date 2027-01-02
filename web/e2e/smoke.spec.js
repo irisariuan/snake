@@ -2953,15 +2953,17 @@ test.describe('version 2.1 of the rules', () => {
     await rules.fill('@rules 2.1\na.example');
     await pick(page, 'Version 2.2');
     await expect(rules).toHaveValue(/^@rules 2\.2\na\.example\n\n@place mitm \{\n  b\.example\n\}\n/);
-    // Until then the two do not go together, and the router says so.
-    expect(problems.filter((p) => !p.includes('/api/mitm/needs'))).toEqual([]);
-    problems.length = 0;
     // What the change cannot keep stays as it is.
+    const needs = page.waitForResponse((r) => r.url().endsWith('/api/mitm/needs') && r.status() === 400);
     await rules.fill('@rules 2.1\n)');
     await pick(page, 'Version 2.2');
     await expect(box).toContainText('These rules stay in their version');
     await box.getByRole('button', { name: 'OK' }).click();
     await expect(rules).toHaveValue('@rules 2.1\n)');
+    // The router says that this is wrong when the page asks what needs interception.
+    await needs;
+    expect(problems.filter((p) => !p.includes('/api/mitm/needs'))).toEqual([]);
+    problems.length = 0;
   });
 
   test('shows a policy in version 2 as one text, and saves it so only when it changed', async ({ page, request }) => {
