@@ -104,3 +104,42 @@ func TestToOne(t *testing.T) {
 		t.Errorf("%q %v", got.Rules, err)
 	}
 }
+
+// Version 2.2: the text names the rule lists too.
+func TestToNewest(t *testing.T) {
+	c := config.Default()
+	c.RuleLists = []config.RuleList{{Name: "Ads", Domains: []string{"ads.example"}}}
+	lists := []string{"Ads"}
+	convert := func(rules, sites string, list bool) converted {
+		v2, err := toHiss(c, rules, sites, list, lists)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return toNewest(c, toOne(c, v2, list, lists), list, lists)
+	}
+	for _, x := range []struct{ rules, sites, want string }{
+		{"a.example", "a.example", "@rules 2.2\na.example\n\n@place mitm {\n  a.example\n}\nuse list \"Ads\""},
+		{"@rules 2.1\na.example\n!b.example", "", "@rules 2.2\na.example\n!b.example\nuse list \"Ads\""},
+		{"", "", "@rules 2.2\nuse list \"Ads\""},
+		{"@rules 2.2\na.example", "", "@rules 2.2\na.example"},
+		// Someone typed the first line: the MITM rules still stand beside the text.
+		{"@rules 2.1\na.example", "b.example", "@rules 2.2\na.example\n\n@place mitm {\n  b.example\n}\nuse list \"Ads\""},
+		{"@rules 2.1\n@place policy # all\n\na.example", "@rules 2\nb.example", "@rules 2.2\n@place policy {  # all\n\n  a.example\n}\n\n@place mitm {\n  b.example\n}\nuse list \"Ads\""},
+	} {
+		if got := convert(x.rules, x.sites, false); strings.TrimSpace(got.Rules) != x.want || got.Sites != "" || got.Stays || got.Lost+len(got.Errors) != 0 {
+			t.Errorf("%q: %+v", x.rules, got)
+		}
+	}
+	// A rule list names no others, and what is told about it stays.
+	if got := convert("# snake rules v1\n@name N\n\na.example\n", "", true); readHiss(got.Rules).Name != "N" || strings.Contains(got.Rules, "use list") || !strings.HasPrefix(got.Rules, "@rules 2.2\n") {
+		t.Errorf("%+v", got)
+	}
+	// What the change cannot keep: no new text, and why.
+	if got := convert("@rules 2.1\n)", "", false); !got.Stays || len(got.Notes) == 0 || !got.Notes[0].Lost {
+		t.Errorf("%+v", got)
+	}
+	// A drop ends open connections from now on.
+	if got := convert("@rules 2.1\na.example -> drop", "", false); got.Stays || len(got.Notes) != 1 || got.Notes[0].Lost {
+		t.Errorf("%+v", got)
+	}
+}

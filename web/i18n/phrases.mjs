@@ -23,6 +23,7 @@ const NOT_TEXTS = [
   /^\[Interface\]\n/, /^client\ndev tun/, /^# snake rules/, /^curl /, /^docker /, /^</,
   /^(route|drop|not:|@name|\/regex|const \w+ =|(fn|var) \w+( =|\()|\* and method|@place |a\.example -> )/, // rule syntax
   /^\/\/ (Rule|Interception rule): extension[:[]/, /^\/\/ Runs by itself: no rule/, /^\/\/ In the rules of a policy/, // code to begin with
+  /^use list "Ads"$/, /^for: idle 1h$/, /drop\(cut: false\)$/, // examples of rules
 ];
 
 function files(dir) {

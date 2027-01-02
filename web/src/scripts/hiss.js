@@ -21,6 +21,8 @@ export function versionOf(rules) {
 }
 /** The number of the version as the text says it: '2.2' where versionOf says '2.1'. */
 export function numberOf(rules) { return isNewer(rules) ? (lines(rules).find((l) => l.trim()) || '').trim().split(/\s+/)[1] || '2.1' : versionOf(rules); }
+/** The version as an editor's choice has it: versionOf, with '2.2' for that and later ones. */
+export function choiceOf(rules) { return namesLists(rules) ? '2.2' : versionOf(rules); }
 export function isNewer(rules) { return versionOf(rules) === '2.1'; }
 
 /** Whether rules are in version 2.2 or a later one: their text then names its rule lists. */
@@ -152,7 +154,7 @@ export function countRules(rules) {
  *  with lists: a policy that has only rule lists says with it which ones it can use. */
 export function toSave(text, lists) {
   const out = text.split('\n').map((l) => l.trimEnd());
-  if (!out.some((l) => l && (lists || l !== HEAD && l !== NEWER))) return [];
+  if (!out.some((l) => l && (lists || !/^@rules \S+$/.test(l)))) return [];
   while (!out[0]) out.shift();
   while (!out[out.length - 1]) out.pop();
   return out;

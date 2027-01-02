@@ -26,11 +26,11 @@ type oneText struct {
 	test     *match.Result // what the MITM rules say of the name to test
 }
 
-// OfferNewer has the page offer version 2.1 of the rules. Rules that are in version 2.1
+// OfferNewer has the page offer version 2.2 of the rules. Rules that are in version 2.1 or 2.2
 // are shown and used in any case.
 var OfferNewer = true
 
-// rulesState is what the page asks for besides the settings: whether version 2.1 is
+// rulesState is what the page asks for besides the settings: whether version 2.2 is
 // offered, and for which policies the MITM rules of a rule list wait for the person's yes.
 func (s *Server) rulesState(w http.ResponseWriter, r *http.Request) {
 	c := s.E.Config()
