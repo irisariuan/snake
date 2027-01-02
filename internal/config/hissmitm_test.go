@@ -23,7 +23,7 @@ func TestHissTab(t *testing.T) {
 		t.Error(c.InterceptsFor(*p), c.MITM)
 	}
 	q := c.Runtime().Policies[0]
-	if IsHiss(q.Domains) || !slices.Equal(q.MITM, p.MITM) || len(q.StarTexts) != 2 || !strings.Contains(q.StarTexts[1], "old.example") {
+	if IsHiss(q.Domains) || !slices.Equal(q.MITM, p.MITM) || len(q.StarTexts.All) != 2 || !strings.Contains(q.StarTexts.All[1], "old.example") {
 		t.Errorf("%q %q", q.Domains, q.StarTexts)
 	}
 	if got := c.LedLines(q); !slices.Equal(got, []string{"b.example"}) {
@@ -34,7 +34,7 @@ func TestHissTab(t *testing.T) {
 		t.Error(needs, err)
 	}
 	p.MITM = []string{"@rules 2", "const x = a.example", "", "!a.example"}
-	if q := c.Expand(*p); c.InterceptsFor(*p) && len(c.LedLines(q)) == 0 || q.StarTexts != nil {
+	if q := c.Expand(*p); c.InterceptsFor(*p) && len(c.LedLines(q)) == 0 || q.StarTexts.All != nil {
 		t.Error(q.StarTexts)
 	}
 	if got := TabExtensions([]string{"@rules 2", "a.example -> run('Mine')"}); !slices.Equal(got, []string{"Mine"}) {

@@ -98,6 +98,7 @@ func (c *Config) LedLines(p Policy) []string {
 // MITMNeeds are the sites of a policy, saved or not, that need interception, and
 // whether they are intercepted. on: the experiment is, for this policy.
 func (c *Config) MITMNeeds(p Policy, on bool) ([]config.NeedSite, error) {
+	p = p.Named()
 	if IsHiss(p.Domains) || IsHiss(p.MITM) {
 		s := c.forPolicy(p)
 		s.MITM.On = on

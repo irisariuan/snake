@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { bodyOf, coloursFor, countRules, fileOf, isBlank, isHiss, isNewer, joined, keptYes, partOf, versionOf, withMITM, opensInHiss, pieces, toSave, withName } from './hiss.js';
+import { bodyOf, coloursFor, countRules, fileOf, isBlank, isHiss, namesLists, renamedList, withLists, isNewer, joined, keptYes, partOf, versionOf, withMITM, opensInHiss, pieces, toSave, withName } from './hiss.js';
 
 test('which version a text is in, and what it has', () => {
   assert.equal(isHiss('\ufeff\n @rules 2\na.com'), true);
@@ -100,4 +100,15 @@ test('a policy of rule lists alone keeps its version', () => {
   assert.deepEqual(toSave('@rules 2.1\n', true), ['@rules 2.1']);
   assert.deepEqual(toSave('@rules 2.1\n', false), []);
   assert.deepEqual(toSave('\n', true), []);
+});
+
+test('rule lists in a text in version 2.2', () => {
+  assert.equal(namesLists('\n@rules  2.2\na.com'), true);
+  for (const t of ['@rules 2.1\na.com', '@rules 2', 'a.com', '']) assert.equal(namesLists(t), false);
+  const text = "@rules 2.2\nif device(\"tv\") {\n  use list 'A'  # mine\n}\nuse list \"B\"\n";
+  assert.equal(withLists(text, ['A', 'B', 'C d'], ['A', 'B']), text + 'use list "C d"\n');
+  assert.equal(withLists(text, ['B'], ['A', 'B']), '@rules 2.2\nif device("tv") {\n}\nuse list "B"\n');
+  assert.equal(withLists('@rules 2.2\n@place mitm\na.com', ['A'], []), '@rules 2.2\n@place mitm {\na.com\n}\nuse list "A"\n');
+  assert.equal(renamedList(text, 'A', 'Z'), text.replace("'A'", '"Z"'));
+  assert.deepEqual(partOf('@rules 2.2\n@place app {\n  app("x")\n}\n@place mitm {\n  a.com\n}', true), ['  a.com']);
 });

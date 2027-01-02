@@ -18,7 +18,7 @@ import { askColours, codeBox, coloured, typeOf } from './code.js';
 import { adding, addedTo, hissOf, askRule, askTry, changesView } from './tryrules.js';
 import { mitmRows, mitmBelow, kindRow, draftOf, staysRules, toMITM, editMITMList, siteLines, listLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
-import { HEAD, NEWER, isBlank, isHiss, isNewer, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
+import { HEAD, NEWER, isBlank, isHiss, isNewer, namesLists, renamedList, withLists, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
 import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
@@ -1800,6 +1800,7 @@ function followLists(was, now) {
     if (gone.length === 1 && come.length === 1) p.lists = p.lists.map(function (n) { return n === gone[0] ? come[0] : n; });
     else p.lists = p.lists.filter(function (n) { return gone.indexOf(n) < 0; });
   });
+  if (ed && ed.rules != null && gone.length === 1 && come.length === 1 && namesLists(ed.rules)) ed.rules = renamedList(ed.rules, gone[0], come[0]);
   if (same && ed.was != null) ed.was = policyDraft(ed);
 }
 function adoptConfig(r) {
@@ -2507,7 +2508,10 @@ function viewEditor(b) {
     } });
   function put(r) { ed.rules = r.rules; ed.sites = r.sites; p.mitm = siteLinesOf(r.sites); render(); }
   var rulesEd = ruleEditor({ value: rulesNow, height: one ? 340 : 240, lists: function () { return p.lists; }, onChange: function (v) { ed.rules = v; needs.look(); version.look(); },
-    onCheck: function (r) { opensLine.textContent = r.newer ? opensText(r.mitm) : ''; drawListAsks(r.mitm_lists || []); },
+    onCheck: function (r) {
+      if (r.lists && r.lists.join('\n') !== p.lists.join('\n')) { p.lists = r.lists; drawLists(); }
+      opensLine.textContent = r.newer ? opensText(r.mitm) : ''; drawListAsks(r.mitm_lists || []);
+    },
     placeholder: hiss ? '' : 'netflix.com\n**.nflxvideo.net\n/^ipv4-c\\d+-.*\\.oca\\.nflxvideo\\.net$/\n!=ads.netflix.com\nasn:2906\ncidr:23.246.0.0/18' });
   // The MITM rules of the policy's rule lists count after a yes of the person. What is
   // said here is saved with the policy. lists: [{ list, mark }].
@@ -2529,16 +2533,27 @@ function viewEditor(b) {
     }));
   }
   var listBox = el('div');
-  mountState(listBox, ChecklistPicker, {
+  // From version 2.2 on the text names the lists: a tick writes a line there.
+  function drawLists() {
+   var box = el('div');
+   listBox.replaceChildren(box);
+   mountState(box, ChecklistPicker, {
     initial: p.lists.slice(),
-    onChange: function (v) { p.lists = v; if (hiss) { rulesEd.check(); needs.look(); } },
+    onChange: function (v) {
+      var had = p.lists, text = rulesEd.get();
+      p.lists = v;
+      if (namesLists(text)) rulesEd.set(withLists(text, v, had));
+      else if (hiss) { rulesEd.check(); needs.look(); }
+    },
     props: {
       label: tx`rule lists`,
       empty: tx`No rule lists yet: create or import them under Library → Rule lists.`,
       items: state.cfg.rule_lists.map(function (l) { return { id: l.name, label: l.name, detail: isNewer(l.domains) ? tx`${ruleCount(l)} rules, version 2.1${l.description ? ' · ' + l.description : ''}` : isHiss(l.domains) ? tx`${ruleCount(l)} rules, version 2${l.description ? ' · ' + l.description : ''}`
         : tx`${ruleCount(l)} rules, ${l.asns.length} ASNs, ${l.cidrs.length} CIDRs${l.description ? ' · ' + l.description : ''}` }; }),
     },
-  });
+   });
+  }
+  drawLists();
   var rulesCard = group('pol-rules', tx`Rules`, function () {
     var n = countRules(ed.rules != null ? ed.rules : policyRulesText(p));
     return (n === 1 ? tx`1 rule` : tx`${n} rules`) + (p.lists.length ? ', ' + (p.lists.length === 1 ? tx`1 rule list` : tx`${p.lists.length} rule lists`) : '');

@@ -101,6 +101,7 @@ func ListMITMRules(l RuleList) string { return inList(l).mark }
 
 // traffic names the connections that a policy takes, by its rules and lists.
 func (c *Config) traffic(p Policy) string {
+	p = p.Named()
 	h := sha256.New()
 	fmt.Fprintf(h, "%q", hissText(p.Domains))
 	for _, n := range p.Lists {
@@ -129,6 +130,7 @@ type ListMITM struct {
 
 // ListsWithMITM are those of the policy's rule lists that have MITM rules.
 func (c *Config) ListsWithMITM(p Policy) (out []ListMITM) {
+	p = p.Named()
 	traffic := sync.OnceValue(func() string { return c.traffic(p) })
 	for _, n := range p.Lists {
 		if l, ok := c.List(n); ok {
@@ -412,10 +414,13 @@ func (c *Config) refuseClashes(was *Config) error {
 		s := &config.Config{}
 		for _, p := range c.Policies {
 			q := config.Policy{Name: p.Name, Domains: p.Domains, MITM: p.MITM}
+			names := map[string]string{}
 			for _, l := range c.forPolicy(p).RuleLists {
-				l.Name = fmt.Sprintf("%d %s", p.ID, l.Name) // for this policy only
+				name := fmt.Sprintf("%d %s", p.ID, l.Name) // for this policy only
+				names[l.Name], l.Name = name, name
 				s.RuleLists, q.Lists = append(s.RuleLists, l), append(q.Lists, l.Name)
 			}
+			q.Domains = config.RenameInRules(q.Domains, names)
 			s.Policies = append(s.Policies, q)
 		}
 		return s

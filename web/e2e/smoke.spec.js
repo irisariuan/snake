@@ -2829,6 +2829,25 @@ test.describe('version 2.1 of the rules', () => {
   const pick = async (page, name) => { await page.locator('#snake [data-version]').click(); await page.getByRole('option', { name }).click(); };
   const shot = async (page, name) => { if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/21-' + name + '.png', fullPage: true }); };
 
+  test('from version 2.2 on the text names the rule lists, and an app block is off', async ({ page, request }) => {
+    await list(request, 'M21a', '@rules 2.1\n# @name M21a\na.example\n');
+    await list(request, 'M21b', '# snake rules v1\n@name M21b\nb.example\n');
+    await edit(page);
+    const rules = rulesOf(page), box = (name) => page.locator('[data-group="pol-rules"]').getByRole('checkbox', { name });
+    await rules.fill('@rules 2.2\n@place app {\n  app("Slack")\n}\nuse list "M21a"\n');
+    await expect(box(/M21a/)).toBeChecked();
+    await expect(page.locator('#snake .redit-issue').first()).toContainText('this block is off on a router');
+    await box(/M21b/).click();
+    await expect(rules).toHaveValue('@rules 2.2\n@place app {\n  app("Slack")\n}\nuse list "M21a"\nuse list "M21b"\n');
+    await box(/M21a/).click();
+    await expect(rules).toHaveValue('@rules 2.2\n@place app {\n  app("Slack")\n}\nuse list "M21b"\n');
+    await expect(box(/M21a/)).not.toBeChecked();
+    await shot(page, 'lists-22');
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    await page.getByRole('button', { name: /^Save & apply/ }).first().click();
+    await expect.poll(async () => (await settings(request)).policies[0].lists).toEqual(['M21b']);
+  });
+
   test('can be switched off, and is shown where the rules are in it', async ({ page, request }) => {
     await request.post('/harness/offer?on=0');
     await edit(page);

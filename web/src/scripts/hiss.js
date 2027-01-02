@@ -21,12 +21,39 @@ export function versionOf(rules) {
 }
 export function isNewer(rules) { return versionOf(rules) === '2.1'; }
 
+/** Whether rules are in version 2.2 or a later one: their text then names its rule lists. */
+export function namesLists(rules) {
+  const first = (lines(rules).find((l) => l.trim()) || '').trim().split(/\s+/);
+  return first[0] === '@rules' && first.length > 1 && first[1] !== '2' && first[1] !== '2.1';
+}
+
+// A line that only has use list "Name": [, its beginning, the name].
+const USE = /^(\s*use\s+list\s+)("(?:\\.|[^"\\])*"|'[^']*')\s*(?:#.*)?$/;
+const quoted = (n) => '"' + n.replace(/["\\]/g, '\\$&') + '"';
+const listIn = (l) => { const m = USE.exec(l); return m && (m[2][0] === "'" ? m[2].slice(1, -1) : m[2].slice(1, -1).replace(/\\(.)/g, '$1')); };
+
+/** A text in version 2.2 that names these rule lists: new ones stand at its end, for
+ *  everything; the lines of those that it has stay where they are. had: what it names now. */
+export function withLists(rules, names, had) {
+  const out = lines(rules).filter((l) => { const n = listIn(l); return n === null || names.includes(n); });
+  const more = names.filter((n) => !had.includes(n)).map((n) => ['use', 'list', quoted(n)].join(' '));
+  if (!more.length) return out.join('\n');
+  const ls = asBlocks(out);
+  while (ls.length && !ls[ls.length - 1].trim()) ls.pop();
+  return ls.concat(more).join('\n') + '\n';
+}
+
+/** A text in version 2.2 with another name for a rule list. */
+export function renamedList(rules, from, to) {
+  return lines(rules).map((l) => (listIn(l) === from ? l.replace(USE, (all, before, name) => before + quoted(to) + all.slice(before.length + name.length)) : l)).join('\n');
+}
+
 // A line with spaces in place of comments and something else for texts and regular
 // expressions, whose braces are none: each character keeps its place.
 const HIDES = /"(?:\\.|[^"\\])*"|'[^']*'|(^|[\s(|,!=:{])\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\/|(?:^|\s)#.*/g;
 const mask = (l) => l.replace(HIDES, (t, before) => (before !== undefined ? before + "'".repeat(t.length - before.length) : /^\s*#/.test(t) ? ' '.repeat(t.length) : "'".repeat(t.length)));
 // What a line with @place says: [, place, '{' if it begins a block].
-const placeIn = (l) => /^@place\s+(mitm|policy)\s*(\{?)$/.exec(mask(l).trim());
+const placeIn = (l) => /^@place\s+(mitm|policy|app)\s*(\{?)$/.exec(mask(l).trim());
 
 // Where each part of a text goes. lines: for each line its parts { mitm, from, to }, without
 // what begins and ends a block; ends: where each MITM block ends, { line, at }.
@@ -37,7 +64,7 @@ function placed(ls) {
     const m = mask(l), parts = [];
     const add = (from, to) => { if (!(from || to < l.length) || m.slice(from, to).trim()) parts.push({ mitm: place === 'mitm', from, to }); };
     for (let at = 0; ;) {
-      const p = place && !whole ? null : /^\s*@place\s+(mitm|policy)\s*(\{|$)/.exec(m.slice(at));
+      const p = place && !whole ? null : /^\s*@place\s+(mitm|policy|app)\s*(\{|$)/.exec(m.slice(at));
       if (p) {
         place = p[1]; whole = !p[2]; depth = 0; at += p[0].length;
         if (whole || !m.slice(at).trim()) break;

@@ -25,7 +25,7 @@ func TestOneText(t *testing.T) {
 	}
 	// Those of the list wait.
 	q := c.Runtime().Policies[0]
-	if len(q.MITMTexts) != 1 || !strings.Contains(q.MITMTexts[0], "*.a.example") || len(q.StarTexts) != 2 || q.TabMistake != "" {
+	if len(q.MITMTexts) != 1 || !strings.Contains(q.MITMTexts[0], "*.a.example") || len(q.StarTexts.All) != 2 || q.TabMistake != "" {
 		t.Errorf("%q %q %s", q.MITMTexts, q.StarTexts, q.TabMistake)
 	}
 	if !slices.Contains(q.Domains, "a.example") || !slices.ContainsFunc(q.Domains, func(r string) bool { return strings.Contains(r, "ads.example") }) || slices.ContainsFunc(q.Domains, func(r string) bool { return strings.Contains(r, "list.example") }) {

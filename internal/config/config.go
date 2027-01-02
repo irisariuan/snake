@@ -233,7 +233,7 @@ type Policy struct {
 	Ports map[string]int `json:"-"`
 	// StarTexts are the policy's rules and lists in version 2, after Expand, if its
 	// MITM rules are in version 2 and have a "*".
-	StarTexts []string `json:"-"`
+	StarTexts config.HissTexts `json:"-"`
 	// RulesMistake and TabMistake are what is wrong with the rules in version 2 and
 	// the MITM rules of a policy that is on (Mistake), after Runtime. "": nothing.
 	RulesMistake, TabMistake string `json:"-"`
@@ -794,6 +794,7 @@ func (c *Config) Expand(p Policy) Policy {
 
 // merge is Expand. h are the policy's rules if they are in Hiss.
 func (c *Config) merge(p Policy, h *carried) Policy {
+	p = p.Named()
 	q, said := p, p
 	if h != nil && len(h.errs) > 0 {
 		p.Domains, p.Lists = blockAll, nil
@@ -867,7 +868,7 @@ func (c *Config) RuntimeAt(clock Clock) *Config {
 				q.NoClock = true
 			}
 			if q.TabMistake != "" {
-				q.MITM, q.MITMTexts, q.StarTexts, q.MITMAuto = nil, nil, nil, false
+				q.MITM, q.MITMTexts, q.StarTexts, q.MITMAuto = nil, nil, config.HissTexts{}, false
 			}
 		}
 		// The addresses that redirect: rules start from are the policy's, but
@@ -1349,7 +1350,7 @@ func (c *Config) NormalizeAfter(running *Config) {
 		if p.ASNs == nil {
 			p.ASNs = []int{}
 		}
-		p.Lists = dedup(mapStr(p.Lists, strings.TrimSpace))
+		p.Lists = dedup(mapStr(p.Named().Lists, strings.TrimSpace))
 		if len(p.MITMLists) > 0 {
 			p.MITMLists = dedup(mapStr(p.MITMLists, strings.TrimSpace))
 		}
