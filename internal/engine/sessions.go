@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/logx"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/system"
@@ -126,6 +128,27 @@ func (e *Engine) sessionTTL() time.Duration {
 		return time.Duration(cfg.Settings.SessionTTL) * time.Second
 	}
 	return 10 * time.Minute
+}
+
+// lookSessions is AddSessions for a lookup: for the addresses that the device
+// which asked from client connects from (see lookParts). It reports whether there
+// were any.
+func (e *Engine) lookSessions(policy int, client string, addrs []string, covers coversFunc, taken dnsinspect.Taken, rule, name string, opts match.Opts) (bool, error) {
+	write := false
+	var errs []error
+	parts := e.lookParts(client, addrs, covers, taken)
+	for _, p := range parts {
+		if taken != nil {
+			taken[p.client] = true
+		}
+		changed, err := e.putSessions(policy, p.client, p.addrs, SessionRule, rule, name, opts)
+		write = write || changed
+		errs = append(errs, err)
+	}
+	if write {
+		errs = append(errs, e.writeSessionChains(policy))
+	}
+	return len(parts) > 0, errors.Join(errs...)
 }
 
 // AddSessions starts (or renews) sessions of a policy for one device. New

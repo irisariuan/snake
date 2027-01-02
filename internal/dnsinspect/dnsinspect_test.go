@@ -126,8 +126,15 @@ func TestDecideAll(t *testing.T) {
 func TestAnswerReachesEveryMatchingPolicy(t *testing.T) {
 	rec := &system.Recorder{}
 	sessions := map[int]int{}
-	session := func(id int) func(string, []string, string, string, match.Opts) error {
-		return func(string, []string, string, string, match.Opts) error { sessions[id]++; return nil }
+	session := func(id int) func(string, []string, string, string, match.Opts, Taken) (bool, error) {
+		return func(c string, _ []string, _, _ string, _ match.Opts, taken Taken) (bool, error) {
+			if taken[c] {
+				return false, nil
+			}
+			sessions[id]++
+			taken[c] = true
+			return true, nil
+		}
 	}
 	in := &Inspector{IPSet: netfilter.IPSet{R: rec}}
 	in.SetRules([]Rules{

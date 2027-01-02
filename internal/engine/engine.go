@@ -229,6 +229,8 @@ type Engine struct {
 	strictNets   []netip.Prefix
 	strictPassed map[netip.Addr]string
 	neighbors    func() ([]sniproxy.Neighbor, error) // tests replace it
+	leases       func() []Client                     // tests replace it
+	devices      deviceTable
 	helper       helperState
 	helperHealth func(context.Context, helper.Key, string) (helper.Health, error) // tests replace it
 	routerBench  float64                                                          // this router's interception throughput, MB/s (guarded by mu)
@@ -1462,14 +1464,14 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 		if !st.BlockDNS && i > last || p.TagOnly() {
 			continue
 		}
-		id := p.ID
+		id, covers := p.ID, forDevices(st)
 		bp := dnsinspect.BlockPolicy{ID: id, Name: p.Name, Set: e.domainSet(p), Holds: func(client, name string, r *match.Route) bool {
 			return e.condHolds(id, r, client, name)
 		}, Refused: func(client, rule, name string) {
 			if err := e.refusedLookup(id, client, rule, name); err != nil {
 				logx.Warnf("refused lookup of a blockdns name: %v", err)
 			}
-			e.lookedUp(id, client, []string{name})
+			e.deviceLookedUp(id, client, []string{name}, covers)
 		}}
 		bp.All = len(st.Clients) > 0 && !p.HasDestinations()
 		if st.Redirects {
@@ -1843,6 +1845,7 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 		if !p.HasDomains() && !p.HasDrops() && p.Vars == nil {
 			continue
 		}
+		covers := forDevices(st)
 		r := dnsinspect.Rules{ID: p.ID, Name: p.Name, Set: e.domainSet(p), FollowCNAME: !p.IgnoreCNAME, DropPretend: p.Pretends()}
 		if p.HasDomains() {
 			r.Set4 = netfilter.SetName(p.ID, netfilter.KindDomain, false)
@@ -1875,21 +1878,23 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 		}
 		if st.Sessions {
 			id := p.ID
-			r.Session = func(client string, addrs []string, rule, name string, opts match.Opts) error {
-				return e.AddSessions(id, client, addrs, SessionRule, rule, name, opts)
+			r.Session = func(client string, addrs []string, rule, name string, opts match.Opts, taken dnsinspect.Taken) (bool, error) {
+				return e.lookSessions(id, client, addrs, covers, taken, rule, name, opts)
 			}
 			r.Cond = func(addrs []string, hits []match.CondHit) { e.recordCond(id, addrs, hits) }
 		}
 		if st.Sessions || st.DropSessions {
 			id := p.ID
-			r.Route = func(client string, addrs []string, rule, name, matched string, all []string) (string, error) {
-				return e.RouteAction(id, client, addrs, rule, name, matched, all...)
+			r.Route = func(client string, addrs []string, rule, name, matched string, all []string, taken dnsinspect.Taken) (string, error) {
+				return e.routeLook(id, client, addrs, covers, taken, name, matched, all...)
 			}
 		}
-		r.For = forDevices(st)
+		if covers != nil {
+			r.For = func(client net.IP, addrs []net.IP) bool { return e.coversLook(covers, client, addrs) }
+		}
 		if p.Vars != nil {
 			id := p.ID
-			r.LookedUp = func(client string, names []string) { e.lookedUp(id, client, names) }
+			r.LookedUp = func(client string, names []string) { e.deviceLookedUp(id, client, names, covers) }
 		}
 		out = append(out, r)
 	}
@@ -1899,8 +1904,8 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 // forDevices tells whether a policy is for a device, so that what it remembers of
 // devices is not about others. nil: it is for every one, or what one of them does
 // counts for those that share a session with it (share=). A device that is not
-// known counts as one of them.
-func forDevices(st netfilter.PolicyState) func(client net.IP) bool {
+// known (its MAC address is "") counts as one of them.
+func forDevices(st netfilter.PolicyState) coversFunc {
 	if len(st.Clients)+len(st.Excluded) == 0 || slices.ContainsFunc(st.Policy.Domains, func(d string) bool { return strings.Contains(d, "share=") }) {
 		return nil
 	}
@@ -1908,17 +1913,12 @@ func forDevices(st netfilter.PolicyState) func(client net.IP) bool {
 	d.MACs, d.Nets = splitClients(st.Clients)
 	d.ExcludeMACs, d.ExcludeNets = splitClients(st.Excluded)
 	nobody := len(st.Clients) > 0 && len(d.MACs)+len(d.Nets) == 0 // no usable entry
-	return func(client net.IP) bool {
-		a, ok := netip.AddrFromSlice(client)
-		if !ok || nobody {
-			return !nobody
+	return func(a netip.Addr, mac string) bool {
+		if nobody {
+			return false
 		}
-		a = a.Unmap()
-		mac := ""
-		if len(d.MACs)+len(d.ExcludeMACs) > 0 {
-			if mac = sniproxy.MAC(a); mac == "" {
-				return true
-			}
+		if mac == "" && len(d.MACs)+len(d.ExcludeMACs) > 0 {
+			return true
 		}
 		return d.Covers(a, mac)
 	}

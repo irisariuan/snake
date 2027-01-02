@@ -25,6 +25,8 @@ type Neighbor struct {
 	// Stale: the kernel could not (or not yet) reach the address; the
 	// link address is not to be relied on.
 	Stale bool
+	// Unused is how long ago the router last sent something there.
+	Unused time.Duration
 }
 
 // Neighbors reads the neighbour table afresh.
