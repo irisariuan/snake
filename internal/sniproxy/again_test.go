@@ -97,6 +97,11 @@ func TestAgain(t *testing.T) {
 	if m := mark("example.com", ""); m != 0 {
 		t.Errorf("mark %#x", m)
 	}
+	cond.Set = match.MustCompile([]string{"**", "route:example.com"}) // a plain rule beside it
+	kernel(cond)
+	if m := mark("example.com", ""); m != 0x60000 {
+		t.Errorf("mark %#x", m)
+	}
 	act = match.ActDrop
 	refused("example.com", `"cond" blocks`)
 

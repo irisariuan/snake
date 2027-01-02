@@ -97,6 +97,30 @@ func TestRouteAnswer(t *testing.T) {
 	}
 }
 
+// A plain rule counts where no branch acts, for every device.
+func TestPlainBesideRoute(t *testing.T) {
+	rec := &system.Recorder{}
+	i := &Inspector{IPSet: netfilter.IPSet{R: rec}, CacheTTL: time.Hour}
+	asked := ""
+	route := func(id string) func(string, []string, string, string, string, []string) (string, error) {
+		return func(string, []string, string, string, string, []string) (string, error) {
+			asked += id
+			return "", nil
+		}
+	}
+	set := match.MustCompile([]string{"**", "if:a.example;then:drop:b.example"})
+	i.SetRules([]Rules{{ID: 1, Name: "p", Set: set, Set4: "SNK_1_d4", Route: route("1")}, {ID: 2, Name: "q", Set: set, Set4: "SNK_2_d4", Route: route("2")}})
+	w := i.handle(answerPacket("b.example", net.IPv4(203, 0, 113, 9)))
+	if w == nil {
+		t.Fatal("answer released before the address was added")
+	}
+	w()
+	// Branches act for the first policy that has one; plain rules in each.
+	if s := i.Stats(); asked != "1" || s.Added != 2 || s.Matched != 2 {
+		t.Fatalf("asked %q, stats %+v", asked, s)
+	}
+}
+
 func TestDropSessionAnswer(t *testing.T) {
 	rec := &system.Recorder{}
 	var got []string

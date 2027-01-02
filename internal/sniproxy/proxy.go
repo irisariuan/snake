@@ -963,7 +963,10 @@ func (p *Proxy) decide(client netip.Addr, dst netip.AddrPort, hello sni.Hello, w
 			d.res.Drop, routeDrop = true, true // drop session started by Route
 		case match.ActRoute:
 		default:
-			ok = false // no branch for this client: not routed by this policy
+			// No branch for this client: as a plain rule beside it says, or not
+			// routed by this policy.
+			ok = d.res.Plain != ""
+			d.res = match.Result{Matched: true, Rule: d.res.Plain, Name: d.res.PlainName}
 		}
 	}
 	switch {

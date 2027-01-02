@@ -604,7 +604,9 @@ Options are those of `session[...]`: `ttl`, `onlookup`, `share`.
   - Condition does not hold: `else:` names get `else:`'s action.
   - Either way, `finally:` names get `finally:`'s action, checked after the branch: a name in
     both uses the branch.
-  - A name no applicable part has is not routed by this rule.
+  - A name no applicable part has is not routed by this rule. A plain rule that matches it
+    too (`netflix.com` and `if:disneyplus.com;then:drop:www.netflix.com`) then counts, for
+    every device.
 - The latest decision for a device and address wins: a route session replaces a drop session for
   the same address and vice versa (e.g. when the device opens the `if:` site after a blocked
   lookup).

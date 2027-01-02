@@ -88,6 +88,7 @@ func (p *Proxy) again(pols []Policy, client netip.Addr, dst netip.AddrPort, name
 				}
 				takes, blocks = takes || act == match.ActRoute, blocks || act == match.ActDrop
 			}
+			takes = takes || res.Plain != "" // with Route: what counts where no branch acts
 		}
 		if blocks {
 			return mitm.Route{}, decision{}, fmt.Errorf("the policy %q blocks this site", pol.Name)

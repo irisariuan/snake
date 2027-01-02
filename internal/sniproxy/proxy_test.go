@@ -165,6 +165,28 @@ func TestProxyRoutesBySNI(t *testing.T) {
 	}
 }
 
+// Where no branch acts for the device, a plain rule beside it routes.
+func TestProxyPlainBesideRoute(t *testing.T) {
+	pol := netflix()
+	pol.Set = match.MustCompile([]string{"**", "if:a.example;then:drop:b.example"})
+	act := ""
+	pol.Route = func(netip.Addr, netip.Addr, string, string) (string, error) { return act, nil }
+	h := newHarness(t, []Policy{pol})
+	if _, err := h.send(t, snitest.Hello(snitest.Name("b.example"))); err != nil {
+		t.Fatal(err)
+	}
+	if m := h.mark(t); m != 0x10000 {
+		t.Errorf("mark %#x", m)
+	}
+	if s := h.sets.get("SNK_1_d4"); len(s) != 1 {
+		t.Errorf("destination not learned: %v", s)
+	}
+	act = match.ActDrop
+	if got, _ := h.send(t, snitest.Hello(snitest.Name("b.example"))); len(got) != 0 {
+		t.Errorf("relayed %d bytes", len(got))
+	}
+}
+
 func TestProxyRefusesDrop(t *testing.T) {
 	h := newHarness(t, []Policy{netflix()})
 	got, _ := h.send(t, snitest.Hello(snitest.Name("ads.netflix.com")))

@@ -586,7 +586,10 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 		device := d.Result.Route || (d.Result.Session && d.Rules.Session != nil)
 		if device {
 			if perDevice {
-				continue
+				if d.Result.Plain == "" {
+					continue
+				}
+				d.Result = Plain(d.Result)
 			}
 			perDevice = true
 		}
@@ -609,15 +612,25 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 	}
 }
 
+// Plain is the plain rule of a result with Route, which counts where none of
+// its steps acts.
+func Plain(res match.Result) match.Result {
+	return match.Result{Matched: true, Rule: res.Plain, Name: res.PlainName}
+}
+
 // apply does what one policy's matching rule asks for an answer sent to
 // dst. It returns the work that must finish before the answer is released
 // (nil: none).
 func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) func() error {
 	if res.Route {
-		// Route or drop sessions for the asking device, by its condition;
-		// never the sets.
+		// Route or drop sessions for the asking device, by its condition.
+		// The sets, for every device, only by a plain rule beside it.
+		var plain func() error
+		if res.Plain != "" {
+			plain = i.apply(r, Plain(res), ans, dst)
+		}
 		if r.Route == nil || dst.IsLoopback() {
-			return nil
+			return plain
 		}
 		client := dst.String()
 		addrs := make([]string, 0, len(ans.IPs))
@@ -632,11 +645,15 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 			}
 			switch act {
 			case match.ActRoute:
-				atomic.AddUint64(&i.stats.Matched, 1)
 				atomic.AddUint64(&i.stats.Sessions, 1)
 			case match.ActDrop:
-				atomic.AddUint64(&i.stats.Matched, 1)
 				atomic.AddUint64(&i.stats.Dropped, 1)
+			}
+			if act != "" && res.Plain == "" { // else counted with the plain rule
+				atomic.AddUint64(&i.stats.Matched, 1)
+			}
+			if plain != nil {
+				err = errors.Join(err, plain())
 			}
 			return err
 		}

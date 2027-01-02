@@ -646,11 +646,19 @@ func (e *Engine) TestDomain(name string) DomainTest {
 				res.Notes = append(res.Notes, fmt.Sprintf("%d route/drop rules match: a device's lookup applies them top to bottom, so for an address the last one wins", len(steps)))
 			}
 			for _, st := range steps {
-				res.Notes = append(res.Notes, stepNotes(st, e.sessionTTL(), mr.Name, name)...)
+				for _, n := range stepNotes(st, e.sessionTTL(), mr.Name, name) {
+					if mr.Plain != "" {
+						n = strings.TrimSuffix(strings.TrimSuffix(n, "; they are not added to the policy's sets"), "; the addresses are not added to the policy's sets")
+					}
+					res.Notes = append(res.Notes, n)
+				}
 				if st.Route != nil && st.Route.BlocksDNS(name) {
 					res.Notes = append(res.Notes, "blockdns=1: while that rule blocks the name for a device, the device's lookups of it are refused too")
 				}
 			}
+		}
+		if mr.Plain != "" {
+			res.Notes = append(res.Notes, fmt.Sprintf("the rule %s matches too: where none of these acts, it routes these addresses for every device", mr.Plain))
 		}
 		if _, ok := e.domainSet(p).Redirect(name, netip.Addr{}); ok {
 			e.mu.Lock()
