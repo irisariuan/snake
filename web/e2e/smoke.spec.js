@@ -266,15 +266,20 @@ test('A policy opens the sites that its redirect: rules need', async ({ page }) 
 test('A MITM rule list is shared by policies, and a new version waits for a yes', async ({ page }) => {
   await open(page);
   await go(page, 'Rule lists');
-  const box = page.locator('#mitm-rule-lists');
-  await expect(box).toContainText('No MITM rule lists yet.');
-  await box.getByRole('button', { name: '+ New MITM rule list' }).click();
+  const box = page.locator('#snake');
+  // One button for both kinds; what was typed goes along.
+  await page.getByRole('button', { name: '+ New list' }).click();
+  await choose(page.locator('#list-kind'), 'mitm');
+  await expect(page.locator('#mitm-list-name')).toHaveValue('New list');
   await page.locator('#mitm-list-name').fill('Ads');
+  await choose(page.locator('#list-kind'), '');
+  await choose(page.locator('#list-kind'), 'mitm');
+  await expect(page.locator('#mitm-list-name')).toHaveValue('Ads');
   await page.locator('#mitm-list-source').fill('https://lists.example/ads.txt');
   await page.locator('#mitm-list-rules').fill('ads.example\n!bank.example');
   await page.locator('#mitm-list-save button').click();
   const row = box.locator('tr[data-list=Ads]');
-  await expect(row).toContainText('2 rules');
+  await expect(row).toContainText('2 MITM rules');
 
   // A policy uses it, not saved yet: another name goes along.
   await go(page, 'Policies');
@@ -314,6 +319,41 @@ test('A MITM rule list is shared by policies, and a new version waits for a yes'
   await expect(review).toHaveCount(0);
   expect(said).toEqual({ name: 'Ads 2', mark: 'm1', yes: true });
   await page.request.delete('/api/mitm/lists?name=Ads%202', { headers });
+});
+
+test('An imported list opens as the kind that leaves out fewer lines', async ({ page }) => {
+  await open(page);
+  await go(page, 'Rule lists');
+  const bring = async (name, text) => {
+    const chosen = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Import file…' }).click();
+    await (await chosen).setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+  };
+  await bring('work.txt', 'a.example\nb.example\n');
+  await expect(page.locator('#list-kind')).toHaveAttribute('data-value', '');
+  await expect(page.locator('#snake')).toContainText('work');
+  await page.getByRole('button', { name: 'Back' }).click();
+  await bring('fix.txt', 'replace:a.example;text:a;to:b\nheader:b.example;set:X-A;to:1\n');
+  await expect(page.locator('#list-kind')).toHaveAttribute('data-value', 'mitm');
+  await expect(page.locator('#mitm-list-name')).toHaveValue('fix');
+  await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Discard' }).click();
+  // An import as rules takes "!… # …" for a comment: the MITM card still gets that line.
+  await bring('all.txt', '*\n!bank.example # never\n');
+  await expect(page.locator('#list-kind')).toHaveAttribute('data-value', '');
+  await choose(page.locator('#list-kind'), 'mitm');
+  await expect(page.locator('#mitm-list-rules')).toHaveValue('*\n!bank.example # never');
+  await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Discard' }).click();
+  // A list that the MITM card refuses stays one for the rules, and says why.
+  await bring('no.txt', 'a.example\n!bank example\n');
+  await page.locator('#list-kind').click();
+  await page.locator('#snake .dd-pop [role=option][data-value="mitm"]').click();
+  await expect(page.locator('#snake')).toContainText('This cannot be a list for the MITM card');
+  await expect(page.locator('#list-kind')).toHaveAttribute('data-value', '');
+  // The refusal is the answer that was asked for.
+  expect(problems.filter((p) => !p.includes('/api/mitm/lists/read'))).toEqual([]);
+  problems.length = 0;
 });
 
 // Settings from before the switch for ECH: only sites with ECH until the

@@ -3,7 +3,7 @@
 // later waits here for the person's yes.
 import { el, unseen } from './dom.js';
 import { tx, said } from './i18n.js';
-import { textInput, urlInput } from './controls.js';
+import { select, textInput, urlInput } from './controls.js';
 import { shown } from './extensions.js';
 import { NEWER, isHiss, isNewer, partOf } from './hiss.js';
 
@@ -53,52 +53,86 @@ export function choices(cfg) {
     detail: rulesOf(l) + (l.description ? ' · ' + shown(l.description) : '') + (l.waiting ? ' · ' + tx`a new version waits for your yes under Library → Rule lists` : '') }));
 }
 
-/** The section below the rule lists. */
-export function viewMITMLists(b, h) {
-  const { state, btn } = h, cfg = state.cfg;
-  const box = el('div', { id: 'mitm-rule-lists' }, el('h3', null, tx`MITM rule lists (experimental)`),
-    el('p', { class: 'muted small' }, tx`Rules for the MITM card that several policies can use: choose them in that card. A list with a web address is looked at about once a day while interception is on. A new version is not used until you say so.`));
-  b.appendChild(box);
-  const address = urlInput({ placeholder: 'https://example.com/list.txt', size: 40, 'aria-label': tx`Address of a list of MITM rules` });
-  function read(from, name, source) {
-    h.api('POST', '/api/mitm/lists/read', from).then((r) => {
-      const l = r.file;
-      edit({ old: '', name: l.name || name, description: l.description || '', source: source || '', text: (l.lines || []).join('\n'), left: r });
-    }).catch((e) => h.toast(e.message));
-  }
-  box.appendChild(el('div', { class: 'row tw:mb-2.5' },
-    btn(tx`+ New MITM rule list`, () => edit({ old: '', name: '', description: '', source: '', text: '' }), 'pri'),
-    btn(tx`Import file…`, () => h.pickFile((text, file) => read({ text }, file.replace(/\.[^.]+$/, '')))),
-    address, btn(tx`Import URL`, () => {
-      const url = address.value.trim();
-      if (url) read({ url }, url.replace(/[?#].*/, '').replace(/^.*\//, '').replace(/\.[^.]+$/, ''), url);
-    })));
-  function edit(draft) { state.mitmEdit = draft; h.render(); window.scrollTo(0, 0); }
+/** What the editor of a MITM rule list starts with: r is the daemon's answer to a text. */
+export function draftOf(r, name, source) {
+  const l = r.file;
+  return { old: '', name: l.name || name, description: l.description || '', source: /^https:/i.test(source || '') ? source : '', text: (l.lines || []).join('\n'), left: r };
+}
 
-  if (!cfg.mitm_lists.length) { box.appendChild(el('p', { class: 'muted' }, tx`No MITM rule lists yet.`)); return; }
-  box.appendChild(el('div', { class: 'scroll' }, el('table', null,
-    el('tr', null, [tx`List`, tx`Contents`, tx`Used by`, tx`Source`, unseen(tx`Actions`)].map((t) => el('th', null, t))),
-    cfg.mitm_lists.map((l) => {
-      const users = listUsers(cfg, l.name);
-      return el('tr', { 'data-list': l.name },
-        el('td', null, el('b', null, nameShown(l.name)), l.description ? el('div', { class: 'small muted' }, shown(l.description)) : null,
-          l.waiting ? el('div', { class: 'small tw:text-warn' }, tx`A new version waits for your yes.`, ' ',
-            btn(tx`Review…`, () => { state.mitmReview = l.name; h.render(); }, 'btn-sm')) : null),
-        el('td', { class: 'small' }, rulesOf(l)),
-        el('td', { class: 'small' }, users.map((p) => p.name).join(', ') || el('span', { class: 'muted' }, tx`unused`)),
-        el('td', { class: 'small mono' }, shown(l.source || '')),
-        el('td', { class: 'row' },
-          btn(tx`Edit`, () => edit({ old: l.name, name: l.name, description: l.description || '', source: l.source || '', text: l.lines.join('\n') })),
-          l.source ? btn(tx`Refresh`, () => look(l.name)) : null,
-          btn(tx`Delete`, () => {
-            if (users.length) { h.toast(tx`A policy uses this list: take it out there first.`); return; }
-            h.ask(tx`Delete the MITM rule list ${nameShown(l.name)}?`, () => {
-              h.api('DELETE', '/api/mitm/lists?name=' + encodeURIComponent(l.name)).then((r) => { h.adopt(r); h.render(); }).catch(h.failed);
-            }, { ok: tx`Delete`, danger: true });
-          }, 'danger')));
-    }))));
-  const l = cfg.mitm_lists.find((x) => x.name === state.mitmReview && x.waiting);
-  if (l) box.appendChild(review(l, h));
+const HEADER = '# snake rules v1';
+const META = /^(?:#\s*)?@(name|description|source)\b(.*)$/;
+/** A version 1 rule file as { name, description, source, body }. */
+function apart(text) {
+  const d = { name: '', description: '', source: '' }, body = [];
+  text.split('\n').forEach((l) => {
+    const m = META.exec(l.trim());
+    if (m) d[m[1]] = m[2].trim(); else if (l.trim() !== HEADER) body.push(l);
+  });
+  d.body = body.join('\n').replace(/^\n+|\s+$/g, '');
+  return d;
+}
+function fileText(d, body) {
+  return [HEADER, '@name ' + d.name, '@description ' + d.description].concat(d.source.trim() ? '@source ' + d.source.trim() : []).join('\n') + '\n\n' + body.replace(/\n*$/, '') + '\n';
+}
+
+/* A new list can change its kind in the editor, with what was typed so far. What the daemon
+ * read from a file as rules (le.read) has lost lines that mean something in the MITM card,
+ * such as "!bank.example # never": only the daemon's own reading for that card (le.mitm, or
+ * le.refused: why there is none) may become a list for it, and only while the rules are
+ * as they were read (le.read: their text). */
+
+/** Why the rule list le cannot become one for the MITM card; '': it can. */
+export function staysRules(le, text) {
+  if (le.read == null) return '';
+  const now = apart(text).body, was = apart(le.read).body;
+  if (!now && was) return ''; // begun again: nothing is left to lose
+  if (now !== was || !(le.mitm || le.refused)) return tx`This list was read as rules for sites, and then changed. Import it again to use it in the MITM card.`;
+  return le.refused ? tx`This cannot be a list for the MITM card: ${said(le.refused)}` : '';
+}
+export function toMITM(le, text) {
+  const { body, ...meta } = apart(text), changed = le.changed || false;
+  if (le.read != null && body === apart(le.read).body) {
+    // An address that the file names by itself does not take the place of its own.
+    if (meta.source === apart(le.read).source) meta.source = le.mitm.source;
+    return { ...le.mitm, ...meta, changed, rules: { ...le, text } };
+  }
+  return { old: '', ...meta, text: body.split('\n').map((l) => l.trim()).filter(Boolean).join('\n'), changed };
+}
+export function toRules(d, text) {
+  const le = d.rules;
+  if (le && text === le.mitm.text) return { ...le, text: fileText(d, apart(le.text).body), changed: d.changed };
+  return { orig: '', text: fileText(d, text), changed: d.changed };
+}
+
+/** In the editor of a new list: the card of a policy that it is for. */
+export function kindRow(mitm, change) {
+  const sel = select({ id: 'list-kind', 'aria-label': tx`Used in`, onchange: () => change() },
+    [['', tx`the rules of a policy`], ['mitm', tx`the MITM card of a policy`]].map(([v, t]) => el('option', { value: v, selected: !!v === mitm }, t)));
+  return el('div', { class: 'row tw:mb-1.5' }, el('span', { class: 'small' }, tx`Used in`), sel);
+}
+
+/** The MITM rule lists as rows of the table of all lists. */
+export function mitmRows(h) {
+  const { state, btn } = h, cfg = state.cfg;
+  return cfg.mitm_lists.map((l) => {
+    const users = listUsers(cfg, l.name), n = rules(l.lines);
+    return el('tr', { 'data-list': l.name },
+      el('td', null, el('b', null, nameShown(l.name)), l.description ? el('div', { class: 'small muted' }, shown(l.description)) : null,
+        l.waiting ? el('div', { class: 'small tw:text-warn' }, tx`A new version waits for your yes.`, ' ',
+          btn(tx`Review…`, () => { state.mitmReview = l.name; h.render(); }, 'btn-sm')) : null),
+      el('td', { class: 'small' }, n === 1 ? tx`1 MITM rule` : tx`${n} MITM rules`),
+      el('td', { class: 'small' }, users.map((p) => p.name).join(', ') || el('span', { class: 'muted' }, tx`unused`)),
+      el('td', { class: 'small mono' }, shown(l.source || '')),
+      el('td', { class: 'row' },
+        btn(tx`Edit`, () => { state.mitmEdit = { old: l.name, name: l.name, description: l.description || '', source: l.source || '', text: l.lines.join('\n') }; h.render(); window.scrollTo(0, 0); }),
+        l.source ? btn(tx`Refresh`, () => look(l.name)) : null,
+        btn(tx`Delete`, () => {
+          if (users.length) { h.toast(tx`A policy uses this list: take it out there first.`); return; }
+          h.ask(tx`Delete rule list ${nameShown(l.name)}?`, () => {
+            h.api('DELETE', '/api/mitm/lists?name=' + encodeURIComponent(l.name)).then((r) => { h.adopt(r); h.render(); }).catch(h.failed);
+          }, { ok: tx`Delete`, danger: true });
+        }, 'danger')));
+  });
 
   function look(name) {
     h.api('POST', '/api/mitm/lists/look', { name }).then((r) => {
@@ -108,6 +142,15 @@ export function viewMITMLists(b, h) {
       h.render();
     }).catch(h.failed);
   }
+}
+
+/** Below the table: what there is to know about MITM rule lists, and the new version that is looked at. */
+export function mitmBelow(b, h) {
+  const { state } = h, lists = state.cfg.mitm_lists;
+  if (!lists.length) return;
+  b.appendChild(el('p', { class: 'muted small' }, tx`A list for the MITM card with a web address is looked at about once a day while interception is on. A new version is not used until you say so.`));
+  const l = lists.find((x) => x.name === state.mitmReview && x.waiting);
+  if (l) b.appendChild(review(l, h));
 }
 
 function leftOut(r) {
@@ -161,7 +204,7 @@ export function editMITMList(b, h) {
       follow();
       h.adopt(r);
       if (state.mitmEdit === d) state.mitmEdit = null;
-      h.toast(tx`Saved the MITM rule list ${nameShown(name)}`);
+      h.toast(tx`Saved rule list ${nameShown(name)} and applied`);
       h.render();
     }).catch((e) => {
       d.saving = false;
@@ -172,7 +215,8 @@ export function editMITMList(b, h) {
   const back = () => { state.mitmEdit = null; h.render(); };
   const left = d.left && d.left.left_out_count ? el('div', { class: 'small tw:text-warn', id: 'mitm-left-out' }, leftOut(d.left),
     d.left.left_out.slice(0, 20).map((x) => el('div', null, tx`line ${x.line}: ${shown(said(x.error))}`, ' ', el('span', { class: 'mono muted' }, shown(x.text))))) : null;
-  b.append(el('h3', null, d.old ? tx`MITM rule list ${nameShown(d.old)}` : tx`New MITM rule list`),
+  b.append(el('h3', null, d.old ? tx`Edit rule list ${nameShown(d.old)}` : tx`New rule list`),
+    d.old ? '' : kindRow(true, () => { if (!d.saving) { state.listEdit = toRules(d, ed.get()); state.mitmEdit = null; } h.render(); }),
     ...field('name', tx`Name`, textInput({ id: 'mitm-list-name', value: d.name })),
     ...field('source', tx`Web address (optional)`, urlInput({ id: 'mitm-list-source', value: d.source, size: 50, placeholder: 'https://example.com/list.txt' })),
     el('div', { class: 'small muted' }, tx`With a web address, Snake looks for a new version about once a day. It is not used until you say so.`),
