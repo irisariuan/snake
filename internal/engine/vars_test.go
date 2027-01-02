@@ -2,7 +2,7 @@ package engine
 
 import (
 	"fmt"
-	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +10,7 @@ import (
 	"github.com/irisariuan/snake-hiss/match"
 
 	"github.com/irisariuan/snake/internal/config"
+	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/netfilter"
 )
 
@@ -34,7 +35,7 @@ func varEngine(t *testing.T, core bool, rules ...string) (e *Engine, look func(d
 			t.Fatalf("%+v", all)
 		}
 		if res := all[0].Set.MatchAny(name); res.Route {
-			if _, err := all[0].Route(device, []string{addr}, res.Rule, name, res.Name, res.Names); err != nil {
+			if _, err := all[0].Route(device, []string{addr}, res.Rule, name, res.Name, res.Names, dnsinspect.Taken{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -89,7 +90,7 @@ func TestVarWritesChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec.Commands = nil
-	e.lookedUp(1, varDev, []string{"a.example"})
+	e.deviceLookedUp(1, varDev, []string{"a.example"}, nil)
 	if got := strings.Join(rec.Commands, "\n"); !strings.Contains(got, netfilter.DropSessionChain(1)) {
 		t.Errorf("%s", got)
 	}
@@ -320,7 +321,7 @@ func TestForDevices(t *testing.T) {
 	st := func(rule string, in, out []string) netfilter.PolicyState {
 		return netfilter.PolicyState{Policy: config.Policy{Domains: []string{rule}}, Clients: in, Excluded: out}
 	}
-	a, b := net.ParseIP(varDev), net.ParseIP(varOther)
+	a, b := netip.MustParseAddr(varDev), netip.MustParseAddr(varOther)
 	if forDevices(st("a.example", nil, nil)) != nil || forDevices(st("session[share=global]:a.example", []string{varDev}, nil)) != nil {
 		t.Error("for every device")
 	}
@@ -330,8 +331,8 @@ func TestForDevices(t *testing.T) {
 	}{{[]string{varDev}, nil, true, false}, {nil, []string{varDev}, false, true}, {[]string{"192.168.50.0/24"}, []string{varOther}, true, false},
 		{[]string{"AA:BB:CC:DD:EE:FF"}, nil, true, true}} { // not in the table: it may be this one
 		f := forDevices(st("a.example", c.in, c.out))
-		if f(a) != c.a || f(b) != c.b {
-			t.Errorf("%v %v: %v %v", c.in, c.out, f(a), f(b))
+		if f(a, "") != c.a || f(b, "") != c.b {
+			t.Errorf("%v %v: %v %v", c.in, c.out, f(a, ""), f(b, ""))
 		}
 	}
 }

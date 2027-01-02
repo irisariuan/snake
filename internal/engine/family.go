@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"net"
 	"net/netip"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/sniproxy"
 )
 
@@ -26,8 +28,8 @@ const (
 	// long for an address that is not in it.
 	deviceTableAge, deviceTableRetry = time.Second, 100 * time.Millisecond
 	// maxDeviceAddrs limits the addresses of one device: each may get a rule for each
-	// address of a site.
-	maxDeviceAddrs = 16
+	// address of a site. Old IPv6 addresses stay in the table for long.
+	maxDeviceAddrs = 8
 )
 
 // deviceTable is a copy of the table of neighbours. Every answer asks for it.
@@ -60,14 +62,14 @@ func (e *Engine) devicesWith(from netip.Addr) []sniproxy.Neighbor {
 		list = nil
 	}
 	list = slices.Clone(list)
-	has := map[string]bool{}
+	has := map[string]bool{} // also the addresses: a lease may be over, and another device have it
 	for _, n := range list {
-		if plainAddr(n.IP).Is4() {
-			has[strings.ToLower(n.MAC)] = true
+		if a := plainAddr(n.IP); a.Is4() {
+			has[strings.ToLower(n.MAC)], has[a.String()] = true, true
 		}
 	}
 	for _, c := range leases() {
-		if a, err := netip.ParseAddr(c.IP); err == nil && a.Is4() && !has[strings.ToLower(c.MAC)] {
+		if a, err := netip.ParseAddr(c.IP); err == nil && a.Is4() && !has[strings.ToLower(c.MAC)] && !has[a.String()] {
 			list = append(list, sniproxy.Neighbor{IP: a, MAC: c.MAC})
 		}
 	}
@@ -77,55 +79,69 @@ func (e *Engine) devicesWith(from netip.Addr) []sniproxy.Neighbor {
 
 func plainAddr(a netip.Addr) netip.Addr { return a.Unmap().WithZone("") }
 
-// sameMAC lists the addresses in the table of the device that has this one.
-func sameMAC(list []sniproxy.Neighbor, from netip.Addr) (out []netip.Addr) {
+// sameMAC lists what the table has of the device with this address.
+func sameMAC(list []sniproxy.Neighbor, from netip.Addr) (out []sniproxy.Neighbor) {
 	i := slices.IndexFunc(list, func(n sniproxy.Neighbor) bool { return plainAddr(n.IP) == from })
 	if i < 0 {
 		return nil
 	}
 	for _, n := range list {
 		if strings.EqualFold(n.MAC, list[i].MAC) {
-			out = append(out, plainAddr(n.IP))
+			out = append(out, n)
 		}
 	}
 	return out
 }
 
-// deviceAddrs lists the addresses of a device, the given one first. A device has one
-// IPv4 address: others with its MAC address are devices behind a repeater.
-func (e *Engine) deviceAddrs(from netip.Addr) []netip.Addr {
+// device is a device on the LAN.
+type device struct {
+	mac   string       // in lower case, "" when it is not known
+	addrs []netip.Addr // the one that it asked from first
+}
+
+// coversFunc reports whether a policy is for an address of a device (forDevices).
+type coversFunc func(a netip.Addr, mac string) bool
+
+// deviceOf finds the device with an address. A device has one IPv4 address: others with
+// its MAC address are devices behind a repeater.
+func (e *Engine) deviceOf(from netip.Addr) device {
 	from = plainAddr(from)
-	out := []netip.Addr{from}
-	for _, a := range sameMAC(e.devicesWith(from), from) {
-		if len(out) == maxDeviceAddrs {
-			break
+	d := device{addrs: []netip.Addr{from}}
+	same := sameMAC(e.devicesWith(from), from)
+	// IPv4, and then what was used last.
+	slices.SortStableFunc(same, func(a, b sniproxy.Neighbor) int {
+		if x, y := plainAddr(a.IP).Is4(), plainAddr(b.IP).Is4(); x != y {
+			return b2i(y) - b2i(x)
 		}
-		if !a.IsLinkLocalUnicast() && (a.Is6() || from.Is6()) && !slices.Contains(out, a) {
-			out = append(out, a)
+		return cmp.Compare(a.Unused, b.Unused)
+	})
+	for _, n := range same {
+		d.mac = strings.ToLower(n.MAC)
+		if a := plainAddr(n.IP); len(d.addrs) < maxDeviceAddrs && (a.Is6() || from.Is6()) && !slices.Contains(d.addrs, a) {
+			d.addrs = append(d.addrs, a)
 		}
 	}
-	return out
+	return d
 }
 
-// addrStrings is deviceAddrs in text.
+// addrStrings lists the addresses of a device.
 func (e *Engine) addrStrings(client string) []string {
 	from, err := netip.ParseAddr(client)
 	if err != nil {
 		return []string{client}
 	}
 	var out []string
-	for _, a := range e.deviceAddrs(from) {
+	for _, a := range e.deviceOf(from).addrs {
 		out = append(out, a.String())
 	}
 	return out
 }
 
-// sourcesOf lists those of a device's addresses that it connects from to a kind of
-// address; all are its deviceAddrs.
-func sourcesOf(all []netip.Addr, v6 bool) []netip.Addr {
-	out := slices.DeleteFunc(slices.Clone(all), func(a netip.Addr) bool { return a.Is6() != v6 || a.IsLinkLocalUnicast() })
-	if len(out) == 0 && all[0].Is6() == v6 {
-		return all[:1] // nothing better is known
+// sources lists the addresses that the device connects from to a kind of address.
+func (d device) sources(v6 bool) []netip.Addr {
+	out := slices.DeleteFunc(slices.Clone(d.addrs), func(a netip.Addr) bool { return a.Is6() != v6 || a.IsLinkLocalUnicast() })
+	if len(out) == 0 && d.addrs[0].Is6() == v6 {
+		return d.addrs[:1] // nothing better is known
 	}
 	return out
 }
@@ -137,21 +153,21 @@ type lookPart struct {
 	addrs  []string
 }
 
-// lookParts are those of an answer to client, for the device's addresses that covers
-// has (nil: every one).
-func (e *Engine) lookParts(client string, addrs []string, covers func(net.IP) bool) (out []lookPart) {
+// lookParts are those of an answer to client, for the device's addresses that covers has
+// (nil: every one) and that are not taken.
+func (e *Engine) lookParts(client string, addrs []string, covers coversFunc, taken dnsinspect.Taken) (out []lookPart) {
 	from, err := netip.ParseAddr(client)
 	if err != nil {
 		return nil
 	}
-	all := e.deviceAddrs(from)
+	d := e.deviceOf(from)
 	for _, v6 := range []bool{false, true} {
 		of := slices.DeleteFunc(slices.Clone(addrs), func(a string) bool { return isV6(a) != v6 })
 		if len(of) == 0 {
 			continue
 		}
-		for _, src := range sourcesOf(all, v6) {
-			if covers == nil || covers(src.AsSlice()) {
+		for _, src := range d.sources(v6) {
+			if (covers == nil || covers(src, d.mac)) && !taken[src.String()] {
 				out = append(out, lookPart{src.String(), of})
 			}
 		}
@@ -161,18 +177,18 @@ func (e *Engine) lookParts(client string, addrs []string, covers func(net.IP) bo
 
 // coversLook is dnsinspect.Rules.For: covers has one of the addresses that the device
 // connects from to addrs (none: one of all its addresses).
-func (e *Engine) coversLook(covers func(net.IP) bool, client net.IP, addrs []net.IP) bool {
+func (e *Engine) coversLook(covers coversFunc, client net.IP, addrs []net.IP) bool {
 	from, ok := netip.AddrFromSlice(client)
 	if !ok {
-		return covers(client)
+		return true
 	}
-	all := e.deviceAddrs(from)
-	has := func(a netip.Addr) bool { return covers(a.AsSlice()) }
+	d := e.deviceOf(from)
+	has := func(a netip.Addr) bool { return covers(a, d.mac) }
 	if len(addrs) == 0 {
-		return slices.ContainsFunc(all, has)
+		return slices.ContainsFunc(d.addrs, has)
 	}
 	for _, v6 := range []bool{false, true} {
-		if slices.ContainsFunc(addrs, func(a net.IP) bool { return (a.To4() == nil) == v6 }) && slices.ContainsFunc(sourcesOf(all, v6), has) {
+		if slices.ContainsFunc(addrs, func(a net.IP) bool { return (a.To4() == nil) == v6 }) && slices.ContainsFunc(d.sources(v6), has) {
 			return true
 		}
 	}
@@ -180,11 +196,20 @@ func (e *Engine) coversLook(covers func(net.IP) bool, client net.IP, addrs []net
 }
 
 // deviceLookedUp is lookedUp for each address of the device: the values of variables are
-// kept by address.
-func (e *Engine) deviceLookedUp(policy int, client string, names []string, covers func(net.IP) bool) {
-	for _, c := range e.addrStrings(client) {
-		if covers == nil || covers(net.ParseIP(c)) {
-			e.lookedUp(policy, c, names)
+// kept by address. The kernel knows when it returns.
+func (e *Engine) deviceLookedUp(policy int, client string, names []string, covers coversFunc) {
+	from, err := netip.ParseAddr(client)
+	if err != nil {
+		return
+	}
+	write := false
+	d := e.deviceOf(from)
+	for _, a := range d.addrs {
+		if covers == nil || covers(a, d.mac) {
+			write = e.lookedUp(policy, a.String(), names) || write
 		}
+	}
+	if write {
+		e.writeVars(policy)
 	}
 }

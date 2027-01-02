@@ -21,9 +21,9 @@ func TestSessionAnswer(t *testing.T) {
 	var got []string
 	i := &Inspector{IPSet: netfilter.IPSet{R: rec}, CacheTTL: time.Hour}
 	i.SetRules([]Rules{{ID: 1, Name: "p", Set: match.MustCompile([]string{"netflix.com", "session:**.akamaized.net"}), FollowCNAME: true, Set4: "SNK_1_d4",
-		Session: func(client string, addrs []string, rule, name string, _ match.Opts) error {
+		Session: func(client string, addrs []string, rule, name string, _ match.Opts, _ Taken) (bool, error) {
 			got = append(got, client+" "+strings.Join(addrs, ",")+" "+rule+" "+name)
-			return nil
+			return true, nil
 		}}})
 	w := i.handle(answerPacket("a1.akamaized.net", net.IPv4(203, 0, 113, 80)))
 	if w == nil {
@@ -60,7 +60,7 @@ func TestRouteAnswer(t *testing.T) {
 		Cond: func(addrs []string, hits []match.CondHit) {
 			conds = append(conds, fmt.Sprintf("%s %d", strings.Join(addrs, ","), hits[0].Atom))
 		},
-		Route: func(client string, addrs []string, rule, name, matched string, all []string) (string, error) {
+		Route: func(client string, addrs []string, rule, name, matched string, all []string, _ Taken) (string, error) {
 			routes = append(routes, client+" "+strings.Join(addrs, ",")+" "+name+" "+matched+" "+strings.Join(all, ","))
 			return act, nil
 		}}})
@@ -104,8 +104,8 @@ func TestPlainBesideRoute(t *testing.T) {
 	rec := &system.Recorder{}
 	i := &Inspector{IPSet: netfilter.IPSet{R: rec}, CacheTTL: time.Hour}
 	asked := ""
-	route := func(id string) func(string, []string, string, string, string, []string) (string, error) {
-		return func(string, []string, string, string, string, []string) (string, error) {
+	route := func(id string) func(string, []string, string, string, string, []string, Taken) (string, error) {
+		return func(string, []string, string, string, string, []string, Taken) (string, error) {
 			asked += id
 			return "", nil
 		}
@@ -130,8 +130,12 @@ func TestRouteForDevices(t *testing.T) {
 	act := map[string]string{}
 	rules := func(id int, name, device string) Rules {
 		return Rules{ID: id, Name: name, Set: match.MustCompile([]string{"if:a.example;then:drop:b.example"}), For: func(c net.IP, _ []net.IP) bool { return device == "" || c.String() == device },
-			Route: func(string, []string, string, string, string, []string) (string, error) {
+			Route: func(c string, _ []string, _, _, _ string, _ []string, taken Taken) (string, error) {
+				if taken[c] {
+					return "", nil
+				}
 				asked += name
+				taken[c] = act[name] != ""
 				return act[name], nil
 			},
 			LookedUp: func(string, []string) { asked += " " + name }}
@@ -189,7 +193,7 @@ func TestDropSessionAnswer(t *testing.T) {
 	var got []string
 	i := &Inspector{IPSet: netfilter.IPSet{R: rec}, CacheTTL: time.Hour}
 	i.SetRules([]Rules{{ID: 1, Name: "p", Set: match.MustCompile([]string{"drop[share=kids]:ads.example.com"}), Set4: "SNK_1_d4", DropSet4: "SNK_1_x4",
-		Route: func(client string, addrs []string, rule, name, matched string, all []string) (string, error) {
+		Route: func(client string, addrs []string, rule, name, matched string, all []string, _ Taken) (string, error) {
 			got = append(got, client+" "+strings.Join(addrs, ",")+" "+rule)
 			return match.ActDrop, nil
 		}}})

@@ -307,7 +307,8 @@ func (e *Engine) ledSources(from netip.Addr, v6 bool) []netip.Addr {
 	if err != nil {
 		return out
 	}
-	for _, a := range sameMAC(list, from) {
+	for _, n := range sameMAC(list, from) {
+		a := plainAddr(n.IP)
 		if a.Is6() == v6 && !a.IsLinkLocalUnicast() && !slices.Contains(out, a) {
 			out = append(out, a)
 		}

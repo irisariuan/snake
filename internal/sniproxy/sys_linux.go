@@ -117,6 +117,7 @@ func (n *neighbors) mac(ip netip.Addr) string {
 const (
 	ndaDst    = 1
 	ndaLLAddr = 2
+	ndaCache  = 3 // struct nda_cacheinfo: confirmed, used, ... (ages in 1/100 s)
 	ndMsgLen  = 12
 )
 
@@ -154,6 +155,7 @@ func dumpNeighborList() ([]Neighbor, error) {
 		}
 		var ip netip.Addr
 		var mac string
+		var unused time.Duration
 		attrs := m.Data[ndMsgLen:]
 		for len(attrs) >= 4 {
 			l := int(binary.NativeEndian.Uint16(attrs[0:2]))
@@ -172,6 +174,9 @@ func dumpNeighborList() ([]Neighbor, error) {
 					mac = net.HardwareAddr(v).String()
 				}
 			}
+			if typ == ndaCache && len(v) >= 8 {
+				unused = time.Duration(binary.NativeEndian.Uint32(v[4:8])) * 10 * time.Millisecond
+			}
 			adv := (l + 3) &^ 3
 			if adv > len(attrs) {
 				break
@@ -179,7 +184,7 @@ func dumpNeighborList() ([]Neighbor, error) {
 			attrs = attrs[adv:]
 		}
 		if ip.IsValid() && mac != "" && mac != "00:00:00:00:00:00" {
-			out = append(out, Neighbor{IP: ip, MAC: mac,
+			out = append(out, Neighbor{IP: ip, MAC: mac, Unused: unused,
 				Ifindex: int(int32(binary.NativeEndian.Uint32(m.Data[4:8]))),
 				Stale:   binary.NativeEndian.Uint16(m.Data[8:10])&(nudIncomplete|nudFailed) != 0})
 		}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/irisariuan/snake-hiss/convert"
 	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake/internal/dnsinspect"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/webrtc"
 )
@@ -200,7 +201,7 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 		}
 		return errors.Join(append(errs, e.writeSessionChains(policy))...)
 	}
-	_, err = e.routeLook(policy, client, addrs, nil, name, name)
+	_, err = e.routeLook(policy, client, addrs, nil, nil, name, name)
 	return err
 }
 
@@ -230,17 +231,18 @@ func (e *Engine) acts(policy int, client, addr, name string) bool {
 // match.ActDrop or ""). all are the answer's names, for what a drop[...]:
 // rule excepts with not: (none: matched and name).
 func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, name, matched string, all ...string) (string, error) {
-	return e.routeParts(policy, []lookPart{{client, addrs}}, name, matched, all)
+	return e.routeParts(policy, []lookPart{{client, addrs}}, nil, name, matched, all)
 }
 
 // routeLook is RouteAction for a lookup: for the addresses that the device
-// which asked from client connects from (see sourcesOf).
-func (e *Engine) routeLook(policy int, client string, addrs []string, covers func(net.IP) bool, name, matched string, all ...string) (string, error) {
-	return e.routeParts(policy, e.lookParts(client, addrs, covers), name, matched, all)
+// which asked from client connects from (see lookParts).
+func (e *Engine) routeLook(policy int, client string, addrs []string, covers coversFunc, taken dnsinspect.Taken, name, matched string, all ...string) (string, error) {
+	return e.routeParts(policy, e.lookParts(client, addrs, covers, taken), taken, name, matched, all)
 }
 
-// routeParts does RouteAction for each part, and then has the kernel know.
-func (e *Engine) routeParts(policy int, parts []lookPart, name, matched string, all []string) (act string, err error) {
+// routeParts does RouteAction for each part, and then has the kernel know. Those for
+// which it does something are added to taken (nil: nobody asks).
+func (e *Engine) routeParts(policy int, parts []lookPart, taken dnsinspect.Taken, name, matched string, all []string) (act string, err error) {
 	write := false
 	var errs []error
 	var live map[string]bool // read once, if a condition asks: it is that of the whole device
@@ -253,7 +255,11 @@ func (e *Engine) routeParts(policy int, parts []lookPart, name, matched string, 
 		errs = append(errs, e.writeSessionChains(policy))
 	}
 	for _, p := range parts {
-		if a := e.sessionState(policy, p.client, p.addrs); a != "" && act != match.ActDrop {
+		a := e.sessionState(policy, p.client, p.addrs)
+		if a != "" && taken != nil {
+			taken[p.client] = true
+		}
+		if a != "" && act != match.ActDrop {
 			act = a
 		}
 	}

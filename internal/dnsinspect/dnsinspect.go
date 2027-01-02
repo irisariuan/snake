@@ -47,15 +47,18 @@ type Rules struct {
 	DropPretend        bool
 	// Session starts sessions for answers matching session: rules: the
 	// addresses are routed for the device that asked only, not added to
-	// the sets. nil: session: rules are treated as plain rules.
-	Session func(client string, addrs []string, rule, name string, opts match.Opts) error
+	// the sets. It reports whether it started or renewed one. For taken see Route.
+	// nil: session: rules are treated as plain rules.
+	Session func(client string, addrs []string, rule, name string, opts match.Opts, taken Taken) (bool, error)
 	// Route handles answers matching route/drop session rules (if:,
 	// route: and drop[...]: rules, applied top to bottom; an if: rule's
 	// branch is picked by the device's condition). It reports what the
 	// device's sessions now do with the addresses (match.ActRoute,
 	// match.ActDrop or ""). matched is the name the rules matched (the
-	// question or a CNAME). nil: such rules are not routed.
-	Route func(client string, addrs []string, rule, name, matched string, all []string) (string, error)
+	// question or a CNAME). It leaves out the addresses of the device that an
+	// earlier policy has taken, and adds those for which it does something. nil:
+	// such rules are not routed.
+	Route func(client string, addrs []string, rule, name, matched string, all []string, taken Taken) (string, error)
 	// Cond receives the addresses of answers matching if: atoms (which are
 	// routed like plain rules too).
 	Cond func(addrs []string, hits []match.CondHit)
@@ -71,6 +74,10 @@ type Rules struct {
 	// out for others. nil: it is for every one.
 	For func(client net.IP, addrs []net.IP) bool
 }
+
+// Taken are addresses of the device that asked for which a policy did something
+// with the answer. A device has several, and a policy may be for some only.
+type Taken map[string]bool
 
 // Answer is the relevant content of a DNS response.
 type Answer struct {
@@ -635,21 +642,14 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 			works = append(works, w)
 		}
 	}
-	acted := false // by the works until then
+	taken := Taken{} // by the works until then
 	for _, d := range DecideAll(rules, ans) {
 		if !d.Result.Route && !(d.Result.Session && d.Rules.Session != nil) {
 			add(i.apply(d.Rules, d.Result, ans, dst))
 			continue
 		}
 		if d.Rules.For == nil || d.Rules.For(dst, ans.IPs) {
-			if w := i.forDevice(d.Rules, d.Result, ans, dst, &acted); w != nil {
-				add(func() error {
-					if acted {
-						return nil
-					}
-					return w()
-				})
-			}
+			add(i.forDevice(d.Rules, d.Result, ans, dst, taken))
 		}
 		if d.Result.Plain != "" { // for every device, where none acts
 			add(i.apply(d.Rules, match.Result{Matched: true, Rule: d.Result.Plain, Name: d.Result.PlainName}, ans, dst))
@@ -693,8 +693,8 @@ func lookedUp(rules []Rules, dst net.IP, ans Answer) (out []func()) {
 }
 
 // forDevice is apply for a rule that acts for the asking device only: no sets,
-// no records. acted: it did something.
-func (i *Inspector) forDevice(r Rules, res match.Result, ans Answer, dst net.IP, acted *bool) func() error {
+// no records.
+func (i *Inspector) forDevice(r Rules, res match.Result, ans Answer, dst net.IP, taken Taken) func() error {
 	if res.Route {
 		// Route or drop sessions, by the device's condition.
 		if r.Route == nil || dst.IsLoopback() {
@@ -706,7 +706,7 @@ func (i *Inspector) forDevice(r Rules, res match.Result, ans Answer, dst net.IP,
 			addrs = append(addrs, ip.String())
 		}
 		return func() error {
-			act, err := r.Route(client, addrs, res.Rule, ans.Question, res.Name, res.Names)
+			act, err := r.Route(client, addrs, res.Rule, ans.Question, res.Name, res.Names, taken)
 			if err != nil {
 				atomic.AddUint64(&i.stats.Errors, 1)
 				logx.Warnf("dns inspector: conditional rule: %v", err)
@@ -720,7 +720,6 @@ func (i *Inspector) forDevice(r Rules, res match.Result, ans Answer, dst net.IP,
 			if act != "" && res.Plain == "" { // else counted with the plain rule
 				atomic.AddUint64(&i.stats.Matched, 1)
 			}
-			*acted = act != ""
 			return err
 		}
 	}
@@ -728,8 +727,6 @@ func (i *Inspector) forDevice(r Rules, res match.Result, ans Answer, dst net.IP,
 	if dst.IsLoopback() {
 		return nil
 	}
-	atomic.AddUint64(&i.stats.Matched, 1)
-	atomic.AddUint64(&i.stats.Sessions, 1)
 	client := dst.String()
 	addrs := make([]string, 0, len(ans.IPs))
 	for _, ip := range ans.IPs {
@@ -737,8 +734,11 @@ func (i *Inspector) forDevice(r Rules, res match.Result, ans Answer, dst net.IP,
 	}
 	logx.Debugf("dns: %s matched %q -> session of %s in policy %s", ans.Question, res.Rule, client, r.Name)
 	return func() error {
-		*acted = true
-		err := r.Session(client, addrs, res.Rule, ans.Question, res.Opts)
+		did, err := r.Session(client, addrs, res.Rule, ans.Question, res.Opts, taken)
+		if did {
+			atomic.AddUint64(&i.stats.Matched, 1)
+			atomic.AddUint64(&i.stats.Sessions, 1)
+		}
 		if err != nil {
 			atomic.AddUint64(&i.stats.Errors, 1)
 			logx.Warnf("dns inspector: session: %v", err)
