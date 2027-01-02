@@ -838,9 +838,6 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 	return func() error {
 		var failed []string
 		var errs []error
-		if res.Drop && len(add) > 0 && i.Blocked != nil {
-			defer i.Blocked()
-		}
 		for set, ips := range add {
 			if err := i.IPSet.AddMany(set, ips); err != nil {
 				atomic.AddUint64(&i.stats.Errors, 1)
@@ -852,6 +849,9 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 				continue
 			}
 			atomic.AddUint64(&i.stats.Added, uint64(len(ips)))
+		}
+		if res.Drop && len(errs) < len(add) && i.Blocked != nil {
+			i.Blocked()
 		}
 		i.mu.Lock()
 		for _, k := range keys {

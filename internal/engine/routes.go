@@ -199,6 +199,7 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 				errs = append(errs, e.ipset().AddMany(netfilter.SetName(policy, kind, v6), of))
 			}
 		}
+		e.cutLater()
 		return errors.Join(append(errs, e.writeSessionChains(policy))...)
 	}
 	_, err = e.routeLook(policy, client, addrs, nil, nil, name, name)

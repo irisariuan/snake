@@ -292,7 +292,7 @@ a rule a drop session: it still blocks for every device.
 
 When a `drop:` rule starts to block a site, connections to it that are open end at once: when you
 save the rule, when its time begins, and when a drop session starts. When a blocked site turns out
-to have another address, connections to that one end about a second later.
+to have another address, connections to that one end a few seconds later.
 
 | What is open | What the device sees |
 |---|---|

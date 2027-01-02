@@ -46,6 +46,8 @@ type openCuts struct {
 	note string
 	// later: cutSoon follows (cutLater).
 	later bool
+	// lookedAt is when cutBlocked last began.
+	lookedAt time.Time
 	// running: cutBlocked runs or is about to; more: once more after that.
 	running, more bool
 
@@ -257,6 +259,10 @@ func (e *Engine) cutSoon() {
 	}()
 }
 
+// lookGap is how long cutLater waits when there was a look just before: each goes
+// through all connections, and a network with many blocked names asks often.
+const lookGap = 5 * time.Second
+
 // cutLater is cutSoon for what comes often, as lookups do.
 func (e *Engine) cutLater() {
 	o := &e.cuts
@@ -266,7 +272,11 @@ func (e *Engine) cutLater() {
 		return
 	}
 	o.later = true
-	time.AfterFunc(time.Second, func() {
+	wait := time.Second
+	if time.Since(o.lookedAt) < lookGap {
+		wait = lookGap
+	}
+	time.AfterFunc(wait, func() {
 		o.mu.Lock()
 		o.later = false
 		o.mu.Unlock()
@@ -329,6 +339,7 @@ func (e *Engine) openConns(fits func(src, dst netip.Addr) bool) (out []openConn)
 func (e *Engine) cutBlocked() int {
 	e.cuts.mu.Lock()
 	list := slices.DeleteFunc(slices.Clone(e.cuts.list), func(c cutPolicy) bool { return c.KeepsOpen })
+	e.cuts.lookedAt = time.Now()
 	e.cuts.mu.Unlock()
 	if len(list) == 0 || e.Disabled() {
 		return 0
@@ -545,8 +556,7 @@ func (e *Engine) endConns(list []openConn, near *nearby) int {
 type nearby struct {
 	at      map[netip.Addr]way
 	names   map[int]string // of interfaces
-	nets    map[netip.Prefix]int
-	clients []string // config.Settings.ClientInterfaces
+	clients []string       // config.Settings.ClientInterfaces
 }
 
 type way struct {
@@ -555,7 +565,7 @@ type way struct {
 }
 
 func (e *Engine) nearby() *nearby {
-	n := &nearby{at: map[netip.Addr]way{}, names: map[int]string{}, nets: map[netip.Prefix]int{}}
+	n := &nearby{at: map[netip.Addr]way{}, names: map[int]string{}}
 	if cfg := e.runtime(); cfg != nil {
 		n.clients = cfg.Settings.ClientInterfaces()
 	}
@@ -563,16 +573,7 @@ func (e *Engine) nearby() *nearby {
 	all, _ := net.Interfaces()
 	for _, i := range all {
 		n.names[i.Index] = i.Name
-		if i.Flags&net.FlagLoopback != 0 || i.Flags&net.FlagUp == 0 {
-			continue
-		}
 		bare[i.Index] = len(i.HardwareAddr) == 0
-		addrs, _ := i.Addrs()
-		for _, a := range addrs {
-			if p, err := netip.ParsePrefix(a.String()); err == nil {
-				n.nets[p.Masked()] = i.Index
-			}
-		}
 	}
 	list, _ := sniproxy.Neighbors()
 	for _, x := range list {
@@ -592,10 +593,11 @@ func (e *Engine) nearby() *nearby {
 func (n *nearby) wayTo(a netip.Addr) way {
 	w, ok := n.at[a]
 	if !ok {
-		best := -1
-		for p, i := range n.nets {
-			if p.Contains(a) && p.Bits() > best {
-				w.ifindex, best = i, p.Bits()
+		// A VPN client, a device behind another router, or one that is gone.
+		if i, via, err := netfilter.RouteTo(a); err == nil {
+			w.ifindex = i
+			if g, ok := n.at[via]; ok && g.ifindex == i {
+				w.hw = g.hw
 			}
 		}
 		n.at[a] = w

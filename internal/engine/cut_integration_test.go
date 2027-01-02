@@ -201,6 +201,13 @@ func TestIntegrationCut(t *testing.T) {
 	said, ready := run("snakelan", cutDevice, all...)
 	ready("open")
 	check("nothing blocks them", said)
+	// A WireGuard server has its own address only; its devices are known by the route.
+	sh(t, "ip link add wgs1 type veth peer name peer1; ip link set peer1 up; ip addr add 10.6.0.1/32 dev wgs1; ip link set wgs1 up; ip route add 10.6.0.0/24 dev wgs1")
+	if near := e.nearby(); !near.covered(netip.MustParseAddr("10.6.0.2")) || near.covered(netip.MustParseAddr("203.0.113.20")) {
+		t.Error("covered: not as the routes say")
+	}
+	sh(t, "ip link del wgs1")
+
 	// Where the policies are not for the device's network, nothing is blocked.
 	lan = "br5"
 	save("nobody.test", "drop:cidr:203.0.113.20/32")
