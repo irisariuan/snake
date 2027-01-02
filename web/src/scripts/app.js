@@ -1731,7 +1731,8 @@ function ruleEditor(opt) {
   return {
     el: root,
     get: function () { return ta.value; },
-    set: function (v) { noSuggest(); ta.value = v; paint(); check(); if (opt.onChange) opt.onChange(v); },
+    // keep: lines came behind what someone types, whose cursor stays.
+    set: function (v, keep) { var at = [ta.selectionStart, ta.selectionEnd]; noSuggest(); ta.value = v; if (keep) ta.setSelectionRange(at[0], at[1]); paint(); check(); if (opt.onChange) opt.onChange(v); },
     check: check,
     last: function () { return last; },
     // clean: what else to take out of the tidied text.
@@ -1814,6 +1815,7 @@ function followLists(was, now) {
     if (namesLists(p.domains)) p.domains = inText(p.domains).split('\n');
   });
   if (ed && ed.rules != null && namesLists(ed.rules)) ed.rules = inText(ed.rules);
+  Object.values(ed && ed.had || {}).forEach(function (h) { h.lists = h.lists.map(function (n) { return gone.length === 1 && come.length === 1 && n === gone[0] ? come[0] : n; }); });
   if (same && ed.was != null) ed.was = policyDraft(ed);
 }
 function adoptConfig(r) {
@@ -2514,19 +2516,25 @@ function viewEditor(b) {
       if (to > from) {
         if (p.mitm_lists.length) { toast(tx`Untick this policy's MITM rule lists first: they are in version 1, and a policy in version 2 cannot use them yet.`); return Promise.resolve(); }
         was.lists = p.lists.slice();
-        return toVersion(to, { rules: was.rules, sites: was.sites, lists: p.lists }).then(function (r) { if (r) { ed.had[from] = was; put({ rules: r.rules, sites: to === '2' ? r.sites : '' }); } });
+        return toVersion(to, { rules: was.rules, sites: was.sites, lists: p.lists }).then(function (r) { if (r) { ed.had[from] = was; put({ rules: r.rules, sites: r.sites }); } });
       }
       return backTo(to, from, old, isBlank(was.rules) && isBlank(was.sites), tx`Empty the rules and the MITM rules of this policy and begin again in version 1?`).then(function (yes) {
         if (!yes) return;
         delete ed.had[to];
         // The lists were those of the text: here they are ticked again as they were.
-        if (from === '2.2' && old && old.lists) p.lists = old.lists.filter(function (n) { return state.cfg.rule_lists.some(function (l) { return l.name === n; }); });
+        if (ed.listsInText && old) p.lists = old.lists.filter(function (n) { return state.cfg.rule_lists.some(function (l) { return l.name === n; }); });
         put(old || { rules: '', sites: '' });
       });
     } });
-  function put(r) { ed.rules = r.rules; ed.sites = r.sites; p.mitm = siteLinesOf(r.sites); render(); }
+  // Whether the text names the lists, or did since the version was changed (listsInText).
+  if (ed.named == null) ed.named = namesLists(rulesNow);
+  function put(r) { ed.named = ed.listsInText = namesLists(r.rules); ed.rules = r.rules; ed.sites = r.sites; p.mitm = siteLinesOf(r.sites); render(); }
   var rulesEd = ruleEditor({ value: rulesNow, height: one ? 340 : 240, lists: function () { return p.lists; }, onChange: function (v) { ed.rules = v; needs.look(); version.look(); },
     onCheck: function (r) {
+      // Someone typed the version that names them: the ticked lists go into the text.
+      var more = r.lists && !ed.named ? p.lists.filter(function (n) { return r.lists.indexOf(n) < 0; }) : [];
+      ed.named = !!r.lists; ed.listsInText = ed.listsInText || ed.named;
+      if (more.length) { rulesEd.set(withLists(rulesEd.get(), r.lists.concat(more), r.lists), true); return; }
       if (r.lists && r.lists.join('\n') !== p.lists.join('\n')) { p.lists = r.lists; drawLists(); }
       opensLine.textContent = r.newer ? opensText(r.mitm) : ''; drawListAsks(r.mitm_lists || []);
     },
@@ -2578,7 +2586,12 @@ function viewEditor(b) {
   }, [
     el('div', { class: 'row tw:justify-end' },
       el('span', { class: 'row' },
-        btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { return inVersion(r.text, versionIn(typed().rules, typed().sites), false); }).then(function (t) { if (t != null) rulesEd.set(isHiss(t) ? '@rules ' + numberOf(t) + '\n' + bodyOf(t) : stripMeta(t)); }).catch(function (e) { toast(e.message); }); }); }),
+        btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { return inVersion(r.text, versionIn(typed().rules, typed().sites), false); }).then(function (t) {
+          if (t == null) return;
+          t = isHiss(t) ? '@rules ' + numberOf(t) + '\n' + bodyOf(t) : stripMeta(t);
+          // The policy keeps its rule lists, as in the older versions.
+          rulesEd.set(namesLists(t) ? withLists(t, listsIn(t).concat(p.lists), listsIn(t)) : t);
+        }).catch(function (e) { toast(e.message); }); }); }),
         appendBtn(rulesEd, false),
         btn(tx`Tidy`, function () { rulesEd.tidy(stripMeta); }),
         btn(tx`Export`, function () { download(fileName(p.name || 'policy'), isHiss(rulesEd.get()) ? fileOf({ name: p.name, domains: rulesEd.get().split('\n') }) : '# snake rules v1\n' + (p.name ? '@name ' + p.name + '\n' : '') + '\n' + rulesEd.get().replace(/\n*$/, '\n')); }))),
@@ -2674,7 +2687,7 @@ function showAsOne(ed) {
     // Where it would not do the same, the person chooses version 2.1 by hand, and sees why.
     if (state.edit !== ed || !ed.asking || policyChanged() || r.errors.length || r.notes.some(function (n) { return n.lost; })) return;
     keepListYes(ed, rs[1].mitm_lists || []);
-    ed.had = { 2: { rules: rules, sites: sites } };
+    ed.had = { 2: { rules: rules, sites: sites, lists: p.lists.slice() } };
     ed.came = { rules: r.rules, domains: p.domains, mitm: p.mitm, notes: r.notes };
     ed.rules = r.rules; ed.sites = ''; p.mitm = [];
     ed.was = policyDraft(ed);

@@ -122,6 +122,9 @@ func TestToNewest(t *testing.T) {
 		{"@rules 2.1\na.example\n!b.example", "", "@rules 2.2\na.example\n!b.example\nuse list \"Ads\""},
 		{"", "", "@rules 2.2\nuse list \"Ads\""},
 		{"@rules 2.2\na.example", "", "@rules 2.2\na.example"},
+		// Someone typed the first line: the MITM rules still stand beside the text.
+		{"@rules 2.1\na.example", "b.example", "@rules 2.2\na.example\n\n@place mitm {\n  b.example\n}\nuse list \"Ads\""},
+		{"@rules 2.1\n@place policy # all\na.example", "@rules 2\nb.example", "@rules 2.2\n@place policy {  # all\n  a.example\n}\n\n@place mitm {\n  b.example\n}\nuse list \"Ads\""},
 	} {
 		if got := convert(x.rules, x.sites, false); strings.TrimSpace(got.Rules) != x.want || got.Sites != "" || got.Stays || got.Lost+len(got.Errors) != 0 {
 			t.Errorf("%q: %+v", x.rules, got)

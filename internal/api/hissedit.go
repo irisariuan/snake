@@ -178,9 +178,38 @@ func toOne(cfg *config.Config, v2 converted, list bool, lists []string) converte
 	return out
 }
 
+var placeLine = regexp.MustCompile(`(?m)^\s*@place\s+\w+\s*(#.*)?$`)
+
+// withTab puts MITM rules that still stand in a text of their own beside one in version
+// 2.1 (someone typed its first line) into that text.
+func withTab(c converted) converted {
+	up := hiss.Upgrade("", c.Sites)
+	_, block, _ := strings.Cut(up.Text, "\n")
+	rules := strings.TrimRight(c.Rules, "\n")
+	if m := placeLine.FindStringIndex(rules); m != nil { // it says where all rules go: a block instead
+		line := rules[m[0]:m[1]]
+		place, comment, _ := strings.Cut(line, "#")
+		if comment != "" {
+			comment = " #" + comment
+		}
+		rules = rules[:m[0]] + strings.TrimRight(place, " \t") + " {" + comment + rules[m[1]:] + "\n}"
+	}
+	c.Rules, c.Sites = rules+"\n\n"+strings.TrimLeft(block, "\n"), ""
+	for _, n := range up.Notes {
+		c.Notes = append(c.Notes, convertNote{Sites: true, Rule: n.Rule, Message: n.Text, Lost: n.Lost})
+		if n.Lost {
+			c.Lost++
+		}
+	}
+	return c
+}
+
 // toNewest brings what toOne gave to version 2.2. Its rule lists go into the text.
 func toNewest(cfg *config.Config, one converted, list bool, lists []string) converted {
 	out := one
+	if out.Sites != "" && !shared.IsNewer22(out.Rules) {
+		out = withTab(out)
+	}
 	if out.Sites != "" || shared.IsNewer22(out.Rules) {
 		return out // what toOne left as it was
 	}

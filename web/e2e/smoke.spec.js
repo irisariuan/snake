@@ -2935,6 +2935,27 @@ test.describe('version 2.1 of the rules', () => {
     await box.getByRole('button', { name: 'Use version 2.1' }).click();
     await expect(rules).toHaveValue('@rules 2.1\na.example\nads.example -> drop');
     await expect(tick).toBeChecked();
+    // Typed by hand, the version takes the ticked lists into the text. An older one gives them back.
+    await rules.fill('@rules 2.2\na.example');
+    await expect(rules).toHaveValue('@rules 2.2\na.example\nuse list "M21a"\n');
+    await expect(tick).toBeChecked();
+    // A file in place of the rules leaves the lists.
+    const file = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Import file…' }).click();
+    await (await file).setFiles({ name: 'r.txt', mimeType: 'text/plain', buffer: Buffer.from('b.example\n') });
+    await expect(rules).toHaveValue('@rules 2.2\nb.example\nuse list "M21a"\n');
+    await expect(tick).toBeChecked();
+    // MITM rules that still stand beside a typed version go into the text.
+    await pick(page, 'Version 1');
+    await box.getByRole('button', { name: 'Use version 1' }).click();
+    await page.locator('#mitm-card summary').first().click();
+    await page.locator('#pol-mitm-rules').fill('b.example');
+    await rules.fill('@rules 2.1\na.example');
+    await pick(page, 'Version 2.2');
+    await expect(rules).toHaveValue(/^@rules 2\.2\na\.example\n\n@place mitm \{\n  b\.example\n\}\n/);
+    // Until then the two do not go together, and the router says so.
+    expect(problems.filter((p) => !p.includes('/api/mitm/needs'))).toEqual([]);
+    problems.length = 0;
     // What the change cannot keep stays as it is.
     await rules.fill('@rules 2.1\n)');
     await pick(page, 'Version 2.2');
