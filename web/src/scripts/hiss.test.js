@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { bodyOf, coloursFor, countRules, fileOf, isBlank, isHiss, namesLists, renamedList, withLists, isNewer, joined, keptYes, partOf, versionOf, withMITM, opensInHiss, pieces, toSave, withName } from './hiss.js';
+import { bodyOf, coloursFor, countRules, fileOf, isBlank, isHiss, namesLists, numberOf, listsIn, renamedList, withLists, isNewer, joined, keptYes, partOf, versionOf, withMITM, opensInHiss, pieces, toSave, withName } from './hiss.js';
 
 test('which version a text is in, and what it has', () => {
   assert.equal(isHiss('\ufeff\n @rules 2\na.com'), true);
@@ -110,5 +110,12 @@ test('rule lists in a text in version 2.2', () => {
   assert.equal(withLists(text, ['B'], ['A', 'B']), '@rules 2.2\nif device("tv") {\n}\nuse list "B"\n');
   assert.equal(withLists('@rules 2.2\n@place mitm\na.com', ['A'], []), '@rules 2.2\n@place mitm {\na.com\n}\nuse list "A"\n');
   assert.equal(renamedList(text, 'A', 'Z'), text.replace("'A'", '"Z"'));
+  // Blocks on one line, and what only looks like one.
+  const one = '@rules 2.2\nif $w { use list "A" }\nlet x = "use list \'A\'" # use list "A"\nif $w {\n  b.com\n  use list "B" }\n';
+  assert.deepEqual(listsIn(one), ['A', 'B']);
+  assert.equal(withLists(one, [], ['A', 'B']), one.replace('{ use list "A" }', '{  }').replace('  use list "B" }', '   }'));
+  assert.equal(renamedList(one, 'A', 'Z'), one.replace('{ use list "A" }', '{ use list "Z" }'));
+  assert.equal(numberOf(one), '2.2');
+  assert.equal(numberOf('@rules 2.1'), '2.1');
   assert.deepEqual(partOf('@rules 2.2\n@place app {\n  app("x")\n}\n@place mitm {\n  a.com\n}', true), ['  a.com']);
 });

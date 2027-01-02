@@ -3289,6 +3289,7 @@
   "the rules of a list have no place in this order: write the line outside of sequence { }": "列表的规则不能排在这个顺序里：请把这一行写在 sequence { } 外面",
   "the rules of a policy": "策略的规则",
   "the rules of the MITM tab": "MITM 标签页的规则",
+  "the rules of this policy name its rule lists: change the lines with use list there": "此策略的规则中写明了所用的规则列表：请在规则里修改 use list 的行",
   "the server asks for a username and password (auth-user-pass): enter them": "服务器要求用户名和密码（auth-user-pass）：请输入",
   "the server asks for a username and password, and none is saved in the firmware": "服务器要求用户名和密码，但固件中没有保存",
   "the server asks for a username and password: enter them": "服务器要求用户名和密码：请输入",

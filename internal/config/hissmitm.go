@@ -145,7 +145,8 @@ func HissSetOf(texts config.HissTexts) (*hiss.Set, error) {
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("the policy's rules: %w", errs[0])
 	}
-	return d.Set(), nil
+	set, _ := withoutApps(d.Set())
+	return set, nil
 }
 
 // TabExtensions are the names of the extensions that a MITM tab, in either

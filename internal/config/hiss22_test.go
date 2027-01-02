@@ -22,6 +22,12 @@ func TestHiss22(t *testing.T) {
 		"!a.example\nuse list \"Other\"":                                    "!a.example other.example",
 		"if device('tv') {\nuse list \"Other\"\n}":                          "",
 		"@place app {\nif app('Slack') {\na.example\n}\n}\nif app('Slack') {\nuse list \"Other\"\n}": "",
+		// Not yet, and never read as something else.
+		"a.example -> cut":                                "",
+		"a.example -> drop, cut(b.example)":               "",
+		"a.example -> drop(cut: false)":                   "",
+		"a.example -> drop(cut: true)":                    "drop:a.example",
+		"@place app {\napp('Slack') -> cut\n}\na.example": "a.example",
 	} {
 		p := Policy{ID: 1, Name: "p", Domains: strings.Split("@rules 2.2\n"+text, "\n"), Lists: []string{"Other"}}
 		rules, errs := c.CheckRules(p.Domains, p.Lists)
@@ -34,6 +40,15 @@ func TestHiss22(t *testing.T) {
 		if got := strings.Join(rules, " "); got != want || len(errs) > 0 {
 			t.Errorf("%s: %q %v", text, rules, errs)
 		}
+	}
+
+	// "*" in the MITM rules stands for what the policy takes here.
+	set, err := c.HissSet(Policy{Domains: []string{"@rules 2.2", "@place app {", "app('S') and a.example", "!(app('T') and b.example)", "}", "b.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Rules) != 1 {
+		t.Error(len(set.Rules))
 	}
 
 	// The lists of a saved policy are those of its text.

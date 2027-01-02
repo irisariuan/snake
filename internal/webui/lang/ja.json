@@ -3289,6 +3289,7 @@
   "the rules of a list have no place in this order: write the line outside of sequence { }": "リストのルールはこの順番に入れられません。この行は sequence { } の外に書いてください",
   "the rules of a policy": "ポリシーのルール",
   "the rules of the MITM tab": "MITM タブのルール",
+  "the rules of this policy name its rule lists: change the lines with use list there": "このポリシーのルールはルールリストの名前を含んでいます。ルール内の use list の行を変更してください",
   "the server asks for a username and password (auth-user-pass): enter them": "サーバーがユーザー名とパスワードを求めています（auth-user-pass）。入力してください",
   "the server asks for a username and password, and none is saved in the firmware": "サーバーがユーザー名とパスワードを求めていますが、ファームウェアに保存されていません",
   "the server asks for a username and password: enter them": "サーバーがユーザー名とパスワードを求めています。入力してください",

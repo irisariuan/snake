@@ -177,6 +177,13 @@ func (e *Engine) EditFollowed(ed follow.Edit, mac string, ip netip.Addr, name st
 			return errors.New("the policy was changed on the router meanwhile: look at it again and redo the change")
 		}
 		policy = p.Name
+		// From version 2.2 on the rules name the lists.
+		if named := (config.Policy{Domains: ed.New.Domains, Lists: ed.New.Lists}).Named().Lists; !slices.Equal(named, ed.New.Lists) {
+			if !slices.Equal(ed.New.Lists, ed.Base.Lists) {
+				return errors.New("the rules of this policy name its rule lists: change the lines with use list there")
+			}
+			ed.New.Lists = named
+		}
 		// It must not learn of lists that only other devices' policies use.
 		for _, n := range ed.New.Lists {
 			if !slices.ContainsFunc(seen.Lists, func(l follow.List) bool { return l.Name == n }) {

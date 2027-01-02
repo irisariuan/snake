@@ -380,6 +380,17 @@ func carry(texts, converted []text, way string) *carried {
 		out.mixes = out.mixes || r.Trigger == "lookup" || asks(r, "connected") ||
 			slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.Arg("for") != nil })
 	}
+	for _, r := range set.Rules {
+		cannot := ""
+		if r.Does("cut") != nil {
+			cannot = "cut"
+		} else if d := r.Does("drop"); d != nil && d.Arg("cut") != nil && !r.Cuts() {
+			cannot = "drop(cut: false)"
+		}
+		if cannot != "" {
+			fail(r.Part, r.Pos, r.End, fmt.Sprintf("a router cannot do %s yet: put this rule in a Snake App", cannot))
+		}
+	}
 	if len(out.errs) > 0 || way == onlyRead {
 		return out
 	}
