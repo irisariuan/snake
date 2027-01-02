@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,6 +64,11 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view f
 	set := inspect.Compile(3, "Work", rules)
 	dial := func(context.Context) (net.Conn, error) { return net.Dial("tcp", srv.Listener.Addr().String()) }
 	noECH := &front{}
+	// The device's client can open a connection that it then does not need. When the
+	// test ends and closes the site, such a one may still be connecting to it, and is
+	// left alone.
+	var over sync.Mutex
+	ended := false
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -78,9 +84,13 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view f
 				if err != nil {
 					return
 				}
-				if _, done, _ := m.Intercept(Request{Client: c, ClientAddr: netip.MustParseAddr("192.168.52.9"), Prefix: hello, Policy: policy, Name: "example.com",
+				if _, done, err := m.Intercept(Request{Client: c, ClientAddr: netip.MustParseAddr("192.168.52.9"), Prefix: hello, Policy: policy, Name: "example.com",
 					ALPN: []string{proto}, Up: up, Redial: dial, DNS: noECH.dns(t), Content: set, Dst: netip.MustParseAddr("203.0.113.5")}); !done {
-					t.Error("not intercepted")
+					over.Lock()
+					defer over.Unlock()
+					if !ended {
+						t.Errorf("not intercepted: %v", err)
+					}
 				}
 			}()
 		}
@@ -97,6 +107,11 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, view f
 		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	}
 	t.Cleanup(tr.CloseIdleConnections)
+	t.Cleanup(func() { // the first to run
+		over.Lock()
+		defer over.Unlock()
+		ended = true
+	})
 	return &http.Client{Transport: tr, Timeout: 10 * time.Second}, m.Hub()
 }
 
