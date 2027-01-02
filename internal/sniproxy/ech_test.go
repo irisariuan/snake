@@ -266,8 +266,11 @@ func TestAskSiteLimits(t *testing.T) {
 	for i := range 3 * echMaxPerClient {
 		wg.Go(func() { p.askECH(busy, fmt.Sprint(i, ".example"), dst, 1, nil, nil) })
 	}
-	for i := 0; running.Load() < echMaxPerClient && i < 200; i++ {
-		time.Sleep(time.Millisecond)
+	// Until then a place is free, and who gets it waits for release.
+	for end := time.Now().Add(10 * time.Second); running.Load() < echMaxPerClient; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("only %d are asked", running.Load())
+		}
 	}
 	if a := p.askECH(other, "quick.example", dst, 1, nil, nil); a != echOpen {
 		t.Fatalf("another device: %v", a)

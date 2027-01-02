@@ -280,12 +280,12 @@ func TestHelperLoopFollowsTheStream(t *testing.T) {
 		return e.helper.alive
 	}
 	until("the helper to be used", 5*time.Second, alive)
-	if !strings.Contains(rec.Joined(), "SNK_HP4") {
-		t.Errorf("the set was not filled: %s", rec.Joined())
-	}
-	// The helper's process dies: its connections close.
-	srv.CloseClientConnections()
+	// It is in use a moment before the set is filled.
+	until("the set to be filled", time.Second, func() bool { return strings.Contains(rec.Joined(), "SNK_HP4") })
+	// The helper's process dies: its connections close. (The listener first, or the
+	// router may be back before that.)
 	srv.Listener.Close()
+	srv.CloseClientConnections()
 	took := until("the router to take over", 3*time.Second, func() bool { return !alive() })
 	if took > 500*time.Millisecond {
 		t.Errorf("takeover after a closed stream took %v", took)

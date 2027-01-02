@@ -101,7 +101,8 @@ func (f *fakeMITM) Intercept(r mitm.Request) (net.Conn, bool, error) {
 	return r.Up, false, nil
 }
 
-func mitmHarness(t *testing.T, f *fakeMITM) (*Proxy, chan uint32) {
+// mitmHarness starts a proxy; with changes it before that.
+func mitmHarness(t *testing.T, f *fakeMITM, with ...func(*Proxy)) (*Proxy, chan uint32) {
 	t.Helper()
 	up, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -125,6 +126,9 @@ func mitmHarness(t *testing.T, f *fakeMITM) (*Proxy, chan uint32) {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", up.Addr().String())
 		},
+	}
+	for _, w := range with {
+		w(p)
 	}
 	pol := Policy{ID: 7, Name: "p", Set: match.MustCompile([]string{"example.com"}), Mark: 0x70000, Set4: "SNK_7_d4"}
 	if err := p.Configure(Config{Port: 0, Policies: []Policy{pol}}); err != nil {
