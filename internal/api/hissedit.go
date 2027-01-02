@@ -178,7 +178,7 @@ func toOne(cfg *config.Config, v2 converted, list bool, lists []string) converte
 	return out
 }
 
-var placeLine = regexp.MustCompile(`(?m)^\s*@place\s+\w+\s*(#.*)?$`)
+var placeLine = regexp.MustCompile(`(?m)^[ \t]*@place[ \t]+\w+[ \t]*(#.*)?$`)
 
 // withTab puts MITM rules that still stand in a text of their own beside one in version
 // 2.1 (someone typed its first line) into that text.
