@@ -5,6 +5,7 @@ import { el, unseen } from './dom.js';
 import { tx, said } from './i18n.js';
 import { textInput, urlInput } from './controls.js';
 import { shown } from './extensions.js';
+import { NEWER, isHiss, isNewer, partOf } from './hiss.js';
 
 const NAME = 100; // characters of a name that show
 const LINES = 300; // lines of a new version that show at first
@@ -14,9 +15,18 @@ export function nameShown(name) { return shown(name.slice(0, NAME)); }
 /** The policies that use a list. */
 export function listUsers(cfg, name) { return cfg.policies.filter((p) => p.mitm_lists.includes(name)); }
 
-/** The lines that count for a policy: its own, then those of its lists. */
-export function siteLines(cfg, p) {
-  return p.mitm.concat(...p.mitm_lists.map((n) => (cfg.mitm_lists.find((l) => l.name === n) || { lines: [] }).lines));
+/** The lines of a policy's MITM rule lists. */
+export function listLines(cfg, p) { return p.mitm_lists.flatMap((n) => (cfg.mitm_lists.find((l) => l.name === n) || { lines: [] }).lines); }
+
+/** The MITM lines that count for a policy: its own, then those of its lists. In version 2.1
+ *  its own stand in its text. Rule lists in that version can have some too, which count for a
+ *  policy in version 2 or 2.1 after a yes; waiting has those without one: [{ list, policy }]. */
+export function siteLines(cfg, p, waiting = []) {
+  const agreed = ((p.platform || {}).mitm_agreed || []).length > 0;
+  const more = !agreed ? [] : cfg.rule_lists.filter((l) => p.lists.includes(l.name) && isNewer(l.domains) && !waiting.some((w) => w.list === l.name && w.policy === p.id)).flatMap((l) => partOf(l.domains, true));
+  const own = isNewer(p.domains) && !p.mitm.length ? partOf(p.domains, true) : p.mitm.concat(listLines(cfg, p));
+  const all = own.concat(more);
+  return all.length && isHiss(p.domains) && !isHiss(all) ? [NEWER].concat(all) : all;
 }
 
 /** What a new version changes. opened: it no longer leaves all alone that the other does. */

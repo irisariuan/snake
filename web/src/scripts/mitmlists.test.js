@@ -22,3 +22,14 @@ test('what a new version changes', () => {
   assert.equal(changes(['a', 'b'], ['a', 'b', 'a', 'c']).reordered, true);
   assert.deepEqual(changes(['a', 'b'], ['b', 'a']), { added: [], removed: [], opened: false, reordered: true });
 });
+
+test('the MITM lines of a policy in version 2.1, and of rule lists that have a yes', () => {
+  const block = (site) => ['@rules 2.1', 'x.example', '@place mitm {', site, '}'];
+  const p = { id: 1, domains: block('a.example'), mitm: [], mitm_lists: [], lists: ['M', 'N'], platform: {} };
+  const c = { mitm_lists: [], rule_lists: [{ name: 'M', domains: block('m.example') }, { name: 'N', domains: block('n.example') }, { name: 'O', domains: block('o.example') }] };
+  assert.deepEqual(siteLines(c, p), ['@rules 2.1', 'a.example']);
+  p.platform.mitm_agreed = ['1'];
+  assert.deepEqual(siteLines(c, p, [{ list: 'N', policy: 1 }]), ['@rules 2.1', 'a.example', 'm.example']);
+  assert.deepEqual(siteLines(c, { ...p, domains: ['@rules 2', 'x.example'], mitm: ['@rules 2', 'b.example'], lists: ['M'] }), ['@rules 2', 'b.example', 'm.example']);
+  assert.deepEqual(siteLines(c, { ...p, domains: ['@rules 2.1'], lists: [] }), []);
+});

@@ -275,6 +275,11 @@ func TestUIHarness(t *testing.T) {
 	top := http.NewServeMux()
 	// Test-only: back to the state before any install.
 	top.HandleFunc("POST /harness/reset", func(w http.ResponseWriter, r *http.Request) { reset(); w.WriteHeader(204) })
+	// Whether version 2.1 of the rules is offered.
+	top.HandleFunc("POST /harness/offer", func(w http.ResponseWriter, r *http.Request) {
+		OfferNewer = r.URL.Query().Get("on") == "1"
+		w.WriteHeader(204)
+	})
 	top.HandleFunc("GET /harness/release-file", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(releaseFile(r.URL.Query().Get("version")))
 	})

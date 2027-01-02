@@ -1838,3 +1838,4 @@ on a router a variable is set when a device looks a site up: name the site, as i
 on a router a line with set(...) cannot ask connected(...) or extension(...)
 on a router a redirect cannot ask a variable: where a name leads stays in the memory of a device, so a new value would count too late
 policy "{0}" has rules with variables, and they do nothing: this router's kernel cannot show Snake what devices look up (NFQUEUE)
+there is no such rule list with MITM rules any more

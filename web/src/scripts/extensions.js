@@ -1,7 +1,7 @@
 // The Extensions page: scripts of the owner's that rules ask (snake-core,
 // shared/extension). The code is saved with the configuration; whether it may
 // run is asked on this page, for each version of it.
-import { isHiss } from './hiss.js';
+import { isHiss, isNewer, partOf } from './hiss.js';
 import { SCRIPT, codeBox, coloured, fitting } from './code.js';
 import { el } from './dom.js';
 import { tx, said } from './i18n.js';
@@ -37,7 +37,18 @@ function timer(t) {
   log(t.name + " at " + t.hour + ":" + t.minute);
 }
 `;
-const STARTS = [START, START_MESSAGES, START_SOCKET, START_TIMER];
+const START_NAMES = `// In the rules of a policy, in version 2.1:
+//   @place mitm {
+//     use is_late from extension "NAME"
+//     games.example and is_late(22) -> drop
+//   }
+// @function is_late(hour: number): boolean
+function is_late(c, hour) {
+  // c as for connection(c), then the values that the rule gives
+  return c.hour >= hour;
+}
+`;
+const STARTS = [START, START_MESSAGES, START_SOCKET, START_TIMER, START_NAMES];
 const MOST = 256 << 10; // bytes of code
 
 /** Names with the same key are the same extension. */
@@ -56,10 +67,17 @@ export function usersOf(cfg, name) {
   const runs = new RegExp('^\\s*extension.*;\\s*run:\\s*["\']?' + n + end, 'iu');
   // In Hiss the name can stand anywhere, as in a const: in doubt it is used.
   const quoted = new RegExp('["\']' + n + '["\']', 'iu');
-  const any = (rules, asked) => (isHiss(rules) ? /\b(extension|run)\s*\(/.test(rules.join('\n')) && quoted.test(rules.join('\n')) : rules.some((r) => asked.test(r)));
-  const out = cfg.policies.filter((p) => any(p.domains, asks) || any(p.mitm || [], runs)).map((p) => p.name);
+  const any = (rules, asked) => (isHiss(rules) ? /\b(extension|run)\s*\(|\bfrom\s+extension\b/.test(rules.join('\n')) && quoted.test(rules.join('\n')) : rules.some((r) => asked.test(r)));
+  const lists = (cfg.rule_lists || []).filter((l) => isHiss(l.domains) && any(l.domains)).map((l) => l.name);
+  const out = cfg.policies.filter((p) => any(p.domains, asks) || any(p.mitm || [], runs) || (p.lists || []).some((n) => lists.includes(n))).map((p) => p.name);
   if (((cfg.mitm || {}).site_rules || []).some((r) => runs.test(r))) out.push('');
   return out;
+}
+
+/** The functions for rules that a code declares at its top. */
+export function declared(code) {
+  const top = /^(?:[ \t]*(?:\/\/.*)?(?:\r?\n|$))*/.exec(code)[0];
+  return [...top.matchAll(/^\/\/[ \t]*@function[ \t]+([\w]+)/gm)].map((m) => m[1]);
 }
 
 function path(name) { return '/api/extensions/' + encodeURIComponent(name); }
@@ -149,7 +167,7 @@ export function viewExtensions(b, h) {
 // Why the policies' rules are not asked ('': they are, or there are none).
 function asksInVain(state) {
   const x = state.exp;
-  if (!x || x.error || !state.cfg.policies.some((p) => p.enabled && p.domains.some((r) => (isHiss(p.domains) ? /^[^#]*\bextension\s*\(/ : /^\s*extension\s*[:[]/i).test(r)))) return '';
+  if (!x || x.error || !state.cfg.policies.some((p) => p.enabled && (isNewer(p.domains) ? partOf(p.domains, false) : p.domains).some((r) => (isHiss(p.domains) ? /^[^#]*\bextension\s*\(/ : /^\s*extension\s*[:[]/i).test(r)))) return '';
   if (x.can_decide === false) return tx`This router's system lacks what extension: rules in policies need, so they do nothing. Those in lists of intercepted sites work.`;
   return x.decide ? '' : tx`The extension: rules in your policies do nothing yet: they need the experiment "Let the apps' engine choose the tunnel".`;
 }
@@ -317,9 +335,10 @@ function editor(b, h, x) {
       h.api('POST', '/api/extensions/check', { code: code.get() }).then((t) => {
         if (mine !== turn) return;
         functions = (t.info && t.info.functions) || [];
+        const has = functions.concat(t.error ? [] : declared(code.get()));
         code.bad(t.error ? t.error.line || 0 : 0);
-        said.className = 'small tw:my-1 ' + (t.error ? 'tw:text-bad' : functions.length ? 'muted' : 'tw:text-warn');
-        said.textContent = t.error ? failure(t.error) : functions.length ? tx`The code runs. It has: ${functions.join(', ')}.` : tx`The code runs, but it has none of the functions that Snake calls.`;
+        said.className = 'small tw:my-1 ' + (t.error ? 'tw:text-bad' : has.length ? 'muted' : 'tw:text-warn');
+        said.textContent = t.error ? failure(t.error) : has.length ? tx`The code runs. It has: ${has.join(', ')}.` : tx`The code runs, but it has none of the functions that Snake calls.`;
         tryIt.disabled = !['connection', 'request', 'answer'].some((f) => functions.includes(f));
       }).catch((err) => { if (mine === turn) { said.className = 'small tw:my-1 tw:text-bad'; said.textContent = err.message; } });
     }, wait);
@@ -346,7 +365,7 @@ function editor(b, h, x) {
       const start = STARTS[+ev.target.value], put = () => code.set(start);
       if ([...STARTS, ''].includes(code.get())) put(); // else the person wrote it
       else h.ask(tx`Replace the code you wrote?`, put, { ok: tx`Replace`, danger: true });
-    } }, [tx`Choosing connections`, tx`Changing requests and answers`, tx`Changing the messages of a WebSocket`, tx`Running every few minutes`].map((t, i) => el('option', { value: String(i), selected: i === Math.max(0, STARTS.indexOf(e.code)) }, t))),
+    } }, [tx`Choosing connections`, tx`Changing requests and answers`, tx`Changing the messages of a WebSocket`, tx`Running every few minutes`].concat(h.newer ? tx`Functions for rules` : []).map((t, i) => el('option', { value: String(i), selected: i === Math.max(0, STARTS.indexOf(e.code)) }, t))),
     h.btn(tx`Open a file…`, () => h.pickFile((text, file) => {
       code.set(text.replace(/^\ufeff/, ''));
       if (!name.value.trim()) { e.name = name.value = file.split('.').find(Boolean).normalize('NFC').replace(/[^\p{L}\p{M}\p{N}_.-]/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').slice(0, 20); }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -336,6 +337,77 @@ func TestParseHiss(t *testing.T) {
 			if !strings.Contains(rec.Body.String(), w) {
 				t.Errorf("%s: %s, want %s", body, rec.Body, w)
 			}
+		}
+	}
+}
+
+// What the page asks for before it uses the MITM rules of a rule list.
+func TestRulesState(t *testing.T) {
+	dir := t.TempDir()
+	e := engine.New(engine.Paths{Base: dir, Config: filepath.Join(dir, "config.json"), DNSMasq: filepath.Join(dir, "dnsmasq")}, &system.Recorder{})
+	c := config.Default()
+	c.RuleLists = []config.RuleList{{Name: "M", Domains: []string{"@rules 2.1", "const a = x.example", "@place mitm {", "$a/y -> drop", "}"}}, {Name: "L", Domains: []string{"a.example"}}}
+	c.Policies = []config.Policy{{ID: 3, Name: "p", Enabled: true, Tunnels: []string{"wgc1"}, Domains: []string{"@rules 2", "b.example"}, Lists: []string{"M", "L"}}}
+	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Load(); err != nil {
+		t.Fatal(err)
+	}
+	e.DryRun = true
+	mux := http.NewServeMux()
+	(&Server{E: e}).ruleRoutes(mux)
+	call := func(method, path, body string, out any) int {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatal(err, rec.Body)
+		}
+		return rec.Code
+	}
+	type state struct {
+		Offer   bool
+		Waiting []struct {
+			List, Name, Mark string
+			Policy           int
+		}
+	}
+	var s state
+	call("GET", "/api/rulefile/state", "", &s)
+	if s.Offer || len(s.Waiting) != 1 || s.Waiting[0].List != "M" || s.Waiting[0].Policy != 3 || s.Waiting[0].Name != "p" {
+		t.Fatalf("%+v", s)
+	}
+	var l struct {
+		Rules string
+		Lines []string
+	}
+	if code := call("GET", "/api/lists/M/mitm", "", &l); code != 200 || l.Rules == "" || !strings.HasPrefix(s.Waiting[0].Mark, l.Rules) || len(l.Lines) != 5 {
+		t.Fatalf("%d %+v", code, l)
+	}
+	if code := call("GET", "/api/lists/L/mitm", "", &l); code != 404 {
+		t.Errorf("a list without MITM rules: %d", code)
+	}
+	// A policy in version 2 uses such a list too, so its editor is told of it.
+	var p struct {
+		Lists []config.ListMITM `json:"mitm_lists"`
+	}
+	call("POST", "/api/rulefile/parse", `{"text":"@rules 2\nb.example","lists":["M","L"]}`, &p)
+	if len(p.Lists) != 1 || p.Lists[0].Mark != s.Waiting[0].Mark || p.Lists[0].Yes {
+		t.Errorf("%+v", p)
+	}
+	call("POST", "/api/lists/M/mitm", `{"policy":3,"mark":"`+s.Waiting[0].Mark+`"}`, &struct{}{})
+	s = state{}
+	if call("GET", "/api/rulefile/state", "", &s); len(s.Waiting) != 0 || s.Waiting == nil {
+		t.Errorf("%+v", s)
+	}
+	// The name to test is tried on the MITM rules too.
+	var r struct {
+		MITM struct{ Matched bool } `json:"mitm_result"`
+	}
+	for name, opened := range map[string]bool{"www.a.example": true, "b.example": false} {
+		if call("POST", "/api/rulefile/parse", `{"text":"@rules 2.1\na.example\n@place mitm {\na.example\n}","name":"`+name+`"}`, &r); r.MITM.Matched != opened {
+			t.Errorf("%s: %+v", name, r)
 		}
 	}
 }

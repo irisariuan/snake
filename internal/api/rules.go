@@ -32,6 +32,8 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/rulefile/fetch", s.fetchRuleFile)
 	mux.HandleFunc("GET /api/rulefile/export", s.exportRuleFile)
 	mux.HandleFunc("PUT /api/lists/{name}", s.putList)
+	mux.HandleFunc("GET /api/rulefile/state", s.rulesState)
+	mux.HandleFunc("GET /api/lists/{name}/mitm", s.showListMITM)
 	mux.HandleFunc("POST /api/lists/{name}/mitm", s.takeListMITM)
 	mux.HandleFunc("DELETE /api/lists/{name}", s.deleteList)
 	mux.HandleFunc("POST /api/lists/{name}/refresh", s.refreshList)
@@ -200,9 +202,15 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if version == 2 {
 		out["colours"] = colours(req.Text, false)
+		if !req.List {
+			out["mitm_lists"] = append([]config.ListMITM{}, s.E.Config().ListsWithMITM(config.Policy{Domains: strings.Split(req.Text, "\n"), Lists: req.Lists})...)
+		}
 	}
 	if one.newer {
-		out["newer"], out["mitm"], out["notes"], out["mitm_lists"] = true, one.mitm, one.notes, one.lists
+		out["newer"], out["mitm"], out["notes"] = true, one.mitm, one.notes
+		if one.test != nil {
+			out["mitm_result"] = one.test
+		}
 		out["warnings"] = append(append([]rulefile.Issue{}, res.Warnings...), one.warnings...)
 	}
 	if len(res.Errors) == 0 {

@@ -132,6 +132,9 @@ func TestAgainRoutes(t *testing.T) {
 	want("POST", "/api/mitm/fake", `{"site":"example.com/a","status":200,"headers":[{"name":"a b","value":"c"}]}`, 200, `{"error":`)
 	want("POST", "/api/mitm/try", `{"id":`+id+`,"lines":["header:example.com;set:\"x-a: 1\"","drop:example.org","drop["],"content":[{"direction":"upload","where":"headers","pattern":"a=b","action":"route"},{"disabled":true,"direction":"upload","where":"url","pattern":"a","action":"block"}]}`,
 		200, `"lines":[{"state":"matched","count":1},{"state":"other"},{"state":"wrong"`)
+	// All rules of a policy in version 2.1: each line has its place in the answer.
+	want("POST", "/api/mitm/try", `{"id":`+id+`,"lines":["@rules 2.1","example.com","@place mitm {","  example.com/a -> drop","}"],"of":{"domains":["@rules 2.1","example.com","@place mitm {","  example.com/a -> drop","}"]}}`,
+		200, `"lines":[{"state":"blank"},{"state":"other"},{"state":"other"},{"state":"matched","count":1}`)
 	want("POST", "/api/mitm/try", `{"id":`+id+`,"content":[`+strings.Repeat(`{},`, 64)+`{}]}`, 400, "too many rules")
 	want("POST", "/api/mitm/try", `{"id":`+id+`,"lines":[`+strings.Repeat(`"drop:a.example",`, 64)+`"drop:b.example"]}`, 200, `"limit":"more than 64 rules that do something`)
 	want("GET", "/api/mitm/live/"+id+"/changes", "", 200, `{"changes":[]}`)

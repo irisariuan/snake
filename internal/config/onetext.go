@@ -95,6 +95,10 @@ func inList(l RuleList) ofList {
 	})
 }
 
+// ListMITMRules is how the marks of a rule list's MITM rules begin (ListMITM.Mark), for
+// every policy. "": it has none.
+func ListMITMRules(l RuleList) string { return inList(l).mark }
+
 // traffic names the connections that a policy takes, by its rules and lists.
 func (c *Config) traffic(p Policy) string {
 	h := sha256.New()

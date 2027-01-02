@@ -31,7 +31,7 @@ var unseen = map[string]string{
 // policy's rules in Hiss (convert.ForRouter).
 var notInRules = map[string]bool{
 	"app": true, "device": true, "group": true, "network": true, "port": true, "protocol": true,
-	"join": true, "leave": true, "var": true, "set": true, "use": true,
+	"join": true, "leave": true, "use": true,
 }
 
 // NotOnRouter reports whether the router refuses a word of Hiss, in a MITM tab or

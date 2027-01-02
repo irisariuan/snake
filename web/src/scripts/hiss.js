@@ -3,6 +3,8 @@
 // what has to be there between two of its answers.
 
 export const HEAD = '@rules 2';
+/** From this version on a policy has one text: its MITM rules stand in "@place mitm { }". */
+export const NEWER = '@rules 2.1';
 
 const lines = (rules) => (Array.isArray(rules) ? rules.join('\n') : String(rules)).replace(/^\ufeff/, '').split('\n');
 
@@ -12,16 +14,104 @@ export function isHiss(rules) {
   return !!first && first.trim().startsWith('@rules');
 }
 
+/** The version of rules: '1', '2' or '2.1', which also stands for a later one (config.IsNewer). */
+export function versionOf(rules) {
+  const first = (lines(rules).find((l) => l.trim()) || '').trim();
+  return !first.startsWith('@rules') ? '1' : first.split(/\s+/).join(' ') === HEAD ? '2' : '2.1';
+}
+export function isNewer(rules) { return versionOf(rules) === '2.1'; }
+
+// A line with spaces in place of comments and something else for texts and regular
+// expressions, whose braces are none: each character keeps its place.
+const HIDES = /"(?:\\.|[^"\\])*"|'[^']*'|(^|[\s(|,!=:{])\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\/|(?:^|\s)#.*/g;
+const mask = (l) => l.replace(HIDES, (t, before) => (before !== undefined ? before + "'".repeat(t.length - before.length) : /^\s*#/.test(t) ? ' '.repeat(t.length) : "'".repeat(t.length)));
+// What a line with @place says: [, place, '{' if it begins a block].
+const placeIn = (l) => /^@place\s+(mitm|policy)\s*(\{?)$/.exec(mask(l).trim());
+
+// Where each part of a text goes. lines: for each line its parts { mitm, from, to }, without
+// what begins and ends a block; ends: where each MITM block ends, { line, at }.
+function placed(ls) {
+  let place = '', whole = false, depth = 0;
+  const ends = [];
+  return { ends, lines: ls.map((l, i) => {
+    const m = mask(l), parts = [];
+    const add = (from, to) => { if (!(from || to < l.length) || m.slice(from, to).trim()) parts.push({ mitm: place === 'mitm', from, to }); };
+    for (let at = 0; ;) {
+      const p = place && !whole ? null : /^\s*@place\s+(mitm|policy)\s*(\{|$)/.exec(m.slice(at));
+      if (p) {
+        place = p[1]; whole = !p[2]; depth = 0; at += p[0].length;
+        if (whole || !m.slice(at).trim()) break;
+        continue;
+      }
+      let to = at;
+      if (place && !whole) for (; to < m.length; to++) { if (m[to] === '{') depth++; else if (m[to] === '}' && --depth < 0) break; }
+      else to = m.length;
+      add(at, to);
+      if (to === m.length) break;
+      if (place === 'mitm') ends.push({ line: i, at: to });
+      place = ''; at = to + 1;
+      if (!m.slice(at).trim()) break;
+    }
+    return parts;
+  }) };
+}
+
+/** Which lines of a text have MITM rules: those in "@place mitm". */
+export function inMITM(ls) { return placed(ls).lines.map((parts) => parts.some((p) => p.mitm)); }
+
+/** The lines of a text in version 2.1 that are MITM rules, or (mitm false) that are not. */
+export function partOf(rules, mitm) {
+  const ls = lines(rules);
+  return placed(ls).lines.flatMap((parts, i) => parts.filter((p) => p.mitm === mitm).map((p) => ls[i].slice(p.from, p.to))).filter((l) => !mitm || l.trim());
+}
+
+// A text whose first line says where all of it goes, with a block for that: only so can
+// rules for the other place stand beside it.
+function asBlocks(ls) {
+  const at = ls.findIndex((l) => { const p = placeIn(l); return p && !p[2]; });
+  if (at < 0) return ls;
+  const rest = ls.slice(at + 1);
+  while (rest.length && !rest[rest.length - 1].trim()) rest.pop();
+  return ls.slice(0, at).concat('@place ' + placeIn(ls[at])[1] + ' {', rest, '}');
+}
+
+/** A text in version 2.1 with more MITM rules, behind those of its last block: { lines, at: where they are }. */
+export function withMITM(rules, add) {
+  const ls = asBlocks(lines(rules)), end = placed(ls).ends.pop(), more = add.map((l) => (l ? '  ' + l : l));
+  while (ls.length && !ls[ls.length - 1].trim()) ls.pop();
+  if (!ls.length) ls.push(NEWER);
+  if (!end) return { lines: ls.concat('', '@place mitm {', more, '}'), at: ls.length + 2 };
+  const line = ls[end.line], before = line.slice(0, end.at);
+  return before.trim() ? { lines: ls.slice(0, end.line).concat(before.trimEnd(), more, line.slice(end.at), ls.slice(end.line + 1)), at: end.line + 1 }
+    : { lines: ls.slice(0, end.line).concat(more, ls.slice(end.line)), at: end.line };
+}
+
+/** What to add to a text in version 2.1 for another one in version 2 or 2.1: without its
+ *  first line, and with a block where that says where the rules go. */
+export function toAdd(text) { return asBlocks(bodyOf(text).split('\n')).join('\n'); }
+
+/** A text in version 2.1 with another one behind it. */
+export function joined(text, more) { return asBlocks(text.replace(/\n*$/, '').split('\n')).join('\n') + '\n\n' + toAdd(more); }
+
+/** The marks of what a person said yes to (agreed), for the MITM rules that rule lists have
+ *  now ([{ list, mark }]): a yes stays while only the policy's own sites change, as on the
+ *  router (config.KeepYes). A mark is that of the rules, then "-" and that of the sites. */
+export function keptYes(agreed, now) {
+  const rulesOf = (m) => m.split('-')[0];
+  return agreed.concat(now.map((l) => l.mark).filter((m) => !agreed.includes(m) && agreed.some((a) => rulesOf(a) === rulesOf(m))));
+}
+
 /** How many lines say something: not the version, comments or a closing }. */
 export function countRules(rules) {
   const v2 = isHiss(rules);
   return lines(rules).filter((l) => { l = l.trim(); return l && l[0] !== '#' && !(v2 && (l[0] === '@' || l === '}')); }).length;
 }
 
-/** The lines of an editor's text to save: none when it only says the version. */
-export function toSave(text) {
+/** The lines of an editor's text to save: none when it only says the version, which stays
+ *  with lists: a policy that has only rule lists says with it which ones it can use. */
+export function toSave(text, lists) {
   const out = text.split('\n').map((l) => l.trimEnd());
-  if (!out.some((l) => l && l !== HEAD)) return [];
+  if (!out.some((l) => l && (lists || l !== HEAD && l !== NEWER))) return [];
   while (!out[0]) out.shift();
   while (!out[out.length - 1]) out.pop();
   return out;
@@ -112,7 +202,7 @@ export function isBlank(text) { return lines(text).every((l) => { l = l.trim(); 
 const cut = (rules) => lines(rules).flatMap((l) => l.replace(/"(\\.|[^"\\])*"|'[^']*'/g, "''").replace(/(^|\s)#.*/, '').split(/[{}]/)).map((l) => l.trim()).filter(Boolean);
 
 /** The rules of a MITM tab in Hiss that open sites, roughly: not const, if and the like. */
-export function openedByHiss(rules) { return cut(rules).filter((l) => !/^([#@!]|(const|var|fn|if|else)\b)/.test(l)); }
+export function openedByHiss(rules) { return cut(rules).filter((l) => !/^([#@!]|(const|var|fn|if|else|use|global|local|sequence)\b)/.test(l)); }
 
 /** What a MITM tab in Hiss opens, as opens() of sitelines.js says it. In doubt more
  *  than it does, not less; only a regular expression counts as one line, whatever it fits. */

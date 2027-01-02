@@ -39,6 +39,9 @@ func (s *Server) mitmNeeds(w http.ResponseWriter, r *http.Request) {
 			MITM      []string `json:"mitm"`
 			MITMLists []string `json:"mitm_lists"`
 			MITMAuto  bool     `json:"mitm_auto"`
+			// Lists are its rule lists, and Agreed what of their MITM rules counts.
+			Lists  []string `json:"lists"`
+			Agreed []string `json:"mitm_agreed"`
 		} `json:"policy"`
 		On bool `json:"on"` // the experiment is, for this policy
 	}
@@ -51,7 +54,7 @@ func (s *Server) mitmNeeds(w http.ResponseWriter, r *http.Request) {
 		return // nobody waits for it any more
 	}
 	p := req.Policy
-	sites, err := s.E.Config().MITMNeeds(config.Policy{Domains: p.Domains, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto}, req.On)
+	sites, err := s.E.Config().MITMNeeds(config.Policy{Domains: p.Domains, MITM: p.MITM, MITMLists: p.MITMLists, MITMAuto: p.MITMAuto, Lists: p.Lists, ListMarks: p.Agreed}, req.On)
 	if err != nil {
 		writeErr(w, 400, err)
 		return

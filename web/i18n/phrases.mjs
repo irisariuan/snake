@@ -21,8 +21,8 @@ const NOT_TEXTS = [
   /^(tw:|btn|danger |small|badge|row|b-|muted|card|mono|t-|banner|sr-only|kind|pick|tun-|dd-|in |chk|redit)/, // classes
   /^(display|width|font|height|gap|max-width):/, // styles
   /^\[Interface\]\n/, /^client\ndev tun/, /^# snake rules/, /^curl /, /^docker /, /^</,
-  /^(route|drop|not:|@name|\/regex|const \w+ =|(fn|var) \w+( =|\()|\* and method)/, // rule syntax
-  /^\/\/ (Rule|Interception rule): extension[:[]/, /^\/\/ Runs by itself: no rule/, // code to begin with
+  /^(route|drop|not:|@name|\/regex|const \w+ =|(fn|var) \w+( =|\()|\* and method|@place |a\.example -> )/, // rule syntax
+  /^\/\/ (Rule|Interception rule): extension[:[]/, /^\/\/ Runs by itself: no rule/, /^\/\/ In the rules of a policy/, // code to begin with
 ];
 
 function files(dir) {
