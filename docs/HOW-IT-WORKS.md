@@ -41,7 +41,8 @@ mangle OUTPUT SNAKE_DNSO: dnsmasq's UDP and TCP answers → NFQUEUE → DNS insp
 - All chains are loaded with `iptables-restore --noflush`, so each table is updated atomically.
   Chains of removed policies are deleted in the same transaction.
 - Learned DNS sets are saved to `/jffs/addons/snake/ipsets.save` every 30 minutes and on
-  shutdown, so they're warm after a reboot. Domains are also pre-resolved at startup.
+  shutdown, so they're warm after a reboot. Domains are also pre-resolved at startup. In a full
+  set the oldest addresses make room ([How long addresses stay](RULES.md#how-long-addresses-stay)).
 
 ## Connections keep their route
 
