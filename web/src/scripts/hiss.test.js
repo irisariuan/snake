@@ -89,7 +89,7 @@ test('MITM rules are found wherever the braces stand', () => {
   const nested = ['@rules 2.1', '@place mitm {', '  if a.example { a.example/x -> drop', '  }', '  b.example -> replace("}", "{") # }', '}', 'c.example'];
   assert.deepEqual(partOf(nested, true), nested.slice(2, 5));
   assert.deepEqual(withMITM(nested, ['n.example']).lines, [...nested.slice(0, 5), '  n.example', ...nested.slice(5)]);
-  const re = ['@rules 2.1', '@place mitm {/^a\\}b$/ -> drop', '  /[}]c/ or (/d\\{/|e.example) -> drop # {', '  a.example/x -> drop', '}', 'z.example'];
+  const re = ['@rules 2.1', '@place mitm {/^a\\}b$/ -> drop', '  /[/}]c/ or (/d\\{/|e.example) -> drop # {', '  a.example/x -> drop', '}', 'z.example'];
   assert.deepEqual(partOf(re, true), ['/^a\\}b$/ -> drop', re[2], re[3]]);
   assert.deepEqual(withMITM(re, ['n.example']).lines, [...re.slice(0, 4), '  n.example', ...re.slice(4)]);
   const one = withMITM('@rules 2.1\n@place mitm { a.example }', ['n.example']);
