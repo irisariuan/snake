@@ -2832,6 +2832,7 @@
   "policy \"{0}\" does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device": "ポリシー「{0}」は、デバイスグループが空のため、現在は何もしません。グループにデバイスを追加してください。すべてのデバイスを対象にする場合は、ポリシーからグループを外してください",
   "policy \"{0}\" has a rule for this name too: {1}. What it does for its other devices was not tested": "ポリシー「{0}」にもこの名前のルールがあります：{1}。ほかのデバイスでの動作はテストしていません",
   "policy \"{0}\" has rules that ask for the time, and this router's kernel cannot show Snake the lookups (NFQUEUE): an address that was looked up before such a rule starts or ends can go on by the other one": "ポリシー「{0}」には時刻を使うルールがありますが、このルーターのカーネルでは Snake が名前の問い合わせを見ることができません（NFQUEUE）。そのようなルールが始まる前や終わる前に調べたアドレスは、もう一方のルールのまま扱われることがあります",
+  "policy \"{0}\" has rules with cut, and those do nothing that start with a lookup: this router's kernel cannot show Snake what devices look up (NFQUEUE)": "ポリシー「{0}」には cut を使うルールがありますが、名前の検索で始まるものは機能しません。このルーターのカーネルでは、デバイスが調べた名前を Snake が見ることができません（NFQUEUE）",
   "policy \"{0}\" has rules with variables, and they do nothing: this router's kernel cannot show Snake what devices look up (NFQUEUE)": "ポリシー「{0}」には変数を使うルールがありますが、機能しません。このルーターのカーネルでは、デバイスが調べた名前を Snake が見ることができません（NFQUEUE）",
   "policy \"{0}\" turns the policy \"{1}\" on or off, and no policy has this name": "ポリシー「{0}」はポリシー「{1}」をオンまたはオフにしますが、この名前のポリシーはありません",
   "policy \"{0}\" turns the policy \"{1}\" on or off, and several policies have this name, so none is": "ポリシー「{0}」はポリシー「{1}」をオンまたはオフにしますが、この名前のポリシーが複数あるため、どれも切り替えません",

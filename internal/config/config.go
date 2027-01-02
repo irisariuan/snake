@@ -823,7 +823,7 @@ func (c *Config) merge(p Policy, h *carried) Policy {
 	}
 	q.blockBrowserRules()
 	q.Domains = dedupKeepComments(q.Domains)
-	q.KeepsOpen = h != nil && h.keeps
+	q.KeepsOpen = h != nil && len(h.errs) == 0 && h.keeps
 	if h != nil && (h.timed != nil || h.vars != nil) && len(q.Domains)+len(q.ASNs)+len(q.CIDRs)+len(q.Devices) == 0 {
 		q.Domains = []string{NoSite} // it only turns policies on and off, sets variables, or ends connections
 	}

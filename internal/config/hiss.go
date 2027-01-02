@@ -379,7 +379,7 @@ func carry(texts, converted []text, way string) *carried {
 	set, apps := withoutApps(set)
 	for _, r := range set.Rules {
 		out.mixes = out.mixes || r.Trigger == "lookup" || asks(r, "connected") ||
-			slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.Arg("for") != nil })
+			slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.Arg("for") != nil || d.Name == "drop" && d.Arg("cut") != nil && !r.Cuts() })
 	}
 	if len(out.errs) > 0 || way == onlyRead {
 		return out
@@ -404,8 +404,15 @@ func carry(texts, converted []text, way string) *carried {
 	}
 	// The kernel has one set of what a policy blocks.
 	cuts := false
+	type at struct{ part, pos int }
+	drops := map[at]bool{}
+	for _, r := range set.Rules {
+		if r.Does("drop") != nil {
+			drops[at{r.Part, r.Pos}] = true
+		}
+	}
 	for _, r := range rules {
-		if strings.HasPrefix(r.Line, "drop:") || strings.HasPrefix(r.Line, "drop[") {
+		if drops[at{r.Part, r.Pos}] {
 			out.keeps, cuts = out.keeps || r.Keeps, cuts || !r.Keeps
 		}
 	}

@@ -2832,6 +2832,7 @@
   "policy \"{0}\" does nothing now, because its device groups are empty. Add a device to a group, or remove the groups from the policy if you mean every device": "策略「{0}」現在不起作用，因為它的裝置群組是空的。請在群組中新增裝置；如果您想適用於所有裝置，請從策略中移除這些群組",
   "policy \"{0}\" has a rule for this name too: {1}. What it does for its other devices was not tested": "策略「{0}」也有針對此網域的規則：{1}。未測試它對其他裝置的作用",
   "policy \"{0}\" has rules that ask for the time, and this router's kernel cannot show Snake the lookups (NFQUEUE): an address that was looked up before such a rule starts or ends can go on by the other one": "策略「{0}」中有需要知道時間的規則，而此路由器的核心無法讓 Snake 看到 DNS 查詢（NFQUEUE）：在這類規則開始或結束之前查詢過的位址，可能仍按另一條規則處理",
+  "policy \"{0}\" has rules with cut, and those do nothing that start with a lookup: this router's kernel cannot show Snake what devices look up (NFQUEUE)": "策略「{0}」中有帶 cut 的規則，但由查詢觸發的那些不起作用：此路由器的核心無法讓 Snake 看到裝置查詢的名稱（NFQUEUE）",
   "policy \"{0}\" has rules with variables, and they do nothing: this router's kernel cannot show Snake what devices look up (NFQUEUE)": "策略「{0}」中有帶變數的規則，但它們不起作用：此路由器的核心無法讓 Snake 看到裝置查詢的名稱（NFQUEUE）",
   "policy \"{0}\" turns the policy \"{1}\" on or off, and no policy has this name": "策略「{0}」會開啟或關閉策略「{1}」，但沒有叫這個名稱的策略",
   "policy \"{0}\" turns the policy \"{1}\" on or off, and several policies have this name, so none is": "策略「{0}」會開啟或關閉策略「{1}」，但有多個策略叫這個名稱，因此都不會被開啟或關閉",
