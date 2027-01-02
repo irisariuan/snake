@@ -219,4 +219,7 @@ func (e *Engine) deviceLookedUp(policy int, client string, names []string, cover
 	if set {
 		e.writeOwed()
 	}
+	if p, ok := e.runtimePolicy(policy); ok && p.Ends() {
+		e.cutDue()
+	}
 }

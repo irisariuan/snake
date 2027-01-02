@@ -16,18 +16,20 @@ import (
 // values of its own. In the rules of version 1 that they are carried out as, a site that
 // there is not stands for each condition (convert.Conditions).
 type Vars struct {
-	// Setters give variables their values when a device looks a site up.
+	// Setters give variables their values when a device looks a site up, and end
+	// connections then (cut).
 	Setters *ruleset.Rules
 	atoms   []string // of the conditions, sorted
 	conds   []*hiss.Node
 }
 
-// varsOf are those of a set; nil: it has nothing to do with any. texts are what it is from.
+// varsOf are those of a set; nil: it has nothing to do with any, and no rule that a lookup
+// starts ends connections. texts are what it is from.
 func varsOf(set *hiss.Set, texts []string) *Vars {
-	if len(set.Vars) == 0 {
+	v := &Vars{Setters: ruleset.SettersOf(set, texts)}
+	if v.Setters == nil || len(set.Vars) == 0 && !v.Setters.Ends() {
 		return nil
 	}
-	v := &Vars{Setters: ruleset.SettersOf(set, texts)}
 	conds := convert.Conditions(set)
 	v.atoms = slices.Sorted(maps.Keys(conds))
 	for _, a := range v.atoms {

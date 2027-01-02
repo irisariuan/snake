@@ -561,3 +561,20 @@ func TestSettleShift(t *testing.T) {
 		t.Errorf("the address of ads.example: %s", got)
 	}
 }
+
+// A rule with cut(...) that the clock starts is for all devices of the policy, once.
+func TestClockCuts(t *testing.T) {
+	e, _, at := timeEngine(t, "2027-01-01 21:59", config.Policy{Name: "p", Enabled: true, Domains: []string{"@rules 2.2", "on time(22:00) -> cut(games.example)"}})
+	var got []ruleset.Ending
+	note := e.mitm.Sessions().Cut
+	e.mitm.Sessions().Cut = func(x ruleset.Ending) { got = append(got, x); note(x) }
+	e.mitm.Sessions().Now = func() time.Time { return time.Date(2027, 1, 1, 22, 0, 1, 0, time.UTC) }
+	at("2027-01-01 22:00")
+	at("2027-01-01 22:01")
+	if len(got) != 1 || !got[0].Everyone || got[0].Policy != 1 || !got[0].Fits([]string{"www.games.example"}, netip.Addr{}) || got[0].Fits([]string{"a.example"}, netip.Addr{}) {
+		t.Errorf("%+v", got)
+	}
+	if len(e.cuts.due) > 0 {
+		t.Error("not done")
+	}
+}

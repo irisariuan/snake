@@ -672,7 +672,9 @@ func (e *Engine) varWarnings(cfg *config.Config) (out []string) {
 		return nil
 	}
 	for _, p := range cfg.Policies {
-		if p.Enabled && p.Vars != nil {
+		if p.Enabled && p.Vars != nil && len(p.Vars.Setters.Set().Vars) == 0 {
+			out = append(out, fmt.Sprintf("policy %q has rules with cut, and those do nothing that start with a lookup: this router's kernel cannot show Snake what devices look up (NFQUEUE)", p.Name))
+		} else if p.Enabled && p.Vars != nil {
 			out = append(out, fmt.Sprintf("policy %q has rules with variables, and they do nothing: this router's kernel cannot show Snake what devices look up (NFQUEUE)", p.Name))
 		}
 	}

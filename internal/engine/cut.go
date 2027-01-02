@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"golang.org/x/sys/unix"
 
 	"github.com/irisariuan/snake/internal/config"
@@ -30,7 +31,7 @@ import (
 //	settings saved, the time of day    Apply ----------------> cutFor  --\
 //	a session that blocks starts       writeSessionChains ---> cutSoon ---> cutBlocked ---> endConns
 //	a blocked site has a new address   Inspector.Blocked ----> cutLater -/                     |
-//	a rule with cut(...)               Cut --------------------------------------------------^
+//	a rule with cut(...)               cutDue, Cut --------------------------------------------------^
 //
 // endConns has the kernel forget the connection, which takes it from the hardware
 // too (ASUS's kernel, bcm_nf_ct_destroy), refuses what still comes of it (the cut
@@ -50,6 +51,11 @@ type openCuts struct {
 	lookedAt time.Time
 	// running: cutBlocked runs or is about to; more: once more after that.
 	running, more bool
+
+	// due is what rules with cut(...) asked for since cutDue; doing: it ends those.
+	dueMu sync.Mutex
+	due   []ruleset.Ending
+	doing sync.Mutex
 
 	seenMu sync.Mutex
 	seen   knownOf // what devices looked up, for all policies
@@ -433,6 +439,54 @@ type Cut struct {
 	// Fits says which sites are meant, by the names that the device (or else
 	// others) looked an address up by, if they are known, and the address.
 	Fits func(names []string, addr netip.Addr) bool
+}
+
+// noteCut keeps what a rule with cut(...) asks for, for cutDue.
+func (e *Engine) noteCut(x ruleset.Ending) {
+	e.cuts.dueMu.Lock()
+	e.cuts.due = append(e.cuts.due, x)
+	e.cuts.dueMu.Unlock()
+}
+
+// cutDue ends what rules asked for, before the device gets the answer of the lookup that
+// started them: what it opens then goes on. When it returns, what was noted before is
+// done, whoever did it.
+func (e *Engine) cutDue() {
+	o := &e.cuts
+	o.doing.Lock()
+	defer o.doing.Unlock()
+	o.dueMu.Lock()
+	due := o.due
+	o.due = nil
+	o.dueMu.Unlock()
+	for len(due) > 0 {
+		c, everyone := Cut{Policy: due[0].Policy}, due[0].Everyone
+		var device []netip.Addr
+		if !everyone {
+			a, err := netip.ParseAddr(due[0].Device)
+			if err != nil {
+				due = due[1:]
+				continue
+			}
+			c.Device, device = a, e.deviceOf(a).addrs
+		}
+		// A device has several addresses, and each asked: one look at all connections.
+		var fits []func([]string, netip.Addr) bool
+		due = slices.DeleteFunc(due, func(x ruleset.Ending) bool {
+			a, _ := netip.ParseAddr(x.Device)
+			same := x.Policy == c.Policy && x.Everyone == everyone && (everyone || a == c.Device || slices.Contains(device, a.Unmap()))
+			if same {
+				fits = append(fits, x.Fits)
+			}
+			return same
+		})
+		c.Fits = func(names []string, addr netip.Addr) bool {
+			return slices.ContainsFunc(fits, func(f func([]string, netip.Addr) bool) bool { return f(names, addr) })
+		}
+		if n := e.Cut(c); n > 0 {
+			logx.Debugf("%d open connections ended: a rule with cut says so", n)
+		}
+	}
 }
 
 // Cut ends open connections, once: nothing is blocked. It returns how many ended. It
