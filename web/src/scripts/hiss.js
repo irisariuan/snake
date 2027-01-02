@@ -21,8 +21,10 @@ export function versionOf(rules) {
 }
 export function isNewer(rules) { return versionOf(rules) === '2.1'; }
 
-// A line with spaces in place of comments and something else for texts: each character keeps its place.
-const mask = (l) => l.replace(/"(\\.|[^"\\])*"|'[^']*'/g, (t) => "'".repeat(t.length)).replace(/(^|\s)#.*/, (t) => ' '.repeat(t.length));
+// A line with spaces in place of comments and something else for texts and regular
+// expressions, whose braces are none: each character keeps its place.
+const HIDES = /"(?:\\.|[^"\\])*"|'[^']*'|(^|[\s(|,!=:{])\/(?:\\.|[^/\\])+\/|(?:^|\s)#.*/g;
+const mask = (l) => l.replace(HIDES, (t, before) => (before !== undefined ? before + "'".repeat(t.length - before.length) : /^\s*#/.test(t) ? ' '.repeat(t.length) : "'".repeat(t.length)));
 // What a line with @place says: [, place, '{' if it begins a block].
 const placeIn = (l) => /^@place\s+(mitm|policy)\s*(\{?)$/.exec(mask(l).trim());
 

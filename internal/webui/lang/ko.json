@@ -1320,6 +1320,7 @@
   "This address was also looked up under another name, and the router went by that one.": "이 주소는 다른 이름으로도 조회되었으며, 라우터는 그 이름을 기준으로 했습니다.",
   "This browser cannot copy here: select the text and copy it by hand": "이 브라우저에서는 여기에서 복사할 수 없음: 텍스트를 선택하여 직접 복사하십시오",
   "This device code is version {0}; Snake understands version 1": "이 기기 코드는 버전 {0}이며 Snake는 버전 1만 지원합니다",
+  "This file is in a newer version of the rules than the rules here.": "이 파일은 여기 규칙보다 새로운 버전의 규칙입니다.",
   "This file is in a newer version of the rules than the rules here. Choose a newer version first.": "이 파일은 여기 규칙보다 새로운 버전의 규칙입니다. 먼저 새 버전을 선택하세요.",
   "This group": "이 그룹",
   "This is Protobuf, written with the numbers of its fields. Snake turns it back into bytes.": "필드 번호로 표기한 Protobuf입니다. Snake가 다시 바이트로 바꿉니다.",

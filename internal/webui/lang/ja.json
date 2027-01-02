@@ -1320,6 +1320,7 @@
   "This address was also looked up under another name, and the router went by that one.": "このアドレスは別の名前でも検索されていて、ルーターはそちらの名前で判断しました。",
   "This browser cannot copy here: select the text and copy it by hand": "このブラウザではここからコピーできません。テキストを選択して手動でコピーしてください",
   "This device code is version {0}; Snake understands version 1": "このデバイスコードはバージョン {0} です。Snake が対応するのはバージョン 1 です",
+  "This file is in a newer version of the rules than the rules here.": "このファイルのルールは、ここのルールより新しいバージョンです。",
   "This file is in a newer version of the rules than the rules here. Choose a newer version first.": "このファイルのルールは、ここのルールより新しいバージョンです。先に新しいバージョンを選んでください。",
   "This group": "このグループ",
   "This is Protobuf, written with the numbers of its fields. Snake turns it back into bytes.": "これは Protobuf で、フィールドの番号を使って書かれています。Snake がバイト列に戻します。",

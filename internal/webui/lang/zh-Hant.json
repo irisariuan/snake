@@ -1320,6 +1320,7 @@
   "This address was also looked up under another name, and the router went by that one.": "這個位址也曾用另一個名稱查詢到，路由器依據的是那個名稱。",
   "This browser cannot copy here: select the text and copy it by hand": "此瀏覽器無法在此處拷貝：請選中文字並手動拷貝",
   "This device code is version {0}; Snake understands version 1": "此裝置代碼的版本為 {0}；Snake 僅支援版本 1",
+  "This file is in a newer version of the rules than the rules here.": "此檔案使用的規則版本比這裡的規則新。",
   "This file is in a newer version of the rules than the rules here. Choose a newer version first.": "此檔案使用的規則版本比這裡的規則新。請先選擇較新的版本。",
   "This group": "此群組",
   "This is Protobuf, written with the numbers of its fields. Snake turns it back into bytes.": "這是 Protobuf，以欄位編號書寫。Snake 會把它轉回位元組。",

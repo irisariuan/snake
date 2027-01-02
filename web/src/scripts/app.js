@@ -1456,7 +1456,7 @@ function opensText(n) { return n === 1 ? tx`Opens HTTPS: 1 rule` : n ? tx`Opens 
 function inVersion(text, to, list) {
   var is = versionOf(text);
   if (is === to) return Promise.resolve(text);
-  if (is > to) { toast(tx`This file is in a newer version of the rules than the rules here. Choose a newer version first.`); return Promise.resolve(null); }
+  if (is > to) { toast(is === '2.1' && !offersNewer() ? tx`This file is in a newer version of the rules than the rules here.` : tx`This file is in a newer version of the rules than the rules here. Choose a newer version first.`); return Promise.resolve(null); }
   return toVersion({ rules: text, sites: '', list: list, lists: [], one: to === '2.1' }).then(function (r) { return r && r.rules; });
 }
 function appendBtn(ed, list) {
