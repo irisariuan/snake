@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	shared "github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/convert"
@@ -115,14 +116,19 @@ func (s *Server) convertRules(w http.ResponseWriter, r *http.Request) {
 		// One: in version 2.1, where a policy has one text. What is in version 2
 		// already is brought to it too.
 		One bool `json:"one"`
+		// Newest: in version 2.2, where the text names the policy's rule lists.
+		Newest bool `json:"newest"`
 	}
 	if !readBody(w, r, &req) {
 		return
 	}
 	cfg := s.E.Config()
 	out, err := toHiss(cfg, req.Rules, req.Sites, req.List, req.Lists)
-	if err == nil && req.One {
+	if err == nil && (req.One || req.Newest) {
 		out = toOne(cfg, out, req.List, req.Lists)
+	}
+	if err == nil && req.Newest {
+		out = toNewest(cfg, out, req.List, req.Lists)
 	}
 	if err != nil {
 		writeErr(w, 400, err)
@@ -139,6 +145,9 @@ type converted struct {
 	// Errors are what the router refuses in the new text, which can be more than in
 	// version 1.
 	Errors []rulefile.Issue `json:"errors"`
+	// Stays: version 2.2 would not do the same, so there is no text in it. The notes
+	// say why.
+	Stays bool `json:"stays,omitempty"`
 }
 
 // toOne brings what toHiss gave to version 2.1.
@@ -164,6 +173,39 @@ func toOne(cfg *config.Config, v2 converted, list bool, lists []string) converte
 		_, errs = config.CheckHissList("", out.Rules)
 	} else {
 		_, errs = cfg.CheckRules(strings.Split(out.Rules, "\n"), lists)
+	}
+	out.Errors = hissIssues(out.Rules, errs)
+	return out
+}
+
+// toNewest brings what toOne gave to version 2.2. Its rule lists go into the text.
+func toNewest(cfg *config.Config, one converted, list bool, lists []string) converted {
+	out := one
+	if out.Sites != "" || shared.IsNewer22(out.Rules) {
+		return out // what toOne left as it was
+	}
+	box := convert.Box{}
+	if !list {
+		box.Lists = lists
+	}
+	up := convert.Apps(out.Rules, box)
+	for _, n := range up.Notes {
+		if n.Lost && !out.Stays {
+			out.Stays, out.Notes = true, []convertNote{} // only what stands in the way
+		}
+		if n.Lost == out.Stays {
+			out.Notes = append(out.Notes, convertNote{Message: n.Text, Lost: n.Lost})
+		}
+	}
+	if out.Errors = []rulefile.Issue{}; out.Stays {
+		return out
+	}
+	out.Rules = up.Text
+	var errs []config.RuleError
+	if list {
+		_, errs = config.CheckHissList("", out.Rules)
+	} else {
+		_, errs = cfg.CheckRules(strings.Split(out.Rules, "\n"), nil)
 	}
 	out.Errors = hissIssues(out.Rules, errs)
 	return out

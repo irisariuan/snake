@@ -18,7 +18,7 @@ import { askColours, codeBox, coloured, typeOf } from './code.js';
 import { adding, addedTo, hissOf, askRule, askTry, changesView } from './tryrules.js';
 import { mitmRows, mitmBelow, kindRow, draftOf, staysRules, toMITM, editMITMList, siteLines, listLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
-import { HEAD, NEWER, isBlank, isHiss, isNewer, namesLists, numberOf, listsIn, renamedList, withLists, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
+import { HEAD, NEWER, isBlank, isHiss, isNewer, namesLists, numberOf, listsIn, choiceOf, renamedList, withLists, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
 import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
@@ -233,7 +233,7 @@ function load() {
       askRules();
     }).catch(function (e) { state.error = e.message; render(); });
 }
-// Whether version 2.1 of the rules is offered, and which MITM rules of rule lists wait
+// Whether version 2.2 of the rules is offered, and which MITM rules of rule lists wait
 // for a yes: [{ list, policy, name, mark }].
 function askRules() {
   return api('GET', '/api/rulefile/state').then(function (r) {
@@ -1382,24 +1382,29 @@ var HISS_SITES = [
   ['var signed_in = false', tx`remembers a value for each device`],
   ['# text', tx`a comment`]
 ];
-// In version 2.1 both kinds of rules stand in one text.
+// From version 2.1 on both kinds of rules stand in one text.
 var HISS_ONE = [['@rules 2.1', tx`the first line: these rules are in version 2.1 of Hiss`]].concat(HISS.slice(1, -1), [
   ['a.example -> route, prioritize(10)', tx`wins where two rules are for the same connection. The order of the lines does not count`],
   ['@place mitm { … }', tx`between the braces stand the MITM rules. They open the HTTPS traffic of their sites, such as these:`]], HISS_SITES.slice(1));
-// hissHelp is syntaxHelp for version 2 (of: '2' or '2.1').
+// From version 2.2 on the text names the rule lists too.
+var HISS_22 = [['@rules 2.2', tx`the first line: these rules are in version 2.1 of Hiss`.replace('2.1', '2.2')]].concat(HISS_ONE.slice(1).map(function (r) { return [r[0].replace('for: 1h', 'for: idle 1h'), r[1]]; }));
+HISS_22.splice(4, 0, ['use list "Ads"', tx`uses the rules of a rule list`], ['ads.example -> drop(cut: false)', tx`blocks new connections only. Without it, open ones end too`]);
+// hissHelp is syntaxHelp for version 2 (of: '2', '2.1' or '2.2').
 function hissHelp(sites, of) {
-  return el('details', { class: 'small tw:my-1' }, el('summary', { class: 'muted tw:cursor-pointer' }, of === '2.1' ? tx`Rules in version 2.1` : tx`Rules in version 2`),
-    el('table', null, (of === '2.1' ? HISS_ONE : sites ? HISS_SITES : HISS).map(function (r) { return el('tr', null, el('td', { class: 'mono' }, r[0]), el('td', null, r[1])); })),
+  of = of || '2';
+  return el('details', { class: 'small tw:my-1' }, el('summary', { class: 'muted tw:cursor-pointer' }, of !== '2' ? tx`Rules in version 2.1`.replace('2.1', of) : tx`Rules in version 2`),
+    el('table', null, (of === '2.2' ? HISS_22 : of === '2.1' ? HISS_ONE : sites ? HISS_SITES : HISS).map(function (r) { return el('tr', null, el('td', { class: 'mono' }, r[0]), el('td', null, r[1])); })),
     el('div', { class: 'muted' }, el('a', { href: 'https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md', target: '_blank', rel: 'noreferrer' }, tx`The whole language`),
       ' · ', tx`Ctrl+Space shows what can stand at the cursor. What the router cannot do is an error here.`));
 }
 // The choice of the version for the rules in an editor. now: what its text says ('1',
-// '2', '2.1'). how: note, had (the versions that it can go back to), and to(version),
+// '2', '2.1', '2.2'). how: note, had (the versions that it can go back to), and to(version),
 // which changes it and may ask first.
 function versionRow(now, how) {
-  var is = now(), number = how.number(), names = { 1: tx`Version 1`, 2: tx`Version 2 (Hiss)`, '2.1': tx`Version 2.1 (Hiss)` };
-  // Version 2.1 takes the place of 2 once it is offered.
-  var all = ['1', '2', '2.1'].filter(function (v) { return v === '1' || v === is || (how.had || []).indexOf(v) >= 0 || (v === '2.1') === offersNewer() && !(v === '2' && is === '2.1'); });
+  var is = now(), number = how.number(), names = { 1: tx`Version 1`, 2: tx`Version 2 (Hiss)`, '2.1': tx`Version 2.1 (Hiss)`, '2.2': tx`Version 2.1 (Hiss)`.replace('2.1', '2.2') };
+  // The newest version takes the place of 2 once it is offered.
+  var next = offersNewer() ? '2.2' : '2';
+  var all = ['1', '2', '2.1', '2.2'].filter(function (v) { return v === '1' || v === is || (how.had || []).indexOf(v) >= 0 || v === next && v > is; });
   var box = el('span'), sel;
   function draw() {
     sel = select({ 'aria-label': tx`Version of the rules`, 'data-version': '', onchange: function (e) {
@@ -1407,7 +1412,7 @@ function versionRow(now, how) {
       if (to === is) return;
       sel.value = is; // until it is done
       how.to(to).catch(function (e) { toast(e.message); });
-    } }, all.map(function (v) { return el('option', { value: v, selected: v === is }, v === is && v === '2.1' ? names[v].replace('2.1', number) : names[v]); }));
+    } }, all.map(function (v) { return el('option', { value: v, selected: v === is }, v === is && v === '2.2' ? names[v].replace('2.2', number) : names[v]); }));
     box.replaceChildren(sel);
   }
   draw();
@@ -1421,8 +1426,8 @@ function versionRow(now, how) {
       draw();
     } };
 }
-// What is not as it was in rules that the daemon wrote in a newer version (r: its answer).
-function changedRules(r, newer) {
+// What is not as it was in rules that the daemon wrote in version to (r: its answer).
+function changedRules(r, to) {
   function part(title, items, cls) {
     if (!items.length) return null;
     return el('div', { class: 'tw:block tw:w-full tw:my-1.5' }, el('b', { class: 'tw:block ' + cls }, title), items.slice(0, 50).map(function (n) {
@@ -1430,42 +1435,46 @@ function changedRules(r, newer) {
     }), items.length > 50 ? el('div', { class: 'small muted' }, tx`and ${items.length - 50} more`) : null);
   }
   var lost = r.notes.filter(function (n) { return n.lost; }), other = r.notes.filter(function (n) { return !n.lost; });
-  return [part(newer ? tx`These no longer do the same` : tx`Not in version 2: only a comment stays`, lost, 'tw:text-bad'),
-    part(newer ? tx`The router refuses these in version 2.1` : tx`The router refuses these in version 2`, r.errors, 'tw:text-bad'), part(tx`Good to know`, other, '')];
+  return [part(to !== '2' ? tx`These no longer do the same` : tx`Not in version 2: only a comment stays`, lost, 'tw:text-bad'),
+    part(to !== '2' ? tx`The router refuses these in version 2.1`.replace('2.1', to) : tx`The router refuses these in version 2`, r.errors, 'tw:text-bad'), part(tx`Good to know`, other, '')];
 }
-// toVersion has the daemon write rules in version 2, or in 2.1 (q.one), and shows what
-// is not the same. Gives null when the person does not want it.
-function toVersion(q) {
+// toVersion has the daemon write rules in version 2, 2.1 or 2.2, and shows what is not the
+// same. Gives null when the person does not want it, or when it cannot be.
+function toVersion(to, q) {
+  q.one = to === '2.1'; q.newest = to === '2.2';
   return api('POST', '/api/rulefile/convert', q).then(function (r) {
+    if (r.stays) {
+      return formBox(tx`These rules stay in their version: in version ${to} they would not do the same.`, r.notes.slice(0, 50).map(function (n) { return el('div', { class: 'small tw:my-1' }, n.message); }), { ok: tx`OK` }).then(function () { return null; });
+    }
     if (!r.notes.length && !r.errors.length) return r;
-    return formBox(q.one ? tx`Change to version 2.1?\n\nNothing is saved yet. You see the new rules in the editor, and can go back while it is open.`
-      : tx`Change to version 2?\n\nNothing is saved yet. You see the new rules in the editor, and can go back while it is open.`, changedRules(r, q.one),
-      { ok: q.one ? tx`Use version 2.1` : tx`Use version 2` }).then(function (yes) { return yes ? r : null; });
+    return formBox(to !== '2' ? tx`Change to version 2.1?\n\nNothing is saved yet. You see the new rules in the editor, and can go back while it is open.`.replace('2.1', to)
+      : tx`Change to version 2?\n\nNothing is saved yet. You see the new rules in the editor, and can go back while it is open.`, changedRules(r, to),
+      { ok: to !== '2' ? tx`Use version 2.1`.replace('2.1', to) : tx`Use version 2` }).then(function (yes) { return yes ? r : null; });
   });
 }
 // backTo asks before rules go back to an older version: nothing turns them into that.
-// old: the rules as they were in it. Without them it is version 1, and empty.
-function backTo(to, old, empty, question) {
+// from: the version they are in. old: the rules as they were in the older one. Without them
+// it is version 1, and empty.
+function backTo(to, from, old, empty, question) {
   if (empty && old == null) return Promise.resolve(true);
-  var ok = { ok: to === '2' ? tx`Use version 2` : tx`Use version 1`, danger: true };
+  var ok = { ok: to === '2.1' ? tx`Use version 2.1` : to === '2' ? tx`Use version 2` : tx`Use version 1`, danger: true };
   return confirmBox(old == null ? question + '\n\n' + tx`Rules in version 2 cannot be turned into version 1.`
-    : to === '2' ? tx`Go back to the rules in version 2?\n\nThey are as they were before you changed the version. What you wrote in version 2.1 is gone.`
-      : tx`Go back to the rules in version 1?\n\nThey are as they were before you changed the version. What you wrote in version 2 is gone.`, ok);
+    : to === '1' ? tx`Go back to the rules in version 1?\n\nThey are as they were before you changed the version. What you wrote in version 2 is gone.`
+      : tx`Go back to the rules in version ${to}?\n\nThey are as they were before you changed the version. What you wrote in version ${from} is gone.`, ok);
 }
 function opensText(n) { return n === 1 ? tx`Opens HTTPS: 1 rule` : n ? tx`Opens HTTPS: ${n} rules` : tx`Opens HTTPS: no rules`; }
 // inVersion has a file's rules in the version of the editor (to); null: not wanted.
 function inVersion(text, to, list) {
-  var is = versionOf(text);
+  var is = choiceOf(text);
   if (is === to) return Promise.resolve(text);
-  if (is > to) { toast(is === '2.1' && !offersNewer() ? tx`This file is in a newer version of the rules than the rules here.` : tx`This file is in a newer version of the rules than the rules here. Choose a newer version first.`); return Promise.resolve(null); }
-  return toVersion({ rules: text, sites: '', list: list, lists: [], one: to === '2.1' }).then(function (r) { return r && r.rules; });
+  if (is > to) { toast(is > '2' && !offersNewer() ? tx`This file is in a newer version of the rules than the rules here.` : tx`This file is in a newer version of the rules than the rules here. Choose a newer version first.`); return Promise.resolve(null); }
+  return toVersion(to, { rules: text, sites: '', list: list, lists: [] }).then(function (r) { return r && r.rules; });
 }
 // before: called before the lines of a file are added.
 function appendBtn(ed, list, before) {
   return btn(tx`Append file…`, function () {
     pickFile(function (text) {
-      importText(text).then(function (r) { return inVersion(r.text, versionOf(ed.get()), list); }).then(function (t) {
-        if (t != null && namesLists(t) && !namesLists(ed.get())) { toast(tx`This file is in a newer version of the rules than the rules here.`); return; }
+      importText(text).then(function (r) { return inVersion(r.text, choiceOf(ed.get()), list); }).then(function (t) {
         if (t != null && before) before();
         if (t != null) ed.set(isNewer(t) ? joined(ed.get(), t) : ed.get().replace(/\n*$/, '\n\n') + (isHiss(t) ? bodyOf(t) : stripMeta(t)));
       }).catch(function (e) { toast(e.message); });
@@ -1986,19 +1995,19 @@ function viewRuleLists(b, h) {
 }
 function viewListEditor(b) {
   var le = state.listEdit;
-  var v = versionOf(le.text);
+  var v = choiceOf(le.text);
   var mitm = el('div', { class: 'small muted', role: 'status' });
   var ed = ruleEditor({ value: le.text, height: 420, list: true, onChange: function (v) { le.text = v; le.changed = true; version.look(); }, onSave: save,
     onCheck: function (r) { mitm.textContent = !r.mitm ? '' : opensText(r.mitm) + '. ' + tx`Each policy that uses this list asks you once before these rules count.`; } });
   le.had = le.had || {}; // the texts before the version was changed, by their version
-  var version = versionRow(function () { return versionOf(ed.get()); }, {
+  var version = versionRow(function () { return choiceOf(ed.get()); }, {
     number: function () { return numberOf(ed.get()); },
-    had: Object.keys(le.had), note: v === '2.1' || offersNewer() ? tx`A list in version 2 or 2.1 can only be used by policies in version 2 or 2.1.` : tx`A list in version 2 can only be used by policies in version 2.`,
+    had: Object.keys(le.had), note: v > '2' || offersNewer() ? tx`A list in version 2 or newer can only be used by policies in version 2 or newer.` : tx`A list in version 2 can only be used by policies in version 2.`,
     to: function (to) {
-      var was = ed.get(), from = versionOf(was);
-      if (to > from) return toVersion({ rules: was, list: true, one: to === '2.1' }).then(function (r) { if (r) { le.had[from] = was; put(r.rules); } });
+      var was = ed.get(), from = choiceOf(was);
+      if (to > from) return toVersion(to, { rules: was, list: true }).then(function (r) { if (r) { le.had[from] = was; put(r.rules); } });
       var f = (ed.last() && ed.last().file) || {}, old = le.had[to];
-      return backTo(to, old, isBlank(was), tx`Empty this list and begin again in version 1?`).then(function (yes) {
+      return backTo(to, from, old, isBlank(was), tx`Empty this list and begin again in version 1?`).then(function (yes) {
         if (!yes) return;
         delete le.had[to];
         put(old != null ? old : formatFile({ name: f.name || le.orig || 'New', description: f.description, source: f.source }));
@@ -2487,8 +2496,8 @@ function viewEditor(b) {
   var rulesNow = ed.rules != null ? ed.rules : policyRulesText(p), sitesNow = ed.sites != null ? ed.sites : p.mitm.join('\n');
   // Both have one version: * in the MITM card is what the rules name. In version 2.1
   // they are one text (one), and there is no MITM card.
-  function versionIn(rules, sites) { return isNewer(rules) ? '2.1' : (isHiss(rules) || isHiss(sites)) && (isHiss(rules) || !rules.trim()) && (isHiss(sites) || !sites.trim()) ? '2' : '1'; }
-  var v = versionIn(rulesNow, sitesNow), hiss = v !== '1', one = v === '2.1' && isBlank(sitesNow) && !p.mitm_lists.length;
+  function versionIn(rules, sites) { return isNewer(rules) ? choiceOf(rules) : (isHiss(rules) || isHiss(sites)) && (isHiss(rules) || !rules.trim()) && (isHiss(sites) || !sites.trim()) ? '2' : '1'; }
+  var v = versionIn(rulesNow, sitesNow), hiss = v !== '1', one = v > '2' && isBlank(sitesNow) && !p.mitm_lists.length;
   if (hiss && !rulesNow.trim()) rulesNow = HEAD + '\n';
   if (v === '2' && !sitesNow.trim()) sitesNow = HEAD + '\n';
   var needs = neededSites(ed, one), opensLine = el('div', { id: 'pol-opens', class: 'small muted tw:mb-1', role: 'status' }), listAsks = el('div', { id: 'pol-list-mitm' });
@@ -2498,17 +2507,20 @@ function viewEditor(b) {
   var version = versionRow(function () { return versionIn(typed().rules, typed().sites); }, {
     number: function () { return numberOf(typed().rules); },
     had: Object.keys(ed.had),
-    note: one ? tx`In version 2.1 the policy's rules and its MITM rules are one text. A policy in version 2 or 2.1 can use rule lists of every version, one in version 1 only those in version 1.`
+    note: one ? tx`In version ${numberOf(rulesNow)} the policy's rules and its MITM rules are one text. A policy in version 2 or newer can use rule lists of every version, one in version 1 only those in version 1.`
       : tx`It is for these rules and for the policy's MITM rules. A policy in version 2 can use rule lists of both versions, one in version 1 only those in version 1.`,
     to: function (to) {
       var was = typed(), from = versionIn(was.rules, was.sites), old = ed.had[to];
       if (to > from) {
         if (p.mitm_lists.length) { toast(tx`Untick this policy's MITM rule lists first: they are in version 1, and a policy in version 2 cannot use them yet.`); return Promise.resolve(); }
-        return toVersion({ rules: was.rules, sites: was.sites, lists: p.lists, one: to === '2.1' }).then(function (r) { if (r) { ed.had[from] = was; put({ rules: r.rules, sites: to === '2.1' ? '' : r.sites }); } });
+        was.lists = p.lists.slice();
+        return toVersion(to, { rules: was.rules, sites: was.sites, lists: p.lists }).then(function (r) { if (r) { ed.had[from] = was; put({ rules: r.rules, sites: to === '2' ? r.sites : '' }); } });
       }
-      return backTo(to, old, isBlank(was.rules) && isBlank(was.sites), tx`Empty the rules and the MITM rules of this policy and begin again in version 1?`).then(function (yes) {
+      return backTo(to, from, old, isBlank(was.rules) && isBlank(was.sites), tx`Empty the rules and the MITM rules of this policy and begin again in version 1?`).then(function (yes) {
         if (!yes) return;
         delete ed.had[to];
+        // The lists were those of the text: here they are ticked again as they were.
+        if (from === '2.2' && old && old.lists) p.lists = old.lists.filter(function (n) { return state.cfg.rule_lists.some(function (l) { return l.name === n; }); });
         put(old || { rules: '', sites: '' });
       });
     } });
@@ -2670,9 +2682,9 @@ function showAsOne(ed) {
   }).catch(function () {}); // it stays in version 2
 }
 function cameText(ed) {
-  if (!ed.came || ed.rules == null || !isNewer(ed.rules)) return null;
+  if (!ed.came || ed.rules == null || choiceOf(ed.rules) !== '2.1') return null;
   return el('div', { class: 'small tw:my-1.5', id: 'pol-came' }, tx`This policy is saved in version 2. Here you see it in version 2.1: its rules and its MITM rules are one text. It is saved so once you change a rule.`,
-    ed.came.notes.length ? el('details', null, el('summary', { class: 'muted tw:cursor-pointer' }, tx`Good to know`), changedRules({ notes: ed.came.notes, errors: [] }, true)[2]) : null);
+    ed.came.notes.length ? el('details', null, el('summary', { class: 'muted tw:cursor-pointer' }, tx`Good to know`), changedRules({ notes: ed.came.notes, errors: [] }, '2.1')[2]) : null);
 }
 // Content rules of a policy (experimental builds): matched against what
 // the mitm experiment intercepts for the policy's devices.

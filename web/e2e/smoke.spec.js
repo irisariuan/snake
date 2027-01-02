@@ -2877,10 +2877,10 @@ test.describe('version 2.1 of the rules', () => {
     await page.locator('#mitm-card summary').first().click();
     await rules.fill('a.example\ndrop:ads.example');
     await page.locator('#pol-mitm-rules').fill('shop.example\ndrop:shop.example/ads');
-    await pick(page, 'Version 2.1');
+    await pick(page, 'Version 2.2');
     const box = page.locator('.dlg');
-    if (await box.count()) await box.getByRole('button', { name: 'Use version 2.1' }).click();
-    await expect(rules).toHaveValue(/^@rules 2\.1\n[^]*ads\.example -> drop[^]*@place mitm \{\n[^]*shop\.example\/ads -> drop\n\}\n$/);
+    await box.getByRole('button', { name: 'Use version 2.2' }).click();
+    await expect(rules).toHaveValue(/^@rules 2\.2\n[^]*ads\.example -> drop[^]*@place mitm \{\n[^]*shop\.example\/ads -> drop\n\}\n$/);
     await expect(page.locator('#mitm-card')).toHaveCount(0);
     await expect(page.locator('#pol-opens')).toHaveText('Opens HTTPS: 2 rules');
     await expect(page.locator('#pol-mitm-auto')).toBeVisible();
@@ -2899,8 +2899,8 @@ test.describe('version 2.1 of the rules', () => {
     await page.locator('.dlg').getByRole('button', { name: 'Use version 1' }).click();
     await expect(rules).toHaveValue('a.example\ndrop:ads.example');
     await expect(page.locator('#pol-mitm-rules')).toHaveValue('shop.example\ndrop:shop.example/ads');
-    await pick(page, 'Version 2.1');
-    if (await box.count()) await box.getByRole('button', { name: 'Use version 2.1' }).click();
+    await pick(page, 'Version 2.2');
+    await box.getByRole('button', { name: 'Use version 2.2' }).click();
     await expect(page.locator('#pol-opens')).toHaveText('Opens HTTPS: 2 rules');
     await page.getByRole('button', { name: 'Update policy' }).click();
     const row = page.locator('#snake table tr').nth(1);
@@ -2909,6 +2909,38 @@ test.describe('version 2.1 of the rules', () => {
     await page.getByRole('button', { name: 'Save & apply' }).click();
     await expect(page.locator('#snake .toast')).toContainText('Saved and applied');
     expect(problems).toEqual([]);
+  });
+
+  test('changes to version 2.2 with its rule lists in the text, and back', async ({ page, request }) => {
+    await list(request, 'M21a', '@rules 2.1\n# @name M21a\nlisted.example\n');
+    await save(request, [{ ...before[0], domains: ['@rules 2.1', 'a.example', 'ads.example -> drop'], asns: [], cidrs: [], mitm: [], lists: ['M21a'] }, ...before.slice(1)]);
+    await edit(page);
+    const rules = rulesOf(page), box = page.locator('.dlg'), tick = page.locator('[data-group="pol-rules"]').getByRole('checkbox', { name: /M21a/ });
+    await expect(page.locator('#snake')).toContainText('Rules in version 2.1');
+    await page.locator('#snake [data-version]').click();
+    await expect(page.getByRole('option')).toHaveText(['Version 1', 'Version 2.1 (Hiss)', 'Version 2.2 (Hiss)']);
+    await page.keyboard.press('Escape');
+    await pick(page, 'Version 2.2');
+    await expect(box).toContainText('Change to version 2.2?');
+    await expect(box).toContainText('drop(cut: false)');
+    await shot(page, 'to-22');
+    await box.getByRole('button', { name: 'Use version 2.2' }).click();
+    await expect(rules).toHaveValue(/^@rules 2\.2\na\.example\nads\.example -> drop\nuse list "M21a"\n$/);
+    await expect(page.locator('#snake')).toContainText('Rules in version 2.2');
+    await expect(tick).toBeChecked();
+    await tick.click();
+    await expect(rules).not.toHaveValue(/use list/);
+    await pick(page, 'Version 2.1');
+    await expect(box).toContainText('What you wrote in version 2.2 is gone.');
+    await box.getByRole('button', { name: 'Use version 2.1' }).click();
+    await expect(rules).toHaveValue('@rules 2.1\na.example\nads.example -> drop');
+    await expect(tick).toBeChecked();
+    // What the change cannot keep stays as it is.
+    await rules.fill('@rules 2.1\n)');
+    await pick(page, 'Version 2.2');
+    await expect(box).toContainText('These rules stay in their version');
+    await box.getByRole('button', { name: 'OK' }).click();
+    await expect(rules).toHaveValue('@rules 2.1\n)');
   });
 
   test('shows a policy in version 2 as one text, and saves it so only when it changed', async ({ page, request }) => {
