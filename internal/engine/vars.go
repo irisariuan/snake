@@ -49,6 +49,7 @@ type varStore struct {
 	own   map[varLookKey]ownValues
 	rules map[int]varRules // by policy
 	redo  sync.Mutex       // one followVars at a time
+	owed  map[int]bool     // policies whose chains writeOwed has to write; redo is held
 	next  time.Time        // for renewEvery
 }
 
@@ -142,12 +143,13 @@ func (e *Engine) runtimePolicy(id int) (config.Policy, bool) {
 }
 
 // lookedUp gives variables the values that rules set when a device looks names up; the
-// first is the one that it asked for. What the device looked up before then goes by them.
-func (e *Engine) lookedUp(policy int, client string, names []string) {
+// first is the one that it asked for. What the device looked up before then goes by them:
+// it reports whether writeOwed has to follow, before the device gets the answer.
+func (e *Engine) lookedUp(policy int, client string, names []string) (set bool) {
 	p, ok := e.runtimePolicy(policy)
 	a, err := netip.ParseAddr(client)
 	if !ok || p.Vars == nil || !p.Enabled || e.Disabled() || len(names) == 0 || err != nil {
-		return
+		return false
 	}
 	client = a.Unmap().String()
 	s, now := e.mitm.Sessions(), e.rem.time()
@@ -165,10 +167,30 @@ func (e *Engine) lookedUp(policy int, client string, names []string) {
 	e.vars.mu.Unlock()
 	if p.Vars.Setters.LookedUp(s, policy, client, names, nothingKnown) {
 		e.followVars(policy, client)
+		return true
 	} else if !ok {
 		e.vars.mu.Lock()
 		delete(e.vars.own, k)
 		e.vars.mu.Unlock()
+	}
+	return false
+}
+
+// writeOwed writes the chains that followVars changed. When it returns, the kernel also
+// knows what another caller's followVars did before.
+func (e *Engine) writeOwed() {
+	s := &e.vars
+	s.redo.Lock()
+	defer s.redo.Unlock()
+	if len(s.owed) > 0 {
+		e.writeVars(slices.Sorted(maps.Keys(s.owed))...)
+		s.owed = nil
+	}
+}
+
+func (e *Engine) writeVars(ids ...int) {
+	if err := e.writeSessionChains(ids...); err != nil {
+		logx.Warnf("rules with variables: %v", err)
 	}
 }
 
@@ -359,8 +381,8 @@ func (e *Engine) followAllVars() {
 	if renew {
 		e.renewVars(list)
 		for id, on := range with {
-			if on {
-				e.endForgotten(id, "")
+			if on && e.endForgotten(id, "") {
+				e.writeVars(id)
 			}
 		}
 	}
@@ -371,15 +393,16 @@ func (e *Engine) followAllVars() {
 	}
 	for _, d := range list {
 		e.followVars(d.policy, d.client)
+		e.writeOwed() // not once for all: lookups may wait for it
 	}
 }
 
 // endForgotten ends the sessions of a policy, or of one device, that no lookup stands for
-// any more and whose rule does not do that now.
-func (e *Engine) endForgotten(policy int, client string) {
+// any more and whose rule does not do that now. It reports whether there were any.
+func (e *Engine) endForgotten(policy int, client string) bool {
 	p, ok := e.runtimePolicy(policy)
 	if !ok || p.Vars == nil {
-		return
+		return false
 	}
 	var own []Session
 	for _, se := range e.Sessions(policy) {
@@ -388,7 +411,7 @@ func (e *Engine) endForgotten(policy int, client string) {
 		}
 	}
 	if len(own) == 0 {
-		return
+		return false
 	}
 	s := &e.vars
 	known := map[sessionKey]bool{}
@@ -431,13 +454,9 @@ func (e *Engine) endForgotten(policy int, client string) {
 		}
 		over[k] = !ok
 	}
-	if len(e.endSessions(policy, func(se *Session) bool {
+	return len(e.endSessions(policy, func(se *Session) bool {
 		return over[sessionKey{policy, se.Client, se.Addr}] && holdsByVar(se.Rule)
-	})) > 0 {
-		if err := e.writeSessionChains(policy); err != nil {
-			logx.Warnf("rules with variables: %v", err)
-		}
-	}
+	})) > 0
 }
 
 // renewVars begins the sessions of these devices anew that are soon over, or missing, where
@@ -538,7 +557,8 @@ func (e *Engine) putActs(d varDevice, acts map[string]*varAct) (changed bool) {
 }
 
 // followVars decides again what rules do with the sites that a device looked up before,
-// where they ask for a variable that has another value now, or are others.
+// where they ask for a variable that has another value now, or are others. The caller
+// does writeOwed.
 func (e *Engine) followVars(policy int, client string) {
 	p, ok := e.runtimePolicy(policy)
 	if !ok || p.Vars == nil || !p.Enabled || e.Disabled() {
@@ -627,12 +647,13 @@ func (e *Engine) followVars(policy int, client string) {
 	maps.DeleteFunc(acts, func(x string, act *varAct) bool {
 		return held[x] == match.ActDrop || held[x] == act.kind
 	})
-	if e.putActs(d, acts) || changed {
-		if err := e.writeSessionChains(policy); err != nil {
-			logx.Warnf("rules with variables: %v", err)
+	changed = e.putActs(d, acts) || changed
+	if e.endForgotten(policy, client) || changed {
+		if s.owed == nil {
+			s.owed = map[int]bool{}
 		}
+		s.owed[policy] = true
 	}
-	e.endForgotten(policy, client)
 	logx.Debugf("policy %s: %d sites that %s looked up go by other values of variables", p.Name, len(names), client)
 }
 

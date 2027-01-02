@@ -170,8 +170,12 @@ phone looks chat.example up  --> blocked while $work is true, for this phone onl
   another way goes it when the connection is opened again.
 - The rule holds as long as the variable has its value. With `for:` it starts at a lookup only,
   and holds as long as `for:` says, also when the variable has another value by then.
-- A device's IPv4 address and its IPv6 addresses count as different devices. The values are gone
-  after a restart of Snake.
+- The values are kept for each address of a device. What a lookup sets, it sets for all addresses
+  of the device that the router knows then (see [Device sessions](#device-sessions)). A new
+  address, such as an IPv6 address of the next day, starts with the first values, so a name that
+  switches a variable (`not $work`) can then set the two apart: use one name for each value. What MITM
+  rules set is for the address that the device connected from. The values are gone after a restart
+  of Snake.
 - `redirect` cannot ask a variable, and for a site that a `redirect` leads elsewhere a new value
   counts from the next lookup.
 - Where several policies for a device have such rules for one name, the first that does something
@@ -527,6 +531,12 @@ connection** to the address: the daemon renews every session that still has a li
 the countdown only starts once the last connection closed, and a new connection within the TTL
 renews it. After it ends, the device's next lookup starts a new one.
 
+- A device that asks over IPv6 gets the sessions of a site's IPv4 addresses for its IPv4 address,
+  and the other way round. The router finds the other addresses by the MAC address, in its table of
+  neighbours and the DHCP leases: at most 8 of a device, those used last. So this is not for VPN
+  clients, which have none, and an address that the router does not know yet counts from the next
+  lookup. The `if:` part of a rule looks at the connections of all these addresses. Devices behind
+  a repeater that gives them all its own MAC address can share sessions, conditions and variables.
 - Precedence within a policy: `!` exclusions, then `drop:`, then `session:`, then plain rules.
   So `session:` narrows routing: `example.com` plus `session:cdn.example.com` routes
   `cdn.example.com` only per device.
@@ -558,7 +568,8 @@ Options are separated by `;` or `,`.
 
 They stay until a `set=0` or `set=toggle` lookup ends them (or *Flush learned*), whatever the
 connections do, and are saved in `sessions.json` so they survive restarts. `toggle` flips at
-**every** matching lookup, and devices look names up again on their own, so it suits names a
+**every** matching lookup, for each address of the device by itself (one that is new, such as a
+new IPv6 address, starts without a session), and devices look names up again on their own, so it suits names a
 device looks up on purpose (a "switch" name) rather than busy sites. A timed rule never shortens
 a permanent session.
 
