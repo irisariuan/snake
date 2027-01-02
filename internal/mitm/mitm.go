@@ -75,6 +75,9 @@ type Config struct {
 	// Hiss are the lists of policies in version 2 of the rules, by id, in place
 	// of those in Lists.
 	Hiss map[int]Tab
+	// Vars are the policies whose other rules have variables: their values stay, also
+	// while nothing is intercepted.
+	Vars map[int]bool
 	// Redirects are the policies' redirect: rules (Request.To). When they
 	// change, what was noted about sites that failed is forgotten.
 	Redirects []string
@@ -106,6 +109,10 @@ type Proxy struct {
 // SetClock says what rules are told of the time; ok false: it is not known. Set it before
 // use.
 func (m *Proxy) SetClock(f func() (now time.Time, ok bool)) { m.engine.Sessions.Clock = f }
+
+// Sessions has what rules in Hiss remember of devices. The variables (var) are those of a
+// policy's rules for connections too.
+func (m *Proxy) Sessions() *ruleset.Sessions { return m.engine.Sessions }
 
 // New returns a proxy that keeps its authority in dir. roots verify the
 // sites' certificates (nil: the system's).
@@ -191,6 +198,7 @@ func (m *Proxy) Configure(c Config) error {
 		}
 		lists[id] = x
 	}
+	c.Vars = maps.Clone(c.Vars)
 	c.Policies, c.Nets = maps.Clone(c.Policies), slices.Clone(c.Nets)
 	c.Redirects = slices.Clone(c.Redirects)
 	m.engine.Limit(c.MaxConns)
@@ -198,7 +206,7 @@ func (m *Proxy) Configure(c Config) error {
 	err := m.engine.Configure(config.MITM{On: c.Enabled, ECHOnly: !c.Plain, ECHAsSent: c.AsSent, BlockRefused: c.BlockRefused}, lists)
 	// What rules set ends with the policy.
 	m.engine.Sessions.Prune(func(policy int) map[string]bool {
-		if _, ok := c.Hiss[policy]; ok {
+		if _, ok := c.Hiss[policy]; ok || c.Vars[policy] {
 			return map[string]bool{}
 		}
 		return nil

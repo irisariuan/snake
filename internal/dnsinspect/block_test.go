@@ -89,7 +89,7 @@ func TestBlockerDevices(t *testing.T) {
 func TestBlockerCondition(t *testing.T) {
 	holds, client := false, ""
 	b := blocker(BlockPolicy{Set: match.MustCompile([]string{"if:game.example.com;then:drop[blockdns=1]:ads.example.com"}),
-		Holds: func(c string, _ *match.Route) bool { client = c; return holds }})
+		Holds: func(c, _ string, _ *match.Route) bool { client = c; return holds }})
 	q := from("192.168.1.20", "192.168.1.1", dnsQuery(t, "ads.example.com"))
 	if _, _, drop := b.refuse(q, ""); drop || client != "192.168.1.20" {
 		t.Errorf("condition not met: %v for %q", drop, client)

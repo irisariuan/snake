@@ -218,12 +218,14 @@ func (e *Engine) LearnedAddrs(ref, kind, q string, limit int) (LearnedView, erro
 				a.Matched = rc.Matched
 			}
 			a.Source = rules[rc.Rule].Source
+			a.Rule = e.showRule(p.ID, rc.Rule)
 			a.Device = devices[rc.Client]
 		}
 		v.Addrs = append(v.Addrs, a)
 	}
 	if isDNSKind(k) {
 		for _, r := range rules {
+			r.Rule = e.showRule(p.ID, r.Rule)
 			v.Rules = append(v.Rules, *r)
 		}
 		sort.Slice(v.Rules, func(i, j int) bool {
@@ -366,6 +368,7 @@ func (e *Engine) sessionView(p config.Policy, kind, q string, limit int) Learned
 			continue
 		}
 		v.Total++
+		s.Rule = e.showRule(p.ID, s.Rule)
 		if rules[s.Rule] == nil {
 			rules[s.Rule] = &RuleCount{Rule: s.Rule}
 		}
@@ -406,7 +409,7 @@ func (e *Engine) forgetSessions(policy int, kind string, req ForgetRequest) int 
 		}
 	}
 	n := len(e.endSessions(policy, func(se *Session) bool {
-		return se.Source == src && (req.All || (req.Rule != nil && se.Rule == *req.Rule) || addrs[se.Addr])
+		return se.Source == src && (req.All || (req.Rule != nil && e.showRule(policy, se.Rule) == *req.Rule) || addrs[se.Addr])
 	}))
 	if n > 0 {
 		_ = e.writeSessionChains(policy)

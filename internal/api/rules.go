@@ -377,10 +377,17 @@ func ExportList(l config.RuleList) string {
 }
 
 // ExportPolicy renders a policy's rules; expand also inlines its rule lists. Rules
-// in Hiss are then in version 1, as the router carries them out at the time of clock.
+// in Hiss are then in version 1, as the router carries them out at the time of clock. One
+// that asks for a variable is a comment: version 1 has none.
 func ExportPolicy(c *config.Config, p config.Policy, expand bool, clock config.Clock) string {
 	if expand {
+		vars := c.VarsOf(p)
 		p = c.ExpandAt(p, clock)
+		for i, d := range p.Domains {
+			if config.AsksVar(d) {
+				p.Domains[i] = "# " + vars.Show(d)
+			}
+		}
 	}
 	f := rulefile.File{Name: p.Name, Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs}
 	out := FormatRules(f)

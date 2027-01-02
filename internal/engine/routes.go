@@ -7,10 +7,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-hiss/convert"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake/internal/netfilter"
 	"github.com/irisariuan/snake/internal/webrtc"
@@ -124,18 +126,31 @@ func readLive(r io.Reader, client string, out map[string]bool) {
 	}
 }
 
-// condHolds evaluates a rule's if: part for a device, from its live
-// destinations.
-func (e *Engine) condHolds(policy int, rt *match.Route, live map[string]bool) bool {
+// condHolds evaluates a rule's if: part for a device's lookup of a name.
+func (e *Engine) condHolds(policy int, rt *match.Route, client, name string) bool {
+	p, _ := e.runtimePolicy(policy)
+	p.ID = policy
+	return e.asking(p, client, name).holds(rt)
+}
+
+// holds evaluates a rule's if: part, from the device's live destinations and
+// its variables.
+func (a *asking) holds(rt *match.Route) bool {
 	if rt.If == nil {
 		return true
 	}
-	c := &e.cond
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return rt.If.Eval(func(a *match.Expr) bool {
-		for addr := range c.m[condKey{policy, rt.Raw, a.ID}] {
-			if live[addr] {
+	if a.live == nil && slices.ContainsFunc(rt.If.All(), func(x *match.Expr) bool { return !convert.IsCondition(x.Atom.Raw) }) {
+		a.live = a.e.liveDsts(a.client)
+	}
+	c := &a.e.cond
+	return rt.If.Eval(func(x *match.Expr) bool {
+		if convert.IsCondition(x.Atom.Raw) {
+			return a.vars.Fits(x.Atom.Raw, a.value())
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for addr := range c.m[condKey{a.policy, rt.Raw, x.ID}] {
+			if a.live[addr] {
 				return true
 			}
 		}
@@ -189,37 +204,20 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 // match.ActDrop or ""). all are the answer's names, for what a drop[...]:
 // rule excepts with not: (none: matched and name).
 func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, name, matched string, all ...string) (string, error) {
-	cfg := e.runtime()
-	if cfg == nil {
+	p, ok := e.runtimePolicy(policy)
+	if !ok {
 		return "", nil
 	}
-	var set *match.Set
-	for _, p := range cfg.Policies {
-		if p.ID == policy {
-			set = e.domainSet(p)
-		}
-	}
-	if set == nil {
-		return "", nil
-	}
-	var live map[string]bool
+	set := e.domainSet(p)
 	var errs []string
 	if len(all) == 0 {
 		all = []string{matched, name}
 	}
-	for _, st := range set.StepsOf(all, matched, name) {
-		kind, opts := match.ActDrop, match.Opts{}
-		if st.Route != nil {
-			if st.Route.If != nil && live == nil {
-				live = e.liveDsts(client)
-			}
-			a := st.Route.Pick(e.condHolds(policy, st.Route, live), matched, name)
-			if a == nil {
-				continue
-			}
-			kind, opts = a.Kind, a.Opts
-		} else {
-			opts = st.Drop.Opts
+	a, steps := e.asking(p, client, name), set.StepsOf(all, matched, name)
+	for _, st := range steps {
+		kind, opts, ok := a.picks(st, matched)
+		if !ok {
+			continue
 		}
 		source := SessionRule
 		if kind == match.ActDrop {
@@ -229,6 +227,7 @@ func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, na
 			errs = append(errs, err.Error())
 		}
 	}
+	e.rememberLook(p, set, a, steps, addrs, matched, all)
 	var err error
 	if len(errs) > 0 {
 		err = fmt.Errorf("%s", strings.Join(errs, "; "))

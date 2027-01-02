@@ -203,6 +203,7 @@ type Engine struct {
 	sniStats    func() sniproxy.Stats
 	sessWriteMu sync.Mutex // serialises writeSessionChains
 	cond        condStore  // addresses of route: rules' if: atoms
+	vars        varStore   // lookups that rules with variables are about
 	rem         rememberStore
 	// conntrackPath is the kernel's connection table (tests replace it).
 	conntrackPath string
@@ -1462,12 +1463,13 @@ func (e *Engine) configureDNSBlock(cfg *config.Config, states []netfilter.Policy
 			continue
 		}
 		id := p.ID
-		bp := dnsinspect.BlockPolicy{ID: id, Name: p.Name, Set: e.domainSet(p), Holds: func(client string, r *match.Route) bool {
-			return e.condHolds(id, r, e.liveDsts(client))
+		bp := dnsinspect.BlockPolicy{ID: id, Name: p.Name, Set: e.domainSet(p), Holds: func(client, name string, r *match.Route) bool {
+			return e.condHolds(id, r, client, name)
 		}, Refused: func(client, rule, name string) {
 			if err := e.refusedLookup(id, client, rule, name); err != nil {
 				logx.Warnf("refused lookup of a blockdns name: %v", err)
 			}
+			e.lookedUp(id, client, []string{name})
 		}}
 		bp.All = len(st.Clients) > 0 && !p.HasDestinations()
 		if st.Redirects {
@@ -1835,7 +1837,7 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 	var out []dnsinspect.Rules
 	for _, st := range states {
 		p := st.Policy
-		if !p.HasDomains() && !p.HasDrops() {
+		if !p.HasDomains() && !p.HasDrops() && p.Vars == nil {
 			continue
 		}
 		r := dnsinspect.Rules{ID: p.ID, Name: p.Name, Set: e.domainSet(p), FollowCNAME: !p.IgnoreCNAME, DropPretend: p.Pretends()}
@@ -1880,6 +1882,10 @@ func (e *Engine) dnsRules(states []netfilter.PolicyState, caps Caps) []dnsinspec
 			r.Route = func(client string, addrs []string, rule, name, matched string, all []string) (string, error) {
 				return e.RouteAction(id, client, addrs, rule, name, matched, all...)
 			}
+		}
+		if p.Vars != nil {
+			id := p.ID
+			r.LookedUp = func(client string, names []string) { e.lookedUp(id, client, names) }
 		}
 		out = append(out, r)
 	}
@@ -2174,6 +2180,7 @@ func (e *Engine) Warnings() []string {
 		}
 	}
 	w = append(w, e.timeWarnings(cfg)...)
+	w = append(w, e.varWarnings(cfg)...)
 	for _, p := range cfg.Policies {
 		if p.RulesMistake != "" && p.Enabled {
 			w = append(w, fmt.Sprintf("policy %q blocks the whole internet for its devices, because its rules have a mistake: %s", p.Name, p.RulesMistake))

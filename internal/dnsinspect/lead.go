@@ -105,7 +105,7 @@ func (b *Blocker) Redirect(client netip.Addr, mac, name string) (*BlockPolicy, m
 			continue
 		}
 		if r := p.Set.MatchAny(name); r.Matched {
-			q, ok := Leads(p.Set, name, func(r *match.Route) bool { return p.Holds != nil && p.Holds(client.String(), r) })
+			q, ok := Leads(p.Set, name, func(r *match.Route) bool { return p.Holds != nil && p.Holds(client.String(), name, r) })
 			if ok && p.Lead != nil {
 				return p, q, true
 			}

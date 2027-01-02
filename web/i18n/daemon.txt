@@ -1384,7 +1384,6 @@ a router cannot do {0}: yet
 a router cannot read who else it is for, or for how long
 a router does not block a site that a connected(...) of this policy asks for: leave it out, as in and not {0}
 a router does not see which app connects: put this rule in a Snake App
-a router has no variables (var) yet
 a router looks at redirects of names first: put this one for an address below them
 a router sees connections to a site only if this policy takes it: add a line {0}
 a router stays on its own network, so on join and on leave never start there
@@ -1481,16 +1480,12 @@ of the request
 on a router ! leaves out names of sites only, each by itself
 on a router * alone does not go in a policy's rules: name the sites, or write ** for every one
 on a router a rule does one thing: write a line for each
-on a router a rule names the sites that it is for, as in connected(a.example) and b.example
 on a router a rule that routes names each site by itself: leave out others with a line of their own, as in !ads.example.com, or say how long it holds, as in -> route(for: 10m)
-on a router a rule with route and for:, or with connected(...), would end this block too early: name other sites there
 on a router addresses and networks have a line of their own, without and, not or for:
 on a router an extension blocks beside a rule that routes by it, as in extension('{0}') == 'yes' -> route
 on a router an extension only says whether the policy takes a connection: extension('NAME') == 'WORD' -> route
 on a router ask an extension for one word, as in extension('NAME') == 'WORD'
 on a router choose the devices in the policy, not in a rule
-on a router connected(...) and sites cannot stand on two sides of an or: write two rules
-on a router connected(...) only goes with others of its kind
 on a router dns: true does not go with for:
 on a router not only leaves something out of other sites: write ** and not ads.example.com for every other one
 on a router redirect is for a site or an address by itself, as in old.example -> redirect(new.example)
@@ -1767,7 +1762,6 @@ on a router a drop comes before a redirect, whatever prioritize says: leave the 
 on a router a redirect comes before all that takes a site, whatever prioritize says, and these two can meet
 on a router a redirect of a name comes before one of an address, whatever prioritize says, and these two can meet
 on a router an address is taken or blocked whatever name leads to it: so prioritize only decides between lines for names, and these two can meet
-on a router prioritize does not decide about a line with for:, reverse_dns:, connected(...) or extension(...), and these two can meet
 on a router redirect takes one destination, without else: a router only says where a name leads, so it does not learn that a connection failed
 on a router too many lines have a prioritize that lifts them above others: write fewer of them, or for larger sites
 on leave turns no policy off: to keep a network from answering is enough to make it look as if the device had left
@@ -1831,6 +1825,16 @@ policy "{0}" was turned on by a rule that goes by the clock
 policy "{0}" was turned off by a rule that goes by the clock
 other rules count from now on, by the time of day
 the clock is not set: rules that ask for the time block until it is
-on a router on time(...) turns policies on and off, and nothing else yet: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop
 on a router the rules of a policy ask for too many different times for so many lines: use fewer times, or put these lines into a policy of their own
 policy "{0}" has rules that ask for the time, and this router's kernel cannot show Snake the lookups (NFQUEUE): an address that was looked up before such a rule starts or ends can go on by the other one
+on a router a rule names the sites that it is for, as in connected(a.example) and b.example, or ** and $work
+on a router a rule with route and for:, connected(...) or a variable, would end this block too early: name other sites there
+on a router an or cannot have a site on one side and connected(...) or a variable on the other: write two rules
+on a router connected(...) only goes with others of its kind and with variables
+on a router on time(...) sets variables and turns policies on and off, and nothing else: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop
+on a router prioritize does not decide about a line with for:, reverse_dns:, connected(...), extension(...) or a variable, and these two can meet
+on a router then does not go with set(...): write a line for each
+on a router a variable is set when a device looks a site up: name the site, as in a.example -> set($work, yes)
+on a router a line with set(...) cannot ask connected(...) or extension(...)
+on a router a redirect cannot ask a variable: where a name leads stays in the memory of a device, so a new value would count too late
+policy "{0}" has rules with variables, and they do nothing: this router's kernel cannot show Snake what devices look up (NFQUEUE)

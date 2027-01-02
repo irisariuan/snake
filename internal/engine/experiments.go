@@ -179,6 +179,14 @@ func (e *Engine) takenPolicies(cfg *config.Config, states []netfilter.PolicyStat
 func (e *Engine) configureMITM(cfg *config.Config, live []fwnet.Iface) bool {
 	sc, on := mitmScope(cfg)
 	c := mitm.Config{Enabled: on}
+	for _, p := range cfg.Policies {
+		if p.Enabled && p.Vars != nil {
+			if c.Vars == nil {
+				c.Vars = map[int]bool{}
+			}
+			c.Vars[p.ID] = true
+		}
+	}
 	if c.Enabled {
 		c.Sites = cfg.MITM.SiteLines()
 		c.Lists, c.Named, c.Hiss = map[int][]string{}, map[int][]string{}, map[int]mitm.Tab{}

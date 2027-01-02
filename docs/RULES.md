@@ -134,6 +134,49 @@ and again at the minute when others count:
 - Devices that follow this router by [its own policies](APPS.md) get the rules as they are, and go
   by their own clock. A policy that asks for the time cannot be copied as rules of version 1.
 
+### Variables
+
+```
+@rules 2.1
+var work = false
+start.example -> set($work, true, for: 8h)
+stop.example -> set($work, false)
+chat.example and $work -> drop
+```
+
+Each device has values of its own. The router sees what a device looks up, not which name a
+connection is for:
+
+```
+phone looks start.example up --> $work is true for the phone, for 8 hours
+                             \--> chat.example, which it looked up before, is blocked at once
+phone looks chat.example up  --> blocked while $work is true, for this phone only
+```
+
+- A variable is set when a device looks the site up, before it gets the answer. A site whose
+  address the device still remembers sets nothing. Devices that hide their lookups (encrypted
+  DNS that is not blocked) set nothing either.
+- What a lookup sets counts for the site itself two seconds later, so that the first connection
+  still goes by the value from before.
+- For the other sites it counts for the next connections at once. The daemon remembers for a day
+  what each device looked up that such a rule is about (256 names of a device, 4096 in all). What
+  the MITM rules or `on time(...)` set, and the end of `for:`, count within about two seconds.
+- An address that gets blocked is blocked at once, for open connections too. One that gets
+  another way goes it when the connection is opened again.
+- The rule holds as long as the variable has its value. With `for:` it starts at a lookup only,
+  and holds as long as `for:` says, also when the variable has another value by then.
+- A device's IPv4 address and its IPv6 addresses count as different devices. The values are gone
+  after a restart of Snake.
+- `redirect` cannot ask a variable, and for a site that a `redirect` leads elsewhere a new value
+  counts from the next lookup.
+- Where several policies have such rules for one name, only the first of them acts, as for other
+  rules that act for one device.
+- A kernel without NFQUEUE does not show Snake the lookups, so these rules do nothing there. A
+  warning says so.
+- *Learned addresses* and the domain test show such a rule with its condition, as in
+  `if:$work;then:drop:chat.example`. `snake rules export --expand` writes it as a comment, and a
+  policy with variables cannot be copied to a device as rules of version 1.
+
 ## In which order rules count
 
 1. `!` leaves a name out. A later policy can still take it.

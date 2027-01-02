@@ -159,7 +159,7 @@ func refusedLookupEndsRouteWith(t *testing.T, core bool) {
 		}
 	}
 	_ = os.WriteFile(ct, []byte(conn(device, "198.51.100.10")), 0o644)
-	refused, ok := set.BlocksLookup("chat.example", func(r *match.Route) bool { return e.condHolds(p.ID, r, e.liveDsts(device)) })
+	refused, ok := set.BlocksLookup("chat.example", func(r *match.Route) bool { return e.condHolds(p.ID, r, device, "chat.example") })
 	if !ok {
 		t.Fatal("lookup not refused")
 	}

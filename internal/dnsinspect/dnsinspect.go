@@ -63,6 +63,9 @@ type Rules struct {
 	// redirect: rule for a site that leads to these addresses; then names is that site.
 	// nil: nobody asks.
 	Seen func(led string, names []string, addrs []net.IP)
+	// LookedUp is told of what a device looks up, before it gets the answer and
+	// after the rules did what they do with it. nil: nobody asks.
+	LookedUp func(client string, names []string)
 }
 
 // Answer is the relevant content of a DNS response.
@@ -545,7 +548,12 @@ func (i *Inspector) Led(policy int, rule, name string, dst net.IP, ans Answer) e
 		}
 	}
 	if w := i.apply(r, match.Result{Matched: true, Rule: rule, Name: name}, Answer{Question: name, IPs: ans.IPs}, dst); w != nil {
-		return w()
+		if err := w(); err != nil {
+			return err
+		}
+	}
+	for _, tell := range lookedUp(rules, dst, Answer{Question: name}) {
+		tell()
 	}
 	return nil
 }
@@ -597,10 +605,11 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 			works = append(works, w)
 		}
 	}
-	switch len(works) {
-	case 0:
+	told := lookedUp(rules, dst, ans)
+	switch {
+	case len(works)+len(told) == 0:
 		return nil
-	case 1:
+	case len(works) == 1 && len(told) == 0:
 		return works[0]
 	}
 	return func() error {
@@ -608,8 +617,29 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 		for _, w := range works {
 			errs = append(errs, w())
 		}
+		for _, tell := range told {
+			tell()
+		}
 		return errors.Join(errs...)
 	}
+}
+
+// lookedUp are the calls of Rules.LookedUp for an answer to a device.
+func lookedUp(rules []Rules, dst net.IP, ans Answer) (out []func()) {
+	if dst.IsLoopback() { // the router itself
+		return nil
+	}
+	for _, r := range rules {
+		if r.LookedUp == nil {
+			continue
+		}
+		names := []string{ans.Question}
+		if r.FollowCNAME {
+			names = append(names, ans.Chain...)
+		}
+		out = append(out, func() { r.LookedUp(dst.String(), names) })
+	}
+	return out
 }
 
 // Plain is the plain rule of a result with Route, which counts where none of

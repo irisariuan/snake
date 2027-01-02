@@ -270,7 +270,8 @@ shop.example/ads -> drop
 
 - The router does not turn these into version 1: it carries them out as the Snake Apps do.
   `var` and `set` work. Each device, told by its address, has its own values. They end when
-  Snake restarts, and when the policy or its tab is no longer in use.
+  Snake restarts, and when the policy or its tab is no longer in use. In version 2.1 the rules of
+  the policy have [the same variables](RULES.md#variables).
 - `*` has one meaning: every site that the policy takes or leads elsewhere, or that the tab
   names.
 - The router refuses what it does not know there: `app(...)`, `device(...)`, `group(...)`,

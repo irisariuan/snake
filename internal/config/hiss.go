@@ -63,6 +63,7 @@ type carried struct {
 	errs    []RuleError
 	times   *convert.Times // what they ask of the time; nil: nothing
 	timed   *ruleset.Rules // those that start by the clock; nil: none
+	vars    *Vars          // nil: none
 	lists   bool           // the lists in version 1 are among them
 	mixes   bool           // what its rules do depends on the lists in version 1
 	keys    []ruleKey      // in lately
@@ -244,7 +245,7 @@ func (c *Config) translateAt(p Policy, clock *Clock, get func(key ruleKey, make 
 				// Without any the policy would be for all that its devices do.
 				out.domains, out.from = append(out.domains, NoSite), append(out.from, place{})
 			}
-			out.times, out.timed, out.keys = all.times, all.timed, all.keys
+			out.times, out.timed, out.vars, out.keys = all.times, all.timed, all.vars, all.keys
 			return out
 		})
 	}
@@ -374,7 +375,7 @@ func carry(texts []text, converted *text, way string) *carried {
 		for _, t := range texts {
 			all = append(all, t.text)
 		}
-		out.timed = ruleset.TimedOf(set, all)
+		out.timed, out.vars = ruleset.TimedOf(set, all), varsOf(set, all)
 	} else {
 		rules, errs = convert.ForRouter(convert.TimesOf(set).Rules(set, way))
 	}

@@ -585,7 +585,7 @@ func (e *Engine) TestDomain(name string) DomainTest {
 				res.Notes = append(res.Notes, "policy is limited to selected devices")
 				for _, o := range cfg.Policies {
 					if r := e.domainSet(o).MatchAny(name); o.ID != p.ID && o.Enabled && !o.TagOnly() && r.Matched && !r.Drop {
-						res.Notes = append(res.Notes, fmt.Sprintf("policy %q has a rule for this name too: %s. What it does for its other devices was not tested", o.Name, r.Rule))
+						res.Notes = append(res.Notes, fmt.Sprintf("policy %q has a rule for this name too: %s. What it does for its other devices was not tested", o.Name, e.showRule(o.ID, r.Rule)))
 					}
 				}
 			}
@@ -623,7 +623,7 @@ func (e *Engine) TestDomain(name string) DomainTest {
 		}
 	}
 	if ok {
-		res.Policy, res.PolicyID, res.Matched, res.Via = p.Name, p.ID, mr.Rule, mr.Name
+		res.Policy, res.PolicyID, res.Matched, res.Via = p.Name, p.ID, e.showRule(p.ID, mr.Rule), mr.Name
 		e.mu.Lock()
 		res.Tunnel = e.active[p.ID]
 		dnsOn := e.dnsOn
@@ -646,7 +646,7 @@ func (e *Engine) TestDomain(name string) DomainTest {
 				res.Notes = append(res.Notes, fmt.Sprintf("%d route/drop rules match: a device's lookup applies them top to bottom, so for an address the last one wins", len(steps)))
 			}
 			for _, st := range steps {
-				for _, n := range stepNotes(st, e.sessionTTL(), mr.Name, name) {
+				for _, n := range stepNotes(st, e.sessionTTL(), p.Vars.Show, mr.Name, name) {
 					if mr.Plain != "" {
 						n = strings.TrimSuffix(strings.TrimSuffix(n, "; they are not added to the policy's sets"), "; the addresses are not added to the policy's sets")
 					}
@@ -993,7 +993,7 @@ func (e *Engine) LeakChecks() []LeakCheck {
 }
 
 // stepNotes explains what a route/drop session rule does with a name.
-func stepNotes(st match.Step, defTTL time.Duration, names ...string) []string {
+func stepNotes(st match.Step, defTTL time.Duration, show func(rule string) string, names ...string) []string {
 	what := func(kind string, o match.Opts) string {
 		verb := "routed through the tunnel"
 		if kind == match.ActDrop {
@@ -1039,6 +1039,17 @@ func stepNotes(st match.Step, defTTL time.Duration, names ...string) []string {
 	rt := st.Route
 	if rt.If == nil {
 		return []string{"route: rule: a device's lookup of this name makes its addresses " + act(rt.Pick(true, names...)) + "; they are not added to the policy's sets"}
+	}
+	if config.AsksVar(rt.Raw) {
+		cond, _, _ := strings.Cut(show(rt.Raw), ";then:")
+		cond = strings.TrimPrefix(strings.TrimPrefix(cond, "if:"), "not:not:")
+		var out []string
+		for i, how := range []string{"holds", "does not hold"} {
+			if a := rt.Pick(i == 0, names...); a != nil {
+				out = append(out, fmt.Sprintf("rule with a variable: while %s %s for a device, the addresses of this name that it looked up are %s", cond, how, act(a)))
+			}
+		}
+		return out
 	}
 	return []string{
 		"conditional rule: when a device has a live connection to an address of the if: names, its lookup of this name makes the addresses " + act(rt.Pick(true, names...)),
