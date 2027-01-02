@@ -16,7 +16,7 @@ import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
 import { askColours, codeBox, coloured, typeOf } from './code.js';
 import { adding, addedTo, hissOf, askRule, askTry, changesView } from './tryrules.js';
-import { mitmRows, mitmBelow, kindRow, draftOf, toMITM, editMITMList, siteLines, listLines, choices } from './mitmlists.js';
+import { mitmRows, mitmBelow, kindRow, draftOf, staysRules, toMITM, editMITMList, siteLines, listLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
 import { HEAD, NEWER, isBlank, isHiss, isNewer, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
 import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
@@ -1459,10 +1459,12 @@ function inVersion(text, to, list) {
   if (is > to) { toast(is === '2.1' && !offersNewer() ? tx`This file is in a newer version of the rules than the rules here.` : tx`This file is in a newer version of the rules than the rules here. Choose a newer version first.`); return Promise.resolve(null); }
   return toVersion({ rules: text, sites: '', list: list, lists: [], one: to === '2.1' }).then(function (r) { return r && r.rules; });
 }
-function appendBtn(ed, list) {
+// before: called before the lines of a file are added.
+function appendBtn(ed, list, before) {
   return btn(tx`Append file…`, function () {
     pickFile(function (text) {
       importText(text).then(function (r) { return inVersion(r.text, versionOf(ed.get()), list); }).then(function (t) {
+        if (t != null && before) before();
         if (t != null) ed.set(isNewer(t) ? joined(ed.get(), t) : ed.get().replace(/\n*$/, '\n\n') + (isHiss(t) ? bodyOf(t) : stripMeta(t)));
       }).catch(function (e) { toast(e.message); });
     });
@@ -1919,14 +1921,14 @@ function openRead(text, name, source, from) {
     if (!f.source && source) f.source = source;
     if (!f.name) f.name = name;
     var le = { orig: '', text: formatFile(f) };
+    le.read = le.text;
     function rules() { r.tell(); state.listEdit = le; }
-    if (!left || isHiss(text) || !mayListMITM()) return rules();
+    if (isHiss(text) || !mayListMITM()) return rules();
     return api('POST', '/api/mitm/lists/read', from).then(function (m) {
-      var d = draftOf(m, name, source);
-      if ((m.left_out_count || 0) >= left) { le.other = { was: le.text, draft: d }; return rules(); }
-      if (left !== Infinity) d.other = { was: d.text, draft: le };
-      state.mitmEdit = d;
-    }, rules);
+      le.mitm = draftOf(m, name, source);
+      if ((m.left_out_count || 0) >= left) return rules();
+      state.mitmEdit = left === Infinity ? le.mitm : Object.assign({}, le.mitm, { rules: le });
+    }, function (e) { le.refused = e.message; rules(); });
   }).then(function () { render(); window.scrollTo(0, 0); }).catch(function (e) { toast(e.message); });
 }
 function viewRuleLists(b, h) {
@@ -1997,6 +1999,8 @@ function viewListEditor(b) {
       });
     } });
   function put(text) { le.text = text; le.changed = true; render(); }
+  // Lines of a file, as the daemon read them for the rules (staysRules).
+  function fromFile() { le.read = ''; le.mitm = le.refused = null; }
   function save() {
     if (le.saving) return; // kept in le: the page may redraw meanwhile
     le.saving = true;
@@ -2018,12 +2022,12 @@ function viewListEditor(b) {
   }
   b.appendChild(el('h3', null, le.orig ? tx`Edit rule list ${le.orig}` : tx`New rule list`));
   // From version 2.1 on, one list has the rules for both.
-  if (!le.orig && v === '1' && mayListMITM()) b.appendChild(kindRow(false, function () { if (!le.saving) { state.mitmEdit = toMITM(le, ed.get()); state.listEdit = null; } render(); }));
+  if (!le.orig && v === '1' && mayListMITM()) b.appendChild(kindRow(false, function () { var no = staysRules(le, ed.get()); if (no) toast(no); else if (!le.saving) { state.mitmEdit = toMITM(le, ed.get()); state.listEdit = null; } render(); }));
   b.appendChild(version.el);
   b.appendChild(v === '1' ? syntaxHelp() : hissHelp(false, v));
   b.appendChild(el('div', { class: 'row tw:mb-1.5' },
-    btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { var is = versionOf(r.text), here = versionOf(ed.get()); return inVersion(r.text, is > here ? is : here, true); }).then(function (t) { if (t != null) put(mergeMeta(ed.last(), t)); }).catch(function (e) { toast(e.message); }); }); }),
-    appendBtn(ed, true),
+    btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { var is = versionOf(r.text), here = versionOf(ed.get()); return inVersion(r.text, is > here ? is : here, true); }).then(function (t) { if (t != null) { fromFile(); put(mergeMeta(ed.last(), t)); } }).catch(function (e) { toast(e.message); }); }); }),
+    appendBtn(ed, true, fromFile),
     btn(tx`Tidy`, function () { ed.tidy(); }),
     btn(tx`Export`, function () { var f = ed.last() && ed.last().file; download(fileName((f && f.name) || le.orig), ed.get()); }),
     el('span', { class: 'muted small' }, tx`Ctrl+S saves`)));

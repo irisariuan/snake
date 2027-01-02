@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changes, draftOf, listUsers, renamed, siteLines, toMITM, toRules } from './mitmlists.js';
+import { changes, draftOf, listUsers, renamed, siteLines, staysRules, toMITM, toRules } from './mitmlists.js';
 
 const cfg = () => ({
   mitm_lists: [{ name: 'A', lines: ['a.example', '!bank.example'] }, { name: 'B', lines: ['b.example'] }],
@@ -35,18 +35,34 @@ test('the MITM lines of a policy in version 2.1, and of rule lists that have a y
 });
 
 test('a new list changes its kind with what was typed', () => {
-  const d = toMITM({ orig: '', text: '' }, '# snake rules v1\n@name Ads\n@description \n@source https://a.example/x\n\na.example\n# y\nreplace:a.example;text:a;to:b\n');
+  const le = { orig: '', text: '', changed: true };
+  const typed = '# snake rules v1\n@name Ads\n@description \n@source https://a.example/x\n\na.example\n\n# y\nreplace:a.example;text:a;to:b\n';
+  assert.equal(staysRules(le, typed), '');
+  const d = toMITM(le, typed);
   assert.deepEqual(d, { old: '', name: 'Ads', description: '', source: 'https://a.example/x', text: 'a.example\n# y\nreplace:a.example;text:a;to:b', changed: true });
   assert.deepEqual(toRules(d, d.text), { orig: '', text: '# snake rules v1\n@name Ads\n@description \n@source https://a.example/x\n\na.example\n# y\nreplace:a.example;text:a;to:b\n', changed: true });
 });
 
 test('a list that was read keeps what each kind makes of it', () => {
-  const draft = draftOf({ file: { lines: ['a.example'] }, left_out_count: 3 }, 'x', 'http://a.example/x');
-  assert.equal(draft.source, ''); // not followed without https
-  const le = { orig: '', text: 'rules', other: { was: 'rules', draft } };
-  const d = toMITM(le, 'rules');
-  assert.equal(d.left.left_out_count, 3);
-  assert.equal(toRules(d, 'a.example').text, 'rules');
-  assert.match(toRules(d, 'b.example').text, /b\.example/);
-  assert.equal(toMITM(le, 'other').text, 'other');
+  const text = '# snake rules v1\n@name x\n\n*\n';
+  const mitm = draftOf({ file: { lines: ['*', '!bank.example # never'] }, left_out_count: 3 }, 'x', 'http://a.example/x');
+  assert.equal(mitm.source, ''); // not followed without https
+  const le = { orig: '', text, read: text, mitm };
+  // Another name is no other rule, and the site to leave alone is not lost.
+  const renamedText = text.replace('@name x', '@name Mine');
+  assert.equal(staysRules(le, renamedText), '');
+  const d = toMITM(le, renamedText);
+  assert.deepEqual([d.name, d.text, d.left.left_out_count], ['Mine', '*\n!bank.example # never', 3]);
+  const back = toRules({ ...d, name: 'Ads' }, d.text);
+  assert.match(back.text, /@name Ads\n[^]*\n\n\*\n$/);
+  assert.equal(staysRules(back, back.text), '');
+  // Changed as MITM rules: those lines are all there.
+  assert.equal(staysRules(toRules(d, d.text + '\nb.example'), 'b.example'), '');
+});
+
+test('what was read as rules and lost lines never becomes a MITM list', () => {
+  const text = '# snake rules v1\n@name x\n\na.example\n';
+  assert.match(staysRules({ text, read: text, mitm: { text: 'a.example' } }, text + 'b.example\n'), /Import it again/);
+  assert.match(staysRules({ text, read: text, refused: 'line 2 cannot be read' }, text), /line 2 cannot be read/);
+  assert.match(staysRules({ text, read: '', mitm: null }, text), /Import it again/);
 });

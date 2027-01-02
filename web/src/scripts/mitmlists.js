@@ -59,24 +59,44 @@ export function draftOf(r, name, source) {
   return { old: '', name: l.name || name, description: l.description || '', source: /^https:/i.test(source || '') ? source : '', text: (l.lines || []).join('\n'), left: r };
 }
 
-/** A new list in the editor as one for the other kind of rules, with what was typed so far. Both
- *  keep what the daemon read of the same text as the other kind (other: { was, draft }). */
-export function toMITM(le, text) {
-  if (le.other && le.other.was === text) return { ...le.other.draft, changed: le.changed, other: { was: le.other.draft.text, draft: le } };
-  const meta = {}, lines = [];
+const HEADER = '# snake rules v1';
+const META = /^(?:#\s*)?@(name|description|source)\b(.*)$/;
+/** A version 1 rule file as { name, description, source, body }. */
+function apart(text) {
+  const d = { name: '', description: '', source: '' }, body = [];
   text.split('\n').forEach((l) => {
-    const m = /^(?:#\s*)?@(name|description|source)\b(.*)$/.exec(l.trim());
-    if (m) meta[m[1]] = m[2].trim();
-    else if (l.trim() && l.trim() !== HEADER) lines.push(l.trim());
+    const m = META.exec(l.trim());
+    if (m) d[m[1]] = m[2].trim(); else if (l.trim() !== HEADER) body.push(l);
   });
-  return { old: '', name: meta.name || '', description: meta.description || '', source: meta.source || '', text: lines.join('\n'), changed: true };
+  d.body = body.join('\n').replace(/^\n+|\s+$/g, '');
+  return d;
+}
+function fileText(d, body) {
+  return [HEADER, '@name ' + d.name, '@description ' + d.description].concat(d.source.trim() ? '@source ' + d.source.trim() : []).join('\n') + '\n\n' + body.replace(/\n*$/, '') + '\n';
+}
+
+/* A new list can change its kind in the editor, with what was typed so far. What the daemon
+ * read from a file as rules (le.read) has lost lines that mean something in the MITM card,
+ * such as "! bank.example": only the daemon's own reading for that card (le.mitm, or
+ * le.refused: why there is none) may become a list for it, and only while the rules are
+ * as they were read (le.read: their text). */
+
+/** Why the rule list le cannot become one for the MITM card; '': it can. */
+export function staysRules(le, text) {
+  if (le.read == null) return '';
+  if (apart(text).body !== apart(le.read).body || !(le.mitm || le.refused)) return tx`This list was read as rules for sites, and then changed. Import it again to use it in the MITM card.`;
+  return le.refused ? tx`This cannot be a list for the MITM card: ${said(le.refused)}` : '';
+}
+export function toMITM(le, text) {
+  const { body, ...meta } = apart(text), changed = le.changed || false;
+  if (le.read != null) return { ...le.mitm, ...meta, changed, rules: { ...le, text } };
+  return { old: '', ...meta, text: body.split('\n').map((l) => l.trim()).filter(Boolean).join('\n'), changed };
 }
 export function toRules(d, text) {
-  if (d.other && d.other.was === text) return { ...d.other.draft, changed: d.changed, other: { was: d.other.draft.text, draft: d } };
-  const head = [HEADER, '@name ' + d.name, '@description ' + d.description].concat(d.source.trim() ? '@source ' + d.source.trim() : []);
-  return { orig: '', text: head.join('\n') + '\n\n' + text.replace(/\n*$/, '') + '\n', changed: true };
+  const le = d.rules;
+  if (le && text === le.mitm.text) return { ...le, text: fileText(d, apart(le.text).body), changed: d.changed };
+  return { orig: '', text: fileText(d, text), changed: d.changed };
 }
-const HEADER = '# snake rules v1';
 
 /** In the editor of a new list: the card of a policy that it is for. */
 export function kindRow(mitm, change) {
