@@ -268,3 +268,34 @@ func TestVarOnceForAll(t *testing.T) {
 		}
 	}
 }
+
+// An answer also waits for what another lookup, or the clock, has changed but not written.
+func TestVarOwed(t *testing.T) {
+	e, rec, _ := timeEngine(t, "", config.Policy{Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "var work = false", "start.example -> set($work, true)", "chat.example and $work -> drop"}})
+	answered(t, e, famDev4, "chat.example", famSite4)
+	p := e.runtime().Policies[0]
+	p.Vars.Setters.LookedUp(e.mitm.Sessions(), 1, famDev4, []string{"start.example"}, nothingKnown)
+	e.followVars(1, famDev4)
+	rec.Commands = nil
+	e.writeOwed()
+	if !e.sessionLoaded(1, famDev4, famSite4) || !strings.Contains(rec.Joined(), "iptables-restore") {
+		t.Errorf("not written:\n%s", rec.Joined())
+	}
+	rec.Commands = nil
+	if e.writeOwed(); rec.Joined() != "" {
+		t.Errorf("written again:\n%s", rec.Joined())
+	}
+}
+
+// Devices behind a repeater leave room for the IPv6 addresses.
+func TestRepeaterAddrs(t *testing.T) {
+	e := New(DefaultPaths(t.TempDir()), &system.Recorder{})
+	list := []sniproxy.Neighbor{{IP: netip.MustParseAddr(famLocal), MAC: "aa:00:00:00:00:01"}, {IP: netip.MustParseAddr(famDev6), MAC: "aa:00:00:00:00:01"}}
+	for i := range 20 {
+		list = append(list, sniproxy.Neighbor{IP: netip.AddrFrom4([4]byte{192, 168, 50, byte(i + 1)}), MAC: "aa:00:00:00:00:01"})
+	}
+	e.neighbors = func() ([]sniproxy.Neighbor, error) { return list, nil }
+	if got := e.addrStrings(famLocal); len(got) != 6 || !slices.Contains(got, famDev6) {
+		t.Errorf("%q", got)
+	}
+}

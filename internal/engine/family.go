@@ -108,15 +108,22 @@ func (e *Engine) deviceOf(from netip.Addr) device {
 	from = plainAddr(from)
 	d := device{addrs: []netip.Addr{from}}
 	same := sameMAC(e.devicesWith(from), from)
-	// IPv4, and then what was used last.
+	// IPv4, and then what was used last. Devices behind a repeater have many IPv4
+	// addresses with its MAC address: they get half of the places.
 	slices.SortStableFunc(same, func(a, b sniproxy.Neighbor) int {
 		if x, y := plainAddr(a.IP).Is4(), plainAddr(b.IP).Is4(); x != y {
 			return b2i(y) - b2i(x)
 		}
 		return cmp.Compare(a.Unused, b.Unused)
 	})
+	fours := 0
 	for _, n := range same {
 		d.mac = strings.ToLower(n.MAC)
+		if plainAddr(n.IP).Is4() {
+			if fours++; fours > maxDeviceAddrs/2 {
+				continue
+			}
+		}
 		if a := plainAddr(n.IP); len(d.addrs) < maxDeviceAddrs && (a.Is6() || from.Is6()) && !slices.Contains(d.addrs, a) {
 			d.addrs = append(d.addrs, a)
 		}
@@ -202,14 +209,14 @@ func (e *Engine) deviceLookedUp(policy int, client string, names []string, cover
 	if err != nil {
 		return
 	}
-	write := false
+	set := false
 	d := e.deviceOf(from)
 	for _, a := range d.addrs {
 		if covers == nil || covers(a, d.mac) {
-			write = e.lookedUp(policy, a.String(), names) || write
+			set = e.lookedUp(policy, a.String(), names) || set
 		}
 	}
-	if write {
-		e.writeVars(policy)
+	if set {
+		e.writeOwed()
 	}
 }

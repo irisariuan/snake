@@ -49,6 +49,7 @@ type varStore struct {
 	own   map[varLookKey]ownValues
 	rules map[int]varRules // by policy
 	redo  sync.Mutex       // one followVars at a time
+	owed  map[int]bool     // policies whose chains writeOwed has to write; redo is held
 	next  time.Time        // for renewEvery
 }
 
@@ -143,8 +144,8 @@ func (e *Engine) runtimePolicy(id int) (config.Policy, bool) {
 
 // lookedUp gives variables the values that rules set when a device looks names up; the
 // first is the one that it asked for. What the device looked up before then goes by them:
-// it reports whether the chains have to be written for that.
-func (e *Engine) lookedUp(policy int, client string, names []string) (write bool) {
+// it reports whether writeOwed has to follow, before the device gets the answer.
+func (e *Engine) lookedUp(policy int, client string, names []string) (set bool) {
 	p, ok := e.runtimePolicy(policy)
 	a, err := netip.ParseAddr(client)
 	if !ok || p.Vars == nil || !p.Enabled || e.Disabled() || len(names) == 0 || err != nil {
@@ -165,7 +166,8 @@ func (e *Engine) lookedUp(policy int, client string, names []string) (write bool
 	}
 	e.vars.mu.Unlock()
 	if p.Vars.Setters.LookedUp(s, policy, client, names, nothingKnown) {
-		return e.followVars(policy, client)
+		e.followVars(policy, client)
+		return true
 	} else if !ok {
 		e.vars.mu.Lock()
 		delete(e.vars.own, k)
@@ -174,11 +176,19 @@ func (e *Engine) lookedUp(policy int, client string, names []string) (write bool
 	return false
 }
 
-// writeVars writes the chains of these policies.
-func (e *Engine) writeVars(ids ...int) {
-	if len(ids) == 0 {
-		return
+// writeOwed writes the chains that followVars changed. When it returns, the kernel also
+// knows what another caller's followVars did before.
+func (e *Engine) writeOwed() {
+	s := &e.vars
+	s.redo.Lock()
+	defer s.redo.Unlock()
+	if len(s.owed) > 0 {
+		e.writeVars(slices.Sorted(maps.Keys(s.owed))...)
+		s.owed = nil
 	}
+}
+
+func (e *Engine) writeVars(ids ...int) {
 	if err := e.writeSessionChains(ids...); err != nil {
 		logx.Warnf("rules with variables: %v", err)
 	}
@@ -381,13 +391,10 @@ func (e *Engine) followAllVars() {
 			_ = e.writeSessionChains(id)
 		}
 	}
-	write := map[int]bool{}
 	for _, d := range list {
-		if e.followVars(d.policy, d.client) {
-			write[d.policy] = true
-		}
+		e.followVars(d.policy, d.client)
+		e.writeOwed() // not once for all: lookups may wait for it
 	}
-	e.writeVars(slices.Sorted(maps.Keys(write))...)
 }
 
 // endForgotten ends the sessions of a policy, or of one device, that no lookup stands for
@@ -550,12 +557,12 @@ func (e *Engine) putActs(d varDevice, acts map[string]*varAct) (changed bool) {
 }
 
 // followVars decides again what rules do with the sites that a device looked up before,
-// where they ask for a variable that has another value now, or are others. It reports
-// whether the chains have to be written.
-func (e *Engine) followVars(policy int, client string) (write bool) {
+// where they ask for a variable that has another value now, or are others. The caller
+// does writeOwed.
+func (e *Engine) followVars(policy int, client string) {
 	p, ok := e.runtimePolicy(policy)
 	if !ok || p.Vars == nil || !p.Enabled || e.Disabled() {
-		return false
+		return
 	}
 	s := &e.vars
 	s.redo.Lock()
@@ -573,7 +580,7 @@ func (e *Engine) followVars(policy int, client string) (write bool) {
 	}
 	s.mu.Unlock()
 	if len(names) == 0 {
-		return false
+		return
 	}
 	slices.Sort(names)
 	rules := map[string]bool{} // that may have begun a session
@@ -641,9 +648,13 @@ func (e *Engine) followVars(policy int, client string) (write bool) {
 		return held[x] == match.ActDrop || held[x] == act.kind
 	})
 	changed = e.putActs(d, acts) || changed
-	changed = e.endForgotten(policy, client) || changed
+	if e.endForgotten(policy, client) || changed {
+		if s.owed == nil {
+			s.owed = map[int]bool{}
+		}
+		s.owed[policy] = true
+	}
 	logx.Debugf("policy %s: %d sites that %s looked up go by other values of variables", p.Name, len(names), client)
-	return changed
 }
 
 // showRule is a policy's rule as people read it.
