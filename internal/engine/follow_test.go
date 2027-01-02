@@ -134,6 +134,10 @@ func TestEditFollowed(t *testing.T) {
 	refused("another device", edit(follow.Policy{ID: 2, Name: "Others"}, func(p *follow.Policy) { p.Name = "x" }), "does not have this policy")
 	refused("unknown list", edit(base, func(p *follow.Policy) { p.Lists = []string{"None"} }), "unknown rule list \"None\"")
 	refused("a list it does not see", edit(base, func(p *follow.Policy) { p.Lists = []string{"Unused"} }), "unknown rule list \"Unused\"")
+	// From version 2.2 on the rules name it.
+	text := []string{"@rules 2.2", "site.example", `use list "Unused"`}
+	refused("a list it does not see, by the rules", edit(base, func(p *follow.Policy) { p.Domains = text }), "unknown rule list \"Unused\"")
+	refused("lists beside such rules", edit(base, func(p *follow.Policy) { p.Domains, p.Lists = text, []string{"None"} }), "use list")
 	refused("a rule for a whole device's policy", edit(get(3), func(p *follow.Policy) { p.Domains = []string{"a.example"} }), "all traffic of its devices")
 	if err := edit(get(3), func(p *follow.Policy) { p.Domains = []string{"drop:a.example"} }); err != nil {
 		t.Errorf("drop rule: %v", err)

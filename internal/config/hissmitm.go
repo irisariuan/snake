@@ -9,7 +9,6 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/interception"
-	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // A policy's MITM tab (Policy.MITM) is in Hiss if it begins with "@rules 2", like
@@ -104,12 +103,14 @@ func checkTabVersion(p Policy) error {
 }
 
 // hissTexts are a policy's rules and those of its lists, all in Hiss.
-func (c *Config) hissTexts(p Policy) ([]string, error) {
+func (c *Config) hissTexts(p Policy) (config.HissTexts, error) {
+	p = p.Named()
 	return c.withLists(p).HissTexts(config.Policy{Domains: p.Domains, Lists: p.Lists})
 }
 
 // withLists has the policy's rule lists as the shared code reads them.
 func (c *Config) withLists(p Policy) *config.Config {
+	p = p.Named()
 	s := &config.Config{MITMLists: c.MITMLists}
 	for _, n := range p.Lists {
 		if l, ok := c.List(n); ok {
@@ -120,10 +121,10 @@ func (c *Config) withLists(p Policy) *config.Config {
 }
 
 // starTexts are the texts that "*" in the policy's MITM rules in Hiss stands for:
-// nil when there is none.
-func (c *Config) starTexts(p Policy) ([]string, error) {
+// none when there is no such rule.
+func (c *Config) starTexts(p Policy) (config.HissTexts, error) {
 	if !slices.ContainsFunc(c.tabTexts(p), func(t string) bool { return strings.Contains(t, "*") }) {
-		return nil, nil
+		return config.HissTexts{}, nil
 	}
 	return c.hissTexts(p)
 }
@@ -139,12 +140,13 @@ func (c *Config) HissSet(p Policy) (*hiss.Set, error) {
 }
 
 // HissSetOf is HissSet for Policy.StarTexts.
-func HissSetOf(texts []string) (*hiss.Set, error) {
-	d, errs := ruleset.CompileHissAll(texts, nil)
+func HissSetOf(texts config.HissTexts) (*hiss.Set, error) {
+	d, errs := texts.Compile(nil, nil)
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("the policy's rules: %w", errs[0])
 	}
-	return d.Set(), nil
+	set, _ := withoutApps(d.Set())
+	return set, nil
 }
 
 // TabExtensions are the names of the extensions that a MITM tab, in either

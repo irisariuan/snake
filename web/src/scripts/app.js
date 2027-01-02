@@ -18,7 +18,7 @@ import { askColours, codeBox, coloured, typeOf } from './code.js';
 import { adding, addedTo, hissOf, askRule, askTry, changesView } from './tryrules.js';
 import { mitmRows, mitmBelow, kindRow, draftOf, staysRules, toMITM, editMITMList, siteLines, listLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
-import { HEAD, NEWER, isBlank, isHiss, isNewer, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
+import { HEAD, NEWER, isBlank, isHiss, isNewer, namesLists, numberOf, listsIn, renamedList, withLists, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
 import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
 import { checkbox, toggle, select, slider, textInput, textArea, numberInput, passwordInput, ipInput, urlInput, hexInput, searchInput, confirmBox, promptBox, formBox, installTooltips, suggestions, host } from './controls.js';
 
@@ -1397,7 +1397,7 @@ function hissHelp(sites, of) {
 // '2', '2.1'). how: note, had (the versions that it can go back to), and to(version),
 // which changes it and may ask first.
 function versionRow(now, how) {
-  var is = now(), names = { 1: tx`Version 1`, 2: tx`Version 2 (Hiss)`, '2.1': tx`Version 2.1 (Hiss)` };
+  var is = now(), number = how.number(), names = { 1: tx`Version 1`, 2: tx`Version 2 (Hiss)`, '2.1': tx`Version 2.1 (Hiss)` };
   // Version 2.1 takes the place of 2 once it is offered.
   var all = ['1', '2', '2.1'].filter(function (v) { return v === '1' || v === is || (how.had || []).indexOf(v) >= 0 || (v === '2.1') === offersNewer() && !(v === '2' && is === '2.1'); });
   var box = el('span'), sel;
@@ -1407,17 +1407,18 @@ function versionRow(now, how) {
       if (to === is) return;
       sel.value = is; // until it is done
       how.to(to).catch(function (e) { toast(e.message); });
-    } }, all.map(function (v) { return el('option', { value: v, selected: v === is }, names[v]); }));
+    } }, all.map(function (v) { return el('option', { value: v, selected: v === is }, v === is && v === '2.1' ? names[v].replace('2.1', number) : names[v]); }));
     box.replaceChildren(sel);
   }
   draw();
   return { el: el('div', { class: 'tw:mb-1.5' }, el('div', { class: 'row' }, el('span', { class: 'small' }, tx`Version of the rules`), box), el('div', { class: 'small muted' }, how.note)),
     // The first line says it, so typing can change it.
     look: function () {
-      var v = now();
-      if (v === is) return;
-      is = v;
-      if (all.indexOf(v) < 0) { all = all.concat(v).sort(); draw(); } else sel.value = v;
+      var v = now(), n = how.number();
+      if (v === is && n === number) return;
+      is = v; number = n;
+      if (all.indexOf(v) < 0) all = all.concat(v).sort();
+      draw();
     } };
 }
 // What is not as it was in rules that the daemon wrote in a newer version (r: its answer).
@@ -1464,6 +1465,7 @@ function appendBtn(ed, list, before) {
   return btn(tx`Append file…`, function () {
     pickFile(function (text) {
       importText(text).then(function (r) { return inVersion(r.text, versionOf(ed.get()), list); }).then(function (t) {
+        if (t != null && namesLists(t) && !namesLists(ed.get())) { toast(tx`This file is in a newer version of the rules than the rules here.`); return; }
         if (t != null && before) before();
         if (t != null) ed.set(isNewer(t) ? joined(ed.get(), t) : ed.get().replace(/\n*$/, '\n\n') + (isHiss(t) ? bodyOf(t) : stripMeta(t)));
       }).catch(function (e) { toast(e.message); });
@@ -1796,10 +1798,13 @@ function followLists(was, now) {
   function without(a, b) { return a.map(function (l) { return l.name; }).filter(function (n) { return !b.some(function (l) { return l.name === n; }); }); }
   var gone = without(was, now), come = without(now, was), ed = state.edit, same = ed && !policyChanged();
   if (!gone.length) return;
+  function inText(t) { return gone.length === 1 && come.length === 1 ? renamedList(t, gone[0], come[0]) : withLists(t, listsIn(t).filter(function (n) { return gone.indexOf(n) < 0; }), gone.concat(listsIn(t))); }
   state.cfg.policies.concat(ed ? ed.p : []).forEach(function (p) {
     if (gone.length === 1 && come.length === 1) p.lists = p.lists.map(function (n) { return n === gone[0] ? come[0] : n; });
     else p.lists = p.lists.filter(function (n) { return gone.indexOf(n) < 0; });
+    if (namesLists(p.domains)) p.domains = inText(p.domains).split('\n');
   });
+  if (ed && ed.rules != null && namesLists(ed.rules)) ed.rules = inText(ed.rules);
   if (same && ed.was != null) ed.was = policyDraft(ed);
 }
 function adoptConfig(r) {
@@ -1955,7 +1960,7 @@ function viewRuleLists(b, h) {
     lists.map(function (l) {
       return el('tr', null,
         el('td', null, el('b', null, l.name), l.description ? el('div', { class: 'small muted' }, l.description) : null),
-        el('td', { class: 'small' }, isHiss(l.domains) ? [tx`${ruleCount(l)} rules`, ' ', badge(isNewer(l.domains) ? tx`version 2.1` : tx`version 2`), listWaits(l)] : tx`${ruleCount(l)} rules · ${l.asns.length} ASNs · ${l.cidrs.length} CIDRs`),
+        el('td', { class: 'small' }, isHiss(l.domains) ? [tx`${ruleCount(l)} rules`, ' ', badge(isNewer(l.domains) ? tx`version 2.1`.replace('2.1', numberOf(l.domains)) : tx`version 2`), listWaits(l)] : tx`${ruleCount(l)} rules · ${l.asns.length} ASNs · ${l.cidrs.length} CIDRs`),
         el('td', { class: 'small' }, listUsers(l.name).join(', ') || el('span', { class: 'muted' }, tx`unused`)),
         el('td', { class: 'small mono' }, l.source || ''),
         el('td', { class: 'row' },
@@ -1987,6 +1992,7 @@ function viewListEditor(b) {
     onCheck: function (r) { mitm.textContent = !r.mitm ? '' : opensText(r.mitm) + '. ' + tx`Each policy that uses this list asks you once before these rules count.`; } });
   le.had = le.had || {}; // the texts before the version was changed, by their version
   var version = versionRow(function () { return versionOf(ed.get()); }, {
+    number: function () { return numberOf(ed.get()); },
     had: Object.keys(le.had), note: v === '2.1' || offersNewer() ? tx`A list in version 2 or 2.1 can only be used by policies in version 2 or 2.1.` : tx`A list in version 2 can only be used by policies in version 2.`,
     to: function (to) {
       var was = ed.get(), from = versionOf(was);
@@ -2490,6 +2496,7 @@ function viewEditor(b) {
   function typed() { return { rules: rulesEd ? rulesEd.get() : rulesNow, sites: sitesEd ? sitesEd.get() : sitesNow }; }
   ed.had = ed.had || {}; // the texts before the version was changed, by their version
   var version = versionRow(function () { return versionIn(typed().rules, typed().sites); }, {
+    number: function () { return numberOf(typed().rules); },
     had: Object.keys(ed.had),
     note: one ? tx`In version 2.1 the policy's rules and its MITM rules are one text. A policy in version 2 or 2.1 can use rule lists of every version, one in version 1 only those in version 1.`
       : tx`It is for these rules and for the policy's MITM rules. A policy in version 2 can use rule lists of both versions, one in version 1 only those in version 1.`,
@@ -2507,7 +2514,10 @@ function viewEditor(b) {
     } });
   function put(r) { ed.rules = r.rules; ed.sites = r.sites; p.mitm = siteLinesOf(r.sites); render(); }
   var rulesEd = ruleEditor({ value: rulesNow, height: one ? 340 : 240, lists: function () { return p.lists; }, onChange: function (v) { ed.rules = v; needs.look(); version.look(); },
-    onCheck: function (r) { opensLine.textContent = r.newer ? opensText(r.mitm) : ''; drawListAsks(r.mitm_lists || []); },
+    onCheck: function (r) {
+      if (r.lists && r.lists.join('\n') !== p.lists.join('\n')) { p.lists = r.lists; drawLists(); }
+      opensLine.textContent = r.newer ? opensText(r.mitm) : ''; drawListAsks(r.mitm_lists || []);
+    },
     placeholder: hiss ? '' : 'netflix.com\n**.nflxvideo.net\n/^ipv4-c\\d+-.*\\.oca\\.nflxvideo\\.net$/\n!=ads.netflix.com\nasn:2906\ncidr:23.246.0.0/18' });
   // The MITM rules of the policy's rule lists count after a yes of the person. What is
   // said here is saved with the policy. lists: [{ list, mark }].
@@ -2529,23 +2539,34 @@ function viewEditor(b) {
     }));
   }
   var listBox = el('div');
-  mountState(listBox, ChecklistPicker, {
+  // From version 2.2 on the text names the lists: a tick writes a line there.
+  function drawLists() {
+   var box = el('div');
+   listBox.replaceChildren(box);
+   mountState(box, ChecklistPicker, {
     initial: p.lists.slice(),
-    onChange: function (v) { p.lists = v; if (hiss) { rulesEd.check(); needs.look(); } },
+    onChange: function (v) {
+      var had = p.lists, text = rulesEd.get();
+      p.lists = v;
+      if (namesLists(text)) rulesEd.set(withLists(text, v, had));
+      else if (hiss) { rulesEd.check(); needs.look(); }
+    },
     props: {
       label: tx`rule lists`,
       empty: tx`No rule lists yet: create or import them under Library → Rule lists.`,
-      items: state.cfg.rule_lists.map(function (l) { return { id: l.name, label: l.name, detail: isNewer(l.domains) ? tx`${ruleCount(l)} rules, version 2.1${l.description ? ' · ' + l.description : ''}` : isHiss(l.domains) ? tx`${ruleCount(l)} rules, version 2${l.description ? ' · ' + l.description : ''}`
+      items: state.cfg.rule_lists.map(function (l) { return { id: l.name, label: l.name, detail: isNewer(l.domains) ? tx`${ruleCount(l)} rules, version 2.1${''}`.replace('2.1', numberOf(l.domains)) + (l.description ? ' · ' + l.description : '') : isHiss(l.domains) ? tx`${ruleCount(l)} rules, version 2${l.description ? ' · ' + l.description : ''}`
         : tx`${ruleCount(l)} rules, ${l.asns.length} ASNs, ${l.cidrs.length} CIDRs${l.description ? ' · ' + l.description : ''}` }; }),
     },
-  });
+   });
+  }
+  drawLists();
   var rulesCard = group('pol-rules', tx`Rules`, function () {
     var n = countRules(ed.rules != null ? ed.rules : policyRulesText(p));
     return (n === 1 ? tx`1 rule` : tx`${n} rules`) + (p.lists.length ? ', ' + (p.lists.length === 1 ? tx`1 rule list` : tx`${p.lists.length} rule lists`) : '');
   }, [
     el('div', { class: 'row tw:justify-end' },
       el('span', { class: 'row' },
-        btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { return inVersion(r.text, versionIn(typed().rules, typed().sites), false); }).then(function (t) { if (t != null) rulesEd.set(isHiss(t) ? (isNewer(t) ? NEWER : HEAD) + '\n' + bodyOf(t) : stripMeta(t)); }).catch(function (e) { toast(e.message); }); }); }),
+        btn(tx`Import file…`, function () { pickFile(function (text) { importText(text).then(function (r) { return inVersion(r.text, versionIn(typed().rules, typed().sites), false); }).then(function (t) { if (t != null) rulesEd.set(isHiss(t) ? '@rules ' + numberOf(t) + '\n' + bodyOf(t) : stripMeta(t)); }).catch(function (e) { toast(e.message); }); }); }),
         appendBtn(rulesEd, false),
         btn(tx`Tidy`, function () { rulesEd.tidy(stripMeta); }),
         btn(tx`Export`, function () { download(fileName(p.name || 'policy'), isHiss(rulesEd.get()) ? fileOf({ name: p.name, domains: rulesEd.get().split('\n') }) : '# snake rules v1\n' + (p.name ? '@name ' + p.name + '\n' : '') + '\n' + rulesEd.get().replace(/\n*$/, '\n')); }))),

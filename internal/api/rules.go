@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	shared "github.com/irisariuan/snake-core/shared/config"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/content"
 	"github.com/irisariuan/snake-hiss/match"
@@ -202,11 +203,15 @@ func (s *Server) parseRuleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if version == 2 {
 		out["colours"] = colours(req.Text, false)
-		if !req.List {
+		if lines := strings.Split(req.Text, "\n"); !req.List {
+			if names, ok := shared.UsedLists(lines); ok {
+				out["lists"] = append([]string{}, names...) // the policy's, as its text says
+			}
 			out["mitm_lists"] = append([]config.ListMITM{}, s.E.Config().ListsWithMITM(config.Policy{Domains: strings.Split(req.Text, "\n"), Lists: req.Lists})...)
 		}
 	}
 	if one.newer {
+		one.warnings = append(one.warnings, appBlocks(req.Text)...)
 		out["newer"], out["mitm"], out["notes"] = true, one.mitm, one.notes
 		if one.test != nil {
 			out["mitm_result"] = one.test
@@ -486,6 +491,7 @@ func SaveList(c *config.Config, orig, text string, convert bool) (rulefile.Resul
 	}
 	if orig != "" && orig != f.Name {
 		for i := range c.Policies {
+			c.Policies[i].Domains = shared.RenameInRules(c.Policies[i].Domains, map[string]string{orig: f.Name})
 			for j, n := range c.Policies[i].Lists {
 				if n == orig {
 					c.Policies[i].Lists[j] = f.Name
@@ -649,4 +655,18 @@ func wrongDrop(errs []rulefile.Issue) error {
 		}
 	}
 	return nil
+}
+
+// blockOff is said of an app block.
+const blockOff = "this block is off on a router, which never knows which app connects: all else in these rules works"
+
+// appBlocks tells of the app blocks of a text.
+func appBlocks(text string) (out []rulefile.Issue) {
+	lines := strings.Split(text, "\n")
+	for _, b := range (&shared.Config{}).Blocks(shared.Policy{Domains: lines}) {
+		if b.State == shared.BlockOff {
+			out = append(out, rulefile.Issue{Line: b.From, Text: lines[b.From-1], Message: blockOff})
+		}
+	}
+	return out
 }

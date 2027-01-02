@@ -19,14 +19,55 @@ export function versionOf(rules) {
   const first = (lines(rules).find((l) => l.trim()) || '').trim();
   return !first.startsWith('@rules') ? '1' : first.split(/\s+/).join(' ') === HEAD ? '2' : '2.1';
 }
+/** The number of the version as the text says it: '2.2' where versionOf says '2.1'. */
+export function numberOf(rules) { return isNewer(rules) ? (lines(rules).find((l) => l.trim()) || '').trim().split(/\s+/)[1] || '2.1' : versionOf(rules); }
 export function isNewer(rules) { return versionOf(rules) === '2.1'; }
+
+/** Whether rules are in version 2.2 or a later one: their text then names its rule lists. */
+export function namesLists(rules) {
+  const first = (lines(rules).find((l) => l.trim()) || '').trim().split(/\s+/);
+  return first[0] === '@rules' && first.length > 1 && first[1] !== '2' && first[1] !== '2.1';
+}
+
+const quoted = (n) => '"' + n.replace(/["\\]/g, '\\$&') + '"';
+const named = (q) => (q[0] === "'" ? q.slice(1, -1) : q.slice(1, -1).replace(/\\(.)/g, '$1'));
+// A line with another text for each use list "Name" in it: to(name, what is before it, its text).
+const eachUse = (l, to) => l.replace(USE, (all, before, name) => (name ? to(named(name), before, all) : all));
+
+/** The rule lists that a text in version 2.2 names, each once. */
+export function listsIn(rules) {
+  const out = [];
+  lines(rules).forEach((l) => eachUse(l, (n, before, all) => { if (!out.includes(n)) out.push(n); return all; }));
+  return out;
+}
+
+/** A text in version 2.2 that names these rule lists: new ones stand at its end, for
+ *  everything; the lines of those that it has stay where they are. had: what it names now. */
+export function withLists(rules, names, had) {
+  const out = lines(rules).flatMap((l) => {
+    const left = eachUse(l, (n, before, all) => (names.includes(n) ? all : ''));
+    return left === l || left.trim() && left.trim()[0] !== '#' ? left.trimEnd() : [];
+  });
+  const more = names.filter((n) => !had.includes(n)).map((n) => ['use', 'list', quoted(n)].join(' '));
+  if (!more.length) return out.join('\n');
+  const ls = asBlocks(out);
+  while (ls.length && !ls[ls.length - 1].trim()) ls.pop();
+  return ls.concat(more).join('\n') + '\n';
+}
+
+/** A text in version 2.2 with another name for a rule list. */
+export function renamedList(rules, from, to) {
+  return lines(rules).map((l) => eachUse(l, (n, before, all) => (n === from ? before + quoted(to) : all))).join('\n');
+}
 
 // A line with spaces in place of comments and something else for texts and regular
 // expressions, whose braces are none: each character keeps its place.
 const HIDES = /"(?:\\.|[^"\\])*"|'[^']*'|(^|[\s(|,!=:{])\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\/|(?:^|\s)#.*/g;
+// use list "Name" [, its beginning, the name], or what it could only seem to stand in.
+const USE = new RegExp(/(\buse\s+list\s+)("(?:\\.|[^"\\])*"|'[^']*')/.source + '|' + HIDES.source, 'g');
 const mask = (l) => l.replace(HIDES, (t, before) => (before !== undefined ? before + "'".repeat(t.length - before.length) : /^\s*#/.test(t) ? ' '.repeat(t.length) : "'".repeat(t.length)));
 // What a line with @place says: [, place, '{' if it begins a block].
-const placeIn = (l) => /^@place\s+(mitm|policy)\s*(\{?)$/.exec(mask(l).trim());
+const placeIn = (l) => /^@place\s+(mitm|policy|app)\s*(\{?)$/.exec(mask(l).trim());
 
 // Where each part of a text goes. lines: for each line its parts { mitm, from, to }, without
 // what begins and ends a block; ends: where each MITM block ends, { line, at }.
@@ -37,7 +78,7 @@ function placed(ls) {
     const m = mask(l), parts = [];
     const add = (from, to) => { if (!(from || to < l.length) || m.slice(from, to).trim()) parts.push({ mitm: place === 'mitm', from, to }); };
     for (let at = 0; ;) {
-      const p = place && !whole ? null : /^\s*@place\s+(mitm|policy)\s*(\{|$)/.exec(m.slice(at));
+      const p = place && !whole ? null : /^\s*@place\s+(mitm|policy|app)\s*(\{|$)/.exec(m.slice(at));
       if (p) {
         place = p[1]; whole = !p[2]; depth = 0; at += p[0].length;
         if (whole || !m.slice(at).trim()) break;

@@ -1839,3 +1839,176 @@ on a router a line with set(...) cannot ask connected(...) or extension(...)
 on a router a redirect cannot ask a variable: where a name leads stays in the memory of a device, so a new value would count too late
 policy "{0}" has rules with variables, and they do nothing: this router's kernel cannot show Snake what devices look up (NFQUEUE)
 there is no such rule list with MITM rules any more
+"{0}" is a path, no name
+"{0}" is no full path
+${0} is worked out when the rule is used, so it cannot stand inside a text or a name: give it to a variable with set(...)
+* together with + or - needs parentheses, as in ($a + 1) * 2
+0 is no time: leave for: out, or write how long
+=> goes in a fn. In front of what a rule does stands ->, and a comparison is ==, >= or <=
+[ ] is all of these: for any of several values write (80|443)
+a comma beside and can be read in two ways: put what belongs together in parentheses, as in on time(08:00), (on time(22:00) and weekday == fri)
+a comma beside and can be read in two ways: write (a.example|b.example) and port == 443 for both, or a.example, (b.example and port == 443) for the last one
+a drop now also ends connections that are open already. To block only new ones write drop(cut: false)
+a function gives no lifetime: let it give the duration, as in for: renewed $time, or write a const
+a name for a type goes here, with a capital letter in front, as in fn same<T>(a: T, b: T)
+a number
+a part of a text, by the places of its letters
+a range goes with in, as in status in (404|500..599)
+a router cannot end it at a fixed time yet: write renewed or idle
+a router does not see each new connection of a route: write idle, or begin the line with on lookup(...)
+a rule list can have rules for more than apps: it goes into @place policy { ... }
+a rule list cannot use another one: choose both in the policy
+a rule list has its own sites: the if around it can ask for the app or the port, but not for a site
+a sign for calculating has a space on both sides, as in $a - 1
+a text or a number
+a text with a name in it does not go here: write joined(...)
+adds two numbers
+again each time
+all apps of this policy only have a name, so its rules are for none of them
+all sites that the trigger names
+an app stands in app( ), as in app({0})
+and and or together need parentheses, as in (a.example or app("Mail")) and port == 443
+another number
+behind on lookup the time of a route starts at the lookup, else once no connection is open any more. This is used for both, so first write one for each
+behind {0} goes a length of time, as in {1} 10m
+brings the rules of a rule list in
+connections that are open already end at once: true, if it is left out
+cut: takes true or false, and no var: write a line for each, as in a.example and $quiet -> drop(cut: false)
+ends the connections that are open now, and blocks none
+exclude counts for everything that starts a rule: write the site alone in front, as in a.example -> exclude
+exclude leaves this to others, so nothing else is done in its line: only prioritize goes with it
+exclude stands once in a line
+exclude waits for nothing, and nothing waits for it: write a line for it alone
+expected , or >
+for: takes a lifetime, as in renewed 10m, or forever
+forever has no start and no end that counts: write it alone, as in for: forever
+functions are called too often up to here: let them call fewer others, or have fewer types, as in <T: text|number>
+here go the sites that it is done to, with | between them
+here stand only rules for an app: what is done to other sites goes into @place policy { ... }
+how long it holds, and from when
+how many letters a text has
+how often a text is in another one
+idle waits until no connection is open, and a variable has none: write renewed or fixed
+idle waits until no connection is open, and one that is blocked never is: write renewed or fixed
+idle waits until no connection to its own site is open: for other sites write renewed or fixed
+in goes with several values or a range, as in in (GET|POST) or in 400..499
+its first letter: 1 is the first of the text, -1 the last
+its last letter
+its rules count here
+keeps it closed for the MITM rules
+leaves it to the other policies
+lifetime is a type by itself: nothing else goes where it does, so it is none of several
+multiplies two numbers
+no parameter is a {0}, so nobody can tell what it is
+nothing comes out of a function that does something: leave the type behind the ) out
+nothing comes out of this: {0}
+number of a network
+numbers go up to {0}
+on a router a line with {0}(...) cannot ask connected(...) or extension(...)
+on a router a rule that routes names each site by itself: leave out others with a line of their own, as in !ads.example.com, or say with for: how long it holds
+on a router cut(...) counts when a device looks a site up: name the site, as in a.example -> cut
+on a router on time(...) sets variables, ends connections and turns policies on and off, and nothing else: for a time of day write a condition, as in ads.example and time in 22:00..07:00 -> drop
+on a router then does not go with {0}(...): write a line for each
+on a router what is left out comes before all else, whatever prioritize says, and a line with a higher number can meet this one
+on a router what is left out is left out of all: write exclude without ({0})
+on {0} there is no connection yet: say how long, as in {1}(for: {2})
+on {0} there is no site that started the rule: say which connections end, as in cut(a.example), or cut(**) for all sites
+once no connection is open any more
+one number divided by another
+one of several, or in a range: in (GET|POST), in 400..499
+one of the texts between the signs that divide a text; none if there are not that many
+one type goes here, for what comes out: a site can also be a group of sites
+one value goes here, not several with |
+only rules in version 2.1 are changed to 2.2
+only the first time
+or joins conditions: between sites goes |, as in (a.example|b.example)
+route: nothing but route is stopped, so a drop or a redirect still counts
+rules for apps: a device that cannot tell apps apart leaves them out
+say how long, as in {0} 10m
+say that {0} is a type, as in fn {1}<{2}>(...)
+say when the time starts: idle {0} (once no connection is open any more), renewed {1} (again at each new one) or fixed {2} (only at the first)
+say when the time starts: renewed {0} (again each time) or fixed {1} (only the first time)
+share: goes with the site that started the rule: for other sites it holds for the device that started it
+takes the second number from the first
+the ? goes behind the last type
+the function counts for each value of {0} by itself, so != would fit as soon as one of them is another: write == here, and not in front of the function
+the higher one of two numbers
+the line that takes the apps would win over this one, as its number is below 0
+the lower one of two numbers
+the name of a type goes here: {0}
+the name of the rule list goes here, as in use list "Work"
+the nearest whole number, or the next one up or down
+the number
+the number that a text says; none if it says no number
+the number to divide by, above 0
+the number without its minus sign
+the rule list {0} has a rule on {1}, and nothing is known of {2} yet then
+the rule list {0} is not here
+the rules of a list have no place in this order: write the line outside of sequence { }
+the site that started the rule
+the text
+the text between the two
+the text in capital letters
+the text in small letters
+the text that divides it, as ","
+the text with another one in place of each that is found
+the text without spaces at its ends
+the trigger names no site, so ^^ stands for none: ^ is the one that started the rule
+the types of this function go together in more than {0} ways: say what they can be, as in <T: text|number>
+the value, or another one if there is none
+there is no rule list called {0}
+there is no type "{0}": write one of {1}
+these rule lists are not for the same: {0}
+these rules would mean something else in version 2.2
+this calculation is too large once its names are filled in
+this came with version 2.2: write @rules 2.2 as the first line
+this is for connections and for something else too: write a line or an if for each
+this is not only the site that started the rule, so say how long it holds, as in for: renewed 10m. For as long as another site is connected write connected(b.example) and a.example -> ...
+this rule is not only for an app: it goes into @place policy { ... }
+this rule list stands in the same { } already
+two texts or numbers as one text
+unexpected "{0}": one line has one rule, and several sites have | between them
+use list goes into the rules of the policy: the MITM rules of the list count with it
+what an extension answers cannot be calculated with: let the extension do that
+what comes out
+what goes behind it
+what goes here has to be known when saving. To compare two that change, write their difference on the left, as in $a - $b > 0
+what is for other sites begins with their next connection: write a comma in place of then
+what is left out here stays closed, whatever the other lines say: take prioritize out
+what is left when a number is divided, from 0 on
+what it is done to: ^ is the site that started the rule, and goes without saying; ^^ is all that the trigger names
+what it is if there is none
+which app looks a name up did not matter here, but it would once the apps are in the text, and often a service of the system looks up for all of them
+which one: 1 is the first, -1 the last
+which whole number
+while it is not known which app connects, a rule that blocks for an app and leak protection hold too
+with All Traffic a line that takes an app or a device says for whom that is from version 2.2 on, so this policy would take less
+with other sites: how long it holds, and from when
+write => in front of what a function does, as in fn quiet() => drop(reply: pretend)
+write @place app { ... }, @place policy { ... } or @place mitm { ... }
+write @place app, @place policy or @place mitm, with nothing else in that line
+write the name of the rule list itself: a name with $ cannot stand for it here
+{0} cannot be calculated with: compare it as it is
+{0} gives one value: a list, a range or a regular expression is for a const
+{0} holds for its own site as long as the rule fits: for: goes with other sites, as in sites: b.example
+{0} is a word of the language now: this one is called {1}
+{0} leads back to itself: {1}
+{0} says that it gives a {1}, and this is a {2}
+{0} stands by itself: what it can be goes behind its name, as in fn of<{1}: text|number>(...)
+{0} stands only for the sites of an action, as in -> route(^|b.example, for: renewed 10m)
+{0} stands there twice
+{0} with a length of time goes only behind for:
+{0}(...) alone is neither yes nor no: compare it, as in {1}(...) == ...
+{0}: a calculation takes one value, so the type is {1}, without []
+{0}: a number above 0 goes here
+{0}: a text or a number goes here
+{0}: a whole number goes here, 1 for the first or -1 for the last
+{0}: say when the time starts: renewed {1}, idle {2} or fixed {3}
+{0}: the sites that it is done to go behind sites:, as in sites: b.example
+{0}: this is none, so nothing comes out
+{0}: this is worked out when the rule is used. Give it to a variable with set(...), and write that one here
+{0}: write the text to look for
+{0}: {1} is a {2} here, as another value says, so that goes here too
+| joins sites, or values that something is compared with: between conditions goes or
+this block is off on a router, which never knows which app connects: all else in these rules works
+the rules of this policy name its rule lists: change the lines with use list there

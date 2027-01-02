@@ -87,7 +87,7 @@ type Config struct {
 type Tab struct {
 	Text []string // the texts that they are in (config.Policy.MITMTexts)
 	// Rules are the policy's rules, if they have a "*" (config.Policy.StarTexts).
-	Rules []string
+	Rules config.HissTexts
 	// Auto also opens the sites that its rules lead elsewhere.
 	Auto bool
 	// Extensions are those whose names it can use, if it uses some.
@@ -193,7 +193,7 @@ func (m *Proxy) Configure(c Config) error {
 	c.Hiss = maps.Clone(c.Hiss)
 	for id, t := range c.Hiss {
 		x := config.Intercept{Hiss: t.Text, Auto: t.Auto, Extensions: t.Extensions}
-		if t.Rules != nil {
+		if t.Rules.All != nil {
 			x.Rules, _ = settings.HissSetOf(t.Rules) // wrong ones are never saved; "*" then has none of their sites
 		}
 		lists[id] = x
