@@ -4,9 +4,11 @@
 //
 // Answers are taken from an NFQUEUE on the router's OUTPUT path and released
 // only after the addresses are in the set, so the client's first connection
-// already follows the policy. Answers over TCP are reassembled from their
-// connection's segments (tcp.go). The queue is fail-open: when the daemon is
-// not running, answers pass straight through.
+// already follows the policy. If a set is full and no old address can make
+// room, the device does not get the answer: it would connect past the policy.
+// Answers over TCP are reassembled from their connection's segments (tcp.go).
+// The queue is fail-open: when the daemon is not running, answers pass
+// straight through.
 package dnsinspect
 
 import (
@@ -73,6 +75,9 @@ type Rules struct {
 	// it connects to addrs (none: anywhere). What its rules remember of one is left
 	// out for others. nil: it is for every one.
 	For func(client net.IP, addrs []net.IP) bool
+	// Takes is For without what devices share: whether the kernel matches the
+	// device's connections against the sets. nil: every one's.
+	Takes func(client net.IP, addrs []net.IP) bool
 }
 
 // Taken are addresses of the device that asked for which a policy did something
@@ -384,6 +389,37 @@ func (i *Inspector) Forget(set string, addrs []string) {
 	}
 }
 
+// LastSeen is when each address of a set was last answered (zero: not known).
+func (i *Inspector) LastSeen(set string, addrs []string) []time.Time {
+	out := make([]time.Time, len(addrs))
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for n, a := range addrs {
+		if r := i.recs[recKey(set, a)]; r != nil {
+			out[n] = r.LastSeen
+		}
+	}
+	return out
+}
+
+// ForgetOld is Forget for those of the addresses that were not answered since
+// then. It returns them.
+func (i *Inspector) ForgetOld(set string, addrs []string, since time.Time) []string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	var old []string
+	for _, a := range addrs {
+		k := recKey(set, a)
+		if r := i.recs[k]; r != nil && r.LastSeen.After(since) {
+			continue
+		}
+		delete(i.recs, k)
+		delete(i.cache, k)
+		old = append(old, a)
+	}
+	return old
+}
+
 // NameOf returns the policy domain an address was last answered for, or "".
 func (i *Inspector) NameOf(addr string) string {
 	i.mu.Lock()
@@ -444,7 +480,7 @@ func (i *Inspector) Start(queue uint16) error {
 			return 0
 		}
 		id := *a.PacketID
-		var work func()
+		var work func() bool
 		if a.Payload != nil {
 			work = i.handle(*a.Payload)
 		}
@@ -452,16 +488,21 @@ func (i *Inspector) Start(queue uint16) error {
 			_ = nf.SetVerdict(id, nfqueue.NfAccept)
 			return 0
 		}
+		settle := func() {
+			verdict := nfqueue.NfAccept
+			if !work() {
+				verdict = nfqueue.NfDrop // the device asks again
+			}
+			_ = nf.SetVerdict(id, verdict)
+		}
 		select {
 		case sem <- struct{}{}:
 			go func() {
 				defer func() { <-sem }()
-				work()
-				_ = nf.SetVerdict(id, nfqueue.NfAccept)
+				settle()
 			}()
 		default: // all workers busy: do it here
-			work()
-			_ = nf.SetVerdict(id, nfqueue.NfAccept)
+			settle()
 		}
 		return 0
 	}
@@ -489,8 +530,9 @@ func (i *Inspector) Start(queue uint16) error {
 
 // handle inspects one DNS answer. It returns nil when the answer can be
 // released right away (not a policy answer, or its addresses are already
-// in the sets); otherwise it returns the work that must finish first.
-func (i *Inspector) handle(raw []byte) func() {
+// in the sets); otherwise it returns the work that must finish first, which
+// reports whether the answer may go on then.
+func (i *Inspector) handle(raw []byte) func() bool {
 	pk, ok := packet.Parse(raw)
 	switch {
 	case !ok:
@@ -517,17 +559,32 @@ func routable(ips []net.IP) []net.IP {
 }
 
 // handleMsg inspects one DNS message sent to dst.
-func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() {
+func (i *Inspector) handleMsg(dst net.IP, msg []byte, tcp bool) func() bool {
 	ans, ok := ParseAnswer(msg)
 	ans.IPs = routable(ans.IPs)
 	if !ok || len(ans.IPs) == 0 {
-		return i.withoutAddr(dst, ans, msg)
+		w := i.withoutAddr(dst, ans, msg)
+		if w == nil {
+			return nil
+		}
+		return func() bool { w(); return true }
 	}
 	w := i.handleAnswer(dst, ans, ok, tcp)
 	if w == nil {
 		return nil
 	}
-	return func() { _ = w() } // counted and logged
+	return func() bool { return !keepsBack(w()) || dst.IsLoopback() } // errors are counted and logged
+}
+
+// errAdding: another answer's add of the same address took too long.
+var errAdding = errors.New("the address is still being added")
+
+// keepsBack reports whether an answer must not go on after this error: an
+// address of it is not in its policy's set, so the device would connect past
+// the policy. Other errors are not about one address: without the sets, or the
+// tool that fills them, no lookup would work at all.
+func keepsBack(err error) bool {
+	return errors.Is(err, netfilter.ErrSetFull) || errors.Is(err, errAdding)
 }
 
 // withoutAddr is for a lookup of a site that has no address: the device looked
@@ -644,15 +701,27 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 	}
 	taken := Taken{} // by the works until then
 	for _, d := range DecideAll(rules, ans) {
+		put := func(w func() error) {
+			if w == nil {
+				return
+			}
+			add(func() error {
+				err := w()
+				if keepsBack(err) && d.Rules.Takes != nil && !d.Rules.Takes(dst, ans.IPs) {
+					err = errors.New(err.Error()) // not about this device: it gets its answer
+				}
+				return err
+			})
+		}
 		if !d.Result.Route && !(d.Result.Session && d.Rules.Session != nil) {
-			add(i.apply(d.Rules, d.Result, ans, dst))
+			put(i.apply(d.Rules, d.Result, ans, dst))
 			continue
 		}
 		if d.Rules.For == nil || d.Rules.For(dst, ans.IPs) {
 			add(i.forDevice(d.Rules, d.Result, ans, dst, taken))
 		}
 		if d.Result.Plain != "" { // for every device, where none acts
-			add(i.apply(d.Rules, match.Result{Matched: true, Rule: d.Result.Plain, Name: d.Result.PlainName}, ans, dst))
+			put(i.apply(d.Rules, match.Result{Matched: true, Rule: d.Result.Plain, Name: d.Result.PlainName}, ans, dst))
 		}
 	}
 	told := lookedUp(rules, dst, ans)
@@ -848,7 +917,7 @@ func (i *Inspector) apply(r Rules, res match.Result, ans Answer, dst net.IP) fun
 			case <-a.done:
 				errs = append(errs, a.err)
 			case <-time.After(time.Second):
-				errs = append(errs, errors.New("the address is still being added"))
+				errs = append(errs, errAdding)
 			}
 		}
 		return errors.Join(errs...)

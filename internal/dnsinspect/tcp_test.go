@@ -60,7 +60,7 @@ func tcpInspector() (*Inspector, *system.Recorder) {
 	return i, rec
 }
 
-func run(w func()) bool {
+func run(w func() bool) bool {
 	if w == nil {
 		return false
 	}

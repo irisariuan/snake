@@ -115,6 +115,7 @@ func (e *Engine) Run(ctx context.Context) error {
 			case <-asnT.C:
 				go e.refreshASNs(false)
 				go e.lookAtMITMLists(time.Now())
+				go e.keepRoom()
 			case <-saveT.C:
 				e.saveSets()
 			case <-idleT.C:

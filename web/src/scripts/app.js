@@ -3092,12 +3092,12 @@ function viewSettings(b) {
       txt('geo_ip_field', tx`JSON field with IP`),
       num('geo_interval', tx`Geo check interval (s)`),
       bool('geo_strict', tx`Strict: unknown country counts as failure`)]),
-    group('set-rtc', tx`WebRTC & sets`, function () { return tx`session TTL ${s.session_ttl} s, domain entries ${s.domain_set_timeout ? tx`kept ${s.domain_set_timeout} s` : tx`never expire`}`; }, [
+    group('set-rtc', tx`WebRTC & sets`, function () { return tx`session TTL ${s.session_ttl} s, domain entries ${s.domain_set_timeout ? tx`kept ${s.domain_set_timeout} s` : tx`kept while there is room`}`; }, [
       num('session_timeout', tx`WebRTC session window (s)`, tx`How long after the last policy connection a device's STUN is still attributed to the policy.`),
       num('session_ttl', tx`Session TTL (s)`, tx`How long a device session (session: rules, WebRTC peers) lasts after the device's last connection to the address. A new connection renews it; after it ends, the next lookup starts a new one.`),
       num('stun_server_ttl', tx`Learning group default idle TTL (s)`, tx`How long a learned STUN/TURN server stays in its group (see Activity → Learnings) after its last connection. Groups can override it or be pinned.`),
       txt('stun_ports', tx`STUN/TURN ports (fallback mode)`),
-      num('domain_set_timeout', tx`Domain set entry timeout (s, 0 = never)`),
+      num('domain_set_timeout', tx`Domain set entry timeout (s, 0 = kept while there is room)`),
       num('save_interval', tx`Persist learned sets every (s)`),
       num('asn_refresh', tx`ASN refresh (hours)`),
       list('stun_test_servers', tx`STUN servers for the browser leak test`)]),
