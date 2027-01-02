@@ -400,6 +400,18 @@ func TestFollowWithoutMITM(t *testing.T) {
 			t.Errorf("%q: %v", rules, err)
 		}
 	}
+	// In version 2.1 the rules of a MITM tab would have to move among the others.
+	set := func(rules, tab []string) {
+		t.Helper()
+		if _, err := e.UpdateConfig(func(c *config.Config) error { c.Policies[2].Domains, c.Policies[2].MITM = rules, tab; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set([]string{"@rules 2", "mine.example"}, []string{"@rules 2", "mine.example/x -> drop"})
+	if err := edit(1, func(p *follow.Policy) { p.Domains = []string{"@rules 2.1", "mine.example", "b.example"} }); err == nil || !strings.Contains(err.Error(), "only the router's page") {
+		t.Errorf("with a tab: %v", err)
+	}
+	set([]string{"@rules 2.1", "mine.example"}, nil)
 	// What makes a line of its own only when it is saved.
 	for _, rules := range [][]string{
 		{"@rules 2.1", "mine.example # x\r@place mitm {\r  ** -> record\r}"},
