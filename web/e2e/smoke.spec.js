@@ -2934,6 +2934,33 @@ test.describe('version 2.1 of the rules', () => {
     await expect(row.locator('[data-waits]')).toBeVisible();
   });
 
+  test('keeps what is not saved yet: MITM rules, rule lists and the version', async ({ page, request }) => {
+    for (const n of ['M21', 'M21b']) await list(request, n, '@rules 2.1\n# @name ' + n + '\n' + n + '.example\n@place mitm {\n' + n + '.example/x -> drop\n}\n');
+    await save(request, [{ ...before[0], domains: ['@rules 2', 'a.example'], asns: [], cidrs: [], mitm: ['@rules 2', 'a.example/x -> drop'], lists: ['M21'] }, ...before.slice(1)]);
+    // The single text comes only after "Update policy" was pressed.
+    await page.route('**/api/rulefile/convert', async (route) => { await new Promise((r) => setTimeout(r, 600)); await route.continue(); });
+    await edit(page);
+    await page.route('**/api/rulefile/parse', async (route) => { await new Promise((r) => setTimeout(r, 1000)); await route.continue(); });
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    const row = page.locator('#snake table tr').nth(1), box = page.locator('.dlg');
+    await expect(row).toContainText('MITM: 1 listed');
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await expect(page.locator('#pol-came')).toBeVisible();
+    await page.getByRole('checkbox', { name: /^M21b/ }).check();
+    await rulesOf(page).fill('@rules 2.1\n'); // rule lists alone
+    await page.getByRole('button', { name: 'Update policy' }).click();
+    await row.locator('[data-waits=M21]').getByRole('button', { name: 'Review…' }).click();
+    await box.getByRole('button', { name: 'Use them' }).click();
+    await expect(row.locator('[data-waits=M21]')).toHaveCount(0);
+    await expect(row).toContainText('lists: M21, M21b');
+    await page.getByRole('button', { name: 'Save & apply' }).click();
+    await expect(page.locator('#snake .toast', { hasText: 'Saved and applied' })).toBeVisible();
+    const p = (await settings(request)).policies[0];
+    expect([p.domains, p.lists]).toEqual([['@rules 2.1'], ['M21', 'M21b']]);
+  });
+
   test('has a beginning for an extension with a function', async ({ page, request }) => {
     await open(page);
     await go(page, 'Extensions');

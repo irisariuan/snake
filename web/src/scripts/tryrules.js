@@ -119,6 +119,8 @@ function contentOf(took, lists, id, own) {
   const l = took && took.content && took.content !== id && lists.find((x) => x.id === took.content);
   return l ? { rules: l.content, note: [el('div', { class: 'small muted' }, tx`The content rules of ${l.name} apply to this request, so they are tested with it.`)] } : { rules: own, note: [] };
 }
+// Rule lists have their MITM rules in texts of their own, which the router does not try here.
+function untested(list) { return list && list.listRules ? [el('div', { class: 'small tw:text-warn' }, tx`The policy also uses MITM rules of rule lists. They are not tested here, and can open the site or change the result.`)] : []; }
 function tookOf(api, id) { return api('GET', '/api/mitm/live/' + id + '/took'); }
 
 function options(pairs, cur) { return pairs.map(([v, text]) => el('option', { value: v, selected: v === cur }, text)); }
@@ -233,7 +235,7 @@ export function askRule(api, e, lists) {
       if (!now()) return;
       result.replaceChildren(el('div', { class: 'small' }, tx`The rule`), el('div', { class: 'mono tw:break-all', 'data-rule': '' }, shown(r.line.slice(0, 500))),
         ...(r.warning ? [el('div', { class: 'small tw:text-warn' }, shown(said(r.warning)))] : []),
-        el('div', { class: 'small tw:mt-2' }, tx`Test##result`), el('div', null, trialView(t, all, c.rules, own.at)), ...c.note);
+        el('div', { class: 'small tw:mt-2' }, tx`Test##result`), el('div', null, trialView(t, all, c.rules, own.at)), ...c.note, ...untested(into));
     } catch (x) {
       if (now()) result.replaceChildren(el('div', { class: 'small tw:text-warn' }, shown(x.message)));
     }
@@ -271,7 +273,7 @@ export function askTry(api, events, own, lists) {
       const c = contentOf(await tookOf(api, id), lists, own.id, own.content);
       if (mine !== round) return;
       const t = await api('POST', '/api/mitm/try', { id, lines: own.lines, content: c.rules, of: starsOf(own.lines, own) });
-      if (mine === round) result.replaceChildren(el('div', null, trialView(t, own.lines, c.rules)), ...c.note);
+      if (mine === round) result.replaceChildren(el('div', null, trialView(t, own.lines, c.rules)), ...c.note, ...untested(own));
     } catch (x) { if (mine === round) result.replaceChildren(el('div', { class: 'small tw:text-warn' }, shown(x.message))); }
   }
   if (kept.length) run(kept[0].id);

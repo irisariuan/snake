@@ -1456,7 +1456,7 @@ function opensText(n) { return n === 1 ? tx`Opens HTTPS: 1 rule` : n ? tx`Opens 
 function inVersion(text, to, list) {
   var is = versionOf(text);
   if (is === to) return Promise.resolve(text);
-  if (is > to) { toast(is === '2' ? tx`This file is in version 2 of the rules. Choose version 2 first.` : tx`This file is in version 2.1 of the rules, and the rules here are not.`); return Promise.resolve(null); }
+  if (is > to) { toast(tx`This file is in a newer version of the rules than the rules here. Choose a newer version first.`); return Promise.resolve(null); }
   return toVersion({ rules: text, sites: '', list: list, lists: [], one: to === '2.1' }).then(function (r) { return r && r.rules; });
 }
 function appendBtn(ed, list) {
@@ -1786,6 +1786,18 @@ function listUsers(name) {
   return (state.cfg.policies || []).filter(function (p) { return (p.lists || []).indexOf(name) >= 0; }).map(function (p) { return p.name; });
 }
 function ruleCount(l) { return countRules(l.domains || []); }
+// Has the policies on this page, which may have other lists than the saved ones, follow
+// a list that got another name or is gone.
+function followLists(was, now) {
+  function without(a, b) { return a.map(function (l) { return l.name; }).filter(function (n) { return !b.some(function (l) { return l.name === n; }); }); }
+  var gone = without(was, now), come = without(now, was), ed = state.edit, same = ed && !policyChanged();
+  if (!gone.length) return;
+  state.cfg.policies.concat(ed ? ed.p : []).forEach(function (p) {
+    if (gone.length === 1 && come.length === 1) p.lists = p.lists.map(function (n) { return n === gone[0] ? come[0] : n; });
+    else p.lists = p.lists.filter(function (n) { return gone.indexOf(n) < 0; });
+  });
+  if (same && ed.was != null) ed.was = policyDraft(ed);
+}
 function adoptConfig(r) {
   var c = r.config;
   // Take the server's rule lists (and list references) without dropping
@@ -1794,6 +1806,7 @@ function adoptConfig(r) {
   if (state.dirty) {
     // Only the list is new: what this page has may still be saved.
     if (r.before === state.cfg.revision) state.cfg.revision = c.revision;
+    followLists(state.cfg.rule_lists, lists);
     state.cfg.rule_lists = lists;
     state.cfg.extensions = c.extensions;
     state.cfg.mitm_lists = c.mitm_lists;
@@ -1802,7 +1815,6 @@ function adoptConfig(r) {
     state.cfg.policies.forEach(function (p) {
       var now = byId[p.id];
       if (!now) return;
-      p.lists = now.lists;
       keepYes(p, (now.platform.mitm_agreed || []).map(function (m) { return { mark: m }; }));
     });
   } else state.cfg = c;
@@ -1956,7 +1968,7 @@ function viewListEditor(b) {
     onCheck: function (r) { mitm.textContent = !r.mitm ? '' : opensText(r.mitm) + '. ' + tx`Each policy that uses this list asks you once before these rules count.`; } });
   le.had = le.had || {}; // the texts before the version was changed, by their version
   var version = versionRow(function () { return versionOf(ed.get()); }, {
-    had: Object.keys(le.had), note: tx`A list in version 2 can only be used by policies in version 2.`,
+    had: Object.keys(le.had), note: v === '2.1' || offersNewer() ? tx`A list in version 2 or 2.1 can only be used by policies in version 2 or 2.1.` : tx`A list in version 2 can only be used by policies in version 2.`,
     to: function (to) {
       var was = ed.get(), from = versionOf(was);
       if (to > from) return toVersion({ rules: was, list: true, one: to === '2.1' }).then(function (r) { if (r) { le.had[from] = was; put(r.rules); } });
@@ -2447,7 +2459,7 @@ function viewEditor(b) {
   // Both have one version: * in the MITM card is what the rules name. In version 2.1
   // they are one text (one), and there is no MITM card.
   function versionIn(rules, sites) { return isNewer(rules) ? '2.1' : (isHiss(rules) || isHiss(sites)) && (isHiss(rules) || !rules.trim()) && (isHiss(sites) || !sites.trim()) ? '2' : '1'; }
-  var v = versionIn(rulesNow, sitesNow), hiss = v !== '1', one = v === '2.1' && isBlank(sitesNow);
+  var v = versionIn(rulesNow, sitesNow), hiss = v !== '1', one = v === '2.1' && isBlank(sitesNow) && !p.mitm_lists.length;
   if (hiss && !rulesNow.trim()) rulesNow = HEAD + '\n';
   if (v === '2' && !sitesNow.trim()) sitesNow = HEAD + '\n';
   var needs = neededSites(ed, one), opensLine = el('div', { id: 'pol-opens', class: 'small muted tw:mb-1', role: 'status' }), listAsks = el('div', { id: 'pol-list-mitm' });
@@ -2549,7 +2561,7 @@ function viewEditor(b) {
   });
   function tryThis() {
     var of = sitesOf(p, ed);
-    return { id: p.id, lines: isNewer(of.domains) && !p.mitm.length ? of.domains : p.mitm.concat(listLines(state.cfg, p)), of: of, content: p.platform.content };
+    return { id: p.id, listRules: agreedOf(p).length > 0 && p.lists.length > 0, lines: isNewer(of.domains) && !p.mitm.length ? of.domains : p.mitm.concat(listLines(state.cfg, p)), of: of, content: p.platform.content };
   }
   if (!one) {
     var sitesCard = group('pol-mitm', tx`MITM (experimental)`, function () { return policySites(p); }, [
@@ -2571,6 +2583,7 @@ function viewEditor(b) {
     btn(ed.idx < 0 ? tx`Add policy` : tx`Update policy`, function () {
       if (!p.name) { toast(tx`Name required`); return; }
       if (!wayReady(p, ed.dns)) return;
+      ed.asking = false; ed.tried = true; // showAsOne comes too late now
       Promise.all([rulesEd.check(), sitesEd ? sitesEd.check() : {}]).then(function (rs) {
         var r = rs[0], now = typed();
         if (rs.some(function (x) { return !x || (x.errors || []).length; })) { toast(tx`Fix the rule errors first`); return; }
@@ -2579,9 +2592,9 @@ function viewEditor(b) {
           if (p.mitm_lists.length) { toast(tx`Untick this policy's MITM rule lists first: they are in version 1, and a policy in version 2 cannot use them yet.`); return; }
           p.mitm = [];
         } else if (isHiss(now.rules) !== isHiss(now.sites) && now.rules.trim() && now.sites.trim()) {
-          toast(tx`The rules and the MITM rules of a policy are in one version. Choose version 2 above the rules to change the other ones too.`); return;
-        }
-        p.domains = r.version === 2 ? toSave(now.rules) : r.file.domains; p.asns = r.file.asns; p.cidrs = r.file.cidrs;
+          toast(tx`The rules and the MITM rules of a policy are in one version. Choose a newer version above the rules to change the other ones too.`); return;
+        } else p.mitm = siteLinesOf(now.sites);
+        p.domains = r.version === 2 ? toSave(now.rules, p.lists.length > 0) : r.file.domains; p.asns = r.file.asns; p.cidrs = r.file.cidrs;
         // Only shown in version 2.1, and nothing changed: it stays as it was.
         if (ed.came && ed.came.rules === now.rules) { p.domains = ed.came.domains; p.mitm = ed.came.mitm; }
         setDNS(p, ed.dns);
@@ -2597,13 +2610,13 @@ function WITH_SITES() { return tx`With a site here, all HTTPS connections of thi
 function showAsOne(ed) {
   var p = ed.p, rules = policyRulesText(p), sites = p.mitm.join('\n');
   if (ed.tried || !offersNewer() || policyChanged() || p.mitm_lists.length || isNewer(rules) || !(isHiss(rules) || !rules && isHiss(sites))) return;
-  ed.tried = true;
+  ed.tried = ed.asking = true;
   Promise.all([api('POST', '/api/rulefile/convert', { rules: rules, sites: sites, lists: p.lists, one: true }),
     // A yes to the MITM rules of a list can be for the policy's rules as they are saved.
     agreedOf(p).length ? api('POST', '/api/rulefile/parse', { text: rules, lists: p.lists }) : {}]).then(function (rs) {
     var r = rs[0];
     // Where it would not do the same, the person chooses version 2.1 by hand, and sees why.
-    if (state.edit !== ed || policyChanged() || r.errors.length || r.notes.some(function (n) { return n.lost; })) return;
+    if (state.edit !== ed || !ed.asking || policyChanged() || r.errors.length || r.notes.some(function (n) { return n.lost; })) return;
     keepListYes(ed, rs[1].mitm_lists || []);
     ed.had = { 2: { rules: rules, sites: sites } };
     ed.came = { rules: r.rules, domains: p.domains, mitm: p.mitm, notes: r.notes };
@@ -3843,7 +3856,7 @@ function listsOfSites() {
   return state.cfg.policies.map(function (p) { return ed && ed.id === p.id ? ed : p; })
     .map(function (p) {
       var of = sitesOf(p, state.edit), one = isNewer(of.domains) && !p.mitm.length; // one: all of it is one text
-      return { id: p.id, name: p.name, lines: one ? of.domains : p.mitm, of: of, hiss: isHiss(p.mitm) || isHiss(of.domains), more: one ? [] : listLines(state.cfg, p), content: p.platform.content };
+      return { id: p.id, name: p.name, listRules: agreedOf(p).length > 0 && p.lists.length > 0, lines: one ? of.domains : p.mitm, of: of, hiss: isHiss(p.mitm) || isHiss(of.domains), more: one ? [] : listLines(state.cfg, p), content: p.platform.content };
     })
     .concat({ id: 0, name: tx`No policy`, lines: mitmList(state.cfg.mitm), more: [], content: [] });
 }

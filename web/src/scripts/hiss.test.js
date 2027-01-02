@@ -82,3 +82,19 @@ test('MITM rules added to a text in version 2.1', () => {
 test('a yes stays for the same MITM rules', () => {
   assert.deepEqual(keptYes(['a-1', 'b'], [{ mark: 'a-2' }, { mark: 'b' }, { mark: 'c-1' }]), ['a-1', 'b', 'a-2']);
 });
+
+test('MITM rules are found wherever the braces stand', () => {
+  assert.deepEqual(partOf('@rules 2.1\na.example\n@place mitm { ** -> record } # all\nb.example', true).map((l) => l.trim()), ['** -> record']);
+  assert.deepEqual(partOf('@rules 2.1\na.example\n@place mitm { ** -> record }\nb.example', false), ['@rules 2.1', 'a.example', 'b.example']);
+  const nested = ['@rules 2.1', '@place mitm {', '  if a.example { a.example/x -> drop', '  }', '  b.example -> replace("}", "{") # }', '}', 'c.example'];
+  assert.deepEqual(partOf(nested, true), nested.slice(2, 5));
+  assert.deepEqual(withMITM(nested, ['n.example']).lines, [...nested.slice(0, 5), '  n.example', ...nested.slice(5)]);
+  const one = withMITM('@rules 2.1\n@place mitm { a.example }', ['n.example']);
+  assert.deepEqual(one, { lines: ['@rules 2.1', '@place mitm { a.example', '  n.example', '}'], at: 2 });
+});
+
+test('a policy of rule lists alone keeps its version', () => {
+  assert.deepEqual(toSave('@rules 2.1\n', true), ['@rules 2.1']);
+  assert.deepEqual(toSave('@rules 2.1\n', false), []);
+  assert.deepEqual(toSave('\n', true), []);
+});

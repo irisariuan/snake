@@ -313,7 +313,7 @@ On the page:
 
 | Where | What you see |
 |---|---|
-| Policy, *Rules* | One text for both kinds of rules. Above it: *Opens HTTPS: 2 rules*. Below it: *Intercept sites that need it* and *Test on a request* |
+| Policy, *Rules* | One text for both kinds of rules. Above it: *Opens HTTPS: 2 rules*. Below it: *Intercept sites that need it* and *Test on a request*, which tries the policy's own rules, not those of rule lists |
 | Policy, *Version of the rules* | The change to version 2.1 and back. Where a rule no longer does the same, a dialog says which one and why before the text changes. Nothing is saved yet |
 | A policy saved in version 2 | The same single text. It is saved so only after you change a rule. Where it would not do the same, it stays in version 2 until you choose |
 | Policy, *Include rule lists* | *Review…* for a list whose MITM rules wait: you see the list and say yes, or later *Do not use them* |

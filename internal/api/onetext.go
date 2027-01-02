@@ -19,7 +19,7 @@ import (
 // connections and the MITM rules.
 type oneText struct {
 	newer    bool
-	mitm     int // how many MITM rules it has
+	mitm     int // how many of its MITM rules open sites
 	errs     []config.RuleError
 	warnings []rulefile.Issue
 	notes    []rulefile.Issue
@@ -39,9 +39,11 @@ func (s *Server) rulesState(w http.ResponseWriter, r *http.Request) {
 		config.PolicyMITM
 	}
 	waiting := []waits{}
-	for _, l := range c.RuleLists {
-		for _, p := range c.WaitingFor(l.Name) {
-			waiting = append(waiting, waits{l.Name, p})
+	for _, p := range c.Policies {
+		for _, l := range c.ListsWithMITM(p) {
+			if !l.Yes {
+				waiting = append(waiting, waits{l.List, config.PolicyMITM{Policy: p.ID, Name: p.Name, Mark: l.Mark}})
+			}
 		}
 	}
 	writeJSON(w, map[string]any{"offer": OfferNewer, "waiting": waiting})
@@ -91,7 +93,9 @@ func (s *Server) oneText(req parseReq, errs []config.RuleError) oneText {
 	line := func(pos int) int { return 1 + strings.Count(req.Text[:pos], "\n") }
 	names := s.E.ExtensionNames()
 	for _, r := range tab.Set().Rules {
-		out.mitm++
+		if !r.Out { // one with ! opens nothing
+			out.mitm++
+		}
 		for _, do := range r.Do {
 			if do.Name != "run" {
 				continue
