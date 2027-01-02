@@ -129,7 +129,7 @@ func TestRouteForDevices(t *testing.T) {
 	asked := ""
 	act := map[string]string{}
 	rules := func(id int, name, device string) Rules {
-		return Rules{ID: id, Name: name, Set: match.MustCompile([]string{"if:a.example;then:drop:b.example"}), For: func(c net.IP) bool { return device == "" || c.String() == device },
+		return Rules{ID: id, Name: name, Set: match.MustCompile([]string{"if:a.example;then:drop:b.example"}), For: func(c net.IP, _ []net.IP) bool { return device == "" || c.String() == device },
 			Route: func(string, []string, string, string, string, []string) (string, error) {
 				asked += name
 				return act[name], nil

@@ -66,9 +66,10 @@ type Rules struct {
 	// LookedUp is told of what a device looks up, before it gets the answer and
 	// after the rules did what they do with it. nil: nobody asks.
 	LookedUp func(client string, names []string)
-	// For reports whether the policy is for a device. What its rules remember of
-	// one is left out for others. nil: it is for every one.
-	For func(client net.IP) bool
+	// For reports whether the policy is for the device that asked from client, where
+	// it connects to addrs (none: anywhere). What its rules remember of one is left
+	// out for others. nil: it is for every one.
+	For func(client net.IP, addrs []net.IP) bool
 }
 
 // Answer is the relevant content of a DNS response.
@@ -640,7 +641,7 @@ func (i *Inspector) handleAnswer(dst net.IP, ans Answer, ok, tcp bool) func() er
 			add(i.apply(d.Rules, d.Result, ans, dst))
 			continue
 		}
-		if d.Rules.For == nil || d.Rules.For(dst) {
+		if d.Rules.For == nil || d.Rules.For(dst, ans.IPs) {
 			if w := i.forDevice(d.Rules, d.Result, ans, dst, &acted); w != nil {
 				add(func() error {
 					if acted {
@@ -679,7 +680,7 @@ func lookedUp(rules []Rules, dst net.IP, ans Answer) (out []func()) {
 		return nil
 	}
 	for _, r := range rules {
-		if r.LookedUp == nil || r.For != nil && !r.For(dst) {
+		if r.LookedUp == nil || r.For != nil && !r.For(dst, nil) {
 			continue
 		}
 		names := []string{ans.Question}

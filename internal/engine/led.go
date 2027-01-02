@@ -307,12 +307,8 @@ func (e *Engine) ledSources(from netip.Addr, v6 bool) []netip.Addr {
 	if err != nil {
 		return out
 	}
-	i := slices.IndexFunc(list, func(n sniproxy.Neighbor) bool { return n.IP.Unmap().WithZone("") == from })
-	if i < 0 {
-		return out
-	}
-	for _, n := range list {
-		if a := n.IP.Unmap().WithZone(""); n.MAC == list[i].MAC && a.Is6() == v6 && !a.IsLinkLocalUnicast() && !slices.Contains(out, a) {
+	for _, a := range sameMAC(list, from) {
+		if a.Is6() == v6 && !a.IsLinkLocalUnicast() && !slices.Contains(out, a) {
 			out = append(out, a)
 		}
 	}

@@ -3,7 +3,6 @@ package engine
 import (
 	"bufio"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -104,7 +103,8 @@ func (e *Engine) conntrackTable() (io.ReadCloser, bool) {
 	return io.NopCloser(strings.NewReader(b.String())), ok
 }
 
-// liveDsts lists the destinations the device has live connections to.
+// liveDsts lists the destinations the device has live connections to, from any
+// of its addresses.
 func (e *Engine) liveDsts(client string) map[string]bool {
 	out := map[string]bool{}
 	f, ok := e.conntrackTable()
@@ -112,15 +112,15 @@ func (e *Engine) liveDsts(client string) map[string]bool {
 		return out
 	}
 	defer f.Close()
-	readLive(f, client, out)
+	readLive(f, e.addrStrings(client), out)
 	return out
 }
 
-func readLive(r io.Reader, client string, out map[string]bool) {
+func readLive(r io.Reader, clients []string, out map[string]bool) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 64*1024)
 	for sc.Scan() {
-		if src, dst, ok := webrtc.LiveFlow(sc.Text()); ok && src == client {
+		if src, dst, ok := webrtc.LiveFlow(sc.Text()); ok && slices.Contains(clients, src) {
 			out[dst] = true
 		}
 	}
@@ -167,7 +167,10 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 	q, err := match.Parse(rule)
 	plain := err == nil && q.Drop
 	var addrs []string
-	its := func(se *Session) bool { return se.Client == client && se.Name == name && se.Source != SessionDrop }
+	clients := e.addrStrings(client)
+	its := func(se *Session) bool {
+		return slices.Contains(clients, se.Client) && se.Name == name && se.Source != SessionDrop
+	}
 	if plain {
 		for _, se := range e.endSessions(policy, its) {
 			addrs = append(addrs, se.Addr)
@@ -189,9 +192,15 @@ func (e *Engine) refusedLookup(policy int, client, rule, name string) error {
 				kind = netfilter.KindHold
 			}
 		}
-		return errors.Join(e.ipset().AddMany(netfilter.SetName(policy, kind, isV6(client)), addrs), e.writeSessionChains(policy))
+		var errs []error
+		for _, v6 := range []bool{false, true} {
+			if of := slices.DeleteFunc(slices.Clone(addrs), func(a string) bool { return isV6(a) != v6 }); len(of) > 0 {
+				errs = append(errs, e.ipset().AddMany(netfilter.SetName(policy, kind, v6), of))
+			}
+		}
+		return errors.Join(append(errs, e.writeSessionChains(policy))...)
 	}
-	_, err = e.RouteAction(policy, client, addrs, rule, name, name)
+	_, err = e.routeLook(policy, client, addrs, nil, name, name)
 	return err
 }
 
@@ -221,16 +230,51 @@ func (e *Engine) acts(policy int, client, addr, name string) bool {
 // match.ActDrop or ""). all are the answer's names, for what a drop[...]:
 // rule excepts with not: (none: matched and name).
 func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, name, matched string, all ...string) (string, error) {
+	return e.routeParts(policy, []lookPart{{client, addrs}}, name, matched, all)
+}
+
+// routeLook is RouteAction for a lookup: for the addresses that the device
+// which asked from client connects from (see sourcesOf).
+func (e *Engine) routeLook(policy int, client string, addrs []string, covers func(net.IP) bool, name, matched string, all ...string) (string, error) {
+	return e.routeParts(policy, e.lookParts(client, addrs, covers), name, matched, all)
+}
+
+// routeParts does RouteAction for each part, and then has the kernel know.
+func (e *Engine) routeParts(policy int, parts []lookPart, name, matched string, all []string) (act string, err error) {
+	write := false
+	var errs []error
+	var live map[string]bool // read once, if a condition asks: it is that of the whole device
+	for _, p := range parts {
+		changed, err := e.routePart(policy, p, name, matched, all, &live)
+		write = write || changed
+		errs = append(errs, err)
+	}
+	if write {
+		errs = append(errs, e.writeSessionChains(policy))
+	}
+	for _, p := range parts {
+		if a := e.sessionState(policy, p.client, p.addrs); a != "" && act != match.ActDrop {
+			act = a
+		}
+	}
+	return act, errors.Join(errs...)
+}
+
+// routePart is RouteAction without installing anything: it reports whether the
+// policy's chains have to be written.
+func (e *Engine) routePart(policy int, part lookPart, name, matched string, all []string, live *map[string]bool) (write bool, err error) {
+	client, addrs := part.client, part.addrs
 	p, ok := e.runtimePolicy(policy)
 	if !ok {
-		return "", nil
+		return false, nil
 	}
 	set := e.domainSet(p)
-	var errs []string
+	var errs []error
 	if len(all) == 0 {
 		all = []string{matched, name}
 	}
 	a, steps := e.asking(p, client, name), set.StepsOf(all, matched, name)
+	a.live = *live
 	for _, st := range steps {
 		kind, opts, ok := a.picks(st, matched)
 		if !ok {
@@ -240,14 +284,11 @@ func (e *Engine) RouteAction(policy int, client string, addrs []string, rule, na
 		if kind == match.ActDrop {
 			source = SessionDrop
 		}
-		if err := e.AddSessions(policy, client, addrs, source, st.Raw(), name, opts); err != nil {
-			errs = append(errs, err.Error())
-		}
+		changed, err := e.putSessions(policy, client, addrs, source, st.Raw(), name, opts)
+		write = write || changed
+		errs = append(errs, err)
 	}
 	e.rememberLook(p, set, a, steps, addrs, matched, all)
-	var err error
-	if len(errs) > 0 {
-		err = fmt.Errorf("%s", strings.Join(errs, "; "))
-	}
-	return e.sessionState(policy, client, addrs), err
+	*live = a.live
+	return write, errors.Join(errs...)
 }

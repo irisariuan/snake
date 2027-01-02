@@ -170,8 +170,10 @@ phone looks chat.example up  --> blocked while $work is true, for this phone onl
   another way goes it when the connection is opened again.
 - The rule holds as long as the variable has its value. With `for:` it starts at a lookup only,
   and holds as long as `for:` says, also when the variable has another value by then.
-- A device's IPv4 address and its IPv6 addresses count as different devices. The values are gone
-  after a restart of Snake.
+- The values are kept for each address of a device. What a lookup sets, it sets for all addresses
+  of the device that the router knows then (see [Device sessions](#device-sessions)). What MITM
+  rules set is for the address that the device connected from. The values are gone after a restart
+  of Snake.
 - `redirect` cannot ask a variable, and for a site that a `redirect` leads elsewhere a new value
   counts from the next lookup.
 - Where several policies for a device have such rules for one name, the first that does something
@@ -527,6 +529,12 @@ connection** to the address: the daemon renews every session that still has a li
 the countdown only starts once the last connection closed, and a new connection within the TTL
 renews it. After it ends, the device's next lookup starts a new one.
 
+- A device that asks over IPv6 gets the sessions of a site's IPv4 addresses for its IPv4 address,
+  and the other way round. The router finds the other addresses by the MAC address, in its table of
+  neighbours and the DHCP leases, at most 16 of a device. So this is not for VPN clients, which
+  have none, and an address that the router does not know yet counts from the next lookup. Devices
+  behind a repeater that gives them all its own MAC address can get each other's sessions.
+  The `if:` part of a rule looks at the connections of all these addresses.
 - Precedence within a policy: `!` exclusions, then `drop:`, then `session:`, then plain rules.
   So `session:` narrows routing: `example.com` plus `session:cdn.example.com` routes
   `cdn.example.com` only per device.
