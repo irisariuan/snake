@@ -438,7 +438,8 @@ converted:
 | hosts | `0.0.0.0 example.com` | `=example.com` |
 | dnsmasq | `server=/a.com/b.com/1.1.1.1`, `ipset=/a.com/SET` | `a.com`, `b.com` |
 
-Invalid lines are skipped and reported.
+Invalid lines are skipped and reported. On *Library → Rule lists*, a file whose lines fit the
+[MITM card](HTTPS.md) better opens as a list for that card. *Used in* changes it before you save.
 
 **Export** a list or a policy (with or without its lists inlined) as a `.rules` file. A policy in
 version 2 with its lists inlined is written in version 1, as the router works with it.

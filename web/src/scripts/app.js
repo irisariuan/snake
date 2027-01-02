@@ -16,7 +16,7 @@ import { protoIcon } from './protoicons.js';
 import { viewExtensions, shown } from './extensions.js';
 import { askColours, codeBox, coloured, typeOf } from './code.js';
 import { adding, addedTo, hissOf, askRule, askTry, changesView } from './tryrules.js';
-import { viewMITMLists, editMITMList, siteLines, listLines, choices } from './mitmlists.js';
+import { mitmRows, mitmBelow, kindRow, draftOf, toMITM, editMITMList, siteLines, listLines, choices } from './mitmlists.js';
 import { fix, failure, devicesOf, appsOf, dnsOf, setDNS, newPolicy } from './settings.js';
 import { HEAD, NEWER, isBlank, isHiss, isNewer, versionOf, partOf, withMITM, toAdd, joined, keptYes, countRules, toSave, fileOf, bodyOf, withName, coloursFor, pieces } from './hiss.js';
 import { QUOTED, siteHead, openedSites, opens } from './sitelines.js';
@@ -1750,15 +1750,17 @@ function pickFile(cb, accept) {
   document.body.appendChild(inp); inp.click();
 }
 // importText converts foreign formats and returns canonical rule-file text.
-function importText(text) {
+// quiet: the caller says what was left out, with tell().
+function importText(text, quiet) {
   return api('POST', '/api/rulefile/parse', { text: text, convert: true, list: true }).then(function (r) {
     var f = r.file;
     var msg = [];
     if (r.converted) msg.push(tx`converted ${r.converted} line(s) from other formats`);
     // One in version 2 is taken as it is: the editor shows what is wrong.
     if ((r.errors || []).length && r.version !== 2) msg.push(tx`skipped ${r.errors.length} invalid line(s)`);
-    if (msg.length) toast(msg.join(', '));
-    return { file: f, text: formatFile(f) };
+    function tell() { if (msg.length) toast(msg.join(', ')); }
+    if (!quiet) tell();
+    return { file: f, text: formatFile(f), left: (r.errors || []).length, tell: tell };
   });
 }
 // formatFile mirrors rulefile.Format for client-side export.
@@ -1901,39 +1903,53 @@ function viewLists(b) {
   if (state.listEdit) return viewListEditor(b);
   var h = { state: state, api: api, btn: btn, ask: ask, toast: toast, render: render, adopt: adoptConfig, failed: listFailed, pickFile: pickFile, ruleEditor: ruleEditor };
   if (state.mitmEdit) return editMITMList(b, h);
-  viewRuleLists(b);
-  if (state.expAvail || state.cfg.mitm_lists.length) viewMITMLists(b, h);
+  viewRuleLists(b, h);
 }
 function listWaits(l) {
   var w = state.cfg.policies.reduce(function (all, p) { return all.concat(waitingOf(p).filter(function (w) { return w.list === l.name; })); }, []);
   return w.length ? waitsFor(l.name, w, tx`Its MITM rules wait for your yes: ${w.map(function (x) { return x.name; }).join(', ')}`) : null;
 }
-function viewRuleLists(b) {
+// Lists for the MITM card of a policy can be made.
+function mayListMITM() { return !!state.expAvail || state.cfg.mitm_lists.length > 0; }
+// Opens what was read as the kind of list that fits it: one for the MITM card only when
+// that leaves fewer lines out. from: what the daemon reads it from, { text } or { url }.
+function openRead(text, name, source, from) {
+  return importText(text, true).then(function (r) {
+    var f = r.file, left = f.domains.concat(f.asns, f.cidrs).length ? r.left : Infinity;
+    if (!f.source && source) f.source = source;
+    if (!f.name) f.name = name;
+    var le = { orig: '', text: formatFile(f) };
+    function rules() { r.tell(); state.listEdit = le; }
+    if (!left || isHiss(text) || !mayListMITM()) return rules();
+    return api('POST', '/api/mitm/lists/read', from).then(function (m) {
+      var d = draftOf(m, name, source);
+      if ((m.left_out_count || 0) >= left) { le.other = { was: le.text, draft: d }; return rules(); }
+      if (left !== Infinity) d.other = { was: d.text, draft: le };
+      state.mitmEdit = d;
+    }, rules);
+  }).then(function () { render(); window.scrollTo(0, 0); }).catch(function (e) { toast(e.message); });
+}
+function viewRuleLists(b, h) {
   var lists = state.cfg.rule_lists;
-  b.appendChild(el('p', { class: 'muted small' }, tx`Rule lists are reusable .rules files (domain rules, ASNs, CIDRs) that policies include by name. Import them from a file or URL, edit them here, and export them to share.`));
+  b.appendChild(el('p', { class: 'muted small' }, tx`Rule lists are rules that several policies can use. Import them from a file or URL, edit them here, and choose them in a policy.`));
   var urlIn = urlInput({ placeholder: 'https://example.com/streaming.rules', size: 40, 'aria-label': tx`Address of a rule file` });
   b.appendChild(el('div', { class: 'row tw:mb-2.5' },
     btn(tx`+ New list`, function () { state.listEdit = { orig: '', text: '# snake rules v1\n@name New list\n@description \n\n' }; render(); }, 'pri'),
     btn(tx`Import file…`, function () {
       pickFile(function (text, fname) {
-        importText(text).then(function (r) {
-          state.listEdit = { orig: '', text: r.file.name ? r.text : withName(r.text, fname.replace(/\.[^.]+$/, '')) }; render();
-        }).catch(function (e) { toast(e.message); });
+        openRead(text, fname.replace(/\.[^.]+$/, ''), '', { text: text });
       });
     }),
     urlIn, btn(tx`Import URL`, function () {
       var u = urlIn.value.trim();
       if (!u) return;
-      api('POST', '/api/rulefile/fetch', { url: u }).then(function (r) { return importText(r.text); }).then(function (r) {
-        var f = r.file;
-        if (!f.source) f.source = u;
-        if (!f.name) f.name = u.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'imported';
-        state.listEdit = { orig: '', text: formatFile(f) }; render();
+      api('POST', '/api/rulefile/fetch', { url: u }).then(function (r) {
+        return openRead(r.text, u.replace(/[?#].*/, '').replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'imported', u, { url: u });
       }).catch(function (e) { toast(e.message); });
     })));
-  if (!lists.length) { b.appendChild(el('p', { class: 'muted' }, tx`No rule lists yet.`)); return; }
+  if (!lists.length && !state.cfg.mitm_lists.length) { b.appendChild(el('p', { class: 'muted' }, tx`No rule lists yet.`)); return; }
   b.appendChild(el('div', { class: 'scroll' }, el('table', null,
-    el('tr', null, [tx`List`, tx`Contents`, tx`Used by`, tx`Source`, unseen(tx`Actions`)].map(function (h) { return el('th', null, h); })),
+    el('tr', null, [tx`List`, tx`Contents`, tx`Used by`, tx`Source`, unseen(tx`Actions`)].map(function (t) { return el('th', null, t); })),
     lists.map(function (l) {
       return el('tr', null,
         el('td', null, el('b', null, l.name), l.description ? el('div', { class: 'small muted' }, l.description) : null),
@@ -1958,7 +1974,8 @@ function viewRuleLists(b) {
               api('DELETE', '/api/lists/' + encodeURIComponent(l.name)).then(function (r) { adoptConfig(r); render(); }).catch(listFailed);
             }, { ok: tx`Delete`, danger: true });
           }, 'danger')));
-    }))));
+    }), mitmRows(h))));
+  mitmBelow(b, h);
 }
 function viewListEditor(b) {
   var le = state.listEdit;
@@ -2000,6 +2017,8 @@ function viewListEditor(b) {
     });
   }
   b.appendChild(el('h3', null, le.orig ? tx`Edit rule list ${le.orig}` : tx`New rule list`));
+  // From version 2.1 on, one list has the rules for both.
+  if (!le.orig && v === '1' && mayListMITM()) b.appendChild(kindRow(false, function () { if (!le.saving) { state.mitmEdit = toMITM(le, ed.get()); state.listEdit = null; } render(); }));
   b.appendChild(version.el);
   b.appendChild(v === '1' ? syntaxHelp() : hissHelp(false, v));
   b.appendChild(el('div', { class: 'row tw:mb-1.5' },

@@ -376,8 +376,8 @@ list, or the lines are shared again with the policies that have none. An older v
 the lists of the policies, uses the last one for every connection, and drops the others at its
 next save.
 
-Several policies can share lines: *Rule lists → MITM rule lists* holds named lists (`mitm_lists`
-in the settings file), and a policy names those it uses (*MITM → Include MITM rule lists*,
+Several policies can share lines: *Library → Rule lists* also holds named lists for the MITM card
+(*+ New list*, then *Used in: the MITM card of a policy*; `mitm_lists` in the settings file), and a policy names those it uses (*MITM → Include MITM rule lists*,
 `mitm_lists` in the policy). Their lines count behind the policy's own, and a `!` line in one of
 them leaves the site alone in all. A list cannot have `extension:` lines.
 
